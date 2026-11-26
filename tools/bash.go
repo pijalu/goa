@@ -9,6 +9,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -124,6 +125,16 @@ const (
 	// DefaultMaxCaptureBytes limits captured command output to 10 MiB.
 	DefaultMaxCaptureBytes = 10 * 1024 * 1024
 )
+
+// bashProcessWaitDelay bounds how long Wait may keep blocking on inherited
+// stdout/stderr pipes after the shell itself is gone.
+//
+// Without it a killed command still blocks the tool call until every child that
+// inherited the pipe exits: `sleep 60` with timeout 3 returned after 65s on
+// Windows (a backgrounded child delayed Linux the same way). The timeout "fired"
+// but the tool call, and the turn's elapsed timer, kept running. With the delay,
+// Wait unblocks shortly after the kill and the captured output is still complete.
+const bashProcessWaitDelay = 2 * time.Second
 
 // LoopHints supplies tool-loop-controller metadata so the controller does not
 // need to special-case the "bash" name: raw arguments heal under "command",
@@ -366,6 +377,11 @@ func (t *BashTool) runCommand(ctx context.Context, p *bashParams) ([]byte, time.
 	if err := cmd.Start(); err != nil {
 		return nil, 0, false, false, err
 	}
+	// Own the process tree from here on: the platform hook puts the shell in a
+	// killable group (Windows job object) so a timeout or cancellation takes the
+	// descendants with it instead of leaving orphans holding the output pipe.
+	trackBashProcess(cmd)
+	defer releaseBashProcess(cmd)
 
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -376,6 +392,12 @@ func (t *BashTool) runCommand(ctx context.Context, p *bashParams) ([]byte, time.
 		pw.finalFlush()
 		output := stdout.Bytes()
 		output = append(output, stderr.Bytes()...)
+		// ErrWaitDelay only means a descendant kept the output pipe open after
+		// the shell exited; the command itself finished. Reporting it as a
+		// failure would turn every `cmd &` into a spurious error.
+		if errors.Is(runErr, exec.ErrWaitDelay) {
+			runErr = nil
+		}
 		return output, time.Since(start), false, capture.exceeded(), runErr
 	case <-ctx.Done():
 		// Turn cancellation: kill the whole process tree promptly so a stopped
@@ -976,6 +998,9 @@ func (t *BashTool) shellPath() string {
 func newBashCommand(shell, command string) *exec.Cmd {
 	args := append(shellInvocationArgs(shell), command)
 	cmd := exec.Command(shell, args...)
+	// Never let Wait block on a pipe held by a surviving descendant; see
+	// bashProcessWaitDelay.
+	cmd.WaitDelay = bashProcessWaitDelay
 	return configureBashCommand(cmd)
 }
 

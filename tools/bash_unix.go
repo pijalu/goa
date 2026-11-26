@@ -46,3 +46,10 @@ func defaultShellPath() string {
 func userLoginShell() string {
 	return os.Getenv("SHELL")
 }
+
+// trackBashProcess is a no-op on Unix: configureBashCommand already puts the
+// shell in its own process group, which killBashProcessTree signals as a unit.
+func trackBashProcess(*exec.Cmd) {}
+
+// releaseBashProcess is a no-op on Unix; the kernel reclaims the process group.
+func releaseBashProcess(*exec.Cmd) {}
