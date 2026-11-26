@@ -5,10 +5,7 @@
 package tui
 
 import (
-	"os"
 	"time"
-
-	"golang.org/x/term"
 )
 
 // Windows console input-record event types (Win32 INPUT_RECORD.EventType,
@@ -91,11 +88,11 @@ var newResizeWatcher = newPlatformResizeWatcher
 // real terminal, exactly like the production callers use consoleSize.
 var consoleSizeFunc = consoleSize
 
-// consoleSize returns the current terminal dimensions via x/term, which maps
-// to GetConsoleScreenBufferInfo on Windows and TIOCGWINSZ on Unix. Failures
-// degrade to the classic 80x24 default.
+// consoleSize returns the current terminal dimensions via the platform size
+// probes (see size_common.go): a screen-buffer handle on Windows, TIOCGWINSZ on
+// Unix. Failures degrade to the classic 80x24 default.
 func consoleSize() (int, int) {
-	w, h, err := term.GetSize(int(os.Stdin.Fd()))
+	w, h, err := platformSize()
 	if err != nil {
 		return 80, 24
 	}
