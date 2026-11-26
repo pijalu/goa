@@ -926,22 +926,46 @@ func buildCommandEnv(extra map[string]string) []string {
 	return env
 }
 
-// defaultBashShell is the shell the bash tool always uses unless the user
-// explicitly opts into the login shell via tools.bash.shell: user (B48).
-const defaultBashShell = "/bin/bash"
+// defaultBashShell is the shell the bash tool uses unless the user explicitly
+// opts into the login shell via tools.bash.shell: user (B48). It is resolved at
+// package init because the binary differs per platform: /bin/bash on Unix,
+// bash.exe (Git for Windows, WSL, MSYS) or cmd.exe on Windows.
+var defaultBashShell = defaultShellPath()
 
 // resolveShell maps a tools.bash.shell preference to a shell binary path.
-// "" and "bash" (the default) always run bash so the model's POSIX commands
-// behave identically no matter which login shell the account uses; only
-// "user" honors $SHELL, falling back to bash when unset. Any unrecognized
-// value fails safe to bash.
+// "" and "bash" (the default) always run the platform shell so the model's
+// POSIX commands behave identically no matter which login shell the account
+// uses; only "user" honors the login shell ($SHELL / %COMSPEC%), falling back to
+// the platform shell when unset. Any unrecognized value fails safe to it too.
 func resolveShell(preference string) string {
 	if preference == "user" {
-		if shell := os.Getenv("SHELL"); shell != "" {
+		if shell := userLoginShell(); shell != "" {
 			return shell
 		}
 	}
 	return defaultBashShell
+}
+
+// shellInvocationArgs returns the flags that make shell run command as a
+// one-shot command string. POSIX shells take -c; cmd.exe takes /c; PowerShell
+// takes -Command. Choosing by executable name keeps a hand-configured
+// tools.bash.shell working on any platform.
+func shellInvocationArgs(shell string) []string {
+	// Take the basename by hand: filepath.Base only splits the host OS
+	// separator, so a Windows path handed to a Linux build (config shared
+	// between machines) would not be recognized.
+	base := strings.ToLower(shell)
+	if i := strings.LastIndexAny(base, `/\\`); i >= 0 {
+		base = base[i+1:]
+	}
+	switch base {
+	case "cmd", "cmd.exe":
+		return []string{"/c"}
+	case "powershell", "powershell.exe", "pwsh", "pwsh.exe":
+		return []string{"-NoProfile", "-Command"}
+	default:
+		return []string{"-c"}
+	}
 }
 
 // shellPath resolves the configured shell preference to a binary path.
@@ -950,7 +974,8 @@ func (t *BashTool) shellPath() string {
 }
 
 func newBashCommand(shell, command string) *exec.Cmd {
-	cmd := exec.Command(shell, "-c", command)
+	args := append(shellInvocationArgs(shell), command)
+	cmd := exec.Command(shell, args...)
 	return configureBashCommand(cmd)
 }
 
