@@ -249,7 +249,7 @@ func TestMergeProfiles_SupportsEncryptedContent(t *testing.T) {
 
 func TestLoadUserProfiles(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHome(t, dir)
 
 	profileDir := filepath.Join(dir, ".goa", "providers")
 	require.NoError(t, os.MkdirAll(profileDir, 0o755))

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Resolver matches models to variant profiles.
@@ -203,7 +204,12 @@ func profileMatches(m ProfileMatch, model Model) bool {
 func ResolveProfile(model Model) VariantProfile {
 	layers, err := LoadProfileLayers()
 	if err != nil {
-		// Fallback to an empty profile if loading fails.
+		// An empty profile has no auth config, no compat and no cache policy:
+		// requests go out unauthenticated and the failure surfaces at the
+		// provider ("requires an API key") with no hint about the cause. That
+		// is how the Windows embed-path bug stayed invisible, so the fallback
+		// is now announced once per process instead of being silent.
+		warnProfileLoadFailure(err)
 		return VariantProfile{}
 	}
 	r := NewLayeredResolver(layers)
@@ -214,6 +220,16 @@ func ResolveProfile(model Model) VariantProfile {
 	}
 	return profile
 }
+
+// warnProfileLoadFailure reports a profile-layer load failure exactly once per
+// process. Resolution happens per request, so an unguarded log would flood.
+func warnProfileLoadFailure(err error) {
+	profileLoadWarnOnce.Do(func() {
+		fmt.Fprintf(os.Stderr, "Warning: provider variant profiles unavailable (%v) — requests will be sent without profile auth headers or wire compatibility overrides\n", err)
+	})
+}
+
+var profileLoadWarnOnce sync.Once
 
 // migrateThinkingLevelMap merges the model's ThinkingLevelMap into the
 // resolved profile per key. Model.ThinkingLevelMap has two sources: the

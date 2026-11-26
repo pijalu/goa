@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -36,7 +37,11 @@ func LoadEmbeddedProfiles() ([]VariantProfile, error) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		data, err := variantsFS.ReadFile(filepath.Join("variants", entry.Name()))
+		// embed.FS members are always slash-separated and case-sensitive; a
+		// filepath.Join path becomes `variants\name.json` on Windows and the
+		// read fails there, which used to empty the resolved variant profile
+		// (no auth header, no compat) on Windows only.
+		data, err := variantsFS.ReadFile(path.Join("variants", entry.Name()))
 		if err != nil {
 			return nil, fmt.Errorf("read embedded profile %s: %w", entry.Name(), err)
 		}
