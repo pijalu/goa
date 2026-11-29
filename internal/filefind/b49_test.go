@@ -6,7 +6,6 @@ package filefind
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -30,9 +29,7 @@ import (
 // fd. Returns the log path.
 func fakeFDLogging(t *testing.T, output string) string {
 	t.Helper()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no sh available for fd stub")
-	}
+	posixStub(t)
 	log := filepath.Join(t.TempDir(), "fd-argv.log")
 	script := filepath.Join(t.TempDir(), "fd")
 	body := "#!/bin/sh\n" +
@@ -173,16 +170,19 @@ func TestComplete_TildeExpandsToHome(t *testing.T) {
 	t.Setenv("HOME", home)
 	seedTildeTree(t, home)
 	s := New(workdir).WithFD(false)
+	homeSlash := filepath.ToSlash(home)
 
 	cases := []struct {
 		name   string
 		prefix string
 		want   []string
 	}{
-		{"bare ~ lists home", "~", []string{home + "/plans/", home + "/todo.txt"}},
-		{"tilde slash lists home", "~/", []string{home + "/plans/", home + "/todo.txt"}},
-		{"tilde dir drills down", "~/plans/", []string{home + "/plans/plan.md"}},
-		{"tilde partial filters", "~/plan", []string{home + "/plans/"}},
+		// Entry paths are slash-normalized by contract (see normalizePath), so
+		// the expectation is spelled that way instead of in native form.
+		{"bare ~ lists home", "~", []string{homeSlash + "/plans/", homeSlash + "/todo.txt"}},
+		{"tilde slash lists home", "~/", []string{homeSlash + "/plans/", homeSlash + "/todo.txt"}},
+		{"tilde dir drills down", "~/plans/", []string{homeSlash + "/plans/plan.md"}},
+		{"tilde partial filters", "~/plan", []string{homeSlash + "/plans/"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

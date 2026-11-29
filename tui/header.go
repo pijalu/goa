@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/pijalu/goa/internal/ansi"
+	"github.com/pijalu/goa/internal/embeddoc"
 )
 
 //go:embed logo.ansi
@@ -103,20 +104,38 @@ func (h *Header) renderMascotLogoBand(mascotLines, logoLines []string, width int
 	}
 }
 
-// padLines pads each line to the given width.
+// padLines truncates each info line to width and pads it to the full width.
+// A header row wider than the terminal wraps and breaks the splash geometry,
+// so the width contract is enforced here: every returned row is exactly width
+// columns wide.
 func (h *Header) padLines(lines []string, width int) []string {
 	out := make([]string, len(lines))
 	for i, line := range lines {
-		out[i] = padToWidth(line, width)
+		out[i] = padToWidth(clampLine(line, width), width)
 	}
 	return out
+}
+
+// clampLine truncates a styled line to width columns, re-appending a reset when
+// truncation dropped the line's own trailing reset — otherwise the style (dim
+// info text) bleeds into the right padding and the following row.
+func clampLine(line string, width int) string {
+	if ansi.Width(line) <= width {
+		return line
+	}
+	return ansi.Truncate(line, width) + ansi.Reset
 }
 
 func (h *Header) logoLines() []string {
 	if logoANSI == "" {
 		return nil
 	}
-	return strings.Split(strings.TrimSuffix(logoANSI, "\n"), "\n")
+	// The asset is committed with LF, but a Windows checkout with
+	// core.autocrlf=true embeds CRLF bytes: a carriage return inside a rendered
+	// row returns the cursor to column 1, so the row's right padding overwrote
+	// the mascot art (Windows ASCII-art corruption). Normalize before splitting.
+	logo := embeddoc.NormalizeEOL(logoANSI)
+	return strings.Split(strings.TrimSuffix(logo, "\n"), "\n")
 }
 
 // buildInfoLines assembles the right-column info text.

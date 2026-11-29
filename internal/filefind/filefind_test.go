@@ -6,9 +6,10 @@ package filefind
 
 import (
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -242,29 +243,32 @@ func TestComplete_AbsoluteOutsideRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outside, "note.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	prefix := outside + "/no"
+	prefix := filepath.ToSlash(outside) + "/no"
 	got := New(root).Complete(prefix)
-	if len(got) != 1 || got[0].Path != outside+"/note.txt" {
-		t.Errorf("Complete(%q) = %v, want [%s/note.txt] absolute", prefix, paths(got), outside)
+	if len(got) != 1 || got[0].Path != filepath.ToSlash(outside)+"/note.txt" {
+		t.Errorf("Complete(%q) = %v, want [%s/note.txt] absolute", prefix, paths(got), filepath.ToSlash(outside))
 	}
 
 	t.Run("absolute prefix lists outside-root entries absolute", func(t *testing.T) {
-		// B49 ordering: the shallow ReadDir answers first — "/et" lists the
-		// real /etc entry as an absolute completion. Slash handling is
-		// platform-dependent (/etc is a symlink on macOS), so only the
-		// absolute-prefix property is asserted.
-		got := New(root).WithFD(true).Complete("/et")
+		// B49 ordering: the shallow ReadDir answers first — an absolute
+		// prefix outside root lists its entries as absolute completions.
+		// The fixture is a temp dir rather than /etc so the assertion is
+		// about the absolute-prefix contract, not about a POSIX layout.
+		got := New(root).WithFD(true).Complete(filepath.ToSlash(outside) + "/no")
 		if len(got) == 0 {
-			t.Fatal("no completions for absolute prefix /et")
+			t.Fatalf("no completions for absolute prefix %q", filepath.ToSlash(outside)+"/no")
 		}
 		for _, e := range got {
-			if !strings.HasPrefix(e.Path, "/") {
+			if !isAbsolutePath(e.Path) {
 				t.Errorf("entry %q not absolute", e.Path)
 			}
 		}
 	})
 
 	t.Run("fd absolute hits outside root stay absolute", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX fixture: the fake fd reports /etc/hosts, which does not exist on Windows")
+		}
 		// Drive fd past the shallow pass: no /etc entry matches "zzz", so
 		// the fd rescue answers; the absolute hit outside root stays
 		// absolute after normalization. The rescue budget is extended
@@ -300,6 +304,7 @@ func TestComplete_Cap(t *testing.T) {
 // contract); fail=1 makes it exit non-zero instead.
 func fakeFD(t *testing.T, output string, exitCode int) {
 	t.Helper()
+	posixStub(t)
 	dir := t.TempDir()
 	script := filepath.Join(dir, "fd")
 	body := "#!/bin/sh\n"
@@ -320,9 +325,7 @@ func fakeFD(t *testing.T, output string, exitCode int) {
 // project-relative paths, directories end with "/", and an fd failure falls
 // back to os.ReadDir.
 func TestComplete_FDPath(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no sh available for fd stub")
-	}
+	posixStub(t)
 	root := seedIssue8Tree(t)
 
 	t.Run("hits normalize to root-relative with dir slash", func(t *testing.T) {

@@ -1,0 +1,20 @@
+# Normalize line endings at the source.
+#
+# goa's terminal assets are LF-sensitive: an embedded CRLF asset renders a
+# carriage return into a TUI row, which returns the cursor to column 1 and
+# makes the row's right padding overwrite the text to its left (the Windows
+# ASCII-art corruption). `eol=lf` overrides core.autocrlf, so a Windows
+# checkout gets the same bytes as every other platform.
+* text=auto eol=lf
+
+# Binary assets must never be converted.
+*.png binary
+*.gif binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.webp binary
+*.exe binary
+*.dll binary
+*.zip binary
+*.gz binary

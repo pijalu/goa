@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"embed"
 	"fmt"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -20,6 +21,23 @@ type Document struct {
 	Frontmatter map[string]any
 	// Body is the markdown content after the frontmatter.
 	Body string
+}
+
+// NormalizeEOL rewrites CRLF and lone CR line endings to LF.
+//
+// Embedded text assets are committed with LF, but a Windows checkout with
+// core.autocrlf=true (or a stale working tree) hands the build CRLF bytes, and
+// //go:embed copies them verbatim into the binary. A carriage return in a
+// rendered row is not cosmetic: the terminal returns to column 1 and the
+// row's right padding overwrites the text to its left (the Windows ASCII-art
+// corruption: every logo row erased the mascot columns beneath it). Treat
+// carriage returns as transport artifacts, never as content.
+func NormalizeEOL(s string) string {
+	if !strings.ContainsRune(s, '\r') {
+		return s // fast path: already LF-only
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
 }
 
 // LoadText reads a plain-text file from an embedded filesystem and returns its
@@ -104,7 +122,9 @@ func StripLeadingComment(data []byte) []byte {
 // Model-facing markdown must never carry comments: they consume LLM context
 // without meaning. Content inside fenced code blocks (``` or ~~~) is preserved
 // verbatim, because comment-like text there is literal code, not a comment.
-// An unterminated comment drops everything to EOF. The result is trimmed.
+// An unterminated comment drops everything to EOF. The result is trimmed and
+// EOL-normalized (see NormalizeEOL), so embedded CRLF never reaches a renderer
+// or a prompt.
 func StripHTMLComments(data []byte) []byte {
 	s := &commentStripper{}
 	for len(data) > 0 {
@@ -116,7 +136,7 @@ func StripHTMLComments(data []byte) []byte {
 		}
 		s.processLine(line)
 	}
-	return bytes.TrimSpace(s.out.Bytes())
+	return []byte(NormalizeEOL(string(bytes.TrimSpace(s.out.Bytes()))))
 }
 
 // commentStripper holds the line-walking state for StripHTMLComments:

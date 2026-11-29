@@ -60,7 +60,7 @@ func TestFileCompleter_TildeExpandsToHome(t *testing.T) {
 				t.Fatalf("Complete(%q) = %#v, want %d entries", tc.prefix, got, tc.wantCount)
 			}
 			for _, c := range got {
-				if !strings.HasPrefix(c.Value, "@"+home) {
+				if !strings.HasPrefix(c.Value, "@"+filepath.ToSlash(home)) {
 					t.Errorf("completion %q not rooted at HOME (%s)", c.Value, home)
 				}
 				if !strings.HasPrefix(c.Display, "@~/") {
@@ -81,8 +81,9 @@ func TestFileCompleter_TildeDirYieldsPlan(t *testing.T) {
 	seedHomeB49(t, home)
 
 	got := NewFileCompleter(workdir).Complete("@~/plans/")
-	if len(got) != 1 || got[0].Value != "@"+home+"/plans/plan.md" {
-		t.Fatalf("Complete(\"@~/plans/\") = %#v, want @%s/plans/plan.md", got, home)
+	want := "@" + filepath.ToSlash(home) + "/plans/plan.md"
+	if len(got) != 1 || got[0].Value != want {
+		t.Fatalf("Complete(\"@~/plans/\") = %#v, want %s", got, want)
 	}
 	if got[0].Category != CatFiles {
 		t.Errorf("category = %v, want CatFiles", got[0].Category)

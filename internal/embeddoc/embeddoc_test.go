@@ -6,6 +6,7 @@ package embeddoc
 
 import (
 	"embed"
+	"strings"
 	"testing"
 )
 
@@ -96,5 +97,40 @@ func TestParseDocument_MissingFile(t *testing.T) {
 	_, err := LoadDocument(testFS, "testdata/nope.md")
 	if err == nil {
 		t.Error("expected error for missing file")
+	}
+}
+
+// TestNormalizeEOL pins the EOL normalization contract: carriage returns are
+// transport artifacts from a CRLF checkout, never content.
+func TestNormalizeEOL(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"lf untouched", "a\nb\n", "a\nb\n"},
+		{"empty", "", ""},
+		{"crlf", "a\r\nb\r\n", "a\nb\n"},
+		{"lone cr", "a\rb", "a\nb"},
+		{"mixed", "a\r\nb\rc\n", "a\nb\nc\n"},
+		{"cr inside line content", "art\r  \n", "art\n  \n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := NormalizeEOL(tt.in); got != tt.want {
+				t.Errorf("NormalizeEOL(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestStripHTMLComments_NormalizesCRLF: a prompt/help document read from a
+// CRLF checkout must not carry carriage returns into the model prompt or the
+// rendered help text.
+func TestStripHTMLComments_NormalizesCRLF(t *testing.T) {
+	in := "<!--\r\nSPDX-License-Identifier: GPL-3.0-or-later\r\n-->\r\n\r\n# Title\r\n\r\nbody line\r\n```go\r\ncode\r\n```\r\n"
+	want := "# Title\n\nbody line\n```go\ncode\n```"
+	got := string(StripHTMLComments([]byte(in)))
+	if got != want {
+		t.Errorf("StripHTMLComments(CRLF) = %q, want %q", got, want)
+	}
+	if strings.ContainsRune(got, '\r') {
+		t.Errorf("output still contains CR: %q", got)
 	}
 }

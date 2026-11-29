@@ -203,3 +203,55 @@ func TestHeader_Medium_LogoThenInfo(t *testing.T) {
 		t.Error("expected logo art at width 100")
 	}
 }
+
+// TestHeader_RowsNeverContainCR is the Windows ASCII-art regression: a CRLF
+// checkout of tui/logo.ansi embeds carriage returns, and a CR inside a
+// rendered row returns the cursor to column 1 — the row's right padding then
+// overwrites the mascot art to its left, mangling both art blocks.
+func TestHeader_RowsNeverContainCR(t *testing.T) {
+	// Simulate a CRLF checkout regardless of this tree's actual line endings.
+	orig := logoANSI
+	t.Cleanup(func() { logoANSI = orig })
+	logoANSI = strings.ReplaceAll(orig, "\n", "\r\n")
+
+	for _, width := range []int{200, 120, 100, 80, 40, 20} {
+		h := NewHeader("goa", "0.1")
+		for i, row := range h.Render(width) {
+			if strings.ContainsRune(row, '\r') {
+				t.Errorf("width %d row %d contains CR: %q", width, i, row)
+			}
+			if w := ansi.Width(row); w != width {
+				t.Errorf("width %d row %d renders %d columns: %q", width, i, w, row)
+			}
+		}
+	}
+}
+
+// TestHeader_LogoAssetIsLFOnly guards the committed asset itself: the embed
+// must not carry CR, so a CR-stripping defense never has to fire in production.
+func TestHeader_LogoAssetIsLFOnly(t *testing.T) {
+	if strings.ContainsRune(logoANSI, '\r') {
+		t.Error("tui/logo.ansi embed contains CR — the working tree has CRLF line endings")
+	}
+}
+
+// TestHeader_MascotSurvivesLogoBand verifies the mascot columns are intact on
+// every art row: with the CR present, the row's padding erased them.
+func TestHeader_MascotSurvivesLogoBand(t *testing.T) {
+	orig := logoANSI
+	t.Cleanup(func() { logoANSI = orig })
+	logoANSI = strings.ReplaceAll(orig, "\n", "\r\n")
+
+	h := NewHeader("goa", "0.1")
+	mascotLines := strings.Split(goaMascot, "\n")
+	for i, row := range h.Render(200) {
+		if i >= len(mascotLines) {
+			break
+		}
+		want := ansi.Strip(strings.Split(mascotLines[i], "\n")[0])
+		got := ansi.Strip(row)
+		if !strings.HasPrefix(got, want) {
+			t.Fatalf("row %d lost the mascot prefix\n got: %q\nwant: %q", i, got, want)
+		}
+	}
+}

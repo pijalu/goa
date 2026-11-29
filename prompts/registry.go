@@ -38,7 +38,7 @@ func NewRegistry(embedded fs.FS, userDirs ...string) *Registry {
 // text is model-facing and must not carry license blocks into LLM context.
 func (r *Registry) Load(name string) (string, error) {
 	for _, dir := range r.userDirs {
-		path := filepath.Join(dir, name+".md")
+		path := filepath.Join(dir, filepath.FromSlash(name+".md"))
 		if data, err := os.ReadFile(path); err == nil {
 			return string(embeddoc.StripHTMLComments(data)), nil
 		}
@@ -101,7 +101,7 @@ func (r *Registry) List() ([]string, error) {
 // Source returns where a prompt was loaded from: "user", "embedded", or "missing".
 func (r *Registry) Source(name string) string {
 	for _, dir := range r.userDirs {
-		path := filepath.Join(dir, name+".md")
+		path := filepath.Join(dir, filepath.FromSlash(name+".md"))
 		if _, err := os.Stat(path); err == nil {
 			return "user"
 		}

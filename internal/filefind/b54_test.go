@@ -6,7 +6,6 @@ package filefind
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -20,9 +19,7 @@ import (
 // budget. The assertion therefore depends on the budget the search asks
 // for, never on ambient machine load.
 func TestComplete_FDSlowButWithinBudget(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no sh available for fd stub")
-	}
+	posixStub(t)
 	root := seedIssue8Tree(t)
 
 	// A fake fd that needs 300 ms — slower than the 250 ms interactive

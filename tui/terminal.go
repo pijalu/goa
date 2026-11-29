@@ -517,6 +517,7 @@ func (t *ProcessTerminal) Stop() {
 			t.restore()
 			t.restore = nil
 		}
+		closeTermLog()
 		return
 	}
 
@@ -584,6 +585,9 @@ func (t *ProcessTerminal) Stop() {
 		t.restore()
 		t.restore = nil
 	}
+	// Release the optional GOA_TERM_LOG capture: an open handle locks the
+	// log file on Windows for the rest of the process.
+	closeTermLog()
 }
 
 // drainInput reads any pending stdin data until idle for idleMs or maxMs reached.
@@ -604,6 +608,9 @@ var termLog struct {
 	file *os.File
 }
 
+// fileMu guards the termLog.file swap against a concurrent Write.
+var fileMu sync.Mutex
+
 func termLogWriter() *os.File {
 	// Check the env first so the once only fires when the feature is enabled
 	// (an early write with GOA_TERM_LOG unset must not latch a nil file for
@@ -619,6 +626,26 @@ func termLogWriter() *os.File {
 		}
 	})
 	return termLog.file
+}
+
+// closeTermLog releases the capture file (Stop calls it) and re-arms the
+// lazy open, so the next session logs again.
+//
+// Windows will not delete or truncate a file that is still open, so a capture
+// handle left behind by one session locked the log path for the rest of the
+// process: a relaunch appended to a file the user could not remove, and test
+// temp dirs failed to clean up.
+func closeTermLog() {
+	termLog.once.Do(func() {}) // mark consumed so the swap below is safe
+	fileMu.Lock()
+	f := termLog.file
+	termLog.file = nil
+	termLog.once = sync.Once{}
+	fileMu.Unlock()
+	if f != nil {
+		_ = f.Sync()
+		_ = f.Close()
+	}
 }
 
 // Write writes bytes to stdout.

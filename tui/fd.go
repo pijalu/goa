@@ -5,7 +5,7 @@
 package tui
 
 import (
-	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/pijalu/goa/internal/filefind"
@@ -20,14 +20,15 @@ var fdAvailable = filefind.Available()
 
 // completionsFromEntries maps ranked filefind entries onto @-prefixed
 // Completions: Value carries the raw path so replacePrefix inserts it, the
-// display abbreviates $HOME with ~ for readability.
+// display abbreviates the user's home with ~ for readability.
 func completionsFromEntries(atPrefix string, entries []filefind.Entry) []Completion {
-	home := os.Getenv("HOME")
+	home := filefind.HomeDir()
 	result := make([]Completion, 0, len(entries))
 	for _, e := range entries {
 		display := e.Path
-		if home != "" && strings.HasPrefix(e.Path, home) {
-			display = "~" + e.Path[len(home):]
+		slashPath := filepath.ToSlash(e.Path)
+		if home != "" && (slashPath == home || strings.HasPrefix(slashPath, home+"/")) {
+			display = "~" + slashPath[len(home):]
 		}
 		result = append(result, Completion{
 			Value:   atPrefix + e.Path,

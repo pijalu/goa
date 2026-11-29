@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -35,7 +36,7 @@ type ModeDefinition struct {
 // LoadMode resolves a mode definition by major name.
 // Resolution order: userDirs, then embedded defaults.
 func (r *Registry) LoadMode(major string) (*ModeDefinition, error) {
-	name := filepath.Join("mode", major, "definition")
+	name := path.Join("mode", major, "definition")
 	text, err := r.Load(name)
 	if err != nil {
 		return nil, fmt.Errorf("mode %q not found: %w", major, err)
@@ -102,9 +103,13 @@ func (r *Registry) collectEmbeddedModes(seen map[string]bool) {
 
 // splitModePath splits a path like "mode/coder/definition.md" into
 // ["coder", "definition"]. It returns nil for other paths.
-func splitModePath(path string) []string {
-	path = strings.TrimSuffix(path, ".md")
-	parts := strings.Split(path, string(filepath.Separator))
+//
+// The separator is always '/': io/fs paths are slash-separated by contract on
+// every platform, so filepath.Separator (backslash on Windows) would never
+// match and ListModes would report no embedded modes at all.
+func splitModePath(p string) []string {
+	p = strings.TrimSuffix(p, ".md")
+	parts := strings.Split(p, "/")
 	if len(parts) != 3 || parts[0] != "mode" {
 		return nil
 	}

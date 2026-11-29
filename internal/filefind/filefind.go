@@ -322,13 +322,32 @@ func normalizePath(root, path string) string {
 }
 
 // splitPathPrefix splits a path prefix into its directory part (with
-// trailing "/", possibly empty) and the partial final segment.
+// trailing separator, possibly empty) and the partial final segment. Both
+// "/" and — on Windows, where a pasted path carries them — "\\" count as
+// separators; on POSIX a backslash is an ordinary filename character and must
+// not split.
 func splitPathPrefix(prefix string) (dir, partial string) {
-	if strings.Contains(prefix, "/") {
-		idx := strings.LastIndex(prefix, "/")
+	if idx := lastSeparator(prefix); idx >= 0 {
 		return prefix[:idx+1], prefix[idx+1:]
 	}
 	return "", prefix
+}
+
+// lastSeparator returns the index of the last path separator in s, or -1.
+func lastSeparator(s string) int {
+	if i := strings.LastIndexByte(s, '/'); i >= 0 {
+		if filepath.Separator != '\\' {
+			return i
+		}
+		if j := strings.LastIndexByte(s, '\\'); j > i {
+			return j
+		}
+		return i
+	}
+	if filepath.Separator == '\\' {
+		return strings.LastIndexByte(s, '\\')
+	}
+	return -1
 }
 
 // decodePrefix normalizes a typed path prefix for matching (B49): a file://
@@ -338,13 +357,18 @@ func splitPathPrefix(prefix string) (dir, partial string) {
 // retries the raw form when the decoded form matches nothing, so literal
 // "%xx" file names still complete.
 func decodePrefix(prefix string) string {
-	switch {
-	case strings.HasPrefix(prefix, "file://localhost/"):
-		prefix = prefix[len("file://localhost"):]
-	case prefix == "file://localhost":
-		prefix = "/"
-	case strings.HasPrefix(prefix, "file://"):
-		prefix = prefix[len("file://"):]
+	stripped := false
+	if rest, ok := strings.CutPrefix(prefix, "file://localhost"); ok {
+		prefix, stripped = rest, true
+	} else if rest, ok := strings.CutPrefix(prefix, "file://"); ok {
+		prefix, stripped = rest, true
+	}
+	if stripped {
+		// A bare file:// URL names the filesystem root.
+		if prefix == "" {
+			prefix = "/"
+		}
+		prefix = trimURLDriveRoot(prefix)
 	}
 	if decoded, err := url.PathUnescape(prefix); err == nil {
 		return decoded
@@ -352,15 +376,29 @@ func decodePrefix(prefix string) string {
 	return prefix
 }
 
-// expandTilde resolves a leading ~ against $HOME: "~" and "~/…" map onto
-// the home directory (bare ~ gains a trailing "/" so it lists home). The
+// trimURLDriveRoot rewrites the URL-authority spelling of a Windows path
+// ("/C:/dir", as in file:///C:/dir or the empty-authority file://localhost
+// form) into the drive-absolute spelling ("C:/dir"). Without it every
+// browser-copied file URL on Windows decoded to a path that could never be
+// listed.
+func trimURLDriveRoot(p string) string {
+	if len(p) >= 4 && p[0] == '/' && p[2] == ':' && (p[3] == '/' || p[3] == '\\') {
+		if c := p[1]; (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			return p[1:]
+		}
+	}
+	return p
+}
+
+// expandTilde resolves a leading ~ against the user's home directory: "~"
+// and "~/…" map onto it (bare ~ gains a trailing "/" so it lists home). The
 // prefix passes through unchanged when no tilde is involved; ok=false
-// signals a tilde that cannot expand (HOME unset).
+// signals a tilde that cannot expand (no home directory resolved).
 func expandTilde(prefix string) (expanded string, ok bool) {
 	if prefix != "~" && !strings.HasPrefix(prefix, "~/") {
 		return prefix, true
 	}
-	home := os.Getenv("HOME")
+	home := HomeDir()
 	if home == "" {
 		return "", false
 	}
@@ -370,17 +408,49 @@ func expandTilde(prefix string) (expanded string, ok bool) {
 	return home + "/" + prefix[len("~/"):], true
 }
 
+// HomeDir returns the user's home directory as a slash path, or "" when none
+// resolves. $HOME wins when it names an existing directory (POSIX, and tests
+// that sandbox it), otherwise the OS home is used — on Windows $HOME is often
+// a shell-only value such as "/c/Users/me" that a native binary cannot stat,
+// which silently broke ~ completion (and the ~ abbreviation in the UI).
+func HomeDir() string {
+	if home := os.Getenv("HOME"); home != "" {
+		if st, err := os.Stat(home); err == nil && st.IsDir() {
+			return filepath.ToSlash(home)
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.ToSlash(home)
+	}
+	return ""
+}
+
 // resolveSearchDir anchors a typed dir against workdir: relative dirs are
 // appended to workdir, absolute dirs are used as-is, empty resolves to ".".
 func resolveSearchDir(dir, workdir string) string {
 	searchDir := dir
-	if !strings.HasPrefix(dir, "/") && workdir != "" {
+	if !isAbsolutePath(dir) && workdir != "" {
 		searchDir = workdir + "/" + dir
 	}
 	if searchDir == "" {
 		return "."
 	}
 	return searchDir
+}
+
+// isAbsolutePath reports whether dir is absolute on this platform, accepting
+// every form a completion prefix can carry: "/…" (POSIX and msys-style),
+// "C:\…"/"C:/…" and UNC paths on Windows. A bare "/"-only test treated every
+// Windows absolute path as relative, so it was glued onto the workdir and
+// matched nothing.
+func isAbsolutePath(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if strings.HasPrefix(dir, "/") || strings.HasPrefix(dir, `\`) {
+		return true
+	}
+	return filepath.IsAbs(dir) || filepath.IsAbs(filepath.FromSlash(dir))
 }
 
 // isExistingFile reports whether dir/name is an existing regular file.
