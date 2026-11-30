@@ -9,6 +9,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -124,6 +125,16 @@ const (
 	// DefaultMaxCaptureBytes limits captured command output to 10 MiB.
 	DefaultMaxCaptureBytes = 10 * 1024 * 1024
 )
+
+// bashProcessWaitDelay bounds how long Wait may keep blocking on inherited
+// stdout/stderr pipes after the shell itself is gone.
+//
+// Without it a killed command still blocks the tool call until every child that
+// inherited the pipe exits: `sleep 60` with timeout 3 returned after 65s on
+// Windows (a backgrounded child delayed Linux the same way). The timeout "fired"
+// but the tool call, and the turn's elapsed timer, kept running. With the delay,
+// Wait unblocks shortly after the kill and the captured output is still complete.
+const bashProcessWaitDelay = 2 * time.Second
 
 // LoopHints supplies tool-loop-controller metadata so the controller does not
 // need to special-case the "bash" name: raw arguments heal under "command",
@@ -366,6 +377,11 @@ func (t *BashTool) runCommand(ctx context.Context, p *bashParams) ([]byte, time.
 	if err := cmd.Start(); err != nil {
 		return nil, 0, false, false, err
 	}
+	// Own the process tree from here on: the platform hook puts the shell in a
+	// killable group (Windows job object) so a timeout or cancellation takes the
+	// descendants with it instead of leaving orphans holding the output pipe.
+	trackBashProcess(cmd)
+	defer releaseBashProcess(cmd)
 
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -376,6 +392,12 @@ func (t *BashTool) runCommand(ctx context.Context, p *bashParams) ([]byte, time.
 		pw.finalFlush()
 		output := stdout.Bytes()
 		output = append(output, stderr.Bytes()...)
+		// ErrWaitDelay only means a descendant kept the output pipe open after
+		// the shell exited; the command itself finished. Reporting it as a
+		// failure would turn every `cmd &` into a spurious error.
+		if errors.Is(runErr, exec.ErrWaitDelay) {
+			runErr = nil
+		}
 		return output, time.Since(start), false, capture.exceeded(), runErr
 	case <-ctx.Done():
 		// Turn cancellation: kill the whole process tree promptly so a stopped
@@ -926,22 +948,46 @@ func buildCommandEnv(extra map[string]string) []string {
 	return env
 }
 
-// defaultBashShell is the shell the bash tool always uses unless the user
-// explicitly opts into the login shell via tools.bash.shell: user (B48).
-const defaultBashShell = "/bin/bash"
+// defaultBashShell is the shell the bash tool uses unless the user explicitly
+// opts into the login shell via tools.bash.shell: user (B48). It is resolved at
+// package init because the binary differs per platform: /bin/bash on Unix,
+// bash.exe (Git for Windows, WSL, MSYS) or cmd.exe on Windows.
+var defaultBashShell = defaultShellPath()
 
 // resolveShell maps a tools.bash.shell preference to a shell binary path.
-// "" and "bash" (the default) always run bash so the model's POSIX commands
-// behave identically no matter which login shell the account uses; only
-// "user" honors $SHELL, falling back to bash when unset. Any unrecognized
-// value fails safe to bash.
+// "" and "bash" (the default) always run the platform shell so the model's
+// POSIX commands behave identically no matter which login shell the account
+// uses; only "user" honors the login shell ($SHELL / %COMSPEC%), falling back to
+// the platform shell when unset. Any unrecognized value fails safe to it too.
 func resolveShell(preference string) string {
 	if preference == "user" {
-		if shell := os.Getenv("SHELL"); shell != "" {
+		if shell := userLoginShell(); shell != "" {
 			return shell
 		}
 	}
 	return defaultBashShell
+}
+
+// shellInvocationArgs returns the flags that make shell run command as a
+// one-shot command string. POSIX shells take -c; cmd.exe takes /c; PowerShell
+// takes -Command. Choosing by executable name keeps a hand-configured
+// tools.bash.shell working on any platform.
+func shellInvocationArgs(shell string) []string {
+	// Take the basename by hand: filepath.Base only splits the host OS
+	// separator, so a Windows path handed to a Linux build (config shared
+	// between machines) would not be recognized.
+	base := strings.ToLower(shell)
+	if i := strings.LastIndexAny(base, `/\\`); i >= 0 {
+		base = base[i+1:]
+	}
+	switch base {
+	case "cmd", "cmd.exe":
+		return []string{"/c"}
+	case "powershell", "powershell.exe", "pwsh", "pwsh.exe":
+		return []string{"-NoProfile", "-Command"}
+	default:
+		return []string{"-c"}
+	}
 }
 
 // shellPath resolves the configured shell preference to a binary path.
@@ -950,7 +996,11 @@ func (t *BashTool) shellPath() string {
 }
 
 func newBashCommand(shell, command string) *exec.Cmd {
-	cmd := exec.Command(shell, "-c", command)
+	args := append(shellInvocationArgs(shell), command)
+	cmd := exec.Command(shell, args...)
+	// Never let Wait block on a pipe held by a surviving descendant; see
+	// bashProcessWaitDelay.
+	cmd.WaitDelay = bashProcessWaitDelay
 	return configureBashCommand(cmd)
 }
 

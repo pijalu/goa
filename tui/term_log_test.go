@@ -18,6 +18,10 @@ import (
 func TestProcessTerminal_TermLog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "term.log")
 	t.Setenv("GOA_TERM_LOG", path)
+	// Windows cannot delete an open file, so the capture handle must be
+	// released before the temp dir is cleaned up (Stop does this in
+	// production; this test drives the writer directly).
+	t.Cleanup(closeTermLog)
 
 	pt := &ProcessTerminal{}
 	if _, err := pt.Write([]byte("term-log-marker-1 ")); err != nil {

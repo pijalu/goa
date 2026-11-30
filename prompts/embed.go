@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 
 	"github.com/pijalu/goa/internal/embeddoc"
@@ -29,8 +30,8 @@ func stripLicense(data []byte) string {
 
 // LoadPipelinePrompt returns the stage prompt for a pipeline.
 func LoadPipelinePrompt(pipelineID, stageID string) (string, error) {
-	path := filepath.Join("pipelines", pipelineID, stageID+".md")
-	data, err := embeddedFS.ReadFile(path)
+	key := path.Join("pipelines", pipelineID, stageID+".md")
+	data, err := embeddedFS.ReadFile(key)
 	if err != nil {
 		return "", fmt.Errorf("pipeline prompt %s/%s not found: %w", pipelineID, stageID, err)
 	}
@@ -60,14 +61,14 @@ func LoadAgentDrivenPrompt() (string, error) {
 // userPromptDir is non-empty and contains orchestrate/<name>.md, that file is
 // used instead of the embedded prompt.
 func LoadOrchestratePrompt(name, userPromptDir string) (string, error) {
-	path := filepath.Join("orchestrate", name+".md")
+	key := path.Join("orchestrate", name+".md")
 	if userPromptDir != "" {
-		userPath := filepath.Join(userPromptDir, path)
+		userPath := filepath.Join(userPromptDir, filepath.FromSlash(key))
 		if data, err := os.ReadFile(userPath); err == nil {
 			return stripLicense(data), nil
 		}
 	}
-	data, err := embeddedFS.ReadFile(path)
+	data, err := embeddedFS.ReadFile(key)
 	if err != nil {
 		return "", fmt.Errorf("orchestrate prompt %s not found: %w", name, err)
 	}
@@ -105,14 +106,14 @@ func LoadCompanionReviewDisabledPrompt() (string, error) {
 // LoadPlanPrompt returns the planner system prompt. If userPromptDir is
 // non-empty and contains plan/planner.md, that file is used instead.
 func LoadPlanPrompt(userPromptDir string) (string, error) {
-	path := "plan/planner.md"
+	key := "plan/planner.md"
 	if userPromptDir != "" {
-		userPath := filepath.Join(userPromptDir, path)
+		userPath := filepath.Join(userPromptDir, filepath.FromSlash(key))
 		if data, err := os.ReadFile(userPath); err == nil {
 			return stripLicense(data), nil
 		}
 	}
-	data, err := embeddedFS.ReadFile(path)
+	data, err := embeddedFS.ReadFile(key)
 	if err != nil {
 		return "", fmt.Errorf("plan prompt not found: %w", err)
 	}

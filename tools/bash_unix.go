@@ -7,6 +7,7 @@
 package tools
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -32,3 +33,23 @@ func killBashProcessTree(cmd *exec.Cmd) {
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 	_ = cmd.Process.Kill()
 }
+
+// defaultShellPath is the shell the bash tool runs when tools.bash.shell is not
+// set to "user": bash, so POSIX command strings behave the same regardless of
+// the account's login shell.
+func defaultShellPath() string {
+	return "/bin/bash"
+}
+
+// userLoginShell is the account's login shell, honored only when the user
+// explicitly asks for it via tools.bash.shell: user.
+func userLoginShell() string {
+	return os.Getenv("SHELL")
+}
+
+// trackBashProcess is a no-op on Unix: configureBashCommand already puts the
+// shell in its own process group, which killBashProcessTree signals as a unit.
+func trackBashProcess(*exec.Cmd) {}
+
+// releaseBashProcess is a no-op on Unix; the kernel reclaims the process group.
+func releaseBashProcess(*exec.Cmd) {}

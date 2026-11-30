@@ -6,13 +6,14 @@ package tui
 
 import (
 	"fmt"
-	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/pijalu/goa/internal/agentic/provider/schema"
 	"github.com/pijalu/goa/internal/ansi"
+	"github.com/pijalu/goa/internal/filefind"
 )
 
 // Render renders two status lines with adaptive width. During orchestration,
@@ -151,9 +152,10 @@ func (f *Footer) formatWorkdirAdaptive(width int) string {
 	if dir == "" {
 		return "."
 	}
-	home := os.Getenv("HOME")
-	if home != "" && strings.HasPrefix(dir, home) {
-		dir = "~" + dir[len(home):]
+	home := filefind.HomeDir()
+	slashDir := filepath.ToSlash(dir)
+	if home != "" && (slashDir == home || strings.HasPrefix(slashDir, home+"/")) {
+		dir = "~" + slashDir[len(home):]
 	}
 	// Append git branch with color and symbol if there's room
 	if f.data.GitBranch != "" && width > 50 {
