@@ -120,6 +120,8 @@ type Selector struct {
 // unless every item sets PreserveOrder, in which case the caller's order is
 // kept (used for chronological lists such as the /session picker).
 // currentValue is the currently active option (shown with a ✓ marker).
+// Multiline titles are supported; each title paragraph wraps to the selector
+// width instead of leaking raw line breaks into the row-oriented renderer.
 // The result channel receives the selected value when the user confirms,
 // or "" if cancelled.
 func NewSelector(title string, items []SelectorItem, currentValue string, result chan string) *Selector {
@@ -601,7 +603,7 @@ func (s *Selector) renderLocked(width int) []string {
 
 	colors := s.getColors()
 	var lines []string
-	lines = append(lines, s.renderTitle(colors, width))
+	lines = append(lines, s.renderTitle(colors, width)...)
 	lines = append(lines, s.renderSeparator(colors.sep, width))
 	lines = append(lines, s.renderSearchLine(colors))
 	lines = append(lines, s.renderSeparator(colors.sep, width))
@@ -629,8 +631,16 @@ func (s *Selector) getColors() selectorColors {
 	}
 }
 
-func (s *Selector) renderTitle(c selectorColors, width int) string {
-	return ansi.Bold + ansi.Fg(c.title) + s.title + ansi.Reset
+func (s *Selector) renderTitle(c selectorColors, width int) []string {
+	title := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s.title)
+	paragraphs := strings.Split(title, "\n")
+	lines := make([]string, 0, len(paragraphs))
+	for _, paragraph := range paragraphs {
+		for _, line := range ansi.Wrap(paragraph, width) {
+			lines = append(lines, ansi.Bold+ansi.Fg(c.title)+line+ansi.Reset)
+		}
+	}
+	return lines
 }
 
 func (s *Selector) renderSeparator(color string, width int) string {

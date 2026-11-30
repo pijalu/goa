@@ -141,6 +141,35 @@ func TestSelector_RenderTitle(t *testing.T) {
 	}
 }
 
+func TestSelector_RenderMultilineTitleWrapped(t *testing.T) {
+	const question = "Which connector naming and label inheritance rule should the flow editor enforce?"
+	s := NewSelector("Clarifications needed — 2 of 6\n"+question, []SelectorItem{
+		{Value: "named", Label: "Require named connectors"},
+	}, "", make(chan string, 1))
+
+	lines := s.Render(32)
+	var titleLines []string
+	for _, line := range lines {
+		if strings.TrimSpace(ansi.Strip(line)) == strings.Repeat(ansi.BoxHorizontal, 32) {
+			break
+		}
+		titleLines = append(titleLines, line)
+	}
+	plain := ansi.Strip(strings.Join(titleLines, "\n"))
+	compact := strings.Join(strings.Fields(plain), " ")
+	if !strings.Contains(compact, question) {
+		t.Fatalf("wrapped selector title lost question text:\n%s", plain)
+	}
+	for i, line := range titleLines {
+		if strings.ContainsAny(line, "\n\r") {
+			t.Errorf("title row %d contains a raw line break: %q", i, line)
+		}
+		if got := ansi.Width(ansi.Strip(line)); got > 32 {
+			t.Errorf("title row %d width = %d, want <= 32: %q", i, got, line)
+		}
+	}
+}
+
 func TestSelector_RenderCurrentValueMarked(t *testing.T) {
 	result := make(chan string, 1)
 	s := NewSelector("Test", []SelectorItem{

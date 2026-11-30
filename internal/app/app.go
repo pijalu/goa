@@ -761,9 +761,11 @@ func clarifyInputPrompt(card *tui.ClarifyCard) string {
 
 // clarifyWithOptionList answers an option-carrying ClarifyCard through a
 // navigable selector overlay (Pi showAuthSelect style) instead of the
-// free-text main input. The selector title carries the card title plus the
-// compact batch-progress cue; the highlighted row is the one whose label or
-// number the user confirms with Enter; Esc/Ctrl+C cancels (ok==false).
+// free-text main input. The selector header carries the card title, compact
+// batch-progress cue, and question; including the question is essential because
+// the overlay covers the transcript card's body. The highlighted row is the one
+// whose label or number the user confirms with Enter; Esc/Ctrl+C cancels
+// (ok==false).
 // An OPEN card also carries a trailing "type your own answer" entry that
 // routes to the free-text main input, so an option list never boxes the user in
 // (bugs.md BUG-6); Esc there still cancels the whole clarification. A CLOSED
@@ -782,8 +784,13 @@ func (a *App) clarifyWithOptionList(card *tui.ClarifyCard, resCh chan<- clarifyR
 	if label := card.ProgressLabel(); label != "" {
 		title = strings.TrimSpace(title + " — " + label)
 	}
+	question := card.Question()
 	if title == "" {
-		title = card.Question()
+		title = question
+	} else if question != "" && question != title {
+		// The overlay covers the transcript card's body. Repeat the question in
+		// the selector header so it remains visible while the options are active.
+		title += "\n" + question
 	}
 	options := card.Options()
 	items := make([]tui.SelectorItem, 0, len(options)+1)
