@@ -285,8 +285,13 @@ func TestBlocked_InvestigationSpawn_CarriesCriterionAndKind(t *testing.T) {
 	if u.Kind != goal.GoalKindUnblock {
 		t.Errorf("investigation kind = %q, want %q", u.Kind, goal.GoalKindUnblock)
 	}
-	if u.CompletionCriterion == nil || !strings.Contains(*u.CompletionCriterion, "execution goal") {
-		t.Errorf("investigation criterion must demand a created follow-up goal, got %v", u.CompletionCriterion)
+	// The investigation must hand its findings to the goal that is ALREADY
+	// queued, not create another goal for the same work (duplicate-recovery bug).
+	if u.CompletionCriterion == nil || !strings.Contains(*u.CompletionCriterion, "completion reason") {
+		t.Errorf("investigation criterion must demand the solution in the completion reason, got %v", u.CompletionCriterion)
+	}
+	if u.CompletionCriterion != nil && strings.Contains(*u.CompletionCriterion, "has been created") {
+		t.Errorf("investigation criterion must not demand a new goal, got %v", u.CompletionCriterion)
 	}
 }
 
@@ -421,7 +426,7 @@ func assertUnblockGoalActive(t *testing.T, mode *goal.GoalMode) {
 	if active == nil {
 		t.Fatal("expected an active unblocking goal")
 	}
-	for _, want := range []string{"UNBLOCKING INVESTIGATION", "ALTER TABLE", "70 failures", "priority \"front\"", "blocked"} {
+	for _, want := range []string{"UNBLOCKING INVESTIGATION", "ALTER TABLE", "70 failures", "ALREADY queued", "blocked"} {
 		if !strings.Contains(active.Objective, want) {
 			t.Errorf("unblocking objective missing %q:\n%s", want, active.Objective)
 		}

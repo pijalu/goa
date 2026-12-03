@@ -193,9 +193,12 @@ type completionDecision struct {
 	// verifyBoundMs is the goal's own outer wrapper bound (0 = verifier
 	// default).
 	verifyBoundMs int64
-	judge         GoalJudge
-	judgeIn       JudgeInput
-	err           error
+	// failure short-circuits the unlocked phase: the recorded command already
+	// timed out at this very bound, so re-running it is pointless.
+	failure *VerifyFailure
+	judge   GoalJudge
+	judgeIn JudgeInput
+	err     error
 }
 
 // RequestComplete attempts to complete the active goal under the configured
@@ -206,6 +209,9 @@ func (m *GoalMode) RequestComplete(ctx context.Context, input GoalReasonInput, a
 	decision := m.beginCompletion(input, actor)
 	if decision.err != nil {
 		return CompleteResult{}, decision.err
+	}
+	if decision.failure != nil {
+		return CompleteResult{Snapshot: decision.snapshot, Outcome: CompleteVerifyFailed, Failure: decision.failure}, nil
 	}
 	switch decision.outcome {
 	case CompleteClosed:
@@ -259,6 +265,10 @@ func (m *GoalMode) beginCompletion(input GoalReasonInput, actor GoalActor) compl
 	boundMs := int64(0)
 	if state.verifyTimeoutMs != nil {
 		boundMs = *state.verifyTimeoutMs
+	}
+	if repeat := m.repeatedTimeoutRetry(state, boundMs); repeat != nil {
+		snap := m.toSnapshot(state)
+		return completionDecision{outcome: CompleteVerifyFailed, snapshot: &snap, failure: repeat}
 	}
 	return completionDecision{
 		outcome:       CompleteVerifyFailed, // sentinel: machine verification required
@@ -320,6 +330,30 @@ func (m *GoalMode) runVerification(ctx context.Context, decision completionDecis
 	return nil, evidence
 }
 
+// repeatedTimeoutRetry reports a refusal when the goal's recorded command would
+// be re-run verbatim after it ALREADY timed out at the same wrapper bound. The
+// message is actionable (raise the bound or change the command) and deliberately
+// does not increment the failure streak: nothing ran, so nothing failed.
+func (m *GoalMode) repeatedTimeoutRetry(state *goalStage, boundMs int64) *VerifyFailure {
+	if state.verifyCommand == nil || state.verifyFailures == 0 {
+		return nil
+	}
+	if state.lastVerifyCommand == "" || state.lastVerifyCommand != *state.verifyCommand {
+		return nil
+	}
+	if state.lastVerifyTimedOutAtMs != boundMs {
+		return nil
+	}
+	return &VerifyFailure{
+		Kind:       "command",
+		TimedOut:   true,
+		TimeoutMs:  state.lastVerifyTimedOutLimit,
+		Detail:     "the identical command was NOT re-run",
+		Streak:     state.verifyFailures,
+		DurationMs: 0,
+	}
+}
+
 // verifyWithBound runs the verify command under the goal's own bound when the
 // wired verifier supports per-run bounds, falling back to the verifier's
 // configured default otherwise. boundMs <= 0 means "use the default".
@@ -361,6 +395,15 @@ func (m *GoalMode) failCompletion(decision completionDecision, failure *VerifyFa
 	}
 	state.verifyFailures++
 	failure.Streak = state.verifyFailures
+	if failure.TimedOut && state.verifyCommand != nil {
+		state.lastVerifyCommand = *state.verifyCommand
+		var boundMs int64
+		if state.verifyTimeoutMs != nil {
+			boundMs = *state.verifyTimeoutMs
+		}
+		state.lastVerifyTimedOutAtMs = boundMs
+		state.lastVerifyTimedOutLimit = failure.TimeoutMs
+	}
 	m.telemetry.Track(TelemetryGoalVerifyFailed, map[string]any{
 		"kind":   failure.Kind,
 		"streak": failure.Streak,
@@ -456,6 +499,10 @@ func BuildVerifyFailureMessage(result CompleteResult) string {
 	}
 	var b strings.Builder
 	switch {
+	case f.TimedOut && f.DurationMs == 0:
+		b.WriteString(fmt.Sprintf("The identical verify command was NOT re-run: it already timed out at the configured limit %s. "+
+			"Raise the goal's `verifyTimeout` (outer wrapper bound, e.g. verifyTimeout \"30m\") or change the command, then complete again.", formatMs(f.TimeoutMs)))
+		return b.String()
 	case f.TimedOut:
 		b.WriteString(fmt.Sprintf("The recorded verify command TIMED OUT after %s at the configured limit %s (the OUTER wrapper bound, not a -timeout inside the command). Output tail:\n",
 			formatMs(f.DurationMs), formatMs(f.TimeoutMs)))

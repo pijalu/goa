@@ -296,6 +296,17 @@ type goalStage struct {
 	// verifyTimeoutMs overrides the outer wrapper bound for this goal's verify
 	// command (nil = configured default).
 	verifyTimeoutMs *int64
+	// lastVerifyCommand and lastVerifyTimedOutAtMs remember the command whose
+	// run hit the wrapper bound, so an identical retry with the same bound is
+	// refused instead of repeating a known-impossible run (bugs.md: "it should
+	// not retry an unchanged command automatically after the same wrapper
+	// limitation has already caused a rejection").
+	lastVerifyCommand string
+	// lastVerifyTimedOutAtMs is the goal-bound fingerprint of the run that timed
+	// out (0 = the verifier default), and lastVerifyTimedOutLimitMs is the limit
+	// actually applied, kept for the refusal message.
+	lastVerifyTimedOutAtMs  int64
+	lastVerifyTimedOutLimit int64
 	// confirmations holds the durable user authorizations recorded for this
 	// goal (capped; newest last). Rebuilt on replay from goal.confirm records.
 	confirmations []MutationConfirmation

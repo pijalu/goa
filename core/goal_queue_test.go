@@ -350,3 +350,63 @@ func TestGoalQueueStore_InsertValidatesObjective(t *testing.T) {
 		t.Fatalf("multibyte objective measured in characters must be accepted: %v", err)
 	}
 }
+
+// TestGoalQueueStore_PromoteToFrontKeepsIdentity pins the dedupe primitive: the
+// entry keeps its ID, name and verification state, only its position changes.
+func TestGoalQueueStore_PromoteToFrontKeepsIdentity(t *testing.T) {
+	s := NewGoalQueueStore(filepath.Join(t.TempDir(), "queue.json"))
+	verify := "go test ./... -count=1"
+	bound := int64(1200000)
+	if _, err := s.AppendGoal(goal.UpcomingGoalInput{Objective: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendGoal(goal.UpcomingGoalInput{Objective: "second", VerifyCommand: &verify, VerifyTimeoutMs: &bound}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := s.Read()
+	target := before[1]
+
+	after, err := s.PromoteToFront(target.ID)
+	if err != nil {
+		t.Fatalf("PromoteToFront: %v", err)
+	}
+	if after[0].ID != target.ID || after[0].Name != target.Name {
+		t.Fatalf("promoted entry identity changed: %+v, want %+v", after[0], target)
+	}
+	if after[0].VerifyCommand == nil || *after[0].VerifyCommand != verify {
+		t.Fatalf("promoted entry lost its verify command: %+v", after[0])
+	}
+	if after[0].VerifyTimeoutMs == nil || *after[0].VerifyTimeoutMs != bound {
+		t.Fatalf("promoted entry lost its verify bound: %+v", after[0])
+	}
+	if len(after) != 2 {
+		t.Fatalf("promotion changed the queue length: %d", len(after))
+	}
+	if _, err := s.PromoteToFront("missing"); err == nil {
+		t.Fatal("promoting an unknown ID must fail")
+	}
+}
+
+// TestGoalQueueStore_SetHandover replaces the continuity note in place (used to
+// hand an investigation's findings to the queued goal).
+func TestGoalQueueStore_SetHandover(t *testing.T) {
+	s := NewGoalQueueStore(filepath.Join(t.TempDir(), "queue.json"))
+	if _, err := s.AppendGoal(goal.UpcomingGoalInput{Objective: "blocked work"}); err != nil {
+		t.Fatal(err)
+	}
+	queued, _ := s.Read()
+	note := "findings: unset GOOS"
+	after, err := s.SetHandover(queued[0].ID, &note)
+	if err != nil {
+		t.Fatalf("SetHandover: %v", err)
+	}
+	if after[0].Handoff == nil || *after[0].Handoff != note {
+		t.Fatalf("handover = %v, want %q", after[0].Handoff, note)
+	}
+	if len(after) != 1 || after[0].ID != queued[0].ID {
+		t.Fatalf("SetHandover must not touch identity/order: %+v", after)
+	}
+	if _, err := s.SetHandover("missing", &note); err == nil {
+		t.Fatal("setting a handover on an unknown ID must fail")
+	}
+}

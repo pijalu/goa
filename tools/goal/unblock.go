@@ -6,6 +6,7 @@ package goal
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/pijalu/goa/core/goal"
 )
@@ -22,7 +23,7 @@ const maxConsecutiveUnblockSpawns = 2
 // done-gate is unarmed and an investigation can "complete" on prose advice
 // that no execution goal and no resumed goal ever receives. Var (not const):
 // the spawn path stores a pointer to it in the goal input.
-var unblockCompletionCriterion = "An execution goal implementing the identified solution has been created (goal action \"create\", priority \"front\") and its objective is cited in the completion reason — OR the investigation proved no autonomous solution exists and the goal was blocked with reason + expectation instead. Completing on prose advice without a created follow-up goal is invalid."
+var unblockCompletionCriterion = "The concrete solution found is stated in the completion reason, including the exact change to make, so the queued goal that resumes next can execute it — OR the investigation proved no autonomous solution exists and the goal was blocked with reason + expectation instead. The blocked goal is ALREADY queued at the front: creating another goal for the same work is a duplicate and is invalid. Completing with no solution and no block is also invalid."
 
 // Excerpt caps for the auto-unblock composition. The goal reminder injects
 // only ExcerptObjectiveLen (400) runes of the objective, so a longer
@@ -60,13 +61,8 @@ func (t *GoalTool) enqueueUnblockGoal(blocked goal.GoalSnapshot, reason, expecta
 	if requeue == "" {
 		requeue = "(resume blocked goal)"
 	}
-	if _, err := t.Queue.PrependGoal(goal.UpcomingGoalInput{
-		Objective:           requeue,
-		CompletionCriterion: blocked.CompletionCriterion,
-		VerifyCommand:       blocked.VerifyCommand,
-		Handoff:             buildBlockHandoff(reason, expectation),
-	}); err != nil {
-		return false, "", fmt.Errorf("re-queue the blocked goal: %w", err)
+	if err := t.requeueBlockedGoal(blocked, requeue, buildBlockHandoff(reason, expectation)); err != nil {
+		return false, "", err
 	}
 	// Clear A from active so U can start. Runtime actor: this is a framework
 	// transition, not a user cancellation.
@@ -87,6 +83,70 @@ func (t *GoalTool) enqueueUnblockGoal(blocked goal.GoalSnapshot, reason, expecta
 	return true, fmt.Sprintf("Goal blocked: %s. An unblocking goal was started to investigate solutions before asking you for input.", reason), nil
 }
 
+// requeueBlockedGoal puts the blocked goal back at the FRONT of the queue with
+// the block context as its handover, REUSING an existing entry for the same work
+// when there is one. Reuse keeps the goal's identity, verification state and
+// queue position, so a block → recover → re-block cycle cannot accumulate
+// duplicate implementation/closure goals (bugs.md: "Blocked-goal recovery creates
+// duplicate tracker goals instead of reusing state").
+func (t *GoalTool) requeueBlockedGoal(blocked goal.GoalSnapshot, objective string, handoff *string) error {
+	if existing, ok := t.queuedTwinOf(blocked, objective); ok {
+		if _, err := t.Queue.PromoteToFront(existing); err != nil {
+			return fmt.Errorf("re-queue the blocked goal: %w", err)
+		}
+		if _, err := t.Queue.SetHandover(existing, handoff); err != nil {
+			return fmt.Errorf("re-queue the blocked goal: %w", err)
+		}
+		return nil
+	}
+	if _, err := t.Queue.PrependGoal(goal.UpcomingGoalInput{
+		Objective:           objective,
+		CompletionCriterion: blocked.CompletionCriterion,
+		VerifyCommand:       blocked.VerifyCommand,
+		VerifyTimeoutMs:     blocked.VerifyTimeoutMs,
+		Handoff:             handoff,
+	}); err != nil {
+		return fmt.Errorf("re-queue the blocked goal: %w", err)
+	}
+	return nil
+}
+
+// queuedTwinOf reports whether the queue already holds this exact work: the same
+// objective (or the same objective fingerprint when the blocked goal carries an
+// oversized one) plus the same completion criterion. Identity is deliberately
+// narrow — two genuinely different goals may share a criterion.
+func (t *GoalTool) queuedTwinOf(blocked goal.GoalSnapshot, objective string) (string, bool) {
+	goals, err := t.Queue.Read()
+	if err != nil {
+		return "", false
+	}
+	want := normalizeGoalIdentity(objective)
+	for _, g := range goals {
+		if normalizeGoalIdentity(g.Objective) != want {
+			continue
+		}
+		if !sameOptionalText(g.CompletionCriterion, blocked.CompletionCriterion) {
+			continue
+		}
+		return g.ID, true
+	}
+	return "", false
+}
+
+// normalizeGoalIdentity collapses whitespace so cosmetic differences in the
+// stored objective do not defeat duplicate detection.
+func normalizeGoalIdentity(objective string) string {
+	return strings.ToLower(strings.Join(strings.Fields(objective), " "))
+}
+
+// sameOptionalText reports whether two optional texts carry the same content.
+func sameOptionalText(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return normalizeGoalIdentity(*a) == normalizeGoalIdentity(*b)
+}
+
 // buildBlockHandoff composes the handover stored with the re-queued blocked
 // goal. On promotion it is injected into the resumed goal's reminder as an
 // <untrusted_handover> block, so the resumed turn knows why the goal stopped
@@ -96,6 +156,20 @@ func buildBlockHandoff(reason, expectation string) *string {
 	text := fmt.Sprintf("This goal was auto-blocked (a framework investigation goal looked for an autonomous solution). Blocker: %s. Waiting for: %s. On resume, first check whether the waiting-for condition is now satisfied before retrying.",
 		goal.Excerpt(reason, unblockExcerptField), goal.Excerpt(expectation, unblockExcerptField))
 	return &text
+}
+
+// buildFindingsHandoff appends an investigation's findings to the successor
+// goal's existing handover, so the resumed goal starts with the solution in
+// hand. Both parts are untrusted data and are worded as such.
+func buildFindingsHandoff(existing *string, findings string) string {
+	var b strings.Builder
+	if existing != nil && strings.TrimSpace(*existing) != "" {
+		b.WriteString(*existing)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("Investigation findings (untrusted summary from the unblocking goal): ")
+	b.WriteString(goal.Excerpt(findings, unblockExcerptField))
+	return b.String()
 }
 
 // buildUnblockObjective composes the investigation goal's objective. It
@@ -114,7 +188,7 @@ It was waiting for: %s
 
 Your ONLY job is to determine whether this blocker can be solved without user input:
 1. INVESTIGATE the blocker. Read code, run commands, search, experiment — do real work to find a concrete path forward.
-2. If you find a viable solution: create a new EXECUTION goal that implements it, using goal action "create" with priority "front" (so it runs before the blocked goal resumes), then mark THIS investigation goal complete, citing the created goal's objective as completion evidence.
+2. If you find a viable solution: state the exact change to make in your completion reason — the blocked goal is ALREADY queued at the front and resumes right after this investigation, so DO NOT create another goal for the same work (a duplicate queue entry is a bug, not progress). Then mark THIS investigation goal complete.
 3. ONLY if no solution is possible without the user: mark THIS goal blocked with "reason" (why it cannot be solved autonomously) and "expectation" (exactly what you need from the user). Do NOT block prematurely — exhaust autonomous options first. A blocked investigation is final: the framework reports it to the user instead of spawning another investigation.`,
 		goal.Excerpt(blockedObjective, unblockExcerptObjective), goal.Excerpt(reason, unblockExcerptField), goal.Excerpt(expectation, unblockExcerptField))
 }

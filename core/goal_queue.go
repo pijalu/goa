@@ -304,6 +304,87 @@ func (s *GoalQueueStore) clear() ([]goal.UpcomingGoal, error) {
 	return goals, nil
 }
 
+// PromoteToFront moves the goal with the given ID to position 0, keeping its
+// ID, name, verification state and objective. The auto-unblock flow uses it to
+// re-queue the blocked goal it is about to resume: prepending a fresh copy
+// instead duplicated the goal every time it re-blocked (bugs.md: "Blocked-goal
+// recovery creates duplicate tracker goals instead of reusing state").
+func (s *GoalQueueStore) PromoteToFront(id string) ([]goal.UpcomingGoal, error) {
+	goals, err := s.promoteToFront(id)
+	s.notifyChanged(err)
+	return goals, err
+}
+
+// promoteToFront is the mutating half of PromoteToFront.
+func (s *GoalQueueStore) promoteToFront(id string) ([]goal.UpcomingGoal, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	goals, err := s.readLocked()
+	if err != nil {
+		return nil, err
+	}
+	idx := -1
+	for i := range goals {
+		if goals[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, fmt.Errorf("queued goal %q not found", id)
+	}
+	if idx == 0 {
+		return goals, nil
+	}
+	item := goals[idx]
+	moved := make([]goal.UpcomingGoal, 0, len(goals))
+	moved = append(moved, item)
+	moved = append(moved, goals[:idx]...)
+	moved = append(moved, goals[idx+1:]...)
+	item.UpdatedAt = time.Now()
+	moved[0] = item
+	if err := s.writeLocked(moved); err != nil {
+		return nil, err
+	}
+	return moved, nil
+}
+
+// SetHandover replaces the continuity note stored with a queued goal (nil
+// clears it). The unblock flow uses it to hand the investigation's findings to
+// the queued goal instead of enqueueing a duplicate execution goal.
+func (s *GoalQueueStore) SetHandover(id string, note *string) ([]goal.UpcomingGoal, error) {
+	goals, err := s.setHandover(id, note)
+	s.notifyChanged(err)
+	return goals, err
+}
+
+// setHandover is the mutating half of SetHandover.
+func (s *GoalQueueStore) setHandover(id string, note *string) ([]goal.UpcomingGoal, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	goals, err := s.readLocked()
+	if err != nil {
+		return nil, err
+	}
+	normalized, err := goal.NormalizeHandover(note)
+	if err != nil {
+		return nil, err
+	}
+	for i := range goals {
+		if goals[i].ID == id {
+			goals[i].Handoff = normalized
+			goals[i].UpdatedAt = time.Now()
+			if err := s.writeLocked(goals); err != nil {
+				return nil, err
+			}
+			return goals, nil
+		}
+	}
+	return nil, fmt.Errorf("queued goal %q not found", id)
+}
+
 // Move shifts a goal up or down by one position.
 func (s *GoalQueueStore) Move(id string, direction string) ([]goal.UpcomingGoal, error) {
 	goals, err := s.move(id, direction)

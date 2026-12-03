@@ -66,6 +66,25 @@ func (q *fakeQueue) Move(id, d string) ([]coregoal.UpcomingGoal, error) {
 	}
 	return q.Read()
 }
+func (q *fakeQueue) PromoteToFront(id string) ([]coregoal.UpcomingGoal, error) {
+	for i, g := range q.goals {
+		if g.ID == id {
+			moved := append([]coregoal.UpcomingGoal{g}, q.goals[:i]...)
+			q.goals = append(moved, q.goals[i+1:]...)
+			break
+		}
+	}
+	return q.Read()
+}
+func (q *fakeQueue) SetHandover(id string, note *string) ([]coregoal.UpcomingGoal, error) {
+	for i := range q.goals {
+		if q.goals[i].ID == id {
+			q.goals[i].Handoff = note
+			return q.Read()
+		}
+	}
+	return nil, fmt.Errorf("queued goal %q not found", id)
+}
 func (q *fakeQueue) Restore(x coregoal.UpcomingGoal) ([]coregoal.UpcomingGoal, error) {
 	q.goals = append([]coregoal.UpcomingGoal{x}, q.goals...)
 	return q.Read()

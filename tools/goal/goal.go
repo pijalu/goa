@@ -101,6 +101,13 @@ type GoalQueue interface {
 	// no-op.
 	Clear() ([]goal.UpcomingGoal, error)
 	Move(id, direction string) ([]goal.UpcomingGoal, error)
+	// PromoteToFront moves an existing entry to the head, preserving its ID,
+	// name and verification state. Used instead of prepending a copy when the
+	// blocked goal is already queued (no duplicate recovery goals).
+	PromoteToFront(id string) ([]goal.UpcomingGoal, error)
+	// SetHandover replaces a queued goal's continuity note, so an investigation's
+	// findings reach the goal it unblocks without enqueueing a new goal.
+	SetHandover(id string, note *string) ([]goal.UpcomingGoal, error)
 	// Restore puts a removed goal back at the front of the queue. Used to
 	// roll back a promote when the follow-up activation fails.
 	Restore(item goal.UpcomingGoal) ([]goal.UpcomingGoal, error)
@@ -1156,11 +1163,40 @@ func (t *GoalTool) updateComplete(ctx context.Context, args goalArgs) (agentic.T
 		// A completion is progress: the consecutive-spawn cap for the
 		// auto-unblock flow only measures spawns with no completion between.
 		t.unblockSpawns = 0
-		return agentic.ToolResult{Output: "Goal marked complete." + formatVerifyEvidence(result.Verification) + formatDisabledVerifyCitation(result.Snapshot) + formatOpenTodosReminder(result.Snapshot), StopTurn: true}, nil
+		handoffNote := t.handFindingsToSuccessor(result.Snapshot, args)
+		return agentic.ToolResult{Output: "Goal marked complete." + formatVerifyEvidence(result.Verification) + formatDisabledVerifyCitation(result.Snapshot) + handoffNote + formatOpenTodosReminder(result.Snapshot), StopTurn: true}, nil
 	default:
 		t.challenged = false
 		return agentic.ToolResult{Output: "No active goal to complete."}, nil
 	}
+}
+
+// handFindingsToSuccessor passes an unblocking investigation's findings to the
+// goal it unblocked — the queued goal at the FRONT of the queue — by appending
+// them to that goal's handover. This is what lets recovery REUSE the existing
+// goal instead of creating a duplicate implementation goal to carry the
+// solution (bugs.md: "Recovery should retain and update the original goal
+// identity, verification state, and queue position").
+//
+// No-op for standard goals, an empty queue, or a completion without evidence.
+func (t *GoalTool) handFindingsToSuccessor(completed *goal.GoalSnapshot, args goalArgs) string {
+	if completed == nil || completed.Kind != goal.GoalKindUnblock || t.Queue == nil {
+		return ""
+	}
+	findings := strings.TrimSpace(args.Reason)
+	if findings == "" {
+		return ""
+	}
+	queued, err := t.Queue.Read()
+	if err != nil || len(queued) == 0 {
+		return ""
+	}
+	next := queued[0]
+	note := buildFindingsHandoff(next.Handoff, findings)
+	if _, err := t.Queue.SetHandover(next.ID, &note); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("\n\nThe investigation's findings were attached to the queued goal %q (%s), which resumes next — no duplicate goal was created.", next.Name, next.ID)
 }
 
 // announceVerification emits a live progress update naming the verify command
