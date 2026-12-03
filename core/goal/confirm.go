@@ -119,13 +119,13 @@ func quoteName(name string) string { return `"` + name + `"` }
 // whom. It is written to the goal event log so a later completion can cite it
 // ("verification disabled by user confirmation cfm-1a2b3c on …").
 type MutationConfirmation struct {
-	ID          string    `json:"id"`
+	ID          string     `json:"id"`
 	Op          MutationOp `json:"op"`
-	GoalID      string    `json:"goalId,omitempty"`
-	Name        string    `json:"name,omitempty"`
-	Detail      string    `json:"detail,omitempty"`
-	ConfirmedAt time.Time `json:"confirmedAt"`
-	Actor       GoalActor `json:"actor"`
+	GoalID      string     `json:"goalId,omitempty"`
+	Name        string     `json:"name,omitempty"`
+	Detail      string     `json:"detail,omitempty"`
+	ConfirmedAt time.Time  `json:"confirmedAt"`
+	Actor       GoalActor  `json:"actor"`
 }
 
 // Cite renders the confirmation for a model/user-facing message.

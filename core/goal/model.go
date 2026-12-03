@@ -89,7 +89,10 @@ type GoalSnapshot struct {
 	// set, the done-gate executes it (exit 0 = verified) after the model
 	// confirms completion, instead of trusting the evidence prose alone.
 	VerifyCommand *string `json:"verifyCommand,omitempty"`
-	FreshContext  bool    `json:"freshContext,omitempty"`
+	// VerifyDisabled marks that the user explicitly disabled verification for
+	// this goal: completion runs no command and cites the authorization.
+	VerifyDisabled bool `json:"verifyDisabled,omitempty"`
+	FreshContext   bool `json:"freshContext,omitempty"`
 	// Team binds this goal to an agent team (TEAMS.md §5.1): while the goal
 	// is active the bound team's members/review policy overlay the session;
 	// empty = run under the session state. Durable like FreshContext.
@@ -104,18 +107,18 @@ type GoalSnapshot struct {
 	// completion evidence, or explicit text the creator attached) into this
 	// goal's reminder. Nil for stand-alone goals. Untrusted data, never
 	// instructions — the model sees it inside an <untrusted_handover> block.
-	Handoff        *string          `json:"handover,omitempty"`
-	Todos          []GoalTodoItem   `json:"todos,omitempty"`
-	Status         GoalStatus       `json:"status"`
-	TurnsUsed      int              `json:"turnsUsed"`
-	TokensUsed     int              `json:"tokensUsed"`
-	WallClockMs    int64            `json:"wallClockMs"`
-	Budget         GoalBudgetReport `json:"budget"`
+	Handoff     *string          `json:"handover,omitempty"`
+	Todos       []GoalTodoItem   `json:"todos,omitempty"`
+	Status      GoalStatus       `json:"status"`
+	TurnsUsed   int              `json:"turnsUsed"`
+	TokensUsed  int              `json:"tokensUsed"`
+	WallClockMs int64            `json:"wallClockMs"`
+	Budget      GoalBudgetReport `json:"budget"`
 	// Confirmations lists the recent user authorizations recorded for this
 	// goal (newest last, capped), so a completion message can cite the exact
 	// confirmation that authorized a gate-weakening mutation.
-	Confirmations []MutationConfirmation `json:"confirmations,omitempty"`
-	TerminalReason *string          `json:"terminalReason,omitempty"`
+	Confirmations  []MutationConfirmation `json:"confirmations,omitempty"`
+	TerminalReason *string                `json:"terminalReason,omitempty"`
 	// TerminalExpectation records what a blocked goal needs in order to
 	// resume (model-provided). Nil for active/completed goals.
 	TerminalExpectation *string `json:"terminalExpectation,omitempty"`
@@ -274,6 +277,10 @@ type goalStage struct {
 	// is auto-blocked for user review instead of looping forever. In-memory
 	// only; a session restart resets the streak.
 	verifyFailures int
+	// verifyDisabled records that the recorded verify command was CLEARED by an
+	// explicit user authorization, so completion runs no command and rests on
+	// the recorded evidence. Distinguishes "never recorded" from "disabled".
+	verifyDisabled bool
 	// confirmations holds the durable user authorizations recorded for this
 	// goal (capped; newest last). Rebuilt on replay from goal.confirm records.
 	confirmations []MutationConfirmation

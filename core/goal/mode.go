@@ -756,6 +756,54 @@ func (m *GoalMode) UpdateVerifyCommand(expected, replacement string, actor GoalA
 	return m.toSnapshot(state), nil
 }
 
+// ClearVerifyCommand removes an active goal's recorded verify command, after an
+// explicit user authorization, so completion rests on the recorded evidence
+// instead of re-running a command the user has already accepted as passing
+// (bugs.md: "Goal verifyCommand cannot be disabled for evidence-only
+// completion").
+//
+// Compare-and-swap on the expected command protects against a concurrent update,
+// and the patch is written as an EMPTY verifyCommand so replay can tell "never
+// recorded" from "disabled by the user". The authorization is recorded with the
+// goal, so the completion message can cite it — a silently weakened gate would
+// be worse than not weakening it at all.
+func (m *GoalMode) ClearVerifyCommand(expected string, confirmation MutationConfirmation, actor GoalActor) (GoalSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state, err := m.requireState()
+	if err != nil {
+		return GoalSnapshot{}, err
+	}
+	if state.status != GoalActive {
+		return GoalSnapshot{}, fmt.Errorf("verify command can only be cleared on an active goal (status %s)", state.status)
+	}
+	if state.verifyCommand == nil || *state.verifyCommand != strings.TrimSpace(expected) {
+		return GoalSnapshot{}, errors.New("verify command changed since it was read; get the goal and retry")
+	}
+	state.verifyCommand = nil
+	state.verifyDisabled = true
+	// The failure streak belongs to the command being dropped.
+	state.verifyFailures = 0
+	confirmation.GoalID = state.goalID
+	confirmation.Op = MutationVerifyDisable
+	state.confirmations = appendCapped(state.confirmations, confirmation, MaxGoalConfirmations)
+	m.persistState(state, persistOptions{})
+	cleared := ""
+	m.appendGoalUpdateRecord(GoalEventRecord{
+		Type:          GoalEventUpdate,
+		Timestamp:     time.Now(),
+		VerifyCommand: &cleared,
+		Actor:         ptrString(string(actor)),
+	})
+	m.appendGoalUpdateRecord(GoalEventRecord{
+		Type:         GoalEventConfirm,
+		Timestamp:    confirmation.ConfirmedAt,
+		Actor:        ptrString(string(confirmation.Actor)),
+		Confirmation: &confirmation,
+	})
+	return m.toSnapshot(state), nil
+}
+
 // SetBudgetLimits updates budget limits (merged, not replaced).
 func (m *GoalMode) SetBudgetLimits(limits GoalBudgetLimits, actor GoalActor) (GoalSnapshot, error) {
 	m.mu.Lock()

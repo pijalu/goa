@@ -845,7 +845,7 @@ func (t *GoalTool) handleUpdate(ctx context.Context, args goalArgs) (agentic.Too
 			return agentic.ToolResult{}, goalToolErr("goal", "invalid_input",
 				fmt.Errorf("verifyCommand and status updates require separate calls"))
 		}
-		return t.updateVerifyCommand(*args.VerifyCommand)
+		return t.updateVerifyCommand(ctx, *args.VerifyCommand)
 	}
 	if args.Status == "" {
 		return agentic.ToolResult{}, goalToolErr("goal", "invalid_input",
@@ -875,12 +875,22 @@ func (t *GoalTool) handleUpdate(ctx context.Context, args goalArgs) (agentic.Too
 	return res, nil
 }
 
-func (t *GoalTool) updateVerifyCommand(replacement string) (agentic.ToolResult, error) {
+// updateVerifyCommand handles the model's verify-command mutation: an EMPTY
+// replacement clears the recorded command (evidence-only completion), any other
+// value replaces it.
+//
+// Both are gate changes, so both are gated by the user-authorization boundary:
+// clearing verification and re-scoping it weaken the completion gate, while a
+// scope-preserving timeout update does not (see verify_command_update.go).
+func (t *GoalTool) updateVerifyCommand(ctx context.Context, replacement string) (agentic.ToolResult, error) {
 	snapshot := t.Mode.GetGoal().Goal
 	if snapshot == nil || snapshot.Status != goal.GoalActive {
 		return agentic.ToolResult{}, goalToolErr("goal", "update_failed", fmt.Errorf("no active goal to update"))
 	}
-	if snapshot.VerifyCommand == nil {
+	if strings.TrimSpace(replacement) == "" {
+		return t.disableVerifyCommand(ctx, snapshot)
+	}
+	if snapshot.VerifyCommand == nil || snapshot.VerifyDisabled {
 		return agentic.ToolResult{}, goalToolErr("goal", "update_failed", fmt.Errorf("active goal has no verifyCommand to update"))
 	}
 	limit := defaultVerifyTimeoutLimit
@@ -896,6 +906,34 @@ func (t *GoalTool) updateVerifyCommand(replacement string) (agentic.ToolResult, 
 	}
 	out, _ := json.Marshal(map[string]any{"goal": goal.ForModel(updated)})
 	return agentic.ToolResult{Output: string(out)}, nil
+}
+
+// disableVerifyCommand clears the goal's verify command after the user
+// explicitly authorizes it, so completion uses the recorded evidence only and
+// never silently re-runs a command the user has already accepted (bugs.md:
+// "User-authorized evidence-only closure must not be silently converted into
+// another test run").
+func (t *GoalTool) disableVerifyCommand(ctx context.Context, snapshot *goal.GoalSnapshot) (agentic.ToolResult, error) {
+	if snapshot.VerifyCommand == nil {
+		return agentic.ToolResult{}, goalToolErr("goal", "update_failed",
+			fmt.Errorf("active goal has no verifyCommand to disable"))
+	}
+	confirmation, err := t.authorize(ctx, goal.MutationRequest{
+		Op:     goal.MutationVerifyDisable,
+		GoalID: snapshot.GoalID,
+		Name:   snapshot.Name,
+		Detail: "drop: " + goal.Excerpt(*snapshot.VerifyCommand, goal.ExcerptFieldLen),
+	})
+	if err != nil {
+		return agentic.ToolResult{}, err
+	}
+	updated, err := t.Mode.ClearVerifyCommand(*snapshot.VerifyCommand, confirmation, goal.GoalActorModel)
+	if err != nil {
+		return agentic.ToolResult{}, goalToolErr("goal", "disable_verify_failed", err)
+	}
+	out, _ := json.Marshal(map[string]any{"goal": goal.ForModel(updated), "confirmedBy": confirmation.ID})
+	return agentic.ToolResult{Output: string(out) + "\nVerify command disabled (" + confirmation.Cite() +
+		"). Completion now uses the recorded evidence only — no command will run."}, nil
 }
 
 func (t *GoalTool) updateActive(args goalArgs) (agentic.ToolResult, error) {
@@ -1010,7 +1048,7 @@ func (t *GoalTool) updateComplete(ctx context.Context, args goalArgs) (agentic.T
 		// A completion is progress: the consecutive-spawn cap for the
 		// auto-unblock flow only measures spawns with no completion between.
 		t.unblockSpawns = 0
-		return agentic.ToolResult{Output: "Goal marked complete." + formatVerifyEvidence(result.Verification) + formatOpenTodosReminder(result.Snapshot), StopTurn: true}, nil
+		return agentic.ToolResult{Output: "Goal marked complete." + formatVerifyEvidence(result.Verification) + formatDisabledVerifyCitation(result.Snapshot) + formatOpenTodosReminder(result.Snapshot), StopTurn: true}, nil
 	default:
 		t.challenged = false
 		return agentic.ToolResult{Output: "No active goal to complete."}, nil

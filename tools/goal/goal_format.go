@@ -42,6 +42,23 @@ func formatVerifyEvidence(v *coregoal.VerifyEvidence) string {
 	}
 	return b.String()
 }
+
+// formatDisabledVerifyCitation names the user authorization that disabled
+// verification for this goal, so an evidence-only closure is never mistaken for
+// a failed or skipped check. Empty when verification was never disabled.
+func formatDisabledVerifyCitation(snap *coregoal.GoalSnapshot) string {
+	if snap == nil || !snap.VerifyDisabled {
+		return ""
+	}
+	for i := len(snap.Confirmations) - 1; i >= 0; i-- {
+		if snap.Confirmations[i].Op == coregoal.MutationVerifyDisable {
+			return "\n\nVerification was disabled by " + snap.Confirmations[i].Cite() +
+				"; completion used the recorded evidence only — no command was run."
+		}
+	}
+	return "\n\nVerification was disabled by user authorization; completion used the recorded evidence only — no command was run."
+}
+
 func formatMillis(ms int64) string {
 	d := time.Duration(ms) * time.Millisecond
 	if d < time.Second {

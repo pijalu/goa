@@ -107,10 +107,16 @@ func TestUpdate_VerifyCommandRejectsCombinedStatusAndEmptyValues(t *testing.T) {
 		}
 	})
 
-	t.Run("empty command", func(t *testing.T) {
-		tool, _ := newVerifyCommandUpdateTool(t)
-		if _, err := tool.Execute(`{"action":"update","verifyCommand":""}`); err == nil {
-			t.Fatal("empty verifyCommand must be rejected")
+	t.Run("empty command requires user confirmation", func(t *testing.T) {
+		tool, mode := newVerifyCommandUpdateTool(t)
+		// No interactive user: the disable request must be refused, not applied.
+		tool.Confirm = nil
+		_, err := tool.Execute(`{"action":"update","verifyCommand":""}`)
+		if err == nil || !strings.Contains(err.Error(), "confirmation") {
+			t.Fatalf("empty verifyCommand without a user = %v, want confirmation refusal", err)
+		}
+		if got := mode.GetActiveGoal(); got == nil || got.VerifyCommand == nil {
+			t.Fatalf("refused disable must keep the command, got %+v", got)
 		}
 	})
 }

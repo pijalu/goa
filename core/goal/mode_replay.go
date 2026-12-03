@@ -104,6 +104,7 @@ func (m *GoalMode) RestoreUpdate(record GoalEventRecord) {
 	}
 	if record.VerifyCommand != nil {
 		state.verifyCommand = NormalizeOptionalText(record.VerifyCommand)
+		state.verifyDisabled = state.verifyCommand == nil
 		state.verifyFailures = 0
 	}
 	if record.Todos != nil {
