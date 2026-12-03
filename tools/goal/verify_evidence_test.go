@@ -40,6 +40,7 @@ func newVerifyingTool(t *testing.T, outcome goal.VerifyOutcome) (*GoalTool, *goa
 		t.Fatal(err)
 	}
 	tool := &GoalTool{
+		Confirm:       confirmingUser(nil),
 		Mode:          mode,
 		CreateAllowed: func() bool { return true },
 		VerifyTimeout: func() time.Duration { return 90 * time.Second },
@@ -115,7 +116,7 @@ func TestGoalTool_Complete_NoEvidenceWithoutCommand(t *testing.T) {
 	}, goal.GoalActorUser); err != nil {
 		t.Fatal(err)
 	}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }}
 
 	res, err := tool.ExecuteWithResult(`{"action":"update","status":"complete","reason":"reviewed the diff"}`)
 	if err != nil {

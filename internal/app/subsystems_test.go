@@ -82,7 +82,7 @@ func TestRegisterGoalTools_Directly(t *testing.T) {
 	dir := t.TempDir()
 	gm := core.NewGoalManager(dir)
 	reg := tools.NewToolRegistry()
-	registerGoalTools(reg, gm, func() bool { return false }, nil, nil, nil)
+	registerGoalTools(reg, gm, func() bool { return false }, nil, nil, nil, nil)
 	if _, ok := reg.Get("goal"); !ok {
 		t.Errorf("expected the unified \"goal\" tool to be registered")
 	}

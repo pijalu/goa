@@ -111,6 +111,10 @@ type GoalSnapshot struct {
 	TokensUsed     int              `json:"tokensUsed"`
 	WallClockMs    int64            `json:"wallClockMs"`
 	Budget         GoalBudgetReport `json:"budget"`
+	// Confirmations lists the recent user authorizations recorded for this
+	// goal (newest last, capped), so a completion message can cite the exact
+	// confirmation that authorized a gate-weakening mutation.
+	Confirmations []MutationConfirmation `json:"confirmations,omitempty"`
 	TerminalReason *string          `json:"terminalReason,omitempty"`
 	// TerminalExpectation records what a blocked goal needs in order to
 	// resume (model-provided). Nil for active/completed goals.
@@ -270,7 +274,10 @@ type goalStage struct {
 	// is auto-blocked for user review instead of looping forever. In-memory
 	// only; a session restart resets the streak.
 	verifyFailures int
-	updatedAt      time.Time
+	// confirmations holds the durable user authorizations recorded for this
+	// goal (capped; newest last). Rebuilt on replay from goal.confirm records.
+	confirmations []MutationConfirmation
+	updatedAt     time.Time
 }
 
 // GoalEventType identifies a record in the event-sourced log.
@@ -280,6 +287,11 @@ const (
 	GoalEventCreate GoalEventType = "goal.create"
 	GoalEventUpdate GoalEventType = "goal.update"
 	GoalEventClear  GoalEventType = "goal.clear"
+	// GoalEventConfirm records a user authorization for ONE dangerous goal
+	// mutation (see MutationConfirmation). It is written even when the goal it
+	// authorized no longer exists, so the audit trail never depends on goal
+	// lifetime.
+	GoalEventConfirm GoalEventType = "goal.confirm"
 )
 
 // GoalEventRecord is a single event in the event-sourced log.
@@ -319,6 +331,10 @@ type GoalEventRecord struct {
 	// PauseAfterComplete patches the /goal:pause:next one-shot flag (arm or
 	// disarm); nil leaves the flag untouched on replay.
 	PauseAfterComplete *bool `json:"pauseAfterComplete,omitempty"`
+
+	// Confirmation carries the user authorization recorded by a goal.confirm
+	// record: which dangerous operation the user approved, for which goal.
+	Confirmation *MutationConfirmation `json:"confirmation,omitempty"`
 }
 
 // UnmarshalJSON decodes a goal event record, accepting both the current

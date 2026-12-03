@@ -48,7 +48,7 @@ func TestGoalTool_CreateTeamTrimmed(t *testing.T) {
 func TestGoalTool_CreateReportsTotalQueueDepth(t *testing.T) {
 	mode := coregoal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	for _, obj := range []string{"active one", "old 1", "old 2"} {
 		if _, err := tool.Execute(`{"action":"create","objective":"` + obj + `"}`); err != nil {
 			t.Fatal(err)

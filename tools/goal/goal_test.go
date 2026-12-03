@@ -5,6 +5,7 @@
 package goal
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -13,9 +14,32 @@ import (
 	"github.com/pijalu/goa/core/goal"
 )
 
-// newGoalTool builds a GoalTool with a controllable create gate.
+// newGoalTool builds a GoalTool with a controllable create gate and a
+// simulated user who CONFIRMS every dangerous mutation the way the interactive
+// host does: a fake confirmer records the request and authorizes it. Tests that
+// cover the refusal paths (no interactive user, user rejects) build the tool
+// directly or override Confirm.
 func newGoalTool(mode *goal.GoalMode, createAllowed func() bool) *GoalTool {
-	return &GoalTool{Mode: mode, CreateAllowed: createAllowed}
+	return &GoalTool{Mode: mode, CreateAllowed: createAllowed, Confirm: confirmingUser(nil)}
+}
+
+// confirmingUser returns a MutationConfirmer that behaves like a user pressing
+// "Confirm", appending each authorization request to *seen when non-nil.
+func confirmingUser(seen *[]goal.MutationRequest) MutationConfirmer {
+	return func(_ context.Context, req goal.MutationRequest) error {
+		if seen != nil {
+			*seen = append(*seen, req)
+		}
+		return nil
+	}
+}
+
+// rejectingUser returns a MutationConfirmer that behaves like a user pressing
+// "Cancel".
+func rejectingUser() MutationConfirmer {
+	return func(context.Context, goal.MutationRequest) error {
+		return fmt.Errorf("the user cancelled the confirmation")
+	}
 }
 
 func TestGoalTool_SchemaShape(t *testing.T) {
@@ -221,7 +245,7 @@ func newInferenceTool(t *testing.T) (*GoalTool, *fakeQueue) {
 	t.Helper()
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	if _, err := tool.Execute(`{"action":"create","objective":"seed"}`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -363,7 +387,7 @@ func newQueueingGoalTool(t *testing.T) (*GoalTool, *fakeQueue) {
 	t.Helper()
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	queue := &fakeQueue{}
-	return &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: queue, AutoUnblock: func() bool { return false }}, queue
+	return &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: queue, AutoUnblock: func() bool { return false }}, queue
 }
 
 // TestGoalTool_Postpone pins the Goal scheduling:feature: the
@@ -380,7 +404,7 @@ func newSchedulingTool(t *testing.T) (*goal.GoalMode, *fakeQueue, *GoalTool) {
 	t.Helper()
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	queue := &fakeQueue{}
-	return mode, queue, &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: queue}
+	return mode, queue, &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: queue}
 }
 
 func assertPostponeWithQueuedGoal(t *testing.T) {
@@ -558,7 +582,7 @@ func TestGoalTool_TodoActions(t *testing.T) {
 func TestGoalTool_CreateAppendsWhenActive(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	if _, err := tool.Execute(`{"action":"create","objective":"first"}`); err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +608,7 @@ func TestGoalTool_CreateAppendsWhenActive(t *testing.T) {
 func TestGoalTool_CreateBatch(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	out, err := tool.Execute(`{"action":"create","objectives":["a","b","c"]}`)
 	if err != nil {
 		t.Fatal(err)
@@ -605,7 +629,7 @@ func TestGoalTool_CreateBatch(t *testing.T) {
 func TestGoalTool_CreateReplaceStillWorks(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	tool.Execute(`{"action":"create","objective":"old"}`)
 	if _, err := tool.Execute(`{"action":"create","objective":"new","replace":true}`); err != nil {
 		t.Fatal(err)
@@ -622,7 +646,7 @@ func TestGoalTool_CreateReplaceStillWorks(t *testing.T) {
 func TestGoalTool_ListCancelReorder(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	tool.Execute(`{"action":"create","objectives":["g1","g2","g3"]}`)
 	// g1 is active; g2->q1, g3->q2 are queued.
 
@@ -660,7 +684,7 @@ func newCancelSeededTool(t *testing.T) (*GoalTool, *goal.GoalMode, *fakeQueue) {
 	t.Helper()
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	if _, err := tool.Execute(`{"action":"create","objectives":["g1","g2","g3"]}`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -740,7 +764,7 @@ func TestGoalTool_CancelAllWipesQueueAndGoal(t *testing.T) {
 func TestGoalTool_CancelAllQueueOnly(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	if _, err := q.AppendGoal(goal.UpcomingGoalInput{Objective: "queued"}); err != nil {
 		t.Fatal(err)
 	}
@@ -763,7 +787,7 @@ func TestGoalTool_CancelAllQueueOnly(t *testing.T) {
 // TestGoalTool_CancelNoActiveGoal: cancel with no goalId and no active goal
 // is a tool error.
 func TestGoalTool_CancelNoActiveGoal(t *testing.T) {
-	tool := &GoalTool{Mode: goal.NewGoalMode(nil, nil, nil, nil), Queue: &fakeQueue{}}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: goal.NewGoalMode(nil, nil, nil, nil), Queue: &fakeQueue{}}
 	if _, err := tool.Execute(`{"action":"cancel"}`); err == nil {
 		t.Fatal("expected error when no active goal to cancel")
 	} else if !strings.Contains(err.Error(), "no active goal to cancel") {
@@ -832,7 +856,7 @@ func TestGoalTool_CreateHandover(t *testing.T) {
 func TestGoalTool_CreateHandover_Queued(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	if _, err := tool.Execute(`{"action":"create","objective":"first"}`); err != nil {
 		t.Fatal(err)
 	}
@@ -881,7 +905,7 @@ func TestGoalTool_CreateHandover_Cap(t *testing.T) {
 func TestGoalTool_PostponeCarriesHandover(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	if _, err := tool.Execute(`{"action":"create","objective":"active goal","handover":"carry me"}`); err != nil {
 		t.Fatal(err)
 	}
@@ -901,7 +925,7 @@ func TestGoalTool_PostponeCarriesHandover(t *testing.T) {
 func TestGoalTool_PromoteCarriesHandover(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	// Active goal with its own handover.
 	if _, err := tool.Execute(`{"action":"create","objective":"current","handover":"current handover"}`); err != nil {
 		t.Fatal(err)

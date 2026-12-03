@@ -33,6 +33,7 @@ import (
 	"github.com/pijalu/goa/skills"
 	"github.com/pijalu/goa/tools"
 	"github.com/pijalu/goa/tools/ask"
+	goaltools "github.com/pijalu/goa/tools/goal"
 	"github.com/pijalu/goa/tui"
 	"github.com/pijalu/goa/tui/agentctx"
 	bgpanel "github.com/pijalu/goa/tui/background"
@@ -115,6 +116,11 @@ type subsystems struct {
 	// /tools:ask_user_question:on) — a runtime instance without the hook could
 	// never reach the user.
 	clarifyFn ask.ClarifyFunc
+	// goalConfirmFn is the user-authorization hook for dangerous goal mutations
+	// (cancel, replace, verify disable/re-scope), retained so the runtime
+	// /tools:goal:on factory hands the SAME hook to a freshly built goal tool.
+	// Nil in headless runs: those mutations then fail closed.
+	goalConfirmFn goaltools.MutationConfirmer
 	// cfgReport carries the loader's self-healing report (heals, dropped
 	// layers, defaults fallback) from startup LoadConfig into the TUI app,
 	// which announces the issues and offers a confirmed repair
@@ -370,8 +376,11 @@ func InitSubsystems(cfg *config.Config, loader *config.CascadeLoader, projectDir
 	// `create` is allowed when the flag is on OR a goal is already active. The
 	// gate is a LIVE closure over cfg (goalCreateGate), so an in-session toggle
 	// takes effect without re-registration.
+	// The confirmation hook for dangerous mutations is NOT available yet (the
+	// TUI does not exist during InitSubsystems): it is attached by App.Run via
+	// attachGoalMutator, and the runtime factory reads subs.goalConfirmFn.
 	registerGoalTools(subs.toolRegistry, goalManager, goalCreateGate(cfg, opts), cfg.Goals.AutoUnblockEnabled, cfg.Goals.FreshContextEnabled,
-		func() time.Duration { return cfg.Goals.VerifyTimeoutOr(defaultGoalVerifyTimeout) })
+		func() time.Duration { return cfg.Goals.VerifyTimeoutOr(defaultGoalVerifyTimeout) }, nil)
 	// The standalone todo_list tool (available outside of goal). It is
 	// linked to the goal's own todo list while a goal is active and falls back
 	// to its session list otherwise; tools.enabled.todo gates registration.

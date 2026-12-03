@@ -479,7 +479,7 @@ func makeGoalToolRuntime(subs *subsystems) (agentic.Tool, bool) {
 		return nil, false
 	}
 	return newGoalTool(subs.goalManager, goalCreateGate(subs.cfg, subs.opts), subs.cfg.Goals.AutoUnblockEnabled, subs.cfg.Goals.FreshContextEnabled,
-		func() time.Duration { return subs.cfg.Goals.VerifyTimeoutOr(defaultGoalVerifyTimeout) }), true
+		func() time.Duration { return subs.cfg.Goals.VerifyTimeoutOr(defaultGoalVerifyTimeout) }, subs.goalConfirmFn), true
 }
 
 func makeBGExecTool(subs *subsystems) agentic.Tool {

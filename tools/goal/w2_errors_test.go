@@ -16,7 +16,7 @@ import (
 // from the goal tool's Execute/ExecuteWithResult returns a *internal.ToolError.
 func TestGoalTool_AllErrorsAreToolErrors(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
-	tool := &GoalTool{Mode: mode}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode}
 
 	cases := []struct {
 		name string
@@ -35,7 +35,7 @@ func TestGoalTool_AllErrorsAreToolErrors(t *testing.T) {
 			return err
 		}},
 		{"create gated off, no active goal", func(t *testing.T) error {
-			gated := &GoalTool{Mode: mode, CreateAllowed: func() bool { return false }}
+			gated := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return false }}
 			_, err := gated.Execute(`{"action":"create","objective":"x"}`)
 			return err
 		}},

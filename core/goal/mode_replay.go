@@ -18,6 +18,8 @@ func (m *GoalMode) Replay() error {
 			m.RestoreUpdate(record)
 		case GoalEventClear:
 			m.RestoreClear(record)
+		case GoalEventConfirm:
+			m.RestoreConfirm(record)
 		}
 	}
 	m.NormalizeAfterReplay()
@@ -112,6 +114,21 @@ func (m *GoalMode) RestoreUpdate(record GoalEventRecord) {
 // RestoreClear clears internal state.
 func (m *GoalMode) RestoreClear(_ GoalEventRecord) {
 	m.state = nil
+}
+
+// RestoreConfirm re-attaches a recorded user authorization to the goal it
+// targets. A confirmation for a goal that is no longer live (a cancel) stays in
+// the event log only — the audit trail does not need a live goal to exist.
+func (m *GoalMode) RestoreConfirm(record GoalEventRecord) {
+	c := record.Confirmation
+	if c == nil {
+		return
+	}
+	state := m.state
+	if state == nil || (c.GoalID != "" && c.GoalID != state.goalID) {
+		return
+	}
+	state.confirmations = appendCapped(state.confirmations, *c, MaxGoalConfirmations)
 }
 
 // NormalizeAfterReplay demotes active to paused on session resume and removes

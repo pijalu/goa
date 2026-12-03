@@ -36,7 +36,7 @@ func TestGoalTool_CreateFreshContextResolver(t *testing.T) {
 func TestGoalTool_EnqueueFreshContext(t *testing.T) {
 	m := coregoal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: m, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: m, CreateAllowed: func() bool { return true }, Queue: q}
 	for _, x := range []string{"first", "second"} {
 		if _, e := tool.Execute(`{"action":"create","objective":"` + x + `"}`); e != nil {
 			t.Fatal(e)

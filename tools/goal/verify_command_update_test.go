@@ -28,6 +28,7 @@ func newVerifyCommandUpdateTool(t *testing.T) (*GoalTool, *coregoal.GoalMode) {
 		t.Fatal(err)
 	}
 	return &GoalTool{
+		Confirm:            confirmingUser(nil),
 		Mode:               mode,
 		VerifyTimeoutLimit: func() time.Duration { return 10 * time.Minute },
 	}, mode
@@ -87,7 +88,7 @@ func TestUpdate_VerifyCommandTimeoutEquivalentForms(t *testing.T) {
 	if _, err := mode.CreateGoal(coregoal.CreateGoalInput{Objective: "test", VerifyCommand: &oldCommand}, coregoal.GoalActorUser); err != nil {
 		t.Fatal(err)
 	}
-	tool := &GoalTool{Mode: mode, VerifyTimeoutLimit: func() time.Duration { return 10 * time.Minute }}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, VerifyTimeoutLimit: func() time.Duration { return 10 * time.Minute }}
 	newCommand := `go test './internal/agentic' -count=1 -timeout 120s`
 	if _, err := tool.Execute(`{"action":"update","verifyCommand":"` + newCommand + `"}`); err != nil {
 		t.Fatalf("equivalent quoted command and flag form must be accepted: %v", err)

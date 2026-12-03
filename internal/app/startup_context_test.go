@@ -49,7 +49,7 @@ func newStartupContextSubsystems(t *testing.T) *subsystems {
 	subs.contextFiles = internal.LoadProjectContextFiles(dir, cfg.ConfigDir)
 
 	gm := core.NewGoalManager(dir)
-	registerGoalTools(reg, gm, func() bool { return cfg.Tools.Enabled.Goal }, nil, nil, nil)
+	registerGoalTools(reg, gm, func() bool { return cfg.Tools.Enabled.Goal }, nil, nil, nil, nil)
 	if cfg.Tools.Enabled.Todo {
 		reg.Register(&todo.TodoListTool{Mode: gm.Mode})
 	}

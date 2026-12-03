@@ -216,7 +216,7 @@ func TestFilmstrip_TodoToolLifecycleClearsSessionStatus(t *testing.T) {
 
 func TestFilmstrip_GoalAndTodoStatusUpdatesFooter(t *testing.T) {
 	sc, bus, manager := newStatusMutationScenario(t)
-	tool := newGoalTool(manager, func() bool { return true }, nil, nil, nil)
+	tool := newGoalTool(manager, func() bool { return true }, nil, nil, nil, nil)
 
 	steps := []struct {
 		label string
@@ -246,7 +246,7 @@ func TestFilmstrip_SessionAndGoalTodoListsStayIsolated(t *testing.T) {
 	if !ok {
 		t.Fatal("todo_list runtime factory unavailable")
 	}
-	goalTool := newGoalTool(manager, func() bool { return true }, nil, nil, nil)
+	goalTool := newGoalTool(manager, func() bool { return true }, nil, nil, nil, nil)
 
 	view := executeStatusMutation(t, sc, bus, todoTool, `{"action":"add","description":"session"}`, "session before goal")
 	assertStatusMutation(t, view, "session before goal", []string{"⬩"}, []string{"◈"})

@@ -347,8 +347,8 @@ func resetSessionTodos(subs *subsystems) {
 	}
 }
 
-func registerGoalTools(toolRegistry *tools.ToolRegistry, manager *core.GoalManager, createFlagOn func() bool, autoUnblock func() bool, freshContextDefault func() bool, verifyTimeout func() time.Duration) {
-	toolRegistry.Register(newGoalTool(manager, createFlagOn, autoUnblock, freshContextDefault, verifyTimeout))
+func registerGoalTools(toolRegistry *tools.ToolRegistry, manager *core.GoalManager, createFlagOn func() bool, autoUnblock func() bool, freshContextDefault func() bool, verifyTimeout func() time.Duration, confirm goaltools.MutationConfirmer) {
+	toolRegistry.Register(newGoalTool(manager, createFlagOn, autoUnblock, freshContextDefault, verifyTimeout, confirm))
 }
 
 // newGoalTool builds the single agent-facing goal tool bound to the manager's
@@ -361,7 +361,10 @@ func registerGoalTools(toolRegistry *tools.ToolRegistry, manager *core.GoalManag
 // (goals.auto_unblock; nil = on).
 // verifyTimeout feeds the live display of the verify-command bound at goal
 // completion (goals.verify_timeout; nil = default 2m) — Bug A.
-func newGoalTool(manager *core.GoalManager, createFlagOn func() bool, autoUnblock func() bool, freshContextDefault func() bool, verifyTimeout func() time.Duration) agentic.Tool {
+// confirm is the user-authorization hook for DANGEROUS mutations (cancel,
+// replace, verify disable/re-scope). Nil = headless: those mutations fail
+// closed instead of being applied unreviewed.
+func newGoalTool(manager *core.GoalManager, createFlagOn func() bool, autoUnblock func() bool, freshContextDefault func() bool, verifyTimeout func() time.Duration, confirm goaltools.MutationConfirmer) agentic.Tool {
 	// Autonomous `create` is allowed when the feature flag is on, or whenever a
 	// goal exists (S2: all goal actions work during a goal). Existence
 	// — not just active status — matters: a paused/blocked goal still means
@@ -379,6 +382,7 @@ func newGoalTool(manager *core.GoalManager, createFlagOn func() bool, autoUnbloc
 		gt.AutoUnblock = autoUnblock
 		gt.FreshContextDefault = freshContextDefault
 		gt.VerifyTimeout = verifyTimeout
+		gt.Confirm = confirm
 	}
 	return tool
 }

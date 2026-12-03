@@ -22,7 +22,7 @@ import (
 func TestGoalTool_CreateGateFollowsLiveConfig(t *testing.T) {
 	cfg := &config.Config{} // zero value: tools.enabled.goal == false
 	gm := core.NewGoalManager(t.TempDir())
-	tool := newGoalTool(gm, goalCreateGate(cfg, RuntimeOptions{}), nil, nil, nil)
+	tool := newGoalTool(gm, goalCreateGate(cfg, RuntimeOptions{}), nil, nil, nil, nil)
 
 	if _, err := tool.Execute(`{"action":"create","objective":"must be blocked"}`); err == nil {
 		t.Fatal("create must be rejected while tools.enabled.goal is false")
@@ -128,7 +128,7 @@ func TestGoalTool_CreateGateFollowsLiveConfigOff(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Tools.Enabled.SetEnabled("goal", true) // ON
 	gm := core.NewGoalManager(t.TempDir())
-	tool := newGoalTool(gm, goalCreateGate(cfg, RuntimeOptions{}), nil, nil, nil)
+	tool := newGoalTool(gm, goalCreateGate(cfg, RuntimeOptions{}), nil, nil, nil, nil)
 
 	if _, err := tool.Execute(`{"action":"create","objective":"created while on"}`); err != nil {
 		t.Fatalf("create must be allowed while the flag is on: %v", err)

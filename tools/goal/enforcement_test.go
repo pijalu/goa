@@ -25,7 +25,7 @@ func newEnforcedTool(t *testing.T) (*GoalTool, *goal.GoalMode) {
 	}, goal.GoalActorUser); err != nil {
 		t.Fatal(err)
 	}
-	return &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }}, mode
+	return &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }}, mode
 }
 
 func TestUpdate_PausedRequiresReason(t *testing.T) {
@@ -144,7 +144,7 @@ func TestUpdate_CompleteWithoutCriterionBypassesGate(t *testing.T) {
 	if _, err := mode.CreateGoal(goal.CreateGoalInput{Objective: "no criterion"}, goal.GoalActorUser); err != nil {
 		t.Fatal(err)
 	}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }}
 	res, err := tool.ExecuteWithResult(`{"action":"update","status":"complete"}`)
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +159,7 @@ func TestUpdate_CompleteWithoutCriterionBypassesGate(t *testing.T) {
 
 func TestCreate_BatchForwardsCriterionToQueue(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: &fakeQueue{}}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: &fakeQueue{}}
 	out, err := tool.Execute(`{"action":"create","objectives":["one","two","three"],"completionCriterion":"all three shipped"}`)
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestBlocked_AutoEnqueuesUnblockingGoal(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 
 	res, err := tool.ExecuteWithResult(`{"action":"update","status":"blocked","reason":"70 failures need ALTER TABLE constraint preservation","expectation":"user decision on scope"}`)
 	if err != nil {
@@ -226,7 +226,7 @@ func TestBlocked_AutoEnqueuesUnblockingGoal(t *testing.T) {
 func TestBlocked_InvestigationGoal_DoesNotSpawnSuccessor(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 
 	// Step 1: a standard goal blocks with justification → investigation U1
 	// spawns and A is re-queued in front-parked position.
@@ -271,7 +271,7 @@ func TestBlocked_InvestigationGoal_DoesNotSpawnSuccessor(t *testing.T) {
 // (arming the done-gate against prose-only completions) and the unblock kind.
 func TestBlocked_InvestigationSpawn_CarriesCriterionAndKind(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: &fakeQueue{}}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: &fakeQueue{}}
 	if _, err := mode.CreateGoal(goal.CreateGoalInput{Objective: "implement ALTER TABLE"}, goal.GoalActorUser); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestBlocked_InvestigationSpawn_CarriesCriterionAndKind(t *testing.T) {
 func TestBlocked_RequeuedGoalCarriesBlockHandoff(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	if _, err := mode.CreateGoal(goal.CreateGoalInput{Objective: "implement ALTER TABLE"}, goal.GoalActorUser); err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestBlocked_RequeuedGoalCarriesBlockHandoff(t *testing.T) {
 func TestBlocked_SpawnFailureSurfaced(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{failPrepend: errors.New("goal objective cannot exceed 4000 characters")}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 	if _, err := mode.CreateGoal(goal.CreateGoalInput{Objective: "implement ALTER TABLE"}, goal.GoalActorUser); err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestBlocked_SpawnFailureSurfaced(t *testing.T) {
 func TestBlocked_SpawnCapAndResumeReset(t *testing.T) {
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 
 	blockStandard := func(objective string) string {
 		t.Helper()
@@ -436,7 +436,7 @@ func TestBlocked_NoQueueFallsBackToPlainBlock(t *testing.T) {
 	if _, err := mode.CreateGoal(goal.CreateGoalInput{Objective: "x"}, goal.GoalActorUser); err != nil {
 		t.Fatal(err)
 	}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }} // no Queue
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }} // no Queue
 	res, err := tool.ExecuteWithResult(`{"action":"update","status":"blocked","reason":"need key","expectation":"provide key"}`)
 	if err != nil {
 		t.Fatal(err)
@@ -460,7 +460,7 @@ func TestCreate_PriorityFrontPrepend(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := &fakeQueue{}
-	tool := &GoalTool{Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
+	tool := &GoalTool{Confirm: confirmingUser(nil), Mode: mode, CreateAllowed: func() bool { return true }, Queue: q}
 
 	// Append one normally (goes to back), then one with front priority.
 	if _, err := tool.Execute(`{"action":"create","objective":"background task"}`); err != nil {
@@ -490,6 +490,7 @@ func TestBlocked_AutoUnblockGateDisabled(t *testing.T) {
 	}
 	q := &fakeQueue{}
 	tool := &GoalTool{
+		Confirm:       confirmingUser(nil),
 		Mode:          mode,
 		CreateAllowed: func() bool { return true },
 		Queue:         q,
@@ -520,6 +521,7 @@ func TestBlocked_AutoUnblockGateEnabled(t *testing.T) {
 	}
 	q := &fakeQueue{}
 	tool := &GoalTool{
+		Confirm:       confirmingUser(nil),
 		Mode:          mode,
 		CreateAllowed: func() bool { return true },
 		Queue:         q,

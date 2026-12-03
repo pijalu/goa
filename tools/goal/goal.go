@@ -71,6 +71,12 @@ type GoalTool struct {
 	// by the done-gate, so the confirming call knows verification is about
 	// to run and can announce it (command + timeout) to the user.
 	challenged bool
+	// Confirm gates DANGEROUS goal mutations (cancelling active or queued
+	// work, replacing an active goal, disabling or re-scoping the verify
+	// command) on an explicit user authorization. Nil = no interactive user
+	// available (headless): those mutations are refused, never applied. See
+	// MutationConfirmer.
+	Confirm MutationConfirmer
 	// unblockSpawns counts consecutive auto-unblock spawns with no goal
 	// completion or explicit resume in between. It is the belt-and-braces
 	// loop cap behind the kind guard (maxConsecutiveUnblockSpawns): once the
@@ -290,14 +296,14 @@ func (t *GoalTool) actionHandlers() map[string]func(context.Context, goalArgs) (
 		return func(_ context.Context, a goalArgs) (agentic.ToolResult, error) { return h(a) }
 	}
 	return map[string]func(context.Context, goalArgs) (agentic.ToolResult, error){
-		"create":      wrap(t.handleCreate),
+		"create":      t.handleCreate,
 		"update":      t.handleUpdate,
 		"get":         wrap(func(goalArgs) (agentic.ToolResult, error) { return t.handleGet() }),
 		"set_budget":  wrap(t.handleSetBudget),
 		"add_todo":    wrap(t.handleAddTodo),
 		"update_todo": wrap(t.handleUpdateTodo),
 		"list":        wrap(func(goalArgs) (agentic.ToolResult, error) { return t.handleList() }),
-		"cancel":      wrap(t.handleCancel),
+		"cancel":      t.handleCancel,
 		"reorder":     wrap(t.handleReorder),
 		"postpone":    wrap(t.handlePostpone),
 		"promote":     wrap(t.handlePromote),
@@ -363,7 +369,9 @@ func (t *GoalTool) handleUpdateTodo(args goalArgs) (agentic.ToolResult, error) {
 	return agentic.ToolResult{Output: string(out)}, nil
 }
 
-func (t *GoalTool) handleCreate(args goalArgs) (agentic.ToolResult, error) {
+// handleCreate is the create dispatch. It needs the execution context because
+// a replace must reach the user for confirmation before it discards a goal.
+func (t *GoalTool) handleCreate(ctx context.Context, args goalArgs) (agentic.ToolResult, error) {
 	// Gather the objectives: single `objective` or batch `objectives`.
 	objectives := make([]string, 0, 1+len(args.Objectives))
 	if args.Objective != "" {
@@ -384,7 +392,7 @@ func (t *GoalTool) handleCreate(args goalArgs) (agentic.ToolResult, error) {
 
 	// Single-objective with replace keeps the legacy replace semantics exactly.
 	if len(objectives) == 1 && args.Replace {
-		return t.createActive(args, objectives[0], true)
+		return t.createActive(ctx, args, objectives[0], true)
 	}
 
 	// Todo-like default: ADD to the goal list. The first objective becomes the
@@ -399,7 +407,7 @@ func (t *GoalTool) handleCreate(args goalArgs) (agentic.ToolResult, error) {
 	queued := 0
 	for _, obj := range objectives {
 		if activated == nil && t.Mode.GetGoal().Goal == nil {
-			res, err := t.createActive(args, obj, false)
+			res, err := t.createActive(ctx, args, obj, false)
 			if err != nil {
 				return res, err
 			}
@@ -430,12 +438,29 @@ func (t *GoalTool) resolveFreshContext(args goalArgs) bool {
 
 // createActive starts obj as the active goal. replace mirrors the legacy
 // replace-on-create behaviour.
-func (t *GoalTool) createActive(args goalArgs, objective string, replace bool) (agentic.ToolResult, error) {
+//
+// A replace DISCARDS an existing goal, so it is gated on an explicit user
+// confirmation naming that goal; with no goal to discard there is nothing to
+// authorize.
+func (t *GoalTool) createActive(ctx context.Context, args goalArgs, objective string, replace bool) (agentic.ToolResult, error) {
 	// Creation entry point: reject an oversized objective with the
 	// point-to-a-markdown-doc hint so the model restructures its request
 	// instead of hitting a wall later at resume/promotion time.
 	if err := goal.ValidateObjective(objective); err != nil {
 		return agentic.ToolResult{}, goalToolErr("goal", "objective_too_long", err)
+	}
+	var confirmation *goal.MutationConfirmation
+	if replace {
+		if snap := t.Mode.GetGoal().Goal; snap != nil {
+			c, err := t.authorize(ctx, goal.MutationRequest{
+				Op: goal.MutationReplace, GoalID: snap.GoalID, Name: snap.Name,
+				Detail: "discard it for: " + goal.Excerpt(objective, goal.ExcerptFieldLen),
+			})
+			if err != nil {
+				return agentic.ToolResult{}, err
+			}
+			confirmation = &c
+		}
 	}
 	snapshot, err := t.Mode.CreateGoal(goal.CreateGoalInput{
 		Objective:           objective,
@@ -449,7 +474,15 @@ func (t *GoalTool) createActive(args goalArgs, objective string, replace bool) (
 	if err != nil {
 		return agentic.ToolResult{}, goalToolErr("goal", "create_failed", err)
 	}
-	out, _ := json.Marshal(map[string]any{"goal": goal.ForModel(snapshot)})
+	payload := map[string]any{"goal": goal.ForModel(snapshot)}
+	if confirmation != nil {
+		// The confirmation targets the DISCARDED goal; RecordConfirmation always
+		// writes the audit record, so the authorization survives the clear even
+		// though the goal it applied to is gone.
+		t.Mode.RecordConfirmation(*confirmation)
+		payload["confirmedBy"] = confirmation.ID
+	}
+	out, _ := json.Marshal(payload)
 	return agentic.ToolResult{Output: string(out)}, nil
 }
 
@@ -541,22 +574,45 @@ func (t *GoalTool) handleList() (agentic.ToolResult, error) {
 // goal (the host promotes the queued successor PAUSED — a cancel never
 // auto-starts the next goal); "all" additionally wipes the queue; any other
 // value removes a queued goal by ID or friendly name.
-func (t *GoalTool) handleCancel(args goalArgs) (agentic.ToolResult, error) {
+//
+// Every scope DISCARDS work rather than parking it, so each one is gated on an
+// explicit user confirmation naming the exact goal and operation (bugs.md:
+// "Dangerous goal-state changes require explicit user confirmation").
+func (t *GoalTool) handleCancel(ctx context.Context, args goalArgs) (agentic.ToolResult, error) {
 	switch strings.ToLower(strings.TrimSpace(args.GoalID)) {
 	case "", "current":
-		return t.cancelActive(false)
+		return t.cancelActive(ctx, false)
 	case "all":
-		return t.cancelActive(true)
+		return t.cancelActive(ctx, true)
 	default:
-		return t.cancelQueued(args.GoalID)
+		return t.cancelQueued(ctx, args.GoalID)
 	}
 }
 
-// cancelActive cancels the ACTIVE goal. With wipeQueue the queued goals are
-// removed first: a queue mutation emits only a refresh event, so the clear
-// successor promotion then finds an empty queue and stays a no-op (the same
-// ordering /goal:cancel:all uses).
-func (t *GoalTool) cancelActive(wipeQueue bool) (agentic.ToolResult, error) {
+// cancelActive cancels the ACTIVE goal after the user authorizes it. With
+// wipeQueue the queued goals are removed too: a queue mutation emits only a
+// refresh event, so the clear successor promotion then finds an empty queue and
+// stays a no-op (the same ordering /goal:cancel:all uses).
+func (t *GoalTool) cancelActive(ctx context.Context, wipeQueue bool) (agentic.ToolResult, error) {
+	snap := t.Mode.GetGoal().Goal
+	if snap == nil {
+		if !wipeQueue {
+			return agentic.ToolResult{}, goalToolErr("goal", "cancel_failed",
+				fmt.Errorf("no active goal to cancel"))
+		}
+		return t.cancelQueueOnly(ctx)
+	}
+	op := goal.MutationCancel
+	if wipeQueue {
+		op = goal.MutationCancelAll
+	}
+	confirmation, err := t.authorize(ctx, goal.MutationRequest{
+		Op: op, GoalID: snap.GoalID, Name: snap.Name,
+		Detail: cancelDetail(snap.Objective, t.queueDepth()),
+	})
+	if err != nil {
+		return agentic.ToolResult{}, err
+	}
 	cleared := 0
 	if wipeQueue && t.Queue != nil {
 		goals, err := t.Queue.Clear()
@@ -565,31 +621,46 @@ func (t *GoalTool) cancelActive(wipeQueue bool) (agentic.ToolResult, error) {
 		}
 		cleared = len(goals)
 	}
-	if t.Mode.GetGoal().Goal == nil {
-		if wipeQueue && cleared > 0 {
-			out, _ := json.Marshal(map[string]any{"cancelled": nil, "queueCleared": cleared})
-			return agentic.ToolResult{Output: string(out)}, nil
-		}
-		return agentic.ToolResult{}, goalToolErr("goal", "cancel_failed",
-			fmt.Errorf("no active goal to cancel"))
-	}
 	cancelled, err := t.Mode.CancelGoal(goal.GoalActorModel)
 	if err != nil {
 		return agentic.ToolResult{}, goalToolErr("goal", "cancel_failed", err)
 	}
-	payload := map[string]any{"cancelled": goal.ForModel(cancelled)}
+	citation := t.recordConfirmation(confirmation)
+	payload := map[string]any{"cancelled": goal.ForModel(cancelled), "confirmedBy": confirmation.ID}
 	if wipeQueue {
 		payload["queueCleared"] = cleared
 	}
 	out, _ := json.Marshal(payload)
 	return agentic.ToolResult{
-		Output:   string(out) + "\nActive goal cancelled. A queued successor is promoted PAUSED — it does NOT auto-start; the user resumes it explicitly.",
+		Output:   string(out) + "\nActive goal cancelled (" + citation + "). A queued successor is promoted PAUSED — it does NOT auto-start; the user resumes it explicitly.",
 		StopTurn: true,
 	}, nil
 }
 
-// cancelQueued removes a queued goal by ID or friendly name.
-func (t *GoalTool) cancelQueued(idOrName string) (agentic.ToolResult, error) {
+// cancelQueueOnly handles cancel "all" when only the queue is left: the user
+// still authorizes the wipe, but there is no active goal to clear.
+func (t *GoalTool) cancelQueueOnly(ctx context.Context) (agentic.ToolResult, error) {
+	depth := t.queueDepth()
+	if depth == 0 {
+		return agentic.ToolResult{}, goalToolErr("goal", "cancel_failed",
+			fmt.Errorf("no active goal to cancel"))
+	}
+	confirmation, err := t.authorize(ctx, goal.MutationRequest{Op: goal.MutationCancelAll})
+	if err != nil {
+		return agentic.ToolResult{}, err
+	}
+	goals, err := t.Queue.Clear()
+	if err != nil {
+		return agentic.ToolResult{}, goalToolErr("goal", "cancel_failed", err)
+	}
+	citation := t.recordConfirmation(confirmation)
+	out, _ := json.Marshal(map[string]any{"cancelled": nil, "queueCleared": len(goals), "confirmedBy": confirmation.ID})
+	return agentic.ToolResult{Output: string(out) + "\nQueued goals deleted (" + citation + ")."}, nil
+}
+
+// cancelQueued removes a queued goal by ID or friendly name, after the user
+// authorizes that exact removal.
+func (t *GoalTool) cancelQueued(ctx context.Context, idOrName string) (agentic.ToolResult, error) {
 	if t.Queue == nil {
 		return agentic.ToolResult{}, goalToolErr("goal", "cancel_failed", fmt.Errorf("no goal queue available"))
 	}
@@ -597,12 +668,36 @@ func (t *GoalTool) cancelQueued(idOrName string) (agentic.ToolResult, error) {
 	if err != nil {
 		return agentic.ToolResult{}, goalToolErr("goal", "cancel_failed", err)
 	}
+	item, err := t.queuedGoal(id)
+	if err != nil {
+		return agentic.ToolResult{}, goalToolErr("goal", "cancel_failed", err)
+	}
+	confirmation, err := t.authorize(ctx, t.queuedGoalRequest(item, cancelDetail(item.Objective, 0)))
+	if err != nil {
+		return agentic.ToolResult{}, err
+	}
 	_, removed, err := t.Queue.Remove(id)
 	if err != nil {
 		return agentic.ToolResult{}, goalToolErr("goal", "cancel_failed", err)
 	}
-	out, _ := json.Marshal(map[string]any{"cancelled": removed})
-	return agentic.ToolResult{Output: string(out)}, nil
+	citation := t.recordConfirmation(confirmation)
+	out, _ := json.Marshal(map[string]any{"cancelled": removed, "confirmedBy": confirmation.ID})
+	return agentic.ToolResult{Output: string(out) + "\nQueued goal deleted (" + citation + ")."}, nil
+}
+
+// queuedGoal returns the queued goal with the given ID, so a confirmation
+// prompt can name it exactly (name + objective) instead of just an ID.
+func (t *GoalTool) queuedGoal(id string) (goal.UpcomingGoal, error) {
+	goals, err := t.Queue.Read()
+	if err != nil {
+		return goal.UpcomingGoal{}, err
+	}
+	for _, g := range goals {
+		if g.ID == id {
+			return g, nil
+		}
+	}
+	return goal.UpcomingGoal{}, fmt.Errorf("queued goal %q not found", id)
 }
 
 // handleReorder moves a queued goal up or down one position.

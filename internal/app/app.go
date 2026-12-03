@@ -284,6 +284,12 @@ func (a *App) RunContext(ctx context.Context) bool {
 		return a.approveSandboxEscalation(ctx, engine, req)
 	})
 	a.wireToolConfirmation(engine)
+	// Attach the goal-mutation confirmation boundary: dangerous goal changes
+	// (cancel, replace, verify disable/re-scope) must be authorized by the user
+	// immediately before they are applied. Retained on subs so a runtime-rebuilt
+	// goal tool receives the same hook.
+	subs.goalConfirmFn = a.goalMutationConfirmer(engine)
+	attachGoalMutator(subs.toolRegistry, subs.goalConfirmFn)
 	a.loadPersistedPathApprovals()
 	showStartupBanner(subs, chat)
 	if subs.perfLoad {
