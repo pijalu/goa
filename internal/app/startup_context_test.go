@@ -109,6 +109,7 @@ func TestStartupContextBreakdown(t *testing.T) {
 //     shipped eagerly.
 //   - 24,865 bytes post-B52: threshold lowered to 2, deferral active —
 //     −6,486 bytes (~1,620 tokens) per request, every request.
+//
 // Ceiling = post-B52 baseline + ~4.5% headroom. If this fails, shrink a
 // component first (see TestStartupContextBreakdown -v for the per-component
 // table); raise the ceiling only with a fresh measured breakdown as

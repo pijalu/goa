@@ -78,3 +78,68 @@ func TestSetVerifyTimeout_ThenVerifyUsesVerifier(t *testing.T) {
 		t.Fatalf("verify calls = %v, want [%q]", tv.calls, cmd)
 	}
 }
+
+// recordingBoundedVerifier implements both Verify and the optional
+// BoundedVerifier so the per-goal bound is observable.
+type recordingBoundedVerifier struct {
+	fakeVerifier
+	bound time.Duration
+	sets  int
+}
+
+func (v *recordingBoundedVerifier) VerifyBounded(_ context.Context, command string, bound time.Duration) VerifyOutcome {
+	v.bound = bound
+	v.sets++
+	return v.Verify(context.Background(), command)
+}
+
+// TestRunVerifyCommand_UsesGoalBound pins the /goal:verify audit surface to the
+// same per-goal wrapper bound as the completion gate.
+func TestRunVerifyCommand_UsesGoalBound(t *testing.T) {
+	m := gatedMode(t, DoneGateEvidence)
+	verifier := &recordingBoundedVerifier{fakeVerifier: fakeVerifier{ok: true, output: "ok"}}
+	m.SetVerifier(verifier, true)
+	command := "make check && go test ./internal/e2e -count=1 -timeout 25m"
+	if _, err := m.CreateGoal(CreateGoalInput{Objective: "audit", VerifyCommand: &command, Replace: true}, GoalActorUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SetGoalVerifyTimeout(20*time.Minute, GoalActorModel); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.RunVerifyCommand(context.Background()); err != nil {
+		t.Fatalf("RunVerifyCommand: %v", err)
+	}
+	if verifier.sets != 1 || verifier.bound != 20*time.Minute {
+		t.Fatalf("bounded calls=%d bound=%s, want one call at 20m", verifier.sets, verifier.bound)
+	}
+}
+
+// TestSetGoalVerifyTimeout_RejectsInactiveGoal: a parked goal cannot have its
+// bound changed behind the user's back.
+func TestSetGoalVerifyTimeout_RejectsInactiveGoal(t *testing.T) {
+	m := gatedMode(t, DoneGateEvidence)
+	if _, err := m.PauseGoal(GoalReasonInput{}, GoalActorUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SetGoalVerifyTimeout(time.Minute, GoalActorModel); err == nil {
+		t.Fatal("paused goal must reject a bound change")
+	}
+}
+
+// TestSetGoalVerifyTimeout_ZeroClearsOverride keeps one representation of "no
+// override".
+func TestSetGoalVerifyTimeout_ZeroClearsOverride(t *testing.T) {
+	m := gatedMode(t, DoneGateEvidence)
+	if _, err := m.SetGoalVerifyTimeout(time.Minute, GoalActorModel); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.GetGoal().Goal.VerifyTimeoutMs; got == nil {
+		t.Fatal("bound not stored")
+	}
+	if _, err := m.SetGoalVerifyTimeout(0, GoalActorModel); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.GetGoal().Goal.VerifyTimeoutMs; got != nil {
+		t.Fatalf("zero must clear the override, got %d", *got)
+	}
+}

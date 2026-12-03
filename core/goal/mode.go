@@ -214,6 +214,7 @@ func (m *GoalMode) CreateGoal(input CreateGoalInput, actor GoalActor) (GoalSnaps
 		objective:           objective,
 		completionCriterion: completionCriterion,
 		verifyCommand:       verifyCommand,
+		verifyTimeoutMs:     normalizeVerifyTimeoutMs(input.VerifyTimeoutMs),
 		freshContext:        input.FreshContext,
 		team:                input.Team,
 		handoff:             handoff,
@@ -561,8 +562,12 @@ func (m *GoalMode) RunVerifyCommand(ctx context.Context) (string, bool, error) {
 	verifier := m.verifier
 	enabled := m.verifyCommandsEnabled
 	var command *string
+	var boundMs int64
 	if state != nil {
 		command = state.verifyCommand
+		if state.verifyTimeoutMs != nil {
+			boundMs = *state.verifyTimeoutMs
+		}
 	}
 	m.mu.RUnlock()
 
@@ -575,7 +580,7 @@ func (m *GoalMode) RunVerifyCommand(ctx context.Context) (string, bool, error) {
 	if verifier == nil || !enabled {
 		return "", false, errors.New("command verification is disabled")
 	}
-	outcome := verifier.Verify(ctx, *command)
+	outcome := m.verifyWithBound(ctx, *command, boundMs)
 	return outcome.Output, outcome.OK, nil
 }
 
@@ -802,6 +807,45 @@ func (m *GoalMode) ClearVerifyCommand(expected string, confirmation MutationConf
 		Confirmation: &confirmation,
 	})
 	return m.toSnapshot(state), nil
+}
+
+// SetGoalVerifyTimeout sets (or clears) the goal's own OUTER wrapper bound for
+// its verify command. The caller owns the policy ceiling; this method owns
+// validation, durability and replay. bound <= 0 clears the override so the
+// configured default applies again.
+func (m *GoalMode) SetGoalVerifyTimeout(bound time.Duration, actor GoalActor) (GoalSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state, err := m.requireState()
+	if err != nil {
+		return GoalSnapshot{}, err
+	}
+	if state.status != GoalActive {
+		return GoalSnapshot{}, fmt.Errorf("verify timeout can only be set on an active goal (status %s)", state.status)
+	}
+	state.verifyTimeoutMs = normalizeVerifyTimeoutMs(nil)
+	if bound > 0 {
+		ms := bound.Milliseconds()
+		state.verifyTimeoutMs = &ms
+	}
+	m.persistState(state, persistOptions{})
+	m.appendGoalUpdateRecord(GoalEventRecord{
+		Type:            GoalEventUpdate,
+		Timestamp:       time.Now(),
+		VerifyTimeoutMs: state.verifyTimeoutMs,
+		Actor:           ptrString(string(actor)),
+	})
+	return m.toSnapshot(state), nil
+}
+
+// normalizeVerifyTimeoutMs drops a non-positive bound so "no override" has one
+// representation.
+func normalizeVerifyTimeoutMs(ms *int64) *int64 {
+	if ms == nil || *ms <= 0 {
+		return nil
+	}
+	v := *ms
+	return &v
 }
 
 // SetBudgetLimits updates budget limits (merged, not replaced).

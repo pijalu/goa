@@ -58,10 +58,6 @@ func TestUpdate_VerifyCommandTimeoutValidation(t *testing.T) {
 		command string
 		wantErr string
 	}{
-		{name: "package scope widened", command: "go test ./... -count=1 -timeout 120s", wantErr: "only its timeout"},
-		{name: "package scope narrowed", command: "go test ./internal/agentic/provider -count=1 -timeout 120s", wantErr: "only its timeout"},
-		{name: "test selection added", command: "go test ./internal/agentic -count=1 -run TestCompression -timeout 120s", wantErr: "only its timeout"},
-		{name: "other flag changed", command: "go test ./internal/agentic -count=2 -timeout 120s", wantErr: "only its timeout"},
 		{name: "above authorized bound", command: "go test ./internal/agentic -count=1 -timeout 601s", wantErr: "at most 10m0s"},
 		{name: "zero timeout", command: "go test ./internal/agentic -count=1 -timeout 0s", wantErr: "positive"},
 		{name: "malformed timeout", command: "go test ./internal/agentic -count=1 -timeout soon", wantErr: "invalid"},
@@ -119,4 +115,100 @@ func TestUpdate_VerifyCommandRejectsCombinedStatusAndEmptyValues(t *testing.T) {
 			t.Fatalf("refused disable must keep the command, got %+v", got)
 		}
 	})
+}
+
+// compoundVerifyTool builds a goal whose recorded verification is the compound
+// gate from bugs.md: `make check && go test … -timeout 25m`.
+func compoundVerifyTool(t *testing.T) (*GoalTool, *coregoal.GoalMode) {
+	t.Helper()
+	mode := coregoal.NewGoalMode(nil, nil, nil, nil)
+	criterion := "final-tree gates pass"
+	command := "make check && go test -tags e2e ./internal/e2e -count=1 -timeout 25m"
+	if _, err := mode.CreateGoal(coregoal.CreateGoalInput{
+		Objective: "close the tracker goal", CompletionCriterion: &criterion, VerifyCommand: &command,
+	}, coregoal.GoalActorUser); err != nil {
+		t.Fatal(err)
+	}
+	return &GoalTool{
+		Mode:               mode,
+		Confirm:            confirmingUser(nil),
+		VerifyTimeoutLimit: func() time.Duration { return 60 * time.Minute },
+	}, mode
+}
+
+// TestUpdate_CompoundVerifyCommandTimeout is the bugs.md regression: a compound
+// command accepted at creation must have a supported, scope-preserving update
+// path, and it must not need a user confirmation.
+func TestUpdate_CompoundVerifyCommandTimeout(t *testing.T) {
+	tool, mode := compoundVerifyTool(t)
+	var prompts []coregoal.MutationRequest
+	tool.Confirm = confirmingUser(&prompts)
+
+	newCommand := "make check && go test -tags e2e ./internal/e2e -count=1 -timeout 40m"
+	out, err := tool.Execute(`{"action":"update","verifyCommand":"` + newCommand + `"}`)
+	if err != nil {
+		t.Fatalf("compound timeout update: %v", err)
+	}
+	if !strings.Contains(out, "-timeout 40m") || !strings.Contains(out, "Verify command updated") {
+		t.Fatalf("output must confirm the updated command, got %q", out)
+	}
+	if len(prompts) != 0 {
+		t.Fatalf("a scope-preserving timeout update must not prompt, prompts = %+v", prompts)
+	}
+	if got := mode.GetActiveGoal().VerifyCommand; got == nil || *got != newCommand {
+		t.Fatalf("recorded command = %v, want %q", got, newCommand)
+	}
+}
+
+// TestUpdate_CompoundVerifyCommandScopeChangeNeedsUser: a replacement that
+// changes what the gate proves is allowed, but only with an explicit user
+// authorization naming that goal and both commands.
+func TestUpdate_CompoundVerifyCommandScopeChangeNeedsUser(t *testing.T) {
+	t.Run("no user refuses", assertScopeChangeWithoutUser)
+	t.Run("user declines refuses", assertScopeChangeDeclined)
+	t.Run("user confirms applies and records", assertScopeChangeConfirmed)
+}
+
+func assertScopeChangeWithoutUser(t *testing.T) {
+	tool, mode := compoundVerifyTool(t)
+	tool.Confirm = nil
+	_, err := tool.Execute(`{"action":"update","verifyCommand":"go test ./internal/e2e -count=1 -timeout 25m"}`)
+	if err == nil || !strings.Contains(err.Error(), "confirmation") {
+		t.Fatalf("scope change without a user = %v, want confirmation refusal", err)
+	}
+	if got := mode.GetActiveGoal().VerifyCommand; got == nil || !strings.Contains(*got, "make check") {
+		t.Fatalf("refused scope change altered the command: %v", got)
+	}
+}
+
+func assertScopeChangeDeclined(t *testing.T) {
+	tool, _ := compoundVerifyTool(t)
+	tool.Confirm = rejectingUser()
+	if _, err := tool.Execute(`{"action":"update","verifyCommand":"go test ./internal/e2e -count=1 -timeout 25m"}`); err == nil {
+		t.Fatal("declined scope change must be refused")
+	}
+}
+
+func assertScopeChangeConfirmed(t *testing.T) {
+	tool, mode := compoundVerifyTool(t)
+	var prompts []coregoal.MutationRequest
+	tool.Confirm = confirmingUser(&prompts)
+
+	newCommand := "go test ./internal/e2e -count=1 -timeout 25m"
+	if _, err := tool.Execute(`{"action":"update","verifyCommand":"` + newCommand + `"}`); err != nil {
+		t.Fatalf("confirmed scope change: %v", err)
+	}
+	if len(prompts) != 1 || prompts[0].Op != coregoal.MutationVerifyChange || prompts[0].GoalID == "" {
+		t.Fatalf("confirmation prompts = %+v, want one verify_change for the goal", prompts)
+	}
+	if !strings.Contains(prompts[0].Detail, "make check") || !strings.Contains(prompts[0].Detail, newCommand) {
+		t.Fatalf("prompt must show both commands, got %q", prompts[0].Detail)
+	}
+	live := mode.GetActiveGoal()
+	if live.VerifyCommand == nil || *live.VerifyCommand != newCommand {
+		t.Fatalf("command = %v, want %q", live.VerifyCommand, newCommand)
+	}
+	if got := mode.Confirmation(coregoal.MutationVerifyChange); got == nil {
+		t.Fatal("scope-change authorization must be recorded")
+	}
 }

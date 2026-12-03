@@ -74,13 +74,27 @@ func verifyShell() string {
 	return shell
 }
 
-// Verify runs the command with a hard timeout. OK is true only when the
-// command exits 0 within the timeout.
+// Verify runs the command with the verifier's configured bound.
 func (v *execCommandVerifier) Verify(ctx context.Context, command string) goal.VerifyOutcome {
-	start := time.Now()
-	outcome := goal.VerifyOutcome{TimeoutMs: v.timeout.Milliseconds()}
+	return v.VerifyBounded(ctx, command, v.timeout)
+}
 
-	ctx, cancel := context.WithTimeout(ctx, v.timeout)
+// VerifyBounded implements goal.BoundedVerifier: it runs the command with the
+// PER-GOAL bound (the goal's own verifyTimeout), so the OUTER wrapper limit can
+// be raised for a long suite without touching any `go test -timeout` inside the
+// command. bound <= 0 falls back to the configured default; values above the
+// supported ceiling are clamped like the config loader does.
+func (v *execCommandVerifier) VerifyBounded(ctx context.Context, command string, bound time.Duration) goal.VerifyOutcome {
+	if bound <= 0 {
+		bound = v.timeout
+	}
+	if bound > config.MaxGoalVerifyTimeout {
+		bound = config.MaxGoalVerifyTimeout
+	}
+	start := time.Now()
+	outcome := goal.VerifyOutcome{TimeoutMs: bound.Milliseconds()}
+
+	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, verifyShell(), "-c", command)
@@ -95,6 +109,7 @@ func (v *execCommandVerifier) Verify(ctx context.Context, command string) goal.V
 	}
 	if ctx.Err() == context.DeadlineExceeded {
 		outcome.Output = output + "\n[verify command timed out]"
+		outcome.TimedOut = true
 		return outcome
 	}
 	if err != nil {

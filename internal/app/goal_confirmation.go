@@ -11,8 +11,8 @@ import (
 
 	"github.com/pijalu/goa/core/goal"
 	"github.com/pijalu/goa/tools"
-	"github.com/pijalu/goa/tui"
 	goaltools "github.com/pijalu/goa/tools/goal"
+	"github.com/pijalu/goa/tui"
 )
 
 // attachGoalMutator injects the interactive user-authorization hook into the

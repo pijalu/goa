@@ -92,7 +92,12 @@ type GoalSnapshot struct {
 	// VerifyDisabled marks that the user explicitly disabled verification for
 	// this goal: completion runs no command and cites the authorization.
 	VerifyDisabled bool `json:"verifyDisabled,omitempty"`
-	FreshContext   bool `json:"freshContext,omitempty"`
+	// VerifyTimeoutMs overrides the OUTER wrapper bound for this goal's verify
+	// command. Nil = the configured default (goals.verify_timeout). It is
+	// independent of any `go test -timeout` inside the command, which cannot
+	// cover the wrapper limit.
+	VerifyTimeoutMs *int64 `json:"verifyTimeoutMs,omitempty"`
+	FreshContext    bool   `json:"freshContext,omitempty"`
 	// Team binds this goal to an agent team (TEAMS.md §5.1): while the goal
 	// is active the bound team's members/review policy overlay the session;
 	// empty = run under the session state. Durable like FreshContext.
@@ -137,6 +142,7 @@ type UpcomingGoal struct {
 	Objective           string  `json:"objective"`
 	CompletionCriterion *string `json:"completionCriterion,omitempty"` // carried into the goal on promotion
 	VerifyCommand       *string `json:"verifyCommand,omitempty"`       // carried into the goal on promotion
+	VerifyTimeoutMs     *int64  `json:"verifyTimeoutMs,omitempty"`     // carried into the goal on promotion
 	FreshContext        bool    `json:"freshContext,omitempty"`        // run on a clean context when promoted
 	// Team is the bound agent team (TEAMS.md §5.1), carried into the goal
 	// on promotion; empty = inherit the session state.
@@ -155,7 +161,10 @@ type UpcomingGoalInput struct {
 	Objective           string
 	CompletionCriterion *string
 	VerifyCommand       *string
-	FreshContext        bool
+	// VerifyTimeoutMs optionally overrides the OUTER wrapper bound for the
+	// promoted goal's verify command (nil = configured default).
+	VerifyTimeoutMs *int64
+	FreshContext    bool
 	// Team is the bound agent team (TEAMS.md §5.1); empty = inherit session.
 	Team string
 	// Handover is the continuity note to store with the queued goal (carried
@@ -218,7 +227,10 @@ type CreateGoalInput struct {
 	// VerifyCommand is an optional machine-checkable done-condition executed
 	// by the done-gate after the model confirms completion (exit 0 = pass).
 	VerifyCommand *string
-	Replace       bool
+	// VerifyTimeoutMs optionally overrides the OUTER wrapper bound for this
+	// goal's verify command (nil = configured default).
+	VerifyTimeoutMs *int64
+	Replace         bool
 	// FreshContext, when true, runs this goal's continuation turns on a new
 	// agent with a clean context (objective + handoff only) instead of reusing
 	// the current conversation. History is preserved in the durable transcript;
@@ -281,6 +293,9 @@ type goalStage struct {
 	// explicit user authorization, so completion runs no command and rests on
 	// the recorded evidence. Distinguishes "never recorded" from "disabled".
 	verifyDisabled bool
+	// verifyTimeoutMs overrides the outer wrapper bound for this goal's verify
+	// command (nil = configured default).
+	verifyTimeoutMs *int64
 	// confirmations holds the durable user authorizations recorded for this
 	// goal (capped; newest last). Rebuilt on replay from goal.confirm records.
 	confirmations []MutationConfirmation
@@ -342,6 +357,11 @@ type GoalEventRecord struct {
 	// Confirmation carries the user authorization recorded by a goal.confirm
 	// record: which dangerous operation the user approved, for which goal.
 	Confirmation *MutationConfirmation `json:"confirmation,omitempty"`
+
+	// VerifyTimeoutMs patches the goal's OWN outer wrapper bound (nil with the
+	// field present on a record is a no-op only when the key is absent; an
+	// explicit 0 is stored as "no override").
+	VerifyTimeoutMs *int64 `json:"verifyTimeoutMs,omitempty"`
 }
 
 // UnmarshalJSON decodes a goal event record, accepting both the current

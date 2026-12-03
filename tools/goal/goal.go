@@ -7,6 +7,7 @@ package goal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -128,6 +129,10 @@ type goalArgs struct {
 	// queue actions).
 	Team   string `json:"team,omitempty"`
 	Status string `json:"status,omitempty"`
+	// VerifyTimeout sets the goal's OWN outer wrapper bound for its verify
+	// command, independently of any `go test -timeout` inside the command
+	// (e.g. "20m"). Host policy bounds how large it may be.
+	VerifyTimeout string `json:"verifyTimeout,omitempty"`
 	// Terminal-answer contract (update): reason justifies the transition;
 	// expectation states what unblocks a blocked goal.
 	Reason      string   `json:"reason,omitempty"`
@@ -159,7 +164,7 @@ func (t *GoalTool) Schema() agentic.ToolSchema {
 				"action": map[string]any{
 					"type":        "string",
 					"enum":        []string{"create", "update", "get", "set_budget", "add_todo", "update_todo", "list", "cancel", "reorder", "postpone", "promote"},
-					"description": "The goal operation to perform.",
+					"description": "Goal operation.",
 				},
 				"objective": map[string]any{
 					"type":        "string",
@@ -172,7 +177,7 @@ func (t *GoalTool) Schema() agentic.ToolSchema {
 				},
 				"goalId": map[string]any{
 					"type":        "string",
-					"description": "cancel/reorder: id|name; 'current'=ACTIVE; 'all'=wipe queue",
+					"description": "cancel/reorder: id|name; 'current'|'all'",
 				},
 				"direction": map[string]any{
 					"type":        "string",
@@ -190,7 +195,11 @@ func (t *GoalTool) Schema() agentic.ToolSchema {
 				},
 				"verifyCommand": map[string]any{
 					"type":        "string",
-					"description": "create: shell done-check; exit0=pass",
+					"description": "create: done-check; update: ''=disable",
+				},
+				"verifyTimeout": map[string]any{
+					"type":        "string",
+					"description": "update: wrapper bound (20m)",
 				},
 				"replace": map[string]any{
 					"type":        "boolean",
@@ -202,7 +211,7 @@ func (t *GoalTool) Schema() agentic.ToolSchema {
 				},
 				"handover": map[string]any{
 					"type":        "string",
-					"description": "create: note — what makes clean context sufficient; untrusted; max 4096 chars",
+					"description": "create: untrusted note — what makes clean context sufficient",
 				},
 				"team": map[string]any{
 					"type":        "string",
@@ -215,11 +224,11 @@ func (t *GoalTool) Schema() agentic.ToolSchema {
 				},
 				"reason": map[string]any{
 					"type":        "string",
-					"description": "update: justification; required for paused/blocked",
+					"description": "update: why (required: paused/blocked)",
 				},
 				"expectation": map[string]any{
 					"type":        "string",
-					"description": "blocked: exact unblocking input",
+					"description": "blocked: unblocking input",
 				},
 				"value": map[string]any{
 					"type":        "number",
@@ -415,7 +424,7 @@ func (t *GoalTool) handleCreate(ctx context.Context, args goalArgs) (agentic.Too
 			activated = snap
 			continue
 		}
-		if err := t.enqueue(obj, args.CompletionCriterion, args.VerifyCommand, t.resolveFreshContext(args), args.Priority == "front", optionalText(args.Handover), strings.TrimSpace(args.Team)); err != nil {
+		if err := t.enqueue(obj, args.CompletionCriterion, args.VerifyCommand, t.resolveFreshContext(args), args.Priority == "front", optionalText(args.Handover), strings.TrimSpace(args.Team), args.VerifyTimeout); err != nil {
 			return agentic.ToolResult{}, goalToolErr("goal", "create_failed", err)
 		}
 		queued++
@@ -462,10 +471,15 @@ func (t *GoalTool) createActive(ctx context.Context, args goalArgs, objective st
 			confirmation = &c
 		}
 	}
+	boundMs, err := t.verifyTimeoutMsFromArg(args.VerifyTimeout)
+	if err != nil {
+		return agentic.ToolResult{}, err
+	}
 	snapshot, err := t.Mode.CreateGoal(goal.CreateGoalInput{
 		Objective:           objective,
 		CompletionCriterion: args.CompletionCriterion,
 		VerifyCommand:       args.VerifyCommand,
+		VerifyTimeoutMs:     boundMs,
 		Replace:             replace,
 		FreshContext:        t.resolveFreshContext(args),
 		Team:                strings.TrimSpace(args.Team),
@@ -489,19 +503,23 @@ func (t *GoalTool) createActive(ctx context.Context, args goalArgs, objective st
 // enqueue appends a goal to the durable queue. It requires a wired queue.
 // The shared criterion, verify command, and handover apply to every objective
 // in the call. front=true inserts at the FRONT of the queue (promoted next).
-func (t *GoalTool) enqueue(objective string, criterion *string, verifyCommand *string, freshContext bool, front bool, handover *string, team string) error {
+func (t *GoalTool) enqueue(objective string, criterion *string, verifyCommand *string, freshContext bool, front bool, handover *string, team string, verifyTimeout string) error {
 	if t.Queue == nil {
 		return fmt.Errorf("a goal is already active and no goal queue is available; use replace to start a new one")
+	}
+	boundMs, err := t.verifyTimeoutMsFromArg(verifyTimeout)
+	if err != nil {
+		return err
 	}
 	input := goal.UpcomingGoalInput{
 		Objective:           objective,
 		CompletionCriterion: criterion,
 		VerifyCommand:       verifyCommand,
+		VerifyTimeoutMs:     boundMs,
 		FreshContext:        freshContext,
 		Team:                team,
 		Handoff:             handover,
 	}
-	var err error
 	if front {
 		_, err = t.Queue.PrependGoal(input)
 	} else {
@@ -741,6 +759,7 @@ func (t *GoalTool) handlePostpone(args goalArgs) (agentic.ToolResult, error) {
 		Objective:           snap.Objective,
 		CompletionCriterion: snap.CompletionCriterion,
 		VerifyCommand:       snap.VerifyCommand,
+		VerifyTimeoutMs:     snap.VerifyTimeoutMs,
 		FreshContext:        snap.FreshContext,
 		Handoff:             snap.Handoff,
 	}); err != nil {
@@ -792,6 +811,7 @@ func (t *GoalTool) handlePromote(args goalArgs) (agentic.ToolResult, error) {
 			Objective:           snap.Objective,
 			CompletionCriterion: snap.CompletionCriterion,
 			VerifyCommand:       snap.VerifyCommand,
+			VerifyTimeoutMs:     snap.VerifyTimeoutMs,
 			FreshContext:        snap.FreshContext,
 			Handoff:             snap.Handoff,
 		}); err != nil {
@@ -804,6 +824,7 @@ func (t *GoalTool) handlePromote(args goalArgs) (agentic.ToolResult, error) {
 		Name:                promoted.Name,
 		CompletionCriterion: promoted.CompletionCriterion,
 		VerifyCommand:       promoted.VerifyCommand,
+		VerifyTimeoutMs:     promoted.VerifyTimeoutMs,
 		FreshContext:        promoted.FreshContext,
 		Handoff:             promoted.Handoff,
 		Replace:             true, // atomically clears the demoted goal
@@ -840,6 +861,13 @@ func (t *GoalTool) resolveQueuedID(idOrName string) (string, error) {
 }
 
 func (t *GoalTool) handleUpdate(ctx context.Context, args goalArgs) (agentic.ToolResult, error) {
+	if strings.TrimSpace(args.VerifyTimeout) != "" {
+		if args.Status != "" || args.VerifyCommand != nil {
+			return agentic.ToolResult{}, goalToolErr("goal", "invalid_input",
+				fmt.Errorf("verifyTimeout and status/verifyCommand updates require separate calls"))
+		}
+		return t.updateVerifyTimeout(args.VerifyTimeout)
+	}
 	if args.VerifyCommand != nil {
 		if args.Status != "" {
 			return agentic.ToolResult{}, goalToolErr("goal", "invalid_input",
@@ -875,6 +903,33 @@ func (t *GoalTool) handleUpdate(ctx context.Context, args goalArgs) (agentic.Too
 	return res, nil
 }
 
+// updateVerifyTimeout sets the goal's OWN outer wrapper bound for the verify
+// command. It is a scope-preserving adjustment (it changes how long the gate may
+// take, not what it proves), so it needs no user confirmation; the CEILING is
+// host policy (VerifyTimeoutLimit), never model input.
+func (t *GoalTool) updateVerifyTimeout(value string) (agentic.ToolResult, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(value))
+	if err != nil {
+		return agentic.ToolResult{}, goalToolErr("goal", "invalid_input",
+			fmt.Errorf("verifyTimeout must be a duration (e.g. 20m): %w", err))
+	}
+	if d <= 0 {
+		return agentic.ToolResult{}, goalToolErr("goal", "invalid_input",
+			fmt.Errorf("verifyTimeout must be positive (got %s)", d))
+	}
+	limit := t.verifyTimeoutLimit()
+	if d > limit {
+		return agentic.ToolResult{}, goalToolErr("goal", "invalid_input",
+			fmt.Errorf("verifyTimeout must be at most %s (got %s)", limit, d))
+	}
+	updated, err := t.Mode.SetGoalVerifyTimeout(d, goal.GoalActorModel)
+	if err != nil {
+		return agentic.ToolResult{}, goalToolErr("goal", "update_failed", err)
+	}
+	out, _ := json.Marshal(map[string]any{"goal": goal.ForModel(updated)})
+	return agentic.ToolResult{Output: string(out) + fmt.Sprintf("\nVerify command bound set to %s (outer wrapper limit).", d)}, nil
+}
+
 // updateVerifyCommand handles the model's verify-command mutation: an EMPTY
 // replacement clears the recorded command (evidence-only completion), any other
 // value replaces it.
@@ -893,19 +948,72 @@ func (t *GoalTool) updateVerifyCommand(ctx context.Context, replacement string) 
 	if snapshot.VerifyCommand == nil || snapshot.VerifyDisabled {
 		return agentic.ToolResult{}, goalToolErr("goal", "update_failed", fmt.Errorf("active goal has no verifyCommand to update"))
 	}
-	limit := defaultVerifyTimeoutLimit
-	if t.VerifyTimeoutLimit != nil {
-		limit = t.VerifyTimeoutLimit()
+	limit := t.verifyTimeoutLimit()
+	validationErr := validateVerifyCommandUpdate(*snapshot.VerifyCommand, replacement, limit)
+	if validationErr != nil && !errors.Is(validationErr, errVerifyScopeChanged) {
+		return agentic.ToolResult{}, goalToolErr("goal", "invalid_verify_command", validationErr)
 	}
-	if err := validateVerifyCommandTimeoutUpdate(*snapshot.VerifyCommand, replacement, limit); err != nil {
-		return agentic.ToolResult{}, goalToolErr("goal", "invalid_verify_command", err)
+	// A scope-preserving timeout update rides through (it cannot weaken what
+	// the gate proves); any other replacement changes the gate, so the user must
+	// authorize that exact goal and command.
+	var confirmation *goal.MutationConfirmation
+	if errors.Is(validationErr, errVerifyScopeChanged) {
+		c, err := t.authorize(ctx, goal.MutationRequest{
+			Op:     goal.MutationVerifyChange,
+			GoalID: snapshot.GoalID,
+			Name:   snapshot.Name,
+			Detail: goal.Excerpt(*snapshot.VerifyCommand, goal.ExcerptFieldLen) + " → " + goal.Excerpt(replacement, goal.ExcerptFieldLen),
+		})
+		if err != nil {
+			return agentic.ToolResult{}, err
+		}
+		confirmation = &c
 	}
 	updated, err := t.Mode.UpdateVerifyCommand(*snapshot.VerifyCommand, replacement, goal.GoalActorModel)
 	if err != nil {
 		return agentic.ToolResult{}, goalToolErr("goal", "update_failed", err)
 	}
-	out, _ := json.Marshal(map[string]any{"goal": goal.ForModel(updated)})
-	return agentic.ToolResult{Output: string(out)}, nil
+	payload := map[string]any{"goal": goal.ForModel(updated)}
+	citation := ""
+	if confirmation != nil {
+		t.Mode.RecordConfirmation(*confirmation)
+		payload["confirmedBy"] = confirmation.ID
+		citation = " (" + confirmation.Cite() + ")"
+	}
+	out, _ := json.Marshal(payload)
+	return agentic.ToolResult{Output: string(out) + "\nVerify command updated" + citation + "."}, nil
+}
+
+// verifyTimeoutMsFromArg converts a create-time `verifyTimeout` argument into the
+// goal's own outer bound, enforcing host policy (the ceiling is never model-chosen).
+func (t *GoalTool) verifyTimeoutMsFromArg(value string) (*int64, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil {
+		return nil, goalToolErr("goal", "invalid_input", fmt.Errorf("verifyTimeout must be a duration (e.g. 20m): %w", err))
+	}
+	if d <= 0 {
+		return nil, goalToolErr("goal", "invalid_input", fmt.Errorf("verifyTimeout must be positive (got %s)", d))
+	}
+	limit := t.verifyTimeoutLimit()
+	if d > limit {
+		return nil, goalToolErr("goal", "invalid_input", fmt.Errorf("verifyTimeout must be at most %s (got %s)", limit, d))
+	}
+	ms := d.Milliseconds()
+	return &ms, nil
+}
+
+// verifyTimeoutLimit resolves the authorized ceiling for a model-supplied verify
+// timeout. The CEILING is host policy (goals.verify_timeout bound), never model
+// input.
+func (t *GoalTool) verifyTimeoutLimit() time.Duration {
+	if t.VerifyTimeoutLimit != nil {
+		return t.VerifyTimeoutLimit()
+	}
+	return defaultVerifyTimeoutLimit
 }
 
 // disableVerifyCommand clears the goal's verify command after the user

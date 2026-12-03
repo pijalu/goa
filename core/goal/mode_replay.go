@@ -102,13 +102,23 @@ func (m *GoalMode) RestoreUpdate(record GoalEventRecord) {
 	if record.PauseAfterComplete != nil {
 		state.pauseAfterComplete = *record.PauseAfterComplete
 	}
+	restoreVerifyPatch(state, record)
+	if record.Todos != nil {
+		state.todos = append([]GoalTodoItem(nil), record.Todos...)
+	}
+}
+
+// restoreVerifyPatch applies the verification-related fields of a goal.update
+// record: the command (empty = disabled by the user), its per-goal outer bound,
+// and the failure streak that belongs to the replaced command.
+func restoreVerifyPatch(state *goalStage, record GoalEventRecord) {
 	if record.VerifyCommand != nil {
 		state.verifyCommand = NormalizeOptionalText(record.VerifyCommand)
 		state.verifyDisabled = state.verifyCommand == nil
 		state.verifyFailures = 0
 	}
-	if record.Todos != nil {
-		state.todos = append([]GoalTodoItem(nil), record.Todos...)
+	if record.VerifyTimeoutMs != nil {
+		state.verifyTimeoutMs = normalizeVerifyTimeoutMs(record.VerifyTimeoutMs)
 	}
 }
 

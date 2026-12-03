@@ -116,6 +116,7 @@ func (c *GoalCommand) resumeFirstQueued(ctx core.Context) error {
 		Name:                removed.Name,
 		CompletionCriterion: removed.CompletionCriterion,
 		VerifyCommand:       removed.VerifyCommand,
+		VerifyTimeoutMs:     removed.VerifyTimeoutMs,
 		FreshContext:        removed.FreshContext,
 		Team:                removed.Team,
 		Handoff:             removed.Handoff,

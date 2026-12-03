@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // DoneGateMode selects how strictly model-initiated goal completion is
@@ -108,6 +109,15 @@ type VerifyFailure struct {
 	// Escalated is true when the streak reached the configured cap and the
 	// goal was auto-blocked for user review.
 	Escalated bool
+	// TimedOut marks a command failure caused by the execution bound (the
+	// wrapper timeout), not by the command itself. It is reported so the user
+	// can raise the bound instead of hunting a phantom test failure.
+	TimedOut bool
+	// TimeoutMs and DurationMs are the bound that applied and the elapsed time
+	// when the rejection happened, so a timeout rejection names both (bugs.md:
+	// "report the configured limit and elapsed time on rejection").
+	TimeoutMs  int64
+	DurationMs int64
 }
 
 // CommandVerifier executes a goal's recorded verify command and reports
@@ -116,6 +126,15 @@ type VerifyFailure struct {
 // "the goal complete should have a clear timeout").
 type CommandVerifier interface {
 	Verify(ctx context.Context, command string) VerifyOutcome
+}
+
+// BoundedVerifier is implemented by verifiers that accept a PER-GOAL execution
+// bound in addition to their configured default. It lets a goal raise or lower
+// its own outer wrapper timeout independently of any `go test -timeout` inside
+// the command (bugs.md: "Expose and permit adjustment of the outer
+// verification-wrapper timeout independently of the inner test timeout").
+type BoundedVerifier interface {
+	VerifyBounded(ctx context.Context, command string, bound time.Duration) VerifyOutcome
 }
 
 // VerifyOutcome is the result of one verify-command execution.
@@ -128,6 +147,9 @@ type VerifyOutcome struct {
 	DurationMs int64
 	// TimeoutMs is the timeout bound the verifier applied.
 	TimeoutMs int64
+	// TimedOut is true when the bound (not the command) ended the run, so the
+	// caller can distinguish "too slow" from "failed".
+	TimedOut bool
 }
 
 // JudgeInput is the case presented to the completion judge.
@@ -168,9 +190,12 @@ type completionDecision struct {
 	snapshot  *GoalSnapshot
 	closed    *GoalSnapshot
 	verifyCmd *string
-	judge     GoalJudge
-	judgeIn   JudgeInput
-	err       error
+	// verifyBoundMs is the goal's own outer wrapper bound (0 = verifier
+	// default).
+	verifyBoundMs int64
+	judge         GoalJudge
+	judgeIn       JudgeInput
+	err           error
 }
 
 // RequestComplete attempts to complete the active goal under the configured
@@ -231,10 +256,15 @@ func (m *GoalMode) beginCompletion(input GoalReasonInput, actor GoalActor) compl
 	if input.Reason == nil || strings.TrimSpace(*input.Reason) == "" {
 		return completionDecision{err: errMissingCompletionEvidence}
 	}
+	boundMs := int64(0)
+	if state.verifyTimeoutMs != nil {
+		boundMs = *state.verifyTimeoutMs
+	}
 	return completionDecision{
-		outcome:   CompleteVerifyFailed, // sentinel: machine verification required
-		verifyCmd: m.effectiveVerifyCommand(state),
-		judge:     m.judge,
+		outcome:       CompleteVerifyFailed, // sentinel: machine verification required
+		verifyCmd:     m.effectiveVerifyCommand(state),
+		verifyBoundMs: boundMs,
+		judge:         m.judge,
 		judgeIn: JudgeInput{
 			Objective:           state.objective,
 			CompletionCriterion: *state.completionCriterion,
@@ -260,7 +290,7 @@ func (m *GoalMode) effectiveVerifyCommand(state *goalStage) *string {
 func (m *GoalMode) runVerification(ctx context.Context, decision completionDecision) (*VerifyFailure, *VerifyEvidence) {
 	var evidence *VerifyEvidence
 	if decision.verifyCmd != nil {
-		outcome := m.verifier.Verify(ctx, *decision.verifyCmd)
+		outcome := m.verifyWithBound(ctx, *decision.verifyCmd, decision.verifyBoundMs)
 		evidence = &VerifyEvidence{
 			Command:    *decision.verifyCmd,
 			Output:     outcome.Output,
@@ -268,7 +298,13 @@ func (m *GoalMode) runVerification(ctx context.Context, decision completionDecis
 			TimeoutMs:  outcome.TimeoutMs,
 		}
 		if !outcome.OK {
-			return &VerifyFailure{Kind: "command", Detail: tailLines(outcome.Output, 10)}, evidence
+			return &VerifyFailure{
+				Kind:       "command",
+				Detail:     tailLines(outcome.Output, 10),
+				TimedOut:   outcome.TimedOut,
+				TimeoutMs:  outcome.TimeoutMs,
+				DurationMs: outcome.DurationMs,
+			}, evidence
 		}
 	}
 	if decision.judge != nil {
@@ -282,6 +318,18 @@ func (m *GoalMode) runVerification(ctx context.Context, decision completionDecis
 		}
 	}
 	return nil, evidence
+}
+
+// verifyWithBound runs the verify command under the goal's own bound when the
+// wired verifier supports per-run bounds, falling back to the verifier's
+// configured default otherwise. boundMs <= 0 means "use the default".
+func (m *GoalMode) verifyWithBound(ctx context.Context, command string, boundMs int64) VerifyOutcome {
+	if boundMs > 0 {
+		if bounded, ok := m.verifier.(BoundedVerifier); ok {
+			return bounded.VerifyBounded(ctx, command, time.Duration(boundMs)*time.Millisecond)
+		}
+	}
+	return m.verifier.Verify(ctx, command)
 }
 
 // finishCompletion closes the goal after successful verification, unless
@@ -356,6 +404,14 @@ type errorString string
 
 func (e errorString) Error() string { return string(e) }
 
+// formatMs renders a millisecond duration for failure messages.
+func formatMs(ms int64) string {
+	if ms <= 0 {
+		return "an unknown limit"
+	}
+	return (time.Duration(ms) * time.Millisecond).String()
+}
+
 // tailLines keeps at most n lines from the end of s so failure details stay
 // small enough for a tool result.
 func tailLines(s string, n int) string {
@@ -399,8 +455,11 @@ func BuildVerifyFailureMessage(result CompleteResult) string {
 		return "Verification failed."
 	}
 	var b strings.Builder
-	switch f.Kind {
-	case "command":
+	switch {
+	case f.TimedOut:
+		b.WriteString(fmt.Sprintf("The recorded verify command TIMED OUT after %s at the configured limit %s (the OUTER wrapper bound, not a -timeout inside the command). Output tail:\n",
+			formatMs(f.DurationMs), formatMs(f.TimeoutMs)))
+	case f.Kind == "command":
 		b.WriteString("The recorded verify command FAILED (exit non-zero). Output tail:\n")
 	default:
 		b.WriteString("The completion judge REJECTED the evidence. Rationale:\n")
@@ -413,6 +472,10 @@ func BuildVerifyFailureMessage(result CompleteResult) string {
 		return b.String()
 	}
 	b.WriteString(fmt.Sprintf("Verification failure #%d. The goal is still active: ", f.Streak))
+	if f.TimedOut {
+		b.WriteString("raise the goal's own `verifyTimeout` (it bounds the whole command) or narrow the command, then call complete again. Do NOT re-run the unchanged command.")
+		return b.String()
+	}
 	b.WriteString("fix what the failure shows, then call complete again with updated evidence in `reason`.")
 	return b.String()
 }

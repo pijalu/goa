@@ -28,7 +28,7 @@ func (q *fakeQueue) PrependGoal(i coregoal.UpcomingGoalInput) ([]coregoal.Upcomi
 }
 func (q *fakeQueue) insert(i coregoal.UpcomingGoalInput, front bool) ([]coregoal.UpcomingGoal, error) {
 	q.n++
-	x := coregoal.UpcomingGoal{ID: fmt.Sprintf("q%d", q.n), Objective: i.Objective, CompletionCriterion: i.CompletionCriterion, VerifyCommand: i.VerifyCommand, FreshContext: i.FreshContext, Handoff: i.Handoff}
+	x := coregoal.UpcomingGoal{ID: fmt.Sprintf("q%d", q.n), Objective: i.Objective, CompletionCriterion: i.CompletionCriterion, VerifyCommand: i.VerifyCommand, VerifyTimeoutMs: i.VerifyTimeoutMs, FreshContext: i.FreshContext, Handoff: i.Handoff}
 	if front {
 		q.goals = append([]coregoal.UpcomingGoal{x}, q.goals...)
 	} else {

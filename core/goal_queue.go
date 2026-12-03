@@ -173,6 +173,7 @@ func (s *GoalQueueStore) insertGoal(input goal.UpcomingGoalInput, front bool) ([
 		Objective:           strings.TrimSpace(input.Objective),
 		CompletionCriterion: goal.NormalizeOptionalText(input.CompletionCriterion),
 		VerifyCommand:       goal.NormalizeOptionalText(input.VerifyCommand),
+		VerifyTimeoutMs:     normalizeQueueTimeoutMs(input.VerifyTimeoutMs),
 		FreshContext:        input.FreshContext,
 		Team:                strings.TrimSpace(input.Team),
 		Handoff:             handoff,
@@ -188,6 +189,16 @@ func (s *GoalQueueStore) insertGoal(input goal.UpcomingGoalInput, front bool) ([
 		return nil, err
 	}
 	return goals, nil
+}
+
+// normalizeQueueTimeoutMs drops a non-positive queued bound so "no override"
+// has one representation.
+func normalizeQueueTimeoutMs(ms *int64) *int64 {
+	if ms == nil || *ms <= 0 {
+		return nil
+	}
+	v := *ms
+	return &v
 }
 
 // Update replaces the objective of the goal with the given ID.

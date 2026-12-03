@@ -98,3 +98,43 @@ func TestExecCommandVerifier_SetVerifyTimeout(t *testing.T) {
 		t.Errorf("TimeoutMs = %d, want default %v after zero reset", outcome.TimeoutMs, defaultGoalVerifyTimeout)
 	}
 }
+
+// TestExecCommandVerifier_BoundedOverridesDefault pins the per-goal outer bound
+// (bugs.md: "Expose and permit adjustment of the outer verification-wrapper
+// timeout independently of the inner test timeout"). The goal's bound wins over
+// the configured default, is reported, and a timeout marks the outcome TimedOut.
+func TestExecCommandVerifier_BoundedOverridesDefault(t *testing.T) {
+	v := newExecCommandVerifier(t.TempDir(), 30*time.Second)
+
+	outcome := v.VerifyBounded(context.Background(), "echo bounded", 45*time.Second)
+	if !outcome.OK {
+		t.Fatalf("echo must pass, got %+v", outcome)
+	}
+	if outcome.TimeoutMs != 45_000 {
+		t.Fatalf("TimeoutMs = %d, want the goal bound 45000", outcome.TimeoutMs)
+	}
+
+	timedOut := v.VerifyBounded(context.Background(), "sleep 5", 100*time.Millisecond)
+	if timedOut.OK || !timedOut.TimedOut {
+		t.Fatalf("bound-exceeded run must fail with TimedOut, got %+v", timedOut)
+	}
+	if timedOut.TimeoutMs != 100 {
+		t.Fatalf("TimeoutMs = %d, want 100", timedOut.TimeoutMs)
+	}
+	if timedOut.DurationMs <= 0 {
+		t.Fatalf("elapsed time must be reported, got %d", timedOut.DurationMs)
+	}
+}
+
+// TestExecCommandVerifier_BoundedFallsBackAndClamps: a zero bound uses the
+// configured default, and an over-ceiling bound is clamped to the supported
+// maximum (the ceiling is never unbounded).
+func TestExecCommandVerifier_BoundedFallsBackAndClamps(t *testing.T) {
+	v := newExecCommandVerifier(t.TempDir(), 30*time.Second)
+	if got := v.VerifyBounded(context.Background(), "echo x", 0); got.TimeoutMs != 30_000 {
+		t.Fatalf("zero bound TimeoutMs = %d, want the default 30000", got.TimeoutMs)
+	}
+	if got := v.VerifyBounded(context.Background(), "echo x", 100*time.Hour); got.TimeoutMs != config.MaxGoalVerifyTimeout.Milliseconds() {
+		t.Fatalf("over-ceiling bound TimeoutMs = %d, want clamp to %d", got.TimeoutMs, config.MaxGoalVerifyTimeout.Milliseconds())
+	}
+}

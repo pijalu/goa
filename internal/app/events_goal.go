@@ -82,6 +82,7 @@ func (a *App) promoteQueuedGoal(pauseCause *promotePauseCause) {
 		Name:                removed.Name,
 		CompletionCriterion: removed.CompletionCriterion,
 		VerifyCommand:       removed.VerifyCommand,
+		VerifyTimeoutMs:     removed.VerifyTimeoutMs,
 		FreshContext:        removed.FreshContext,
 		Team:                removed.Team,
 		Handoff:             handoff,
