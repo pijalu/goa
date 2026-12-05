@@ -5,8 +5,10 @@ package agentic
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"strings"
 
+	"github.com/pijalu/goa/internal/agentic/provider"
 	"github.com/pijalu/goa/internal/embeddoc"
 )
 
@@ -74,7 +76,9 @@ const elidedToolResultContent = "[tool result elided]"
 func (a *Agent) Compact(ctx context.Context) error {
 	a.lockHistoryActivity()
 	defer a.activityMu.Unlock()
-	return a.compactOrdered(ctx, a.compactSlotStrategy(), false)
+	// Manual compaction runs at a turn boundary: the user's next message is the
+	// continuation point, so the bare checkpoint pair is the correct landing.
+	return a.compactOrdered(ctx, a.compactSlotStrategy(), false, false)
 }
 
 // compactSlotStrategy resolves the strategy slot a full-window compaction
@@ -98,10 +102,17 @@ func (a *Agent) compactSlotStrategy() CompressionStrategy {
 // — an explicit summarize must produce an LLM summary — while remote
 // compaction (a server-side summarize) may still serve the request. B44.
 //
+// resume marks a compaction that runs while the turn is IN FLIGHT (prepareTurn
+// before the first request of a user turn, startStreamRound round>0 with tool
+// results pending, on-error recovery). Those callers land the checkpoint pair
+// plus the current turn's continuation tail so the next request still carries
+// the live task instead of ending on the checkpoint echo — see
+// agent_compress_continuation.go.
+//
 // The prune pass runs AHEAD of the transaction: when it resolves the context
 // pressure on its own, no compaction of any kind is needed and no strategy
 // fires (the pruned history stays as-is).
-func (a *Agent) compactOrdered(ctx context.Context, slot CompressionStrategy, explicitSummarize bool) error {
+func (a *Agent) compactOrdered(ctx context.Context, slot CompressionStrategy, explicitSummarize, resume bool) error {
 	a.mu.Lock()
 	empty := len(a.history) == 0
 	before := a.computeContextStats()
@@ -165,21 +176,13 @@ func (a *Agent) compactOrdered(ctx context.Context, slot CompressionStrategy, ex
 		return err
 	}
 
-	summary, usage, err := a.summarizeHistory(ctx)
-	if err != nil && isContextLengthError(err) {
-		// Summarize self-overflowed: the history to summarize was too big for
-		// the window. Now — and only now — apply micro compaction to create
-		// enough space, then retry summarize on the reduced input.
-		if a.cfg.Logger != nil {
-			a.cfg.Logger.Log(Info, "Compact: summarize overflowed (%v); applying micro compaction to make room and retrying", err)
-		}
-		a.applyMicroForSummarize()
-		// Guarantee the retry fits (bug-2: summarize must always fit the
-		// window): micro only truncates tool payloads, so a chat-heavy history
-		// can still overflow. When the estimated summarize request is still
-		// oversized, drop the oldest messages (chain-safe) until it fits.
-		a.shrinkHistoryForSummarizeRetry()
-		summary, usage, err = a.summarizeHistory(ctx)
+	summary, usage, err := a.summarizeForCompaction(ctx)
+	if errors.Is(err, errNothingToSummarize) {
+		// Nothing to condense (the history carries no conversation messages):
+		// close the transaction without touching history instead of landing a
+		// blank checkpoint over it.
+		a.emitCompactionTxEnd(txID, "")
+		return nil
 	}
 	if err != nil {
 		// Failed attempt: close the transaction with the error so the log
@@ -189,33 +192,11 @@ func (a *Agent) compactOrdered(ctx context.Context, slot CompressionStrategy, ex
 		return err
 	}
 
-	// Guarantee the landed summary fits (bug-2, output side): a verbose model
-	// can return a summary large enough to keep the window over the ceiling,
-	// which would re-trigger compression (or the destructive fallback) on the
-	// very next turn. Cap the summary to the available history budget before
-	// it replaces the conversation.
-	summary = a.fitSummaryToWindow(summary)
-
-	// Replace history with a valid, cache-stable role sequence. The system
-	// prompt is NOT stored here: buildProviderContext sends it via
-	// Context.SystemPrompt, so storing it would duplicate it on the next turn.
-	// Previously Compact stored [system, assistant] (assistant-first after the
-	// index-0 system skip, rejected by strict providers) and obliterated the
-	// provider's prompt cache by wholesale prefix replacement.
-	a.mu.Lock()
-	removed := len(a.history) - 2
+	shadowedEnd, summary := a.landCheckpoint(summary, resume)
+	removed := shadowedEnd - 2
 	if removed < 0 {
 		removed = 0
 	}
-	shadowedEnd := len(a.history)
-	a.history = []Message{
-		{Type: Content, Role: User, Content: frameCompactedSummary(summary)},
-		{Type: Content, Role: Assistant, Content: summary},
-	}
-	a.cacheGeneration++
-	// History was replaced wholesale: the recorded provider prompt is stale.
-	a.invalidateContextUsageLocked()
-	a.mu.Unlock()
 
 	// CX4: record the completed summary (shadowed range, freed tokens,
 	// provider/model, summarize-call usage), then close the transaction. The
@@ -244,6 +225,74 @@ func (a *Agent) compactOrdered(ctx context.Context, slot CompressionStrategy, ex
 	// strategy label like every other compression path.
 	a.emitCompaction(string(CompressionSummarize), before, after, removed, 0, summary)
 	return nil
+}
+
+// summarizeForCompaction runs the summarize call and, when the input itself
+// overflowed the window, makes room and retries once on the shrunk input.
+//
+// The overflow path is the single place micro compaction mutates history for a
+// summarize: micro only truncates tool payloads, so a chat-heavy history can
+// still overflow — shrinkHistoryForSummarizeRetry then drops the oldest messages
+// (chain-safe, never the current turn's tail) until the request fits (bug-2:
+// summarize must always fit the window).
+//
+// errNothingToSummarize is returned unchanged and never retried: the input
+// carried no conversation messages at all, so no LLM call could condense it.
+func (a *Agent) summarizeForCompaction(ctx context.Context) (string, *provider.Usage, error) {
+	summary, usage, err := a.summarizeHistory(ctx)
+	if err == nil || errors.Is(err, errNothingToSummarize) || !isContextLengthError(err) {
+		return summary, usage, err
+	}
+	if a.cfg.Logger != nil {
+		a.cfg.Logger.Log(Info, "Compact: summarize overflowed (%v); applying micro compaction to make room and retrying", err)
+	}
+	a.applyMicroForSummarize()
+	a.shrinkHistoryForSummarizeRetry()
+	return a.summarizeHistory(ctx)
+}
+
+// landCheckpoint replaces history with the checkpoint pair and returns the end
+// of the shadowed range together with the summary as actually landed.
+//
+// For an in-flight (automatic) compaction — resume=true — the pair is followed by
+// the current turn's continuation tail; resume=false (manual /compress, idle
+// summarize) keeps the bare pair, because those run at a turn boundary where the
+// user's next message is the continuation point. The tail keeps the live task
+// (the user's request and/or the pending tool results) in context, so the next
+// request does not end on the checkpoint echo — the failure that made an
+// automatically compacted turn restate its own checkpoint and stop
+// (agent_compress_continuation.go).
+//
+// The returned summary is fitted to the window with the tail's tokens reserved: a
+// verbose model can otherwise return a summary large enough to keep the window
+// over the ceiling that fired the compaction (bug-2, output side).
+func (a *Agent) landCheckpoint(summary string, resume bool) (shadowedEnd int, landedSummary string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	tail := []Message(nil)
+	shadowedEnd = len(a.history)
+	if resume {
+		shadowedEnd, tail = a.continuationTail(a.history)
+	}
+	landedSummary = a.fitSummaryToWindow(summary, continuationTailTokens(tail))
+
+	// Replace history with a valid, cache-stable role sequence. The system
+	// prompt is NOT stored here: buildProviderContext sends it via
+	// Context.SystemPrompt, so storing it would duplicate it on the next turn.
+	// Previously Compact stored [system, assistant] (assistant-first after the
+	// index-0 system skip, rejected by strict providers) and obliterated the
+	// provider's prompt cache by wholesale prefix replacement.
+	landed := make([]Message, 0, 2+len(tail))
+	landed = append(landed,
+		Message{Type: Content, Role: User, Content: frameCompactedSummary(landedSummary)},
+		Message{Type: Content, Role: Assistant, Content: landedSummary})
+	landed = append(landed, tail...)
+	a.history = landed
+	a.cacheGeneration++
+	// History was replaced wholesale: the recorded provider prompt is stale.
+	a.invalidateContextUsageLocked()
+	return shadowedEnd, landedSummary
 }
 
 // tryPreferredCompaction runs the Phase 2b.3 preferred strategies — the ones
@@ -407,6 +456,26 @@ func (a *Agent) dropOldestToFitLocked(budget int) compactionResult {
 		}
 		dropped += tok[k]
 	}
+	// Never drop the current turn's continuation start. When the budget cannot
+	// fit even the newest messages (one huge user message, a tiny window) the
+	// cut would consume the whole history and leave buildProviderHistory with
+	// NOTHING to summarize — an empty request that used to return a blank
+	// summary with no error and land a checkpoint that wiped the conversation.
+	// Keeping the last user message and what follows it means the retried
+	// summarize carries real content; if that span alone still exceeds the
+	// window the provider rejects the retry and the caller's ceiling fallback
+	// owns the decision, instead of compaction silently discarding history.
+	keepFrom := continuationTailBoundary(a.history)
+	if keepFrom < 1 {
+		keepFrom = 1
+	}
+	if cut > keepFrom {
+		cut = keepFrom
+		dropped = 0
+		for k := 1; k < cut; k++ {
+			dropped += tok[k]
+		}
+	}
 	// Advance past orphaned tool results (strict providers reject a leading
 	// tool message with no preceding tool_calls).
 	for cut < len(a.history) && a.history[cut].Role == ToolRole {
@@ -423,23 +492,28 @@ func (a *Agent) dropOldestToFitLocked(budget int) compactionResult {
 const summaryTruncationNote = "\n\n[summary truncated to fit the context window]"
 
 // fitSummaryToWindow caps the produced summary so the compacted history (the
-// [summary-request, summary] pair) fits the history budget under the hard
-// ceiling. The pair stores the summary TWICE (the framed request message wraps
-// the summary in the preamble + tags, and the assistant reply carries it
-// verbatim), plus per-message overhead — so the budget each copy must fit is
-// roughly half the history budget. The cap is measured against the real token
-// estimator (not a chars→tokens guess) and trimmed iteratively, so the landed
-// pair is guaranteed under the ceiling. This prevents the next turn from
-// re-firing compression — or the destructive fallback — on a just-compacted
-// conversation (bug-2, output side).
-func (a *Agent) fitSummaryToWindow(summary string) string {
+// [summary-request, summary] pair plus any preserved continuation tail) fits
+// the history budget under the hard ceiling. The pair stores the summary TWICE
+// (the framed request message wraps the summary in the preamble + tags, and the
+// assistant reply carries it verbatim), plus per-message overhead — so the
+// budget each copy must fit is roughly half the remaining history budget.
+// reserved is the token cost of content the caller lands verbatim next to the
+// pair (the automatic-compaction continuation tail, 0 for a manual compaction),
+// subtracted up front so the landed context can never sit over the ceiling that
+// fired the compaction. The cap is measured against the real token estimator
+// (not a chars→tokens guess) and trimmed iteratively, so the landed pair is
+// guaranteed under the ceiling. This prevents the next turn from re-firing
+// compression — or the destructive fallback — on a just-compacted conversation
+// (bug-2, output side).
+func (a *Agent) fitSummaryToWindow(summary string, reserved int) string {
 	maxTokens := a.effectiveMaxTokens()
 	if maxTokens <= 0 {
 		return summary
 	}
 	hard := a.cfg.ContextCompression.resolveThresholds().effectiveHard()
-	// Budget for the summary-bearing history (the pair), excluding fixed cost.
-	budget := maxTokens*hard/100 - a.fixedCostTokens()
+	// Budget for the summary-bearing history (the pair), excluding fixed cost
+	// and anything the caller lands verbatim alongside it.
+	budget := maxTokens*hard/100 - a.fixedCostTokens() - reserved
 	if budget < 0 {
 		budget = 0
 	}

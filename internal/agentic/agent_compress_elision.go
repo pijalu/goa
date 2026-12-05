@@ -32,7 +32,7 @@ func (a *Agent) runSelective() (ContextStats, compactionResult) {
 // free enough, a single "hybrid" event fires; when they escalate to Compact,
 // Compact emits its own "summarize" event and no "hybrid" event fires (the
 // elision/selective work is subsumed by the summarize).
-func (a *Agent) compressHybrid(ctx context.Context) error {
+func (a *Agent) compressHybrid(ctx context.Context, resume bool) error {
 	threshold := a.cfg.ContextCompression.resolveThresholds().effectiveHard()
 
 	a.mu.Lock()
@@ -53,7 +53,7 @@ func (a *Agent) compressHybrid(ctx context.Context) error {
 		a.emitCompactionResult(string(CompressionHybrid), before, res, "")
 		return nil
 	}
-	return a.Compact(ctx)
+	return a.compactOrdered(ctx, a.compactSlotStrategy(), false, resume)
 }
 
 // compressToolElision replaces old tool arguments and results with placeholders.

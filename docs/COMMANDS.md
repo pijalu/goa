@@ -141,6 +141,14 @@ omitted fields inherit the global values, while explicit zeroes remain
 model-specific. Edit them under `/config → Compression → Advanced → Per-model
 overrides`. See CONFIGURATION.md.
 
+Manual and idle summarization land the bare checkpoint pair (the framed request
+plus the summary), because they run at a turn boundary where your next message
+is the continuation point. An AUTOMATIC summarize that fires while a turn is in
+flight additionally preserves the current turn — your request and the tool
+results the agent has not acted on yet — so the agent keeps working instead of
+answering with its own checkpoint. See `LIMITS.md` →
+“Checkpoint landing shape”.
+
 ### `/copy` — Copy last response to clipboard
 
 ```

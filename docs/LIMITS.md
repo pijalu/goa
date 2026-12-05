@@ -94,6 +94,34 @@ consumed by current runtime paths. `execution.activity_timeout` is NOT one of
 them: it is the live stream byte-idle budget (`"2m"`), with the event-stall
 watchdog at `3/4` of it — see the stall-timing section in `CONFIGURATION.md`.
 
+### Checkpoint landing shape
+
+A summarize compaction replaces history with a checkpoint pair — a framed user
+message carrying the structured summary, plus the model's summary as the
+technically required assistant reply — and what follows that pair depends on WHY
+the compaction ran:
+
+| Trigger | Landing |
+|---|---|
+| Automatic: turn in flight (pre-turn, mid-turn with pending tool results, on-error recovery) | Pair **+ continuation tail**: every message from the last user message onward, widened backwards so no tool-call chain is split |
+| Manual `/compress` (incl. `:summarize`), idle summarize | Pair only (turn boundary: the user's next message is the continuation point) |
+
+The tail exists because a pair-only landing at a turn boundary hands the model a
+request that ENDS on the checkpoint echo; with nothing pending to act on, the
+model restates the summary and, since a full restatement looks like a finished
+answer, the turn ends silently. The tail keeps the live work (the current
+request and the tool results the model has not acted on yet) as the last thing
+in the request. It is bounded to half of the headroom under the hard ceiling,
+the checkpoint pair taking the other half; when it exceeds that share the OLDEST
+tool-result bodies are replaced with the micro-compaction marker. User content and
+the newest tool result are never elided — if the tail still cannot fit, the
+ceiling enforcer owns the outcome.
+
+The checkpoint contract itself (`internal/agentic/compaction_instruction.md`) also
+carries a `## Restart Directive`: an imperative, second-person resume order that
+names the current focus, so the durable summary tells the resuming model to
+continue the work rather than re-read or restart it.
+
 ## Goals (budgets & watchdogs)
 
 | Key | Default | Description |

@@ -4,6 +4,17 @@ package agentic
 
 import "context"
 
+// compressIntent states WHY a compression pass runs. The two flags are
+// independent: force bypasses per-strategy internal thresholds (a user-invoked
+// invocation must always do work), while resume marks a pass that runs while a
+// turn is IN FLIGHT — a full compaction then lands the current turn's
+// continuation tail instead of the bare checkpoint pair
+// (agent_compress_continuation.go).
+type compressIntent struct {
+	force  bool
+	resume bool
+}
+
 func (a *Agent) MaybeCompress(ctx context.Context) error {
 	return a.MaybeCompressWith(ctx, "", true)
 }
@@ -24,7 +35,7 @@ func (a *Agent) MaybeCompressWith(ctx context.Context, strategy CompressionStrat
 	if a.cfg.Logger != nil {
 		a.cfg.Logger.Log(Info, "Manual context compression triggered (strategy=%s force=%v)", strategy, force)
 	}
-	return a.compressHistoryWith(ctx, strategy, force)
+	return a.compressHistoryWith(ctx, strategy, compressIntent{force: force})
 }
 
 // maybeCompress checks context usage and triggers compression if needed.
@@ -102,9 +113,11 @@ func (a *Agent) maybeCompress(ctx context.Context) error {
 	}
 }
 
-// compressAndReportWith applies the given strategy and emits fresh stats.
+// compressAndReportWith applies the given strategy and emits fresh stats. It is
+// the automatic (threshold) entry point, so a full compaction resumes the
+// in-flight turn.
 func (a *Agent) compressAndReportWith(ctx context.Context, strategy CompressionStrategy) error {
-	if err := a.compressHistoryWith(ctx, strategy, false); err != nil {
+	if err := a.compressHistoryWith(ctx, strategy, compressIntent{resume: true}); err != nil {
 		if a.cfg.Logger != nil {
 			a.cfg.Logger.Log(Error, "Context compression failed: %v", err)
 		}
@@ -117,7 +130,7 @@ func (a *Agent) compressAndReportWith(ctx context.Context, strategy CompressionS
 // compressSoftAndReport applies the soft-layer strategy and emits fresh
 // stats. The configured method runs verbatim (empty = micro).
 func (a *Agent) compressSoftAndReport(ctx context.Context, strategy CompressionStrategy) error {
-	if err := a.compressHistoryWith(ctx, strategy, false); err != nil {
+	if err := a.compressHistoryWith(ctx, strategy, compressIntent{resume: true}); err != nil {
 		if a.cfg.Logger != nil {
 			a.cfg.Logger.Log(Error, "Soft-tier context compression failed: %v", err)
 		}
@@ -153,7 +166,8 @@ func (a *Agent) proactiveTier(rt resolvedThresholds, maxTokens int) compressionT
 // those thresholds so that a manual /compress invocation always does
 // something visible, even when usage is below the configured ratio.
 // An empty strategy falls back to tool_elision (the zero-cost default).
-func (a *Agent) compressHistoryWith(ctx context.Context, strategy CompressionStrategy, force bool) error {
+func (a *Agent) compressHistoryWith(ctx context.Context, strategy CompressionStrategy, intent compressIntent) error {
+	force := intent.force
 	if strategy == "" {
 		strategy = CompressionToolElision
 	}
@@ -170,15 +184,15 @@ func (a *Agent) compressHistoryWith(ctx context.Context, strategy CompressionStr
 		// compactOrdered with the summarize slot pinned explicit, so the
 		// fresh_window upgrade (zero-LLM window reset) cannot fire; remote
 		// compaction — a server-side summarize — may still serve it.
-		return a.compactOrdered(ctx, CompressionSummarize, true)
+		return a.compactOrdered(ctx, CompressionSummarize, true, intent.resume)
 	case CompressionFreshWindow:
 		// Fresh window routes through compactOrdered with itself as the
 		// escalation slot so the Phase 2b.3 ordering holds even on a layer
 		// that named it directly: remote_compact still wins when available,
 		// then the zero-LLM window reset runs.
-		return a.compactOrdered(ctx, CompressionFreshWindow, false)
+		return a.compactOrdered(ctx, CompressionFreshWindow, false, intent.resume)
 	case CompressionHybrid:
-		return a.compressHybrid(ctx)
+		return a.compressHybrid(ctx, intent.resume)
 	case CompressionMicro:
 		before, res := a.microCompactForced(force)
 		a.emitCompactionResult(string(CompressionMicro), before, res, "")

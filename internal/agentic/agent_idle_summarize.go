@@ -190,7 +190,7 @@ func (a *Agent) runIdleSummarize(ctx context.Context) error {
 		return nil
 	}
 
-	if err := a.compressHistoryWith(ctx, CompressionSummarize, true); err != nil {
+	if err := a.compressHistoryWith(ctx, CompressionSummarize, compressIntent{force: true}); err != nil {
 		if ctx.Err() == nil {
 			a.emitIdleSummarizeFailure(err)
 		}

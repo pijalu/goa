@@ -4,12 +4,21 @@ package agentic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/pijalu/goa/internal/agentic/provider"
 )
+
+// errNothingToSummarize reports that the summarize request ended up with no
+// conversation messages at all (history holds only the system prompt, or the
+// shrink pass left nothing). It is NOT a failure: compactOrdered treats it as a
+// no-op. It exists because the alternative — returning an empty summary with a
+// nil error — made Compact land a checkpoint whose summary was blank, silently
+// wiping the conversation it was supposed to condense.
+var errNothingToSummarize = errors.New("summarize: no conversation messages to summarize")
 
 func (a *Agent) applyMicroLocked(cfg MicroCompactionConfig) compactionResult {
 	if len(a.history) == 0 {
@@ -101,7 +110,7 @@ func (a *Agent) summarizeStreamOnce(ctx context.Context, model provider.Model, o
 	// own system prompt, tools, and shadowed-region messages verbatim").
 	pCtx := a.buildProviderContext(ctx)
 	if len(pCtx.Messages) == 0 {
-		return "", nil, nil
+		return "", nil, errNothingToSummarize
 	}
 	pCtx.Messages = append(pCtx.Messages, provider.Message{
 		Role: provider.RoleUser,

@@ -208,7 +208,7 @@ func TestCompressToolElision_EmitsCompactEvent(t *testing.T) {
 	obs := &mockEventObserver{}
 	agent.AddObserver(obs)
 
-	if err := agent.compressHistoryWith(context.Background(), CompressionToolElision, true); err != nil {
+	if err := agent.compressHistoryWith(context.Background(), CompressionToolElision, compressIntent{force: true}); err != nil {
 		t.Fatalf("compressHistoryWith: %v", err)
 	}
 
@@ -238,7 +238,7 @@ func TestCompressToolElision_NoEventWhenNothingToDo(t *testing.T) {
 	agent.AddObserver(obs)
 
 	// force=false with a cold cache: the count boundary is 1, nothing elides.
-	if err := agent.compressHistoryWith(context.Background(), CompressionToolElision, false); err != nil {
+	if err := agent.compressHistoryWith(context.Background(), CompressionToolElision, compressIntent{}); err != nil {
 		t.Fatalf("compressHistoryWith: %v", err)
 	}
 	if n := len(compactEvents(obs)); n != 0 {
@@ -266,7 +266,7 @@ func TestCompressSelective_EmitsCompactEvent(t *testing.T) {
 	obs := &mockEventObserver{}
 	agent.AddObserver(obs)
 
-	if err := agent.compressHistoryWith(context.Background(), CompressionSelective, false); err != nil {
+	if err := agent.compressHistoryWith(context.Background(), CompressionSelective, compressIntent{}); err != nil {
 		t.Fatalf("compressHistoryWith: %v", err)
 	}
 
@@ -306,7 +306,7 @@ func TestCompressHybrid_EmitsSingleCompactEvent(t *testing.T) {
 	obs := &mockEventObserver{}
 	agent.AddObserver(obs)
 
-	if err := agent.compressHybrid(context.Background()); err != nil {
+	if err := agent.compressHybrid(context.Background(), false); err != nil {
 		t.Fatalf("compressHybrid: %v", err)
 	}
 
@@ -335,7 +335,7 @@ func TestCompressHistoryWith_MicroEmitsOnce(t *testing.T) {
 	obs := &mockEventObserver{}
 	agent.AddObserver(obs)
 
-	if err := agent.compressHistoryWith(context.Background(), CompressionMicro, true); err != nil {
+	if err := agent.compressHistoryWith(context.Background(), CompressionMicro, compressIntent{force: true}); err != nil {
 		t.Fatalf("compressHistoryWith micro: %v", err)
 	}
 

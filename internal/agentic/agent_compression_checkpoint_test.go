@@ -12,9 +12,12 @@ import (
 	"github.com/pijalu/goa/internal/agentic/provider"
 )
 
-// compactionCheckpointHeaders are the 8 sections of the CX3 checkpoint
-// contract, in the exact order the instruction must list them (ported
-// verbatim from dsh compaction-basic summarizer.ts COMPACTION_INSTRUCTION).
+// compactionCheckpointHeaders are the sections of the CX3 checkpoint contract,
+// in the exact order the instruction must list them (ported from dsh
+// compaction-basic summarizer.ts COMPACTION_INSTRUCTION; ## Restart Directive is
+// the goa addition that hands the resuming model an imperative resume order so
+// an automatically compacted turn continues its work instead of restating the
+// checkpoint — 2026-12-05 got export).
 var compactionCheckpointHeaders = []string{
 	"## Primary Request and Intent",
 	"## Key Technical Concepts",
@@ -23,6 +26,7 @@ var compactionCheckpointHeaders = []string{
 	"## Pending Jobs",
 	"## Current Work",
 	"## Next Step",
+	"## Restart Directive",
 	"## Critical Context",
 }
 
