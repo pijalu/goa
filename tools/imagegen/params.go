@@ -106,12 +106,19 @@ func (p params) validateShape() *internal.ToolError {
 // applyDefaults fills the shape defaults from config so a codec always has a
 // complete request. It never overrides a value the model set, and it leaves a
 // native size alone: a size and a computed shape are two answers to one question.
-func (p params) applyDefaults(cfg *config.Config) params {
+//
+// A default the selected route cannot honour is not applied. The default is the
+// tool's suggestion, not a user request: sending it to a route that only accepts
+// `size` would make every call fail with `unsupported_option` before the user ever
+// chose a shape (§7.8 rejects what the *caller* asked for; it must not reject what
+// the tool volunteered). An explicitly passed value is still validated and still
+// fails closed.
+func (p params) applyDefaults(cfg *config.Config, caps schema.ImageCapabilities) params {
 	ig := cfg.Tools.ImageGeneration
-	if p.Aspect == "" && p.Size == "" {
+	if p.Aspect == "" && p.Size == "" && caps.Aspect {
 		p.Aspect = ig.AspectOrDefault()
 	}
-	if p.Resolution == "" && p.Size == "" {
+	if p.Resolution == "" && p.Size == "" && caps.Resolution {
 		p.Resolution = ig.ResolutionOrDefault()
 	}
 	return p

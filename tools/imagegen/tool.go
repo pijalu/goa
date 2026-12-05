@@ -318,14 +318,17 @@ func (t *Tool) prepare(cfg *config.Config, p params) (call, *internal.ToolError)
 	if err != nil {
 		return call{}, err
 	}
-	p = p.applyDefaults(cfg)
+	// The route is known before the defaults are applied, so a default the route
+	// cannot honour is never sent (§7.8).
+	caps := images.CapabilitiesFor(ref)
+	p = p.applyDefaults(cfg, caps)
 	jail := t.layout(cfg, p)
 	specs, err := resolveInputSpecs(p.Images, jail)
 	if err != nil {
 		return call{}, err
 	}
 	request := p.request(ref, specs)
-	if imgErr := images.ValidateRequest(ref.Provider, request, images.CapabilitiesFor(ref)); imgErr != nil {
+	if imgErr := images.ValidateRequest(ref.Provider, request, caps); imgErr != nil {
 		return call{}, imageToolError(imgErr)
 	}
 	dest, err := resolvePlan(jail)
