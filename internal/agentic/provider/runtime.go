@@ -277,19 +277,11 @@ func resolveURL(model schema.Model, profile schema.VariantProfile) string {
 	return schema.ResolveURLTemplate(baseURL)
 }
 
-// codexResponsesURL normalizes a Codex base URL to the responses endpoint,
-// mirroring Pi's resolveCodexUrl: the ChatGPT subscription transport serves
-// the responses API at {base}/codex/responses (the base
-// https://chatgpt.com/backend-api has no bare responses route and 404s).
+// codexResponsesURL normalizes a Codex base URL to the responses endpoint. The
+// rule lives in schema (schema.CodexResponsesURL) so the image tool can share it
+// instead of growing a second copy.
 func codexResponsesURL(baseURL string) string {
-	u := strings.TrimRight(baseURL, "/")
-	if strings.HasSuffix(u, "/codex/responses") {
-		return u
-	}
-	if strings.HasSuffix(u, "/codex") {
-		return u + "/responses"
-	}
-	return u + "/codex/responses"
+	return schema.CodexResponsesURL(baseURL)
 }
 
 func defaultBaseURL(model schema.Model, profile schema.VariantProfile) string {
