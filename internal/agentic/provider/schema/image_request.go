@@ -551,6 +551,34 @@ func adviceNetwork(e *ImageError, tool string) string {
 // whose message mentions a spend limit is insufficient_quota, not auth), which
 // is why this is a default and not a closed switch.
 func KindForStatus(status int) ImageErrorKind {
+	return KindForCode(status, "")
+}
+
+// policyCodes are the machine-readable codes a host uses for "the prompt was
+// refused by moderation". They are codes, not prose: sniffing a refusal out of a
+// message is how a rate limit gets mistaken for censorship.
+var policyCodes = map[string]bool{
+	"content_policy_violation":  true,
+	"moderation_blocked":        true,
+	"moderation_blocked_prompt": true,
+	"safety_system":             true,
+	"content_filter":            true,
+	"safety":                    true,
+}
+
+// KindForCode maps a status plus the host's own error code onto the taxonomy. The
+// code wins where it is decisive: a 400 is the status of half the failures in this
+// API, and only the code distinguishes a refused prompt (retry once, reworded) from
+// a malformed request (fix the argument).
+func KindForCode(status int, code string) ImageErrorKind {
+	if policyCodes[strings.ToLower(strings.TrimSpace(code))] {
+		return ImageErrorContentPolicy
+	}
+	return kindForStatus(status)
+}
+
+// kindForStatus is the status-only default.
+func kindForStatus(status int) ImageErrorKind {
 	switch {
 	case status == 0:
 		return ImageErrorNetwork

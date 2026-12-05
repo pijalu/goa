@@ -62,9 +62,10 @@ func getJSON(ctx context.Context, endpoint ImageEndpoint, path string, out any) 
 // disable a route, so the point of the taxonomy here is a readable message — and
 // the host's own words, extracted from its envelope, are the readable part.
 func httpError(provider string, status int, body []byte) *schema.ImageError {
-	imgErr := schema.NewImageError(schema.KindForStatus(status), provider, nil)
+	code := ErrorCode(body)
+	imgErr := schema.NewImageError(schema.KindForCode(status, code), provider, nil)
 	imgErr.Status = status
-	imgErr.Code = ErrorCode(body)
+	imgErr.Code = code
 	imgErr.Detail = truncateDetail(ErrorMessage(body))
 	return imgErr
 }

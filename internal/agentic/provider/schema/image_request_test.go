@@ -204,6 +204,34 @@ func TestKindForStatus(t *testing.T) {
 	}
 }
 
+// TestKindForCode pins the one place where the host's code outranks the status. A
+// 400 is the status of most failures in this API, so without the code a refused
+// prompt would be reported as a malformed request and get "fix the argument"
+// advice for something the caller can only reword.
+func TestKindForCode(t *testing.T) {
+	tests := []struct {
+		status int
+		code   string
+		want   ImageErrorKind
+	}{
+		{400, "content_policy_violation", ImageErrorContentPolicy},
+		{400, "moderation_blocked", ImageErrorContentPolicy},
+		{400, "SAFETY", ImageErrorContentPolicy},
+		{400, "  content_filter  ", ImageErrorContentPolicy},
+		{400, "invalid_value", ImageErrorInvalidRequest},
+		{401, "content_policy_violation", ImageErrorContentPolicy},
+		{429, "", ImageErrorRateLimit},
+		{500, "boom", ImageErrorServer},
+	}
+	for _, tc := range tests {
+		t.Run(tc.code, func(t *testing.T) {
+			if got := KindForCode(tc.status, tc.code); got != tc.want {
+				t.Fatalf("KindForCode(%d, %q) = %q, want %q", tc.status, tc.code, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestImageErrorKindRetryable(t *testing.T) {
 	tests := []struct {
 		kind ImageErrorKind

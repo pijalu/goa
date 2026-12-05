@@ -490,7 +490,7 @@ func TestGenerateErrors(t *testing.T) {
 			name:   "content policy",
 			status: http.StatusBadRequest,
 			body:   `{"error":{"message":"rejected","code":"content_policy_violation"}}`,
-			want:   schema.ImageErrorInvalidRequest,
+			want:   schema.ImageErrorContentPolicy,
 			code:   "content_policy_violation",
 		},
 		{
