@@ -14,6 +14,7 @@ import (
 	_ "github.com/pijalu/goa/internal/agentic/provider/google"
 	_ "github.com/pijalu/goa/internal/agentic/provider/mistral"
 	_ "github.com/pijalu/goa/internal/agentic/provider/openai"
+	_ "github.com/pijalu/goa/internal/agentic/provider/openrouter"
 )
 
 func main() {
