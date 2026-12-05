@@ -482,3 +482,31 @@ func TestBlockedPromptWithoutMessage(t *testing.T) {
 		t.Fatalf("error = %v, want content_policy naming the reason", imgErr)
 	}
 }
+
+// TestGenerateContentFailsOnUnreadableInput covers the input-materialising failure:
+// a path this side cannot read must fail before the request is sent, because the
+// alternative is paying for a render that silently dropped the reference image.
+func TestGenerateContentFailsOnUnreadableInput(t *testing.T) {
+	server, record := newServer(t, http.StatusOK, generateFixture())
+	_, genErr := (&ImagesProvider{}).Generate(context.Background(), endpointFor(server, schema.ApiGoogleImages),
+		schema.ImageRequest{Model: "m", Prompt: "p", Images: []schema.ImageAssetSpec{{Path: "/nonexistent/ref.png"}}})
+	imgErr := mustImageError(t, genErr)
+	if imgErr.Kind != schema.ImageErrorInvalidRequest {
+		t.Fatalf("Kind = %v, want invalid_request for an unreadable input path", imgErr.Kind)
+	}
+	if record.body != nil {
+		t.Fatal("the host received a body, want the failure before the request")
+	}
+}
+
+// TestGenerateContentFailsOnEmptyInputSpec covers the spec that names no source at
+// all: there are no bytes to send and no way to guess them.
+func TestGenerateContentFailsOnEmptyInputSpec(t *testing.T) {
+	server, _ := newServer(t, http.StatusOK, generateFixture())
+	_, genErr := (&ImagesProvider{}).Generate(context.Background(), endpointFor(server, schema.ApiGoogleImages),
+		schema.ImageRequest{Model: "m", Prompt: "p", Images: []schema.ImageAssetSpec{{}}})
+	imgErr := mustImageError(t, genErr)
+	if imgErr.Kind != schema.ImageErrorInvalidRequest || !strings.Contains(imgErr.Detail, "no path, URL or bytes") {
+		t.Fatalf("error = %v, want invalid_request naming the empty spec", imgErr)
+	}
+}
