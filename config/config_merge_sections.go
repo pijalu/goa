@@ -187,6 +187,7 @@ func (c *Config) mergeTools(other *Config) {
 	mergeWriteFile(&c.Tools.Write, &other.Tools.Write)
 	mergePython(&c.Tools.Python, &other.Tools.Python)
 	mergeRunCode(&c.Tools.RunCode, &other.Tools.RunCode)
+	mergeImageGen(&c.Tools.ImageGeneration, &other.Tools.ImageGeneration)
 	other.Tools.Enabled.ApplyTo(&c.Tools.Enabled)
 }
 

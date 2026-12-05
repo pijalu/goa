@@ -28,6 +28,7 @@ func (c *Config) Validate() error {
 	c.validatePlan(&ve)
 	c.validateMCP(&ve)
 	c.validateTools(&ve)
+	c.validateImageGeneration(&ve)
 	c.validateTimeContext(&ve)
 	if ve.HasErrors() {
 		return &ve

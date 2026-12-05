@@ -338,6 +338,50 @@ tools:
       max_input_lines: 1000
       default_prompt: |
         Summarize the following web page in 3-5 concise paragraphs. Preserve key facts, names, numbers, and any URLs that are central to the content.
+  image_generation:
+    # Master switch for the generate_image tool. It is the ONLY switch that
+    # hides the tool when a provider can serve images. The tool is otherwise
+    # offered whenever any configured provider is image-capable, and every chat
+    # model may call it -- a text-only local LLM can generate images this way.
+    enabled: true
+    # Discover image models from the configured providers when `models` is
+    # empty. Leave it on unless you want an empty models list to mean "no model
+    # is selectable" (the tool then falls back to the route's default model).
+    auto_detect: true
+    # Ordered model set, as "provider/model" refs. Non-empty REPLACES detection;
+    # entry 0 is the default and the order is the priority. The model may pass
+    # any entry as the tool's `model` argument, and nothing else.
+    models: []
+    # e.g.
+    # models:
+    #   - openai/gpt-image-1              # default (highest priority)
+    #   - openrouter/google/gemini-3-pro-image
+    #   - openai/gpt-image-1-mini         # cheapest last resort
+    # Models to switch OFF, whatever source would have offered them. Accepts
+    # "provider/model", "provider/*" or "provider". Explicit off wins.
+    disabled_models: []
+    # e.g. disabled_models: [recraft, "openrouter/*", openai/dall-e-2]
+    # Where generated images are written. Relative paths resolve under the
+    # project directory; an absolute path must be inside the jail when
+    # tools.bash.jail is on.
+    output_dir: generated-images
+    # "project" writes under output_dir; "session" writes to
+    # ~/.goa/images/<session-id>/ and keeps the working tree clean.
+    save_root: project
+    # Requested image count per call. When >1 each image is saved as its own
+    # file (image_<id>-1.png, image_<id>-2.png, ...) and the result text lists
+    # every file. Providers that reject n>1 surface an error naming the limit.
+    max_outputs: 1
+    max_input_images: 4
+    max_input_bytes: 20971520
+    timeout_seconds: 180
+    download_timeout_seconds: 30
+    # Jail for image paths only: unset inherits tools.bash.jail.
+    overwrite: ask
+    default_aspect: "1:1"
+    default_resolution: "1K"
+    # Optional per-image price for the cost line (USD). 0 = unknown.
+    image_cost_usd: 0
   enabled:
     bg_exec: false
     delegate_to: false

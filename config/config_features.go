@@ -274,7 +274,12 @@ type ToolsConfig struct {
 	ReadFile    tools.FileToolConfig `yaml:"read_file"`
 	Write       WriteConfig          `yaml:"write"`
 	WebFetch    tools.WebFetchConfig `yaml:"webfetch"`
-	Enabled     ToolEnabledConfig    `yaml:"enabled"`
+	// ImageGeneration controls the generate_image tool. Whether the tool is
+	// offered at all still depends on a provider being image-capable (§6.1 of
+	// specs/image-generation-plan.md); this block owns the switch, the model
+	// set, and the output/limit policy.
+	ImageGeneration ImageGenConfig    `yaml:"image_generation"`
+	Enabled         ToolEnabledConfig `yaml:"enabled"`
 	// MaxInlineBytes caps the model-facing size of any single plain-text tool
 	// result (gap CX2 spill policy). A result over the cap is saved verbatim
 	// to ~/.goa/spill/<session>/ and replaced by a budgeted head/tail preview

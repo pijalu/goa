@@ -262,6 +262,32 @@ func TestShapeOf(t *testing.T) {
 	}
 }
 
+// TestShapeEnums pins the closed vocabulary the tool schema publishes and the
+// config validator enforces. Both read these slices, so the assertion is that
+// membership is exact: "5:4" and "3K" must not slip through as "close enough".
+func TestShapeEnums(t *testing.T) {
+	for _, aspect := range Aspects {
+		if !ValidAspect(aspect) {
+			t.Fatalf("ValidAspect(%q) = false", aspect)
+		}
+	}
+	for _, resolution := range Resolutions {
+		if !ValidResolution(resolution) {
+			t.Fatalf("ValidResolution(%q) = false", resolution)
+		}
+	}
+	for _, bad := range []string{"", "5:4", "1/1", "16-9"} {
+		if ValidAspect(bad) {
+			t.Fatalf("ValidAspect(%q) = true", bad)
+		}
+	}
+	for _, bad := range []string{"", "3K", "1k ", "1024"} {
+		if ValidResolution(bad) {
+			t.Fatalf("ValidResolution(%q) = true", bad)
+		}
+	}
+}
+
 func TestFixedAndFreePolicies(t *testing.T) {
 	fixed := FixedSizes(Size{Width: 256, Height: 256})
 	if size, ok := fixed.Resolve(Shape{Aspect: "1:1", Resolution: "2K"}); !ok || size != (Size{Width: 256, Height: 256}) {

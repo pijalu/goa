@@ -523,7 +523,12 @@ Package choice notes:
 // model set (§10.1); none of them decide whether the tool exists — that is the
 // provider capability gate (§6.1).
 type ImageGenConfig struct {
-    Enabled        bool     `yaml:"enabled"`         // default true
+    // Enabled is tri-state, and that is a correction to this plan's first
+    // draft, which had `bool`. The tool ships ON, and the cascade merge copies
+    // only non-zero fields, so a plain bool makes an explicit
+    // `enabled: false` from a higher layer a silent no-op — exactly the trap
+    // documented on Sessions.Retention. nil = not stated here.
+    Enabled        *bool    `yaml:"enabled"`         // nil = true
     // AutoDetect fills the model set from the configured providers when Models
     // is empty (§10.2).
     AutoDetect     *bool    `yaml:"auto_detect"`     // nil = true
@@ -1763,6 +1768,16 @@ Matching for `disabled_models` accepts three forms, and nothing fuzzier:
 `openai/gpt-image-1` (exact ref), `openai/*` (provider wildcard), `openai`
 (same as the wildcard). No substring globs: a typo must fail loudly at config
 load (§5.1), not silently disable the wrong model.
+
+The parser lives in `provider/images/refs.go` — `ParseModelRef`,
+`ParseDisablePattern` and the list forms that also reject duplicates — and is
+called by **both** the config validator and the tool resolver. One parser, not
+two: a validator that splits differently from the resolver would accept refs the
+resolver then cannot match. The split is at the FIRST slash, because image model
+ids contain slashes of their own (`openrouter/google/gemini-3-pro-image`,
+`local-ark/black-forest-labs/flux-pro`); splitting at the last slash invents a
+provider named `openrouter/google`, which never matches a configured provider and
+surfaces as a silently empty model set.
 
 ### 10.2 Discovery
 

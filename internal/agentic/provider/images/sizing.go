@@ -70,6 +70,31 @@ func ShapeOf(req schema.ImageRequest) Shape {
 	return Shape{Aspect: req.Aspect, Resolution: req.Resolution}
 }
 
+// Aspects are the aspect ratios a request may name, in schema order (§8). This
+// is the only copy of the list: the tool's JSON schema and the config validator
+// both read it, because a config default the tool would reject is worse than no
+// default at all.
+var Aspects = []string{"1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"}
+
+// Resolutions are the size tiers a request may name, in schema order (§8).
+var Resolutions = []string{"0.5K", "1K", "2K", "4K"}
+
+// ValidAspect reports whether the token is one of Aspects.
+func ValidAspect(aspect string) bool { return containsToken(Aspects, aspect) }
+
+// ValidResolution reports whether the token is one of Resolutions.
+func ValidResolution(resolution string) bool { return containsToken(Resolutions, resolution) }
+
+// containsToken reports whether token is present in the closed set.
+func containsToken(set []string, token string) bool {
+	for _, candidate := range set {
+		if candidate == token {
+			return true
+		}
+	}
+	return false
+}
+
 // Requested reports whether the caller asked for a computed size at all. A
 // request that sets neither aspect nor resolution leaves the size to the host.
 func (s Shape) Requested() bool { return s.Aspect != "" || s.Resolution != "" }
