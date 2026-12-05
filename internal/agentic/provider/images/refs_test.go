@@ -82,17 +82,29 @@ func TestParseDisablePattern(t *testing.T) {
 			if pattern.Provider != tc.provider || pattern.Model != tc.model {
 				t.Fatalf("pattern = %+v", pattern)
 			}
-			for _, ref := range tc.matches {
-				if !pattern.Matches(ref) {
-					t.Fatalf("%q must match %s", tc.raw, ref)
-				}
-			}
-			for _, ref := range tc.misses {
-				if pattern.Matches(ref) {
-					t.Fatalf("%q must not match %s", tc.raw, ref)
-				}
-			}
+			assertMatches(t, pattern, tc.raw, tc.matches)
+			assertMisses(t, pattern, tc.raw, tc.misses)
 		})
+	}
+}
+
+// assertMatches checks the references a pattern must cover.
+func assertMatches(t *testing.T, pattern DisablePattern, raw string, refs []ModelRefSpec) {
+	t.Helper()
+	for _, ref := range refs {
+		if !pattern.Matches(ref) {
+			t.Fatalf("%q must match %s", raw, ref)
+		}
+	}
+}
+
+// assertMisses checks the references a pattern must leave enabled.
+func assertMisses(t *testing.T, pattern DisablePattern, raw string, refs []ModelRefSpec) {
+	t.Helper()
+	for _, ref := range refs {
+		if pattern.Matches(ref) {
+			t.Fatalf("%q must not match %s", raw, ref)
+		}
 	}
 }
 
