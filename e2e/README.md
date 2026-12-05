@@ -68,6 +68,35 @@ unset = silent). Point a throwaway project at it with
 | `t3_goals_companion.sh` | Goals + companion | `goa --goal` headless with seeded companion |
 | `t4_all.sh` | Orchestration + goals + companion | `ptydrive` TUI `/orchestrate:new` (binds a goal) with seeded companion |
 
+## Live / spend (`imagegen_probe.sh`)
+
+`imagegen_probe.sh` validates image generation against the provider config you
+already have — no Goa code needed. Free by default; generation is opt-in.
+
+```bash
+e2e/imagegen_probe.sh                    # discovery + real per-image pricing
+GOA_IMAGE_SPEND=1 e2e/imagegen_probe.sh  # + one real generation
+```
+
+- Reads the key from `~/.goa/config.yaml` (provider whose endpoint matches
+  `GOA_IMAGE_ENDPOINT`, default `https://openrouter.ai/api/v1`), or from
+  `GOA_IMAGE_API_KEY`.
+- Free path: `GET /images/models`, then `GET /images/models/{id}/endpoints` to
+  print real per-image prices (units vary: `image`/`megapixel`/`token`).
+- Paid path: `GOA_IMAGE_MODEL` (default `recraft/recraft-v4.1-flash-v2`,
+  ~$0.007/image) guarded by `GOA_IMAGE_MAX_USD` (default `$0.05`).
+- Exit codes: `0` pass, `1` failure, `2` missing credential, **`3` = the key is
+  spend-capped** (e.g. OpenRouter `Key limit exceeded … $0.00 of $0.00 used`) —
+  treat as *skip*, not a product failure: the credential is valid, its limit is
+  not.
+- Results land in `/tmp/goa-e2e/imagegen-probe/results.tsv`, isolated from a
+  real run's `results.tsv`.
+
+This is also the intended `t6_imagegen_live.sh` backing tool once
+`generate_image` exists (see `specs/image-generation-plan.md` §16.8/§16.9) — it
+answers "can this config serve an image at all" before any Go code spends
+anything.
+
 ## How validation works (no self-reporting)
 
 - **Orchestration**: `.goa/orchestrator/<run>/events.jsonl` is asserted with
