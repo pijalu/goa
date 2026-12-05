@@ -8,6 +8,7 @@ import (
 	"github.com/pijalu/goa/tools"
 	plantools "github.com/pijalu/goa/tools/plan"
 	goaltui "github.com/pijalu/goa/tui/goal"
+	imagegentui "github.com/pijalu/goa/tui/imagegen"
 	swarm "github.com/pijalu/goa/tui/swarm"
 )
 
@@ -37,6 +38,7 @@ func init() {
 	RegisterToolRenderer("delegate_to", &tools.DelegateRenderer{})
 	RegisterToolRenderer("request_review", &tools.DelegateRenderer{})
 	RegisterToolRenderer("mcp", tools.NewAgentMCPRenderer())
+	RegisterToolRenderer(imagegentui.ToolName, imagegentui.NewRenderer())
 }
 
 // SyncToolTheme updates the theme provider used by tool renderers. Call this

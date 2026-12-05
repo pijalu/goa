@@ -313,6 +313,12 @@ func (s *subsystems) applyReloadedConfig(cfg *config.Config) {
 	if s.agentPool != nil {
 		s.agentPool.SetGoaConfig(cfg)
 	}
+	// Config-gated tools are re-evaluated on reload: the tool registry is built once
+	// at boot, so a provider added (or an image generation switch flipped) in the file
+	// would otherwise only apply after a restart. generate_image is the first such
+	// tool; the hook is scoped to the gates that read config rather than re-running
+	// the whole registration.
+	s.refreshImageGenTool()
 	log.Printf("config hot-reloaded: provider profile updated from disk")
 }
 
@@ -455,6 +461,17 @@ func InitSubsystems(cfg *config.Config, loader *config.CascadeLoader, projectDir
 
 	assembled := assembleSubsystems(cfg, loader, projectDir, subs, agentBundle, skillBundle, promptReg, workflowReg, agentPool, foregroundOrch, requestReviewTool, delegateTool, pipelineRunner, goalManager, goalDriver, opts, registry, swarmState, taskBus)
 	assembled.todoList = todoList
+	// generate_image (specs/image-generation-plan.md §6.3): registered only when a
+	// configured provider can serve images. The gate is a provider capability — not a
+	// model list, and not the active chat model — so it is decided once here and
+	// re-decided on config reload and at session start, never on a model switch.
+	//
+	// It runs at the end of assembly because the gate resolves credentials through the
+	// provider manager: an OAuth-only provider (Codex) is invisible until
+	// initSkillAndCommandLayer has attached the encrypted auth store, and a gate
+	// evaluated before that would silently disable the tool for the one account that
+	// can serve it for free.
+	assembled.refreshImageGenTool()
 	return assembled
 }
 

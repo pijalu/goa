@@ -92,6 +92,10 @@ func extractApprovalPaths(toolName, input string) []string {
 	switch toolName {
 	case "read", "write", "edit", "read_media_file":
 		return permsExtractJSONPaths(input, "path", "file_path", "target_path")
+	case "generate_image":
+		// "Authorize always" then covers this output path, which is what a user
+		// asking for the same image again expects.
+		return permsExtractJSONPaths(input, "path")
 	case "bash":
 		return permsExtractBashPaths(input)
 	}

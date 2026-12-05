@@ -68,7 +68,9 @@ func (p *PathPolicy) decideAsk(toolName, input string) PathDecision {
 	switch toolName {
 	case "bash":
 		return PathAsk
-	case "write", "edit":
+	case "write", "edit", "generate_image":
+		// generate_image belongs here because it writes a file the caller usually
+		// does not name, and because every call spends money.
 		return PathAsk
 	}
 
@@ -142,6 +144,12 @@ func extractToolPaths(toolName, input string) []string {
 	switch toolName {
 	case "read", "write", "edit", "read_media_file":
 		return extractJSONPaths(input, "path", "file_path", "target_path")
+	case "generate_image":
+		// Only the output path: an omitted path lands under the configured
+		// output_dir, which the tool itself refuses to place outside the jail or
+		// inside .goa/.git. Input images are reads of files the caller already
+		// holds, and a URL names no path at all.
+		return extractJSONPaths(input, "path")
 	case "bash":
 		return extractBashPaths(input)
 	}

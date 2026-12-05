@@ -43,6 +43,35 @@ func TestApprovalKey_NoPath(t *testing.T) {
 	}
 }
 
+// TestApprovalKey_GenerateImagePath pins "authorize always" for generate_image to the
+// output path: a user who approved writes to that file does not want to be asked again
+// for the same destination, and must still be asked for a different one.
+func TestApprovalKey_GenerateImagePath(t *testing.T) {
+	project := t.TempDir()
+	first := approvalKey("generate_image", `{"prompt":"a fox","path":"images/fox.png"}`, project)
+	second := approvalKey("generate_image", `{"prompt":"a different fox","path":"images/fox.png"}`, project)
+	other := approvalKey("generate_image", `{"prompt":"a fox","path":"images/owl.png"}`, project)
+
+	if first == "generate_image:*" {
+		t.Fatalf("approvalKey = %q, want the output path, not a wildcard", first)
+	}
+	if first != second {
+		t.Fatalf("approvalKey changed with the prompt: %q vs %q", first, second)
+	}
+	if first == other {
+		t.Fatalf("approvalKey ignores the path: both = %q", first)
+	}
+}
+
+// TestApprovalKey_GenerateImageWithoutPath falls back to the wildcard: the tool picks a
+// random name, so there is no destination to remember.
+func TestApprovalKey_GenerateImageWithoutPath(t *testing.T) {
+	key := approvalKey("generate_image", `{"prompt":"a fox"}`, "/project")
+	if key != "generate_image:*" {
+		t.Fatalf("approvalKey = %q, want the wildcard", key)
+	}
+}
+
 func TestLoadPersistedPathApprovals(t *testing.T) {
 	project := t.TempDir()
 	store := core.NewStateStore(project)

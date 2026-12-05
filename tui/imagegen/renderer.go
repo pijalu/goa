@@ -2,6 +2,12 @@
 //
 // Copyright (C) 2026 Pierre Poissinger
 
+// Package imagegen renders the generate_image tool block in the TUI.
+//
+// It lives under tui rather than beside the tool because the tool package is
+// config-aware (config). The tui package imports it, and the config package imports
+// tui for the setup wizard, so a renderer inside tools/imagegen would close an import
+// cycle. tui/goal and tui/swarm sit here for the same reason.
 package imagegen
 
 import (
@@ -10,6 +16,11 @@ import (
 	"github.com/pijalu/goa/internal/ansi"
 	"github.com/pijalu/goa/internal/tuirender"
 )
+
+// ToolName is the registry key this renderer answers to. It is the tool's wire name,
+// spelled again here because the cycle above forbids importing it; TestToolName
+// matches it against tools/imagegen.
+const ToolName = "generate_image"
 
 // callLabelLimit caps the prompt shown in a call header, so one long brief cannot
 // flood a scrollback line.
@@ -79,14 +90,17 @@ func (r *Renderer) PreviewLines() int { return 1 }
 func (r *Renderer) HideResultWhenCollapsed() bool { return false }
 
 // SummarizeResult gives the scrolled-off echo the saved path, which is the detail a
-// user scrolls back for.
+// user scrolls back for. The path is on its own line, not the first one: the tool
+// reports what it made before it says where it put it, and a multi-file call has one
+// `Saved:` line per file.
 func (r *Renderer) SummarizeResult(output string, ctx tuirender.RenderContext) string {
 	if ctx.IsError {
 		return ""
 	}
-	line := firstLine(output)
-	if strings.HasPrefix(line, "Saved: ") {
-		return strings.TrimPrefix(line, "Saved: ")
+	for _, line := range strings.Split(output, "\n") {
+		if path, found := strings.CutPrefix(strings.TrimSpace(line), "Saved: "); found {
+			return path
+		}
 	}
 	return ""
 }
@@ -127,4 +141,15 @@ func truncate(text string, maxLen int) string {
 		return text
 	}
 	return string(runes[:maxLen-1]) + "…"
+}
+
+// firstLine returns the first non-empty line of text, which is where the tool puts
+// the fact a collapsed block should keep.
+func firstLine(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }

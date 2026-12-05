@@ -551,6 +551,11 @@ func startAgentSession(subs *subsystems, chat *tui.ChatViewport) {
 	streamOpts := subs.providerMgr.BuildStreamOptions()
 
 	systemPrompt := buildSystemPrompt(subs)
+	// Re-decide the config-gated tools before the tool array is snapshotted. A
+	// credential added mid-session (/login, a key pasted into the auth store) changes
+	// what generate_image's gate answers, and this is the one point where every
+	// interactive path already re-reads the config.
+	subs.refreshImageGenTool()
 	agenticTools := filterToolsForCurrentMode(subs, subs.toolRegistry.All())
 	_, err = subs.agentMgr.StartSession(mdl, streamOpts, systemPrompt, agenticTools, subs.liveConfig())
 	if err != nil {
