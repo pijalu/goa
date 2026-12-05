@@ -59,11 +59,12 @@ func getJSON(ctx context.Context, endpoint ImageEndpoint, path string, out any) 
 }
 
 // httpError classifies a non-2xx discovery response. Discovery failures never
-// disable a route, so the point of the taxonomy here is a readable message.
+// disable a route, so the point of the taxonomy here is a readable message — and
+// the host's own words, extracted from its envelope, are the readable part.
 func httpError(provider string, status int, body []byte) *schema.ImageError {
 	imgErr := schema.NewImageError(schema.KindForStatus(status), provider, nil)
 	imgErr.Status = status
-	imgErr.Detail = truncateDetail(string(body))
+	imgErr.Detail = truncateDetail(ErrorMessage(body))
 	return imgErr
 }
 

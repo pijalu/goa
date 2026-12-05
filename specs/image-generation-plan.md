@@ -419,10 +419,17 @@ internal/agentic/provider/images/detect.go            ProviderSignature + Detect
                                                       (openrouter/openai/google/
                                                       openai-codex → ImageRoute)
 internal/agentic/provider/images/discovery.go         ModelSource interface +
-                                                      catalog-backed source
-                                                      (curated families, no network)
-internal/agentic/provider/images/params.go            ParamSpec + descriptor
-                                                      validation (enum/range/bool)
+                                                      OpenRouter catalog sources
+                                                      (GET /images/models,
+                                                      GET /models → image-output
+                                                      ids); other hosts use their
+                                                      route default
+internal/agentic/provider/images/params.go            descriptor parsing
+                                                      (enum/range/integer/boolean)
+                                                      + pre-spend validation of
+                                                      counts, formats, geometry,
+                                                      background, references and
+                                                      per-model options
 internal/agentic/provider/images/params_test.go
 internal/agentic/provider/images/shared.go           request/response codec helpers
                                                      (JSON body build, base64/url
@@ -1009,7 +1016,7 @@ type ImageModelRef struct {
 // ParamSpec is one parameter's accepted domain, normalized from the provider's
 // own descriptor syntax (open/closed: the descriptor is data, never a switch).
 type ParamSpec struct {
-    Kind   ParamKind // enum | range | bool
+    Kind   ParamKind // enum | range | bool | open
     Values []string  // Kind == ParamEnum: accepted values, in provider order
     Min    int       // Kind == ParamRange (0 = unbounded below)
     Max    int       // Kind == ParamRange (0 = unbounded above)
@@ -1021,6 +1028,12 @@ const (
     ParamEnum ParamKind = iota
     ParamRange
     ParamBool
+    // ParamOpen: "supported, domain unpublished". Measured on OpenRouter,
+    // the descriptor type `boolean` is this, not ParamBool — it sits on `seed`
+    // (an integer) and `size` (a `WIDTHxHEIGHT` string) and marks presence
+    // only (§7.9). Mapping it to ParamBool would reject the values the host
+    // accepts.
+    ParamOpen
 )
 
 // The generic primitives every codec and the tool share: one place where a
@@ -1028,8 +1041,9 @@ const (
 func EnumParam(values ...string) ParamSpec
 func RangeParam(min, max int) ParamSpec
 func BoolParam() ParamSpec
+func OpenParam() ParamSpec
 func (p ParamSpec) Accepts(value string) bool // strings in: that is what JSON args carry
-func (p ParamSpec) Domain() string            // "one of {1K, 2K, 4K}" | "1–4" | "true/false"
+func (p ParamSpec) Domain() string            // "one of {1K, 2K, 4K}" | "1–4" | "true/false" | "any value"
 
 func (c ImageCapabilities) HasParam(key string) bool
 func (c ImageCapabilities) Param(key string) (ParamSpec, bool)
@@ -1379,10 +1393,17 @@ Rules:
 - `media_type` is authoritative when present; sniff only as fallback (a host may
   return JPEG for `output_format: png`).
 - Capabilities: `GET /images/models` returns per-model `supported_parameters`
-  descriptors (`enum` family at `1K/2K/4K`, `range` for `n` and
-  `input_references`, `boolean` for `seed`). A field absent from the descriptor
-  map is unsupported → `unsupported_option` **before** spending. `n` is clamped
-  to the descriptor's `max` intersected with `max_outputs` (§9).
+  descriptors. **Measured across all 67 models**, the descriptor `type` is only
+  ever `enum` (with `values`), `range`/`integer` (with `min`/`max`, sometimes
+  plus `min_edge`/`max_pixels`, which refine size computation rather than
+  validation), or `boolean`. The `boolean` flag means *presence with no
+  published domain*, not true/false: it sits on `seed` (an integer) and `size`
+  (a `WIDTHxHEIGHT` string), so it normalizes to `ParamOpen` (§7.1). Key counts
+  on this machine: aspect_ratio 66, input_references 63, n 63, resolution 31,
+  output_format 28, seed 18, background 15, quality 9, output_compression 7,
+  size 4. A field absent from the descriptor map is unsupported →
+  `unsupported_option` **before** spending. `n` is clamped to the descriptor's
+  `max` intersected with `max_outputs` (§9).
 - Cost: prefer the response's `usage.cost` over `image_cost_usd` (§14). The
   static per-image price is discoverable at
   `GET /images/models/{id}/endpoints` (`pricing[]` lines with
@@ -1450,9 +1471,15 @@ Rules:
 - `stream: false` always: image generation is one atomic render, and a streamed
   partial image is not a deliverable (§20).
 - Errors and kinds are shared with §7.9 (same host, same envelope family).
-  Capability descriptors come from `/api/v1/models` (`architecture`,
-  `supported_parameters`) rather than `/images/models`; an absent descriptor
-  means the option is unsupported.
+  Capability descriptors for this route do **not** exist: `/models` publishes
+  `supported_parameters` as a flat list of *sampling* parameter names
+  (`seed`, `temperature`, …), and the image knobs travel inside `image_config`,
+  which that list never describes. Refs discovered from it therefore carry a
+  **nil** (`unknown`) domain — validated options pass through and the host's own
+  400 becomes `invalid_request` naming the field (§7.8) — instead of inventing a
+  domain here. Measured: 12 of 428 chat models advertise `image` output; 9 of
+  them also appear on `/images/models`, and the 3 `openrouter/auto*` routers
+  are chat-route-only, which is why a model id must carry a route tag.
 - Cost: `usage.completion_tokens_details.image_tokens` is the generated-pixel
   count (map it to the cost line; absent ≠ 0); `usage.cost` when present wins
   (§14).

@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Copyright (C) 2026 Pierre Poissinger
+
+package images
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"image"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pijalu/goa/internal/agentic/provider/schema"
+)
+
+// Size caps for one image round trip (§7.7). Inputs are bounded because they
+// come from the caller (a path or a URL); outputs are bounded because a single
+// image beyond that size means the host is broken, not the request.
+const (
+	// MaxInputBytes bounds one decoded input image (20 MiB, matching webfetch).
+	MaxInputBytes = 20 << 20
+	// MaxOutputBytes bounds one decoded output image (32 MiB). Over it is a
+	// `server` error: the request was fine.
+	MaxOutputBytes = 32 << 20
+)
+
+// PostJSON sends one JSON body to endpoint+path and returns the response body.
+// Failures are classified with the shared taxonomy, and the host's own message
+// is preserved verbatim in Detail (§7.8).
+//
+// It never retries: an image render is billed per completed image, so a retry can
+// double-bill work the host already did (§7.7).
+func PostJSON(ctx context.Context, endpoint ImageEndpoint, path string, body any) ([]byte, *schema.ImageError) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, schema.NewImageError(schema.ImageErrorInvalidRequest, endpoint.Provider, err)
+	}
+	return Post(ctx, endpoint, path, "application/json", payload)
+}
+
+// Post sends one request body and returns the response body.
+func Post(ctx context.Context, endpoint ImageEndpoint, path, contentType string, payload []byte) ([]byte, *schema.ImageError) {
+	requestURL := strings.TrimRight(endpoint.BaseURL, "/") + "/" + strings.TrimLeft(path, "/")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(payload))
+	if err != nil {
+		return nil, schema.NewImageError(schema.ImageErrorInvalidRequest, endpoint.Provider, err)
+	}
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Accept", "application/json")
+	applyAuth(req, endpoint)
+
+	resp, err := endpoint.HTTPClient().Do(req)
+	if err != nil {
+		return nil, schema.NewImageError(schema.ImageErrorNetwork, endpoint.Provider, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxOutputBytes))
+	if err != nil {
+		return nil, schema.NewImageError(schema.ImageErrorNetwork, endpoint.Provider, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		imgErr := httpError(endpoint.Provider, resp.StatusCode, body)
+		imgErr.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
+		return nil, imgErr
+	}
+	return body, nil
+}
+
+// applyAuth sets the credential headers. A configured Authorization header (an
+// OAuth bearer or a host-specific scheme) wins over the plain API key.
+func applyAuth(req *http.Request, endpoint ImageEndpoint) {
+	for key, value := range endpoint.Headers {
+		req.Header.Set(key, value)
+	}
+	if req.Header.Get("Authorization") == "" && endpoint.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+endpoint.APIKey)
+	}
+}
+
+// parseRetryAfter reads a Retry-After header in seconds or as an HTTP date. An
+// absent or unparsable value yields 0, which the error advice reports as "wait".
+func parseRetryAfter(value string) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	if when, err := http.ParseTime(value); err == nil {
+		if delta := time.Until(when); delta > 0 {
+			return delta
+		}
+	}
+	return 0
+}
+
+// ErrorMessage extracts the human-readable message from a host error envelope,
+// falling back to the raw body. Envelopes across hosts differ
+// (`{"error":{"message":…}}`, `{"error":{"status":…}}`, `{"message":…}`), so the
+// shapes are tried in order rather than guessed per host.
+func ErrorMessage(body []byte) string {
+	var envelope struct {
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
+	}
+	if err := json.Unmarshal(body, &envelope); err == nil {
+		if nested := objectMessage(envelope.Error); nested != "" {
+			return nested
+		}
+		if envelope.Message != "" {
+			return envelope.Message
+		}
+	}
+	return truncateDetail(string(body))
+}
+
+// objectMessage reads the message out of an `error` value that may be a string,
+// an object, or absent.
+func objectMessage(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var asString string
+	if err := json.Unmarshal(raw, &asString); err == nil {
+		return asString
+	}
+	var asObject struct {
+		Message string `json:"message"`
+		Detail  string `json:"detail"`
+	}
+	if err := json.Unmarshal(raw, &asObject); err == nil {
+		if asObject.Message != "" {
+			return asObject.Message
+		}
+		return asObject.Detail
+	}
+	return ""
+}
+
+// DecodeBase64Image turns a base64 payload into an ImageAsset. The MIME type is
+// sniffed from the bytes, never taken from the declared value: a host that says
+// image/png and sends JPEG must not poison the saved file extension (§7.10). A
+// payload that sniffs as an image but disagrees with a declared MIME is a
+// `server` fault; one that sniffs as nothing at all is `no_image`.
+func DecodeBase64Image(provider, b64, declaredMIME string) (schema.ImageAsset, *schema.ImageError) {
+	cleaned := stripBase64Whitespace(b64)
+	data, err := base64.StdEncoding.DecodeString(cleaned)
+	if err != nil {
+		if data, err = base64.RawStdEncoding.DecodeString(cleaned); err != nil {
+			return schema.ImageAsset{}, &schema.ImageError{
+				Kind:     schema.ImageErrorServer,
+				Provider: provider,
+				Detail:   "the host returned image data that is not valid base64",
+				Err:      err,
+			}
+		}
+	}
+	return ImageAssetFromBytes(provider, data, declaredMIME)
+}
+
+// stripBase64Whitespace removes line breaks some hosts wrap base64 in.
+func stripBase64Whitespace(s string) string {
+	if !strings.ContainsAny(s, "\r\n\t ") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '\r', '\n', '\t', ' ':
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// ImageAssetFromBytes builds an ImageAsset from raw bytes, sniffing the MIME type
+// and reading the dimensions so the tool can report them without decoding twice.
+func ImageAssetFromBytes(provider string, data []byte, declaredMIME string) (schema.ImageAsset, *schema.ImageError) {
+	if len(data) == 0 {
+		return schema.ImageAsset{}, &schema.ImageError{
+			Kind:     schema.ImageErrorNoImage,
+			Provider: provider,
+			Detail:   "the host returned an empty image payload",
+		}
+	}
+	if len(data) > MaxOutputBytes {
+		return schema.ImageAsset{}, &schema.ImageError{
+			Kind:     schema.ImageErrorServer,
+			Provider: provider,
+			Detail:   fmt.Sprintf("the host returned a %d-byte image, over the %d-byte cap", len(data), MaxOutputBytes),
+		}
+	}
+	mime := schema.SniffImageMime(data)
+	if mime == "" {
+		return schema.ImageAsset{}, &schema.ImageError{
+			Kind:     schema.ImageErrorNoImage,
+			Provider: provider,
+			Detail:   "the host returned data that is not a recognisable image",
+		}
+	}
+	asset := schema.ImageAsset{Data: data, MimeType: mime}
+	if config, _, err := image.DecodeConfig(bufio.NewReader(bytes.NewReader(data))); err == nil {
+		asset.Width, asset.Height = config.Width, config.Height
+	}
+	return asset, nil
+}
+
+// DecodeDataURL parses a `data:<mime>;base64,<payload>` URL into an ImageAsset.
+// ok is false when the value is not a base64 data URL.
+func DecodeDataURL(provider, dataURL string) (schema.ImageAsset, bool, *schema.ImageError) {
+	if !strings.HasPrefix(dataURL, "data:") {
+		return schema.ImageAsset{}, false, nil
+	}
+	rest := strings.TrimPrefix(dataURL, "data:")
+	comma := strings.IndexByte(rest, ',')
+	if comma < 0 {
+		return schema.ImageAsset{}, false, nil
+	}
+	meta, payload := rest[:comma], rest[comma+1:]
+	if !strings.HasSuffix(meta, ";base64") {
+		return schema.ImageAsset{}, false, nil
+	}
+	declaredMIME := strings.TrimSuffix(meta, ";base64")
+	asset, imgErr := DecodeBase64Image(provider, payload, declaredMIME)
+	return asset, true, imgErr
+}
+
+// FetchImageURL downloads an http(s) image reference through the endpoint's
+// client, bounded twice: on Content-Length when the host sends one, and on the
+// read. Remote URLs expire (OpenRouter's last 24 h), so the bytes are always
+// materialised rather than referenced.
+func FetchImageURL(ctx context.Context, endpoint ImageEndpoint, rawURL string) (schema.ImageAsset, *schema.ImageError) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return schema.ImageAsset{}, schema.NewImageError(schema.ImageErrorInvalidRequest, endpoint.Provider, err)
+	}
+	resp, err := endpoint.HTTPClient().Do(req)
+	if err != nil {
+		return schema.ImageAsset{}, schema.NewImageError(schema.ImageErrorNetwork, endpoint.Provider, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.ContentLength > MaxInputBytes {
+		return schema.ImageAsset{}, &schema.ImageError{
+			Kind:     schema.ImageErrorInvalidRequest,
+			Provider: endpoint.Provider,
+			Detail:   fmt.Sprintf("the image at %s declares %d bytes, over the %d-byte cap", rawURL, resp.ContentLength, MaxInputBytes),
+		}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		imgErr := httpError(endpoint.Provider, resp.StatusCode, nil)
+		imgErr.Detail = fmt.Sprintf("downloading %s", rawURL)
+		return schema.ImageAsset{}, imgErr
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxInputBytes))
+	if err != nil {
+		return schema.ImageAsset{}, schema.NewImageError(schema.ImageErrorNetwork, endpoint.Provider, err)
+	}
+	return ImageAssetFromBytes(endpoint.Provider, data, resp.Header.Get("Content-Type"))
+}
+
+// MimeToFormat maps a sniffed MIME type onto the format token hosts echo and a
+// filename extension ("png", "jpeg", "webp").
+func MimeToFormat(mime string) string {
+	return normalizeFormat(mime)
+}
+
+// SameImageFormat reports whether two image type spellings denote the same
+// format. Hosts are loose here (`image/jpg` for JPEG, `image/gif` for a GIF87a),
+// so a byte-level contradiction is only reported for genuinely different formats.
+func SameImageFormat(a, b string) bool {
+	return normalizeFormat(a) == normalizeFormat(b)
+}
+
+// normalizeFormat collapses MIME types and bare format tokens onto one token.
+func normalizeFormat(value string) string {
+	format := strings.ToLower(strings.TrimSpace(value))
+	format = strings.TrimPrefix(format, "image/")
+	switch format {
+	case "jpg", "jpe", "pjpeg":
+		return "jpeg"
+	}
+	return format
+}
+
+// ResolveReferences turns request input images into `input_references` values:
+// a remote http(s) URL is passed through, everything else becomes a base64 data
+// URL that the host can read in the same round trip. Bytes are read here, once,
+// so hosts never re-download a local file.
+func ResolveReferences(provider string, specs []schema.ImageAssetSpec) ([]string, *schema.ImageError) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	refs := make([]string, 0, len(specs))
+	for i, spec := range specs {
+		ref, imgErr := resolveReference(provider, i, spec)
+		if imgErr != nil {
+			return nil, imgErr
+		}
+		refs = append(refs, ref)
+	}
+	return refs, nil
+}
+
+// resolveReference handles one input image.
+func resolveReference(provider string, index int, spec schema.ImageAssetSpec) (string, *schema.ImageError) {
+	if spec.URL != "" {
+		if strings.HasPrefix(spec.URL, "http://") || strings.HasPrefix(spec.URL, "https://") || strings.HasPrefix(spec.URL, "data:") {
+			return spec.URL, nil
+		}
+		return "", &schema.ImageError{
+			Kind:     schema.ImageErrorInvalidRequest,
+			Provider: provider,
+			Detail:   fmt.Sprintf("input image %d uses an unsupported URL scheme (only http, https and data: are accepted)", index+1),
+		}
+	}
+	data, mime := spec.Data, spec.MimeType
+	if data == nil && spec.Path != "" {
+		loaded, loadedMime, imgErr := readInputFile(provider, index, spec.Path)
+		if imgErr != nil {
+			return "", imgErr
+		}
+		data, mime = loaded, loadedMime
+	}
+	if data == nil {
+		return "", &schema.ImageError{
+			Kind:     schema.ImageErrorInvalidRequest,
+			Provider: provider,
+			Detail:   fmt.Sprintf("input image %d has no path, URL or bytes", index+1),
+		}
+	}
+	if mime == "" {
+		mime = schema.SniffImageMime(data)
+	}
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
+// readInputFile loads one input image, enforcing the byte cap before decoding
+// the whole file into memory.
+func readInputFile(provider string, index int, path string) ([]byte, string, *schema.ImageError) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, "", &schema.ImageError{
+			Kind:     schema.ImageErrorInvalidRequest,
+			Provider: provider,
+			Detail:   fmt.Sprintf("input image %d cannot be read: %v", index+1, err),
+		}
+	}
+	if info.Size() > MaxInputBytes {
+		return nil, "", &schema.ImageError{
+			Kind:     schema.ImageErrorInvalidRequest,
+			Provider: provider,
+			Detail:   fmt.Sprintf("input image %d is %d bytes, over the %d-byte cap", index+1, info.Size(), MaxInputBytes),
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", &schema.ImageError{
+			Kind:     schema.ImageErrorInvalidRequest,
+			Provider: provider,
+			Detail:   fmt.Sprintf("input image %d cannot be read: %v", index+1, err),
+		}
+	}
+	return data, schema.SniffImageMime(data), nil
+}
+
+// MergeNative copies pass-through options into body, refusing to overwrite the
+// fields the codec owns. A reserved collision is an invalid_request rather than a
+// silent override: the caller would otherwise believe its value reached the wire.
+func MergeNative(provider string, body map[string]any, native map[string]any, reserved ...string) *schema.ImageError {
+	if len(native) == 0 {
+		return nil
+	}
+	blocked := make(map[string]bool, len(reserved))
+	for _, key := range reserved {
+		blocked[key] = true
+	}
+	for key, value := range native {
+		if blocked[key] {
+			return &schema.ImageError{
+				Kind:     schema.ImageErrorInvalidRequest,
+				Provider: provider,
+				Detail:   fmt.Sprintf("option %q is reserved and cannot be overridden", key),
+			}
+		}
+		body[key] = value
+	}
+	return nil
+}
