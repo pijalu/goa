@@ -266,6 +266,35 @@ or an explicit `GOA_IMAGE_LIVE=1` opt-in plus this failure's exact message — a
 **skip**, not fail, when the key is capped. The free discovery/pricing path
 (`e2e/imagegen_probe.sh`) does work and is the fallback verification.
 
+### F14 — M: the Responses hosted-tool path cannot ride the existing `openai-codex` account today
+
+Question that decides whether an "OpenAI" route exists without a new API key:
+can the tool use the Codex OAuth account?
+
+- The machine has **no `api.openai.com` provider**. Its only OpenAI entry is
+  `openai-codex` (`endpoint: https://chatgpt.com/backend-api`, `api_key: ""`,
+  credentials in `~/.goa/auth.json` as an opaque OAuth blob).
+- That base serves chat through `{endpoint}/codex/responses` with `originator`
+  and `chatgpt-account-id` headers (`provider/runtime.go`, `hooks/auth.go`), i.e.
+  the Responses protocol — the same place §7.5's hosted `image_generation` tool
+  would live.
+- But `convertResponsesTools` (`protocol/openai_responses.go:329`) hardcodes
+  `"type": "function"` for every entry, so a hosted tool item cannot be sent at
+  all today. §7.5 is therefore *new protocol work* (`openai-responses-images`),
+  not configuration, and it additionally depends on the ChatGPT plan being
+  entitled to image generation — unverified, and unverifiable without spending
+  the account's quota.
+
+Consequence: an OpenAI image model is reachable **today** only through a
+provider that speaks an image API. The reference key does — OpenRouter lists 7
+OpenAI image models (`openai/gpt-image-2`, `openai/gpt-image-2.5-flare`,
+`openai/gpt-image-2.6-sunburst`, `openai/gpt-5-image`, `openai/gpt-5.4-image-2`,
+…), all exposing `aspect_ratio`, `background`, `input_references`,
+`output_compression`, `output_format`, `quality`. Their pricing is quoted per
+**token** (`output_image`, `unit: token`, `$0.00003`), not per image, so §7.9's
+"per-image price only when `unit == image`" rule applies and the cost line must
+fall back to `usage.cost` from the response.
+
 ---
 
 ## 4. e2e test plan (the missing piece)
@@ -367,6 +396,10 @@ Companion edits to `specs/image-generation-plan.md`:
 0. §7.9 error table + §16.8 guard: `insufficient_quota` kind for the verified
    403 key-limit response, and a skip (not fail) when the key is spend-capped
    (F13).
+0b. §7.5: `openai-codex` cannot carry the hosted `image_generation` tool today
+   (function-only tool encoder) and entitlement is unverified, so an OpenAI
+   image model is reachable only through a provider with a real image API
+   (F14).
 1. §1.5: line numbers → symbols (F6).
 2. §5.3: `endpoint:` in the example; `api:` marked mandatory for image
    providers; note that `base_url` only overrides `endpoint` (F2); state that

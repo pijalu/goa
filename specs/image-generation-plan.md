@@ -1012,6 +1012,17 @@ at `protocols/openai-responses.ts:46-65`:
   instruction — a provider's rewrite of the prompt must not become
   model-facing policy.
 - `partial_images` stays unset (no streaming previews, §20).
+- **`openai-codex` cannot carry this tool today.** The Codex base
+  (`{endpoint}/codex/responses`, `chatgpt-account-id` + `originator` headers)
+  runs the same Responses protocol, but `convertResponsesTools`
+  (`protocol/openai_responses.go`) emits `type: "function"` for every entry, so
+  a hosted tool item is unsendable — the builder needs a hosted-tool path before
+  an OAuth Codex account can generate images. Separately, whether a ChatGPT plan
+  is entitled to `image_generation` is account-dependent and must be probed at
+  registration (gate reason, not a crash). Reachability today therefore requires
+  a provider with a real image API: an `api.openai.com` provider with an
+  `api-key`, or any gateway that serves OpenAI image models (`openrouter` serves
+  `openai/gpt-image-2`, `openai/gpt-5-image`, … — §7.9).
 
 ### 7.6 Seedream (ZCode path) and other hosts
 
