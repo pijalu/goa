@@ -81,23 +81,23 @@ func effectiveDir(l layout) (string, string) {
 	return filepath.Join(l.projectDir, l.cfg.OutputDirOrDefault()), ""
 }
 
-// imageSessionRoot is the per-session directory under the user's home, or "" when
+// imageSessionRoot is the per-session directory under the goa home, or "" when
 // there is no session id to name it.
 func imageSessionRoot(sessionID string) string {
 	if sessionID == "" {
 		return ""
 	}
-	return filepath.Join(homeDir(), ".goa", "images", sessionID)
+	return filepath.Join(goaHomeDir(), "images", sessionID)
 }
 
-// homeDir returns the user's home, or the current directory when it cannot be
-// resolved: the caller's project is a better landing spot than "/".
-func homeDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return "."
+// goaHomeDir is the goa state root (~/.goa, honouring --home and GOA_HOME), or the
+// current directory when none can be resolved: the caller's project is a better
+// landing spot than "/".
+func goaHomeDir() string {
+	if dir := internal.GoaHomeDir(); dir != "" {
+		return dir
 	}
-	return home
+	return "."
 }
 
 // defaultStem builds <dir>/image_<id>. The id is random rather than a timestamp:

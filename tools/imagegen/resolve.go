@@ -30,8 +30,12 @@ import (
 type Credential struct {
 	// APIKey is the bearer/key value; empty means no credential.
 	APIKey string
-	// Headers are additional auth-bearing headers (Codex's chatgpt-account-id,
-	// originator, …). They are applied before the scheme header.
+	// AccountID is the account the credential belongs to, when the host
+	// authenticates a subscription rather than a plain key: the ChatGPT account
+	// id for a Codex OAuth token. Empty means the key-only contract.
+	AccountID string
+	// Headers are additional auth-bearing headers a host needs on top of the
+	// bearer. They are applied last, so they win over the protocol defaults.
 	Headers map[string]string
 }
 
@@ -265,6 +269,11 @@ func noProviderReason() string {
 
 // evaluateSet applies the documented order: explicit list, else the routes'
 // default models, then the disable list last, then the default fallback (§10.1).
+//
+// Every branch ends with the credential filter, because gate condition 3 (§6.1) is
+// about the provider that will actually be called: offering a ref whose provider has
+// no reachable credential only moves the failure to request time, after the user has
+// written the prompt.
 func evaluateSet(cfg *config.Config, creds Credentials, candidates []imageProvider) ModelSet {
 	ig := cfg.Tools.ImageGeneration
 	disabled, _ := ig.ParseDisabledModels()
@@ -272,6 +281,7 @@ func evaluateSet(cfg *config.Config, creds Credentials, candidates []imageProvid
 	if refs, err := ig.ParseModelRefs(); err == nil && len(refs) > 0 {
 		set.Explicit = true
 		set.Refs = subtractDisabled(configuredRefs(refs, candidates), disabled)
+		set.Refs, set.Skipped = requireCredentials(creds, set.Refs, set.Skipped)
 		return set
 	}
 	if !ig.AutoDetectOrDefault() {
@@ -281,9 +291,43 @@ func evaluateSet(cfg *config.Config, creds Credentials, candidates []imageProvid
 	set.Refs = subtractDisabled(set.Refs, disabled)
 	if set.Empty() {
 		set.Refs = defaultRefs(candidates, disabled)
+		set.Refs, set.Skipped = requireCredentials(creds, set.Refs, set.Skipped)
 		set.Fallback = len(set.Refs) > 0
 	}
 	return set
+}
+
+// requireCredentials drops the refs of every provider whose credential does not
+// resolve, recording one skip per provider so the closed gate names the provider that
+// needs a key rather than "no model available".
+func requireCredentials(creds Credentials, refs []schema.ImageModelRef, skips []Skip) ([]schema.ImageModelRef, []Skip) {
+	if len(refs) == 0 {
+		return refs, skips
+	}
+	resolved := make(map[string]bool, len(refs))
+	kept := make([]schema.ImageModelRef, 0, len(refs))
+	for _, ref := range refs {
+		ok, known := resolved[ref.Provider]
+		if !known {
+			_, ok = credentialFor(creds, ref.Provider)
+			resolved[ref.Provider] = ok
+			if !ok {
+				skips = append(skips, Skip{Provider: ref.Provider, Reason: noCredentialReason(ref.Provider)})
+			}
+		}
+		if ok {
+			kept = append(kept, ref)
+		}
+	}
+	markDefault(kept)
+	return kept, skips
+}
+
+// noCredentialReason is the closed-gate wording for gate condition 3 (§6.1), phrased as
+// the change that opens it.
+func noCredentialReason(providerID string) string {
+	return fmt.Sprintf("provider %q can serve images but has no credential (set providers.%s.api_key or log in)",
+		providerID, providerID)
 }
 
 // configuredRefs maps the configured list onto known routes, keeping the user's
@@ -331,7 +375,7 @@ func detectedRefs(creds Credentials, candidates []imageProvider) ([]schema.Image
 	var skips []Skip
 	for _, candidate := range candidates {
 		if _, ok := credentialFor(creds, candidate.id); !ok {
-			skips = append(skips, Skip{Provider: candidate.id, Reason: "no credential for provider " + candidate.id})
+			skips = append(skips, Skip{Provider: candidate.id, Reason: noCredentialReason(candidate.id)})
 			continue
 		}
 		for _, route := range candidate.routes {
@@ -468,12 +512,45 @@ func EndpointFor(cfg *config.Config, ref schema.ImageModelRef, creds Credentials
 		BaseURL:  BaseURLFor(ref, provider),
 		APIKey:   credential.APIKey,
 		Auth:     images.AuthSchemeFor(ref.API),
-		Headers:  credential.Headers,
+		Headers:  endpointHeaders(credential, provider),
 		Timeout:  cfg.Tools.ImageGeneration.Timeout(),
 		Options:  imageOptions(provider),
 		// The input cap is the user's, not a constant buried in a codec (§5.1).
 		MaxInputBytes: cfg.Tools.ImageGeneration.MaxInputBytesOrDefault(),
 	}, nil
+}
+
+// endpointHeaders assembles every request header one endpoint needs, in the order
+// each layer is allowed to override the last:
+//
+//	the provider's configured `headers:` block  (a custom host's own auth)
+//	the credential's headers                    (resolved auth extras)
+//	the protocol's identity headers             (Codex account id, beta flag)
+//
+// The last group is filled in only where nothing else claimed the name, so a user
+// who spelled a header out in config keeps their value: the point of the block is
+// to describe hosts this code has never seen. It is also gated on the credential
+// carrying an account id — that is what distinguishes a subscription credential from
+// a plain API key, and only the subscription transport wants the Codex identity.
+func endpointHeaders(credential Credential, provider config.ProviderConfig) map[string]string {
+	headers := make(map[string]string, len(provider.Headers)+len(credential.Headers)+4)
+	for key, value := range provider.Headers {
+		headers[key] = value
+	}
+	for key, value := range credential.Headers {
+		headers[key] = value
+	}
+	if credential.AccountID != "" {
+		for key, value := range schema.CodexIdentityHeaders(credential.AccountID) {
+			if _, claimed := headers[key]; !claimed {
+				headers[key] = value
+			}
+		}
+	}
+	if len(headers) == 0 {
+		return nil
+	}
+	return headers
 }
 
 // imageOptions carries the per-provider option overrides the codecs read (the
