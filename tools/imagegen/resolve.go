@@ -160,6 +160,10 @@ type imageProvider struct {
 	id       string
 	endpoint string
 	routes   []images.ImageRoute
+	// models are the ids the provider is configured with. A hosted route (§10.2
+	// rule 3) names no default model because the provider's own chat model renders
+	// the image, so its set is exactly these ids.
+	models []string
 }
 
 // Evaluate resolves the model set and the gate reasons together (§6.1, §10.1).
@@ -234,9 +238,45 @@ func imageProviders(cfg *config.Config) []imageProvider {
 		if len(routes) == 0 {
 			continue
 		}
-		out = append(out, imageProvider{id: provider.ID, endpoint: providerEndpoint(provider), routes: routes})
+		out = append(out, imageProvider{
+			id:       provider.ID,
+			endpoint: providerEndpoint(provider),
+			routes:   routes,
+			models:   configuredModelIDs(cfg, provider.ID),
+		})
 	}
 	return out
+}
+
+// configuredModelIDs lists the ids a provider is configured with, in config order
+// and deduplicated. They are the model set of a hosted image route (§10.2 rule 3):
+// the account's chat model is what generates, so every configured model is a valid
+// choice for the call.
+func configuredModelIDs(cfg *config.Config, providerID string) []string {
+	seen := make(map[string]bool, len(cfg.Models))
+	out := make([]string, 0, len(cfg.Models))
+	for _, model := range cfg.Models {
+		if model.ProviderID != providerID {
+			continue
+		}
+		id := strings.TrimSpace(model.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// routeModels lists the model ids one route serves. A route that names a default
+// model is a fixed endpoint and serves exactly that id; a hosted route names none,
+// so it serves every model the provider is configured with, in config order.
+func routeModels(provider imageProvider, route images.ImageRoute) []string {
+	if route.DefaultModel != "" {
+		return []string{route.DefaultModel}
+	}
+	return provider.models
 }
 
 // providerEndpoint is the base URL a provider is configured with.
@@ -367,9 +407,10 @@ func apiFor(candidates []imageProvider, providerID string) schema.Api {
 }
 
 // detectedRefs lists the refs of every candidate whose credential resolves.
-// Discovery is not consulted here (it needs the network), so the ids are the
-// routes' default models; Discover replaces them when a caller can afford a round
-// trip (§10.2).
+// Discovery is not consulted here (it needs the network), so the ids come from the
+// route: a fixed route contributes its default model, a hosted route every model the
+// provider is configured with (§10.2 rule 3). Discover replaces them when a caller
+// can afford a round trip (§10.2).
 func detectedRefs(creds Credentials, candidates []imageProvider) ([]schema.ImageModelRef, []Skip) {
 	var refs []schema.ImageModelRef
 	var skips []Skip
@@ -378,19 +419,38 @@ func detectedRefs(creds Credentials, candidates []imageProvider) ([]schema.Image
 			skips = append(skips, Skip{Provider: candidate.id, Reason: noCredentialReason(candidate.id)})
 			continue
 		}
-		for _, route := range candidate.routes {
-			if route.DefaultModel == "" {
-				continue
-			}
-			refs = append(refs, schema.ImageModelRef{
+		skips = append(skips, routeRefs(&refs, candidate)...)
+	}
+	markDefault(refs)
+	return refs, skips
+}
+
+// routeRefs appends every model one provider's routes serve, returning the skips for
+// routes that could offer nothing.
+func routeRefs(refs *[]schema.ImageModelRef, candidate imageProvider) []Skip {
+	var skips []Skip
+	for _, route := range candidate.routes {
+		models := routeModels(candidate, route)
+		if len(models) == 0 {
+			skips = append(skips, Skip{Provider: candidate.id, Reason: noModelsReason(candidate.id)})
+			continue
+		}
+		for _, model := range models {
+			*refs = append(*refs, schema.ImageModelRef{
 				Provider: candidate.id,
-				Model:    route.DefaultModel,
+				Model:    model,
 				API:      route.API,
 			})
 		}
 	}
-	markDefault(refs)
-	return refs, skips
+	return skips
+}
+
+// noModelsReason is the closed-gate wording for a hosted route on a provider the user
+// never listed a model on: the account can generate, but there is no model id to send.
+func noModelsReason(providerID string) string {
+	return fmt.Sprintf("provider %q generates images with its own chat model but has no models configured (add models: to providers.%s)",
+		providerID, providerID)
 }
 
 // markDefault flags the first ref as the default and clears the rest.
@@ -427,26 +487,24 @@ func subtractDisabled(refs []schema.ImageModelRef, disabled []images.DisablePatt
 	return kept
 }
 
-// defaultRefs is the "nothing is configured" fallback: each route's default
-// model, minus anything disabled (§10.3). A provider with no credential and no
-// listing is described as an explicit model still works, so this is a last
-// resort, not a gate.
+// defaultRefs is the "nothing is configured" fallback: each route's model set, minus
+// anything disabled (§10.3). A provider with no credential and no listing is described
+// as an explicit model still works, so this is a last resort, not a gate.
 func defaultRefs(candidates []imageProvider, disabled []images.DisablePattern) []schema.ImageModelRef {
 	var refs []schema.ImageModelRef
 	for _, candidate := range candidates {
 		for _, route := range candidate.routes {
-			if route.DefaultModel == "" {
-				continue
+			for _, model := range routeModels(candidate, route) {
+				spec := images.ModelRefSpec{Provider: candidate.id, Model: model}
+				if images.AnyMatches(disabled, spec) {
+					continue
+				}
+				refs = append(refs, schema.ImageModelRef{
+					Provider: candidate.id,
+					Model:    model,
+					API:      route.API,
+				})
 			}
-			spec := images.ModelRefSpec{Provider: candidate.id, Model: route.DefaultModel}
-			if images.AnyMatches(disabled, spec) {
-				continue
-			}
-			refs = append(refs, schema.ImageModelRef{
-				Provider: candidate.id,
-				Model:    route.DefaultModel,
-				API:      route.API,
-			})
 		}
 	}
 	markDefault(refs)
