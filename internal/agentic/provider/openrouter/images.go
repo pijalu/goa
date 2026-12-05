@@ -63,7 +63,7 @@ func (p *ImagesProvider) Generate(ctx context.Context, endpoint images.ImageEndp
 	if err := images.ValidateRequest(endpoint.Provider, req, p.Capabilities()); err != nil {
 		return nil, err
 	}
-	body, err := buildImagesBody(endpoint.Provider, req)
+	body, err := buildImagesBody(endpoint, req)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +124,8 @@ var reservedImagesKeys = []string{
 // mapping lives here, the vocabulary in ImageRequest (§7.1): `aspect_ratio` ←
 // Aspect, `resolution` ← Resolution tier (no `0.5K` remap — that is
 // google-images), `input_references` ← resolved inputs.
-func buildImagesBody(provider string, req schema.ImageRequest) (map[string]any, *schema.ImageError) {
+func buildImagesBody(endpoint images.ImageEndpoint, req schema.ImageRequest) (map[string]any, *schema.ImageError) {
+	provider := endpoint.Provider
 	body := map[string]any{
 		"model":  req.Model,
 		"prompt": req.Prompt,
@@ -141,7 +142,7 @@ func buildImagesBody(provider string, req schema.ImageRequest) (map[string]any, 
 	addIfSet(body, "output_format", req.OutputFormat)
 	addIfSet(body, "background", req.Background)
 
-	refs, err := images.ResolveReferences(provider, req.Images)
+	refs, err := images.ResolveReferences(endpoint, req.Images)
 	if err != nil {
 		return nil, err
 	}

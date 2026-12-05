@@ -322,7 +322,7 @@ func TestResolveReferences(t *testing.T) {
 		t.Fatalf("writing fixture: %v", err)
 	}
 
-	refs, err := ResolveReferences("p", []schema.ImageAssetSpec{
+	refs, err := ResolveReferences(ImageEndpoint{Provider: "p"}, []schema.ImageAssetSpec{
 		{URL: "https://example.com/a.png"},
 		{Path: path},
 		{Data: data, MimeType: "image/png"},
@@ -355,7 +355,7 @@ func TestResolveReferencesFailures(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ResolveReferences("p", []schema.ImageAssetSpec{tc.spec})
+			_, err := ResolveReferences(ImageEndpoint{Provider: "p"}, []schema.ImageAssetSpec{tc.spec})
 			if err == nil {
 				t.Fatal("expected an error")
 			}
@@ -368,7 +368,7 @@ func TestResolveReferencesFailures(t *testing.T) {
 		})
 	}
 
-	if refs, err := ResolveReferences("p", nil); refs != nil || err != nil {
+	if refs, err := ResolveReferences(ImageEndpoint{Provider: "p"}, nil); refs != nil || err != nil {
 		t.Fatalf("ResolveReferences(nil) = (%v, %v), want (nil, nil)", refs, err)
 	}
 }
@@ -385,7 +385,7 @@ func TestResolveReferencesOversizeInput(t *testing.T) {
 	}
 	_ = file.Close()
 
-	_, imgErr := ResolveReferences("p", []schema.ImageAssetSpec{{Path: big}})
+	_, imgErr := ResolveReferences(ImageEndpoint{Provider: "p"}, []schema.ImageAssetSpec{{Path: big}})
 	if imgErr == nil {
 		t.Fatal("an oversize input image must be refused before spending")
 	}
@@ -507,7 +507,7 @@ func TestResolveInputsFailures(t *testing.T) {
 }
 
 func TestInputFromBytesOversize(t *testing.T) {
-	_, imgErr := inputFromBytes("p", 0, make([]byte, MaxInputBytes+1))
+	_, imgErr := inputFromBytes("p", 0, make([]byte, MaxInputBytes+1), MaxInputBytes)
 	if imgErr == nil || !strings.Contains(imgErr.Detail, "over the") {
 		t.Fatalf("error = %v, want the byte cap named", imgErr)
 	}

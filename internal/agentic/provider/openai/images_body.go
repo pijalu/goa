@@ -28,13 +28,13 @@ func buildWireRequest(ctx context.Context, endpoint images.ImageEndpoint, req sc
 	}
 	switch {
 	case !req.HasEdits():
-		return buildGenerations(endpoint.Provider, req, false)
+		return buildGenerations(endpoint, req, false)
 	case mode == modeMultipart:
 		return buildMultipartEdit(ctx, endpoint, req)
 	case mode == modeJSONEdits:
 		return buildJSONEdit(endpoint, req)
 	default:
-		return buildGenerations(endpoint.Provider, req, true)
+		return buildGenerations(endpoint, req, true)
 	}
 }
 
@@ -115,11 +115,12 @@ func scalarBody(req schema.ImageRequest, fields []field) map[string]any {
 
 // buildGenerations encodes `POST /images/generations`, with `input_references`
 // when the host has no edits endpoint.
-func buildGenerations(provider string, req schema.ImageRequest, references bool) (*wireRequest, *schema.ImageError) {
+func buildGenerations(endpoint images.ImageEndpoint, req schema.ImageRequest, references bool) (*wireRequest, *schema.ImageError) {
+	provider := endpoint.Provider
 	size, derived := pixelSize(req)
 	body := scalarBody(req, optionFields(req, size))
 	if references {
-		refs, imgErr := inputReferences(provider, req.Images)
+		refs, imgErr := inputReferences(endpoint, req.Images)
 		if imgErr != nil {
 			return nil, imgErr
 		}
@@ -150,7 +151,7 @@ func buildJSONEdit(endpoint images.ImageEndpoint, req schema.ImageRequest) (*wir
 	provider := endpoint.Provider
 	size, derived := pixelSize(req)
 	body := scalarBody(req, optionFields(req, size))
-	refs, imgErr := images.ResolveReferences(provider, req.Images)
+	refs, imgErr := images.ResolveReferences(endpoint, req.Images)
 	if imgErr != nil {
 		return nil, imgErr
 	}
@@ -159,7 +160,7 @@ func buildJSONEdit(endpoint images.ImageEndpoint, req schema.ImageRequest) (*wir
 		entries = append(entries, map[string]any{"image_url": ref})
 	}
 	body["images"] = entries
-	if mask, imgErr := nativeMaskRef(provider, req.Native); imgErr != nil {
+	if mask, imgErr := nativeMaskRef(endpoint, req.Native); imgErr != nil {
 		return nil, imgErr
 	} else if mask != "" {
 		body["mask"] = map[string]any{"image_url": mask}
@@ -311,12 +312,12 @@ func maskSpec(provider string, native map[string]any) (*schema.ImageAssetSpec, *
 
 // nativeMaskRef resolves the mask for the JSON edit body, where it travels as a
 // data URL alongside the images.
-func nativeMaskRef(provider string, native map[string]any) (string, *schema.ImageError) {
-	spec, imgErr := maskSpec(provider, native)
+func nativeMaskRef(endpoint images.ImageEndpoint, native map[string]any) (string, *schema.ImageError) {
+	spec, imgErr := maskSpec(endpoint.Provider, native)
 	if imgErr != nil || spec == nil {
 		return "", imgErr
 	}
-	refs, imgErr := images.ResolveReferences(provider, []schema.ImageAssetSpec{*spec})
+	refs, imgErr := images.ResolveReferences(endpoint, []schema.ImageAssetSpec{*spec})
 	if imgErr != nil {
 		return "", imgErr
 	}
@@ -326,8 +327,8 @@ func nativeMaskRef(provider string, native map[string]any) (string, *schema.Imag
 // inputReferences renders inputs as OpenAI's `input_references` objects. Unlike
 // OpenRouter's flat string array, an OpenAI-compatible gateway expects a typed
 // image reference per entry.
-func inputReferences(provider string, specs []schema.ImageAssetSpec) ([]any, *schema.ImageError) {
-	refs, imgErr := images.ResolveReferences(provider, specs)
+func inputReferences(endpoint images.ImageEndpoint, specs []schema.ImageAssetSpec) ([]any, *schema.ImageError) {
+	refs, imgErr := images.ResolveReferences(endpoint, specs)
 	if imgErr != nil {
 		return nil, imgErr
 	}

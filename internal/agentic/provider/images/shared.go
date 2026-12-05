@@ -311,6 +311,15 @@ func DecodeDataURL(provider, dataURL string) (schema.ImageAsset, bool, *schema.I
 // page must not be buffered to find it.
 const maxErrorBytes = 8 << 10
 
+// InputCap is the byte cap for one decoded input image. Config may lower or raise
+// it per call; the package default applies when no endpoint is in play.
+func (e ImageEndpoint) InputCap() int {
+	if e.MaxInputBytes > 0 {
+		return e.MaxInputBytes
+	}
+	return MaxInputBytes
+}
+
 // FetchImageURL downloads an http(s) image reference through the endpoint's
 // client, bounded twice: on Content-Length when the host sends one, and on the
 // read. Remote URLs expire (OpenRouter's last 24 h), so the bytes are always
@@ -326,11 +335,12 @@ func FetchImageURL(ctx context.Context, endpoint ImageEndpoint, rawURL string) (
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.ContentLength > MaxInputBytes {
+	cap := endpoint.InputCap()
+	if resp.ContentLength > int64(cap) {
 		return schema.ImageAsset{}, &schema.ImageError{
 			Kind:     schema.ImageErrorInvalidRequest,
 			Provider: endpoint.Provider,
-			Detail:   fmt.Sprintf("the image at %s declares %d bytes, over the %d-byte cap", rawURL, resp.ContentLength, MaxInputBytes),
+			Detail:   fmt.Sprintf("the image at %s declares %d bytes, over the %d-byte cap", rawURL, resp.ContentLength, cap),
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -339,7 +349,7 @@ func FetchImageURL(ctx context.Context, endpoint ImageEndpoint, rawURL string) (
 		imgErr.Detail = fmt.Sprintf("downloading %s: %s", rawURL, imgErr.Detail)
 		return schema.ImageAsset{}, imgErr
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxInputBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(cap)))
 	if err != nil {
 		return schema.ImageAsset{}, schema.NewImageError(schema.ImageErrorNetwork, endpoint.Provider, err)
 	}
@@ -368,6 +378,38 @@ func normalizeFormat(value string) string {
 		return "jpeg"
 	}
 	return format
+}
+
+// OutputFormats are the formats a caller may request, in schema order. It is the
+// closed set the tool enum publishes and the config validator checks; GIF is
+// accepted as an *input* but never produced, because no host here emits it.
+var OutputFormats = []string{"png", "jpeg", "webp"}
+
+// ValidFormat reports whether format is one of OutputFormats. Common spellings
+// ("jpg", "image/png") are not accepted from a caller: the tool schema has an
+// enum, so a variant spelling means the model invented an argument.
+func ValidFormat(format string) bool {
+	trimmed := strings.TrimSpace(format)
+	for _, candidate := range OutputFormats {
+		if candidate == trimmed {
+			return true
+		}
+	}
+	return false
+}
+
+// Backgrounds are the background modes a caller may request, in schema order.
+var Backgrounds = []string{"auto", "opaque", "transparent"}
+
+// ValidBackground reports whether background is one of Backgrounds.
+func ValidBackground(background string) bool {
+	trimmed := strings.TrimSpace(background)
+	for _, candidate := range Backgrounds {
+		if candidate == trimmed {
+			return true
+		}
+	}
+	return false
 }
 
 // InputImage is one input image resolved to the bytes a host must receive. Hosts
@@ -403,59 +445,107 @@ func ResolveInputs(ctx context.Context, endpoint ImageEndpoint, specs []schema.I
 	return inputs, nil
 }
 
-// resolveInput handles one input image.
+// resolveInput handles one input image for hosts that must receive the bytes
+// themselves: a remote URL is downloaded through the endpoint, everything else is
+// materialised by inputFromSpec.
 func resolveInput(ctx context.Context, endpoint ImageEndpoint, index int, spec schema.ImageAssetSpec) (InputImage, *schema.ImageError) {
-	if spec.URL != "" {
-		asset, found, imgErr := DecodeDataURL(endpoint.Provider, spec.URL)
-		if imgErr != nil {
-			return InputImage{}, imgErr
-		}
-		if found {
-			return InputImage{Data: asset.Data, MimeType: asset.MimeType}, nil
-		}
-		if !strings.HasPrefix(spec.URL, "http://") && !strings.HasPrefix(spec.URL, "https://") {
-			return InputImage{}, &schema.ImageError{
-				Kind:     schema.ImageErrorInvalidRequest,
-				Provider: endpoint.Provider,
-				Detail:   fmt.Sprintf("input image %d uses an unsupported URL scheme (only http, https and data: are accepted)", index+1),
-			}
-		}
-		asset, imgErr = FetchImageURL(ctx, endpoint, spec.URL)
+	if isRemoteURL(spec.URL) {
+		asset, imgErr := FetchImageURL(ctx, endpoint, spec.URL)
 		if imgErr != nil {
 			return InputImage{}, imgErr
 		}
 		return InputImage{Data: asset.Data, MimeType: asset.MimeType}, nil
 	}
-	if spec.Data != nil {
-		return inputFromBytes(endpoint.Provider, index, spec.Data)
-	}
-	if spec.Path == "" {
+	return inputFromSpec(endpoint, index, spec)
+}
+
+// inputFromSpec materialises an input image whose bytes this side must hold: a
+// data: URL, inline bytes or a local file. All three go through the same byte cap
+// and the same sniffer, so one source can never accept what another refuses, and
+// the sniffed type always wins over the caller's hint.
+func inputFromSpec(endpoint ImageEndpoint, index int, spec schema.ImageAssetSpec) (InputImage, *schema.ImageError) {
+	switch {
+	case spec.URL != "":
+		data, found, imgErr := decodeInputDataURL(endpoint, index, spec.URL)
+		if imgErr != nil {
+			return InputImage{}, imgErr
+		}
+		if !found {
+			return InputImage{}, unusableURL(endpoint.Provider, index, spec.URL)
+		}
+		return inputFromBytes(endpoint.Provider, index, data, endpoint.InputCap())
+	case spec.Data != nil:
+		return inputFromBytes(endpoint.Provider, index, spec.Data, endpoint.InputCap())
+	case spec.Path != "":
+		return loadInputFile(endpoint, index, spec.Path)
+	default:
 		return InputImage{}, &schema.ImageError{
 			Kind:     schema.ImageErrorInvalidRequest,
 			Provider: endpoint.Provider,
 			Detail:   fmt.Sprintf("input image %d has no path, URL or bytes", index+1),
 		}
 	}
-	data, mime, imgErr := readInputFile(endpoint.Provider, index, spec.Path)
-	if imgErr != nil {
-		return InputImage{}, imgErr
+}
+
+// decodeInputDataURL decodes the payload of a `data:<mime>;base64,<payload>` URL.
+// It is deliberately not DecodeDataURL: a malformed input is the caller's mistake
+// (invalid_request) rather than a host fault, and the declared type is irrelevant
+// because inputFromBytes sniffs the bytes anyway.
+func decodeInputDataURL(endpoint ImageEndpoint, index int, rawURL string) ([]byte, bool, *schema.ImageError) {
+	rest := strings.TrimPrefix(rawURL, "data:")
+	comma := strings.IndexByte(rest, ',')
+	if comma < 0 || !strings.HasSuffix(rest[:comma], ";base64") {
+		return nil, false, nil
 	}
-	if mime == "" {
-		mime = spec.MimeType
+	payload := stripBase64Whitespace(rest[comma+1:])
+	data, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		if data, err = base64.RawStdEncoding.DecodeString(payload); err != nil {
+			return nil, true, &schema.ImageError{
+				Kind:     schema.ImageErrorInvalidRequest,
+				Provider: endpoint.Provider,
+				Detail:   fmt.Sprintf("input image %d is not valid base64", index+1),
+				Err:      err,
+			}
+		}
 	}
-	return InputImage{Data: data, MimeType: mime}, nil
+	return data, true, nil
+}
+
+// isRemoteURL reports whether the spec's URL is a reference the host fetches
+// itself, rather than bytes this side must materialise.
+func isRemoteURL(rawURL string) bool {
+	return strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://")
+}
+
+// unusableURL reports a URL the codecs cannot read: either another scheme or a
+// data: URL that is not base64 (a percent-encoded data URL is legal but no host
+// here accepts one, and decoding it would mean inventing a MIME type).
+func unusableURL(provider string, index int, rawURL string) *schema.ImageError {
+	if strings.HasPrefix(rawURL, "data:") {
+		return &schema.ImageError{
+			Kind:     schema.ImageErrorInvalidRequest,
+			Provider: provider,
+			Detail:   fmt.Sprintf("input image %d is not a base64 data: URL", index+1),
+		}
+	}
+	return &schema.ImageError{
+		Kind:     schema.ImageErrorInvalidRequest,
+		Provider: provider,
+		Detail:   fmt.Sprintf("input image %d uses an unsupported URL scheme (only http, https and data: are accepted)", index+1),
+	}
 }
 
 // inputFromBytes validates caller-supplied bytes: uploadable means a real image
 // inside the input cap, so a mistyped path cannot reach the host as a malformed
 // part. The MIME type is sniffed from the bytes, never taken from the caller: a
 // wrong hint would upload a PNG part declared as JPEG.
-func inputFromBytes(provider string, index int, data []byte) (InputImage, *schema.ImageError) {
-	if len(data) > MaxInputBytes {
+func inputFromBytes(provider string, index int, data []byte, cap int) (InputImage, *schema.ImageError) {
+	if len(data) > cap {
 		return InputImage{}, &schema.ImageError{
 			Kind:     schema.ImageErrorInvalidRequest,
 			Provider: provider,
-			Detail:   fmt.Sprintf("input image %d is %d bytes, over the %d-byte cap", index+1, len(data), MaxInputBytes),
+			Detail:   fmt.Sprintf("input image %d is %d bytes, over the %d-byte cap", index+1, len(data), cap),
 		}
 	}
 	mime := schema.SniffImageMime(data)
@@ -491,14 +581,15 @@ func WithoutKeys(native map[string]any, keys ...string) map[string]any {
 // ResolveReferences turns request input images into `input_references` values:
 // a remote http(s) URL is passed through, everything else becomes a base64 data
 // URL that the host can read in the same round trip. Bytes are read here, once,
-// so hosts never re-download a local file.
-func ResolveReferences(provider string, specs []schema.ImageAssetSpec) ([]string, *schema.ImageError) {
+// so hosts never re-download a local file, and every source is held to the
+// endpoint's input cap.
+func ResolveReferences(endpoint ImageEndpoint, specs []schema.ImageAssetSpec) ([]string, *schema.ImageError) {
 	if len(specs) == 0 {
 		return nil, nil
 	}
 	refs := make([]string, 0, len(specs))
 	for i, spec := range specs {
-		ref, imgErr := resolveReference(provider, i, spec)
+		ref, imgErr := resolveReference(endpoint, i, spec)
 		if imgErr != nil {
 			return nil, imgErr
 		}
@@ -507,69 +598,49 @@ func ResolveReferences(provider string, specs []schema.ImageAssetSpec) ([]string
 	return refs, nil
 }
 
-// resolveReference handles one input image.
-func resolveReference(provider string, index int, spec schema.ImageAssetSpec) (string, *schema.ImageError) {
-	if spec.URL != "" {
-		if strings.HasPrefix(spec.URL, "http://") || strings.HasPrefix(spec.URL, "https://") || strings.HasPrefix(spec.URL, "data:") {
-			return spec.URL, nil
-		}
-		return "", &schema.ImageError{
-			Kind:     schema.ImageErrorInvalidRequest,
-			Provider: provider,
-			Detail:   fmt.Sprintf("input image %d uses an unsupported URL scheme (only http, https and data: are accepted)", index+1),
-		}
+// resolveReference handles one input image. A remote URL stays a reference; every
+// other source is materialised, so a data: URL is decoded and re-encoded from its
+// sniffed type rather than forwarded on the caller's word.
+func resolveReference(endpoint ImageEndpoint, index int, spec schema.ImageAssetSpec) (string, *schema.ImageError) {
+	if isRemoteURL(spec.URL) {
+		return spec.URL, nil
 	}
-	data, mime := spec.Data, spec.MimeType
-	if data == nil && spec.Path != "" {
-		loaded, loadedMime, imgErr := readInputFile(provider, index, spec.Path)
-		if imgErr != nil {
-			return "", imgErr
-		}
-		data, mime = loaded, loadedMime
+	input, imgErr := inputFromSpec(endpoint, index, spec)
+	if imgErr != nil {
+		return "", imgErr
 	}
-	if data == nil {
-		return "", &schema.ImageError{
-			Kind:     schema.ImageErrorInvalidRequest,
-			Provider: provider,
-			Detail:   fmt.Sprintf("input image %d has no path, URL or bytes", index+1),
-		}
-	}
-	if mime == "" {
-		mime = schema.SniffImageMime(data)
-	}
-	if mime == "" {
-		mime = "application/octet-stream"
-	}
-	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+	return "data:" + input.MimeType + ";base64," + base64.StdEncoding.EncodeToString(input.Data), nil
 }
 
-// readInputFile loads one input image, enforcing the byte cap before decoding
-// the whole file into memory.
-func readInputFile(provider string, index int, path string) ([]byte, string, *schema.ImageError) {
+// loadInputFile reads one input image from disk, enforcing the byte cap before the
+// bytes are in memory, then validates it through the same sniffer as inline bytes:
+// a file that is not a recognisable image is refused rather than uploaded as
+// octet-stream under the caller's MIME hint.
+func loadInputFile(endpoint ImageEndpoint, index int, path string) (InputImage, *schema.ImageError) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, "", &schema.ImageError{
+		return InputImage{}, &schema.ImageError{
 			Kind:     schema.ImageErrorInvalidRequest,
-			Provider: provider,
+			Provider: endpoint.Provider,
 			Detail:   fmt.Sprintf("input image %d cannot be read: %v", index+1, err),
 		}
 	}
-	if info.Size() > MaxInputBytes {
-		return nil, "", &schema.ImageError{
+	if limit := endpoint.InputCap(); info.Size() > int64(limit) {
+		return InputImage{}, &schema.ImageError{
 			Kind:     schema.ImageErrorInvalidRequest,
-			Provider: provider,
-			Detail:   fmt.Sprintf("input image %d is %d bytes, over the %d-byte cap", index+1, info.Size(), MaxInputBytes),
+			Provider: endpoint.Provider,
+			Detail:   fmt.Sprintf("input image %d is %d bytes, over the %d-byte cap", index+1, info.Size(), limit),
 		}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, "", &schema.ImageError{
+		return InputImage{}, &schema.ImageError{
 			Kind:     schema.ImageErrorInvalidRequest,
-			Provider: provider,
+			Provider: endpoint.Provider,
 			Detail:   fmt.Sprintf("input image %d cannot be read: %v", index+1, err),
 		}
 	}
-	return data, schema.SniffImageMime(data), nil
+	return inputFromBytes(endpoint.Provider, index, data, endpoint.InputCap())
 }
 
 // ValidateNative checks the pass-through options against the fields the codec

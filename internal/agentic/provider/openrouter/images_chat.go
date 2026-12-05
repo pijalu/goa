@@ -44,7 +44,7 @@ func (p *ChatImagesProvider) Generate(ctx context.Context, endpoint images.Image
 	if err := images.ValidateRequest(endpoint.Provider, req, p.Capabilities()); err != nil {
 		return nil, err
 	}
-	body, err := buildChatBody(endpoint.Provider, req)
+	body, err := buildChatBody(endpoint, req)
 	if err != nil {
 		return nil, err
 	}
@@ -73,8 +73,9 @@ var reservedChatKeys = []string{"model", "messages", "stream", "modalities", "im
 //     not the top-level `aspect_ratio` / `resolution` of `POST /images`.
 //   - `stream: false` is always sent: a streamed partial image is not a
 //     deliverable (§20).
-func buildChatBody(provider string, req schema.ImageRequest) (map[string]any, *schema.ImageError) {
-	content, err := chatContent(provider, req)
+func buildChatBody(endpoint images.ImageEndpoint, req schema.ImageRequest) (map[string]any, *schema.ImageError) {
+	provider := endpoint.Provider
+	content, err := chatContent(endpoint, req)
 	if err != nil {
 		return nil, err
 	}
@@ -95,9 +96,9 @@ func buildChatBody(provider string, req schema.ImageRequest) (map[string]any, *s
 
 // chatContent builds the user message: text first, then one image_url part per
 // input image as a data URL, which every multimodal chat host accepts.
-func chatContent(provider string, req schema.ImageRequest) ([]any, *schema.ImageError) {
+func chatContent(endpoint images.ImageEndpoint, req schema.ImageRequest) ([]any, *schema.ImageError) {
 	content := []any{map[string]any{"type": "text", "text": req.Prompt}}
-	refs, err := images.ResolveReferences(provider, req.Images)
+	refs, err := images.ResolveReferences(endpoint, req.Images)
 	if err != nil {
 		return nil, err
 	}

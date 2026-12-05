@@ -83,6 +83,10 @@ type ImageEndpoint struct {
 	// keeps host-specific policy out of shared code and config knowledge out of
 	// this package.
 	Options map[string]string
+	// MaxInputBytes caps one decoded input image. Zero means the package default
+	// (20 MiB); the tool passes tools.image_generation.max_input_bytes through
+	// here so the limit is the user's, not a constant buried in a codec.
+	MaxInputBytes int
 	// Verbose enables per-request diagnostics in codec logs.
 	Verbose bool
 }
