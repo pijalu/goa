@@ -382,6 +382,11 @@ type ImageError struct {
 	Status int
 	// Detail is the host's own message, verbatim and untruncated.
 	Detail string
+	// Code is the host's machine-readable error code, verbatim (`insufficient_quota`,
+	// `content_policy_violation`, `INVALID_ARGUMENT`, …). Codecs classify with it
+	// instead of matching prose, which is the only stable way to tell a spent
+	// balance from a bad key on a shared status code.
+	Code string
 	// Option is the offending parameter name, for ImageErrorUnsupportedOption.
 	Option string
 	// Accepted is the accepted domain for Option, when known.
@@ -407,6 +412,13 @@ func (e *ImageError) Unwrap() error { return e.Err }
 // detail returns the host's own words. A codec that only wrapped a cause must
 // never lose its message, so Detail wins and Err is the fallback.
 func (e *ImageError) detail() string {
+	return e.Diagnostic()
+}
+
+// Diagnostic is the host's own words for the failure: the recorded Detail when
+// there is one, else the wrapped cause. Codecs that re-classify an error keep it
+// so the host message is never lost.
+func (e *ImageError) Diagnostic() string {
 	if e.Detail != "" {
 		return e.Detail
 	}

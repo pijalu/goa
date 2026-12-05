@@ -105,6 +105,60 @@ func parseRetryAfter(value string) time.Duration {
 	return 0
 }
 
+// ErrorCode extracts the host's machine-readable error code from the same
+// envelopes ErrorMessage reads. Hosts put it in `error.code` (OpenAI), `error.type`
+// (Anthropic-shaped), `error.status` (Google) or a top-level `code` (gateways), so
+// all four are tried; an empty result means the host published no code and the
+// status alone must classify the failure. Values are read as raw JSON because the
+// same key is a string on one host and a number on another (Google spells the
+// numeric `code` and the string `status` side by side).
+func ErrorCode(body []byte) string {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return ""
+	}
+	if nested, ok := envelope["error"]; ok {
+		if code := objectCode(nested); code != "" {
+			return code
+		}
+	}
+	return rawString(envelope["code"])
+}
+
+// objectCode reads a code out of the nested error value, which may be a string or
+// an object.
+func objectCode(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if text := rawString(raw); text != "" {
+		return text
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return ""
+	}
+	for _, key := range []string{"code", "status", "type"} {
+		if text := rawString(fields[key]); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+// rawString decodes a JSON string value, ignoring numbers and objects: a numeric
+// `code` is the HTTP status restated, not a machine-readable reason.
+func rawString(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return ""
+	}
+	return text
+}
+
 // ErrorMessage extracts the human-readable message from a host error envelope,
 // falling back to the raw body. Envelopes across hosts differ
 // (`{"error":{"message":…}}`, `{"error":{"status":…}}`, `{"message":…}`), so the
@@ -238,6 +292,11 @@ func DecodeDataURL(provider, dataURL string) (schema.ImageAsset, bool, *schema.I
 	return asset, true, imgErr
 }
 
+// maxErrorBytes bounds the error body read from a failed download. The host's
+// message is all that matters and it fits in a few lines; a multi-megabyte error
+// page must not be buffered to find it.
+const maxErrorBytes = 8 << 10
+
 // FetchImageURL downloads an http(s) image reference through the endpoint's
 // client, bounded twice: on Content-Length when the host sends one, and on the
 // read. Remote URLs expire (OpenRouter's last 24 h), so the bytes are always
@@ -261,8 +320,9 @@ func FetchImageURL(ctx context.Context, endpoint ImageEndpoint, rawURL string) (
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		imgErr := httpError(endpoint.Provider, resp.StatusCode, nil)
-		imgErr.Detail = fmt.Sprintf("downloading %s", rawURL)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
+		imgErr := httpError(endpoint.Provider, resp.StatusCode, body)
+		imgErr.Detail = fmt.Sprintf("downloading %s: %s", rawURL, imgErr.Detail)
 		return schema.ImageAsset{}, imgErr
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxInputBytes))
@@ -294,6 +354,124 @@ func normalizeFormat(value string) string {
 		return "jpeg"
 	}
 	return format
+}
+
+// InputImage is one input image resolved to the bytes a host must receive. Hosts
+// that take file payloads (multipart edits) need the bytes and the MIME type the
+// bytes actually are; the caller's MimeType is a hint, never the authority.
+type InputImage struct {
+	Data     []byte
+	MimeType string
+}
+
+// Format returns the file extension the bytes warrant (`png`, `jpeg`, `webp`), or
+// an empty string when the bytes are not a recognisable image format.
+func (i InputImage) Format() string {
+	return MimeToFormat(i.MimeType)
+}
+
+// ResolveInputs loads every request input image into memory: a local path is read
+// once, a data: URL is decoded, and an http(s) URL is downloaded through the
+// endpoint so redirect and byte-cap policy stay in one place. Hosts that upload
+// bytes cannot be handed a reference instead.
+func ResolveInputs(ctx context.Context, endpoint ImageEndpoint, specs []schema.ImageAssetSpec) ([]InputImage, *schema.ImageError) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	inputs := make([]InputImage, 0, len(specs))
+	for i, spec := range specs {
+		input, imgErr := resolveInput(ctx, endpoint, i, spec)
+		if imgErr != nil {
+			return nil, imgErr
+		}
+		inputs = append(inputs, input)
+	}
+	return inputs, nil
+}
+
+// resolveInput handles one input image.
+func resolveInput(ctx context.Context, endpoint ImageEndpoint, index int, spec schema.ImageAssetSpec) (InputImage, *schema.ImageError) {
+	if spec.URL != "" {
+		asset, found, imgErr := DecodeDataURL(endpoint.Provider, spec.URL)
+		if imgErr != nil {
+			return InputImage{}, imgErr
+		}
+		if found {
+			return InputImage{Data: asset.Data, MimeType: asset.MimeType}, nil
+		}
+		if !strings.HasPrefix(spec.URL, "http://") && !strings.HasPrefix(spec.URL, "https://") {
+			return InputImage{}, &schema.ImageError{
+				Kind:     schema.ImageErrorInvalidRequest,
+				Provider: endpoint.Provider,
+				Detail:   fmt.Sprintf("input image %d uses an unsupported URL scheme (only http, https and data: are accepted)", index+1),
+			}
+		}
+		asset, imgErr = FetchImageURL(ctx, endpoint, spec.URL)
+		if imgErr != nil {
+			return InputImage{}, imgErr
+		}
+		return InputImage{Data: asset.Data, MimeType: asset.MimeType}, nil
+	}
+	if spec.Data != nil {
+		return inputFromBytes(endpoint.Provider, index, spec.Data)
+	}
+	if spec.Path == "" {
+		return InputImage{}, &schema.ImageError{
+			Kind:     schema.ImageErrorInvalidRequest,
+			Provider: endpoint.Provider,
+			Detail:   fmt.Sprintf("input image %d has no path, URL or bytes", index+1),
+		}
+	}
+	data, mime, imgErr := readInputFile(endpoint.Provider, index, spec.Path)
+	if imgErr != nil {
+		return InputImage{}, imgErr
+	}
+	if mime == "" {
+		mime = spec.MimeType
+	}
+	return InputImage{Data: data, MimeType: mime}, nil
+}
+
+// inputFromBytes validates caller-supplied bytes: uploadable means a real image
+// inside the input cap, so a mistyped path cannot reach the host as a malformed
+// part. The MIME type is sniffed from the bytes, never taken from the caller: a
+// wrong hint would upload a PNG part declared as JPEG.
+func inputFromBytes(provider string, index int, data []byte) (InputImage, *schema.ImageError) {
+	if len(data) > MaxInputBytes {
+		return InputImage{}, &schema.ImageError{
+			Kind:     schema.ImageErrorInvalidRequest,
+			Provider: provider,
+			Detail:   fmt.Sprintf("input image %d is %d bytes, over the %d-byte cap", index+1, len(data), MaxInputBytes),
+		}
+	}
+	mime := schema.SniffImageMime(data)
+	if mime == "" {
+		return InputImage{}, &schema.ImageError{
+			Kind:     schema.ImageErrorInvalidRequest,
+			Provider: provider,
+			Detail:   fmt.Sprintf("input image %d is not a recognisable image", index+1),
+		}
+	}
+	return InputImage{Data: data, MimeType: mime}, nil
+}
+
+// WithoutKeys returns a copy of native without the given keys, for options the
+// codec has already interpreted: a consumed key must not reach the body twice.
+func WithoutKeys(native map[string]any, keys ...string) map[string]any {
+	if len(native) == 0 {
+		return native
+	}
+	dropped := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		dropped[key] = true
+	}
+	out := make(map[string]any, len(native))
+	for key, value := range native {
+		if !dropped[key] {
+			out[key] = value
+		}
+	}
+	return out
 }
 
 // ResolveReferences turns request input images into `input_references` values:
@@ -380,10 +558,11 @@ func readInputFile(provider string, index int, path string) ([]byte, string, *sc
 	return data, schema.SniffImageMime(data), nil
 }
 
-// MergeNative copies pass-through options into body, refusing to overwrite the
-// fields the codec owns. A reserved collision is an invalid_request rather than a
-// silent override: the caller would otherwise believe its value reached the wire.
-func MergeNative(provider string, body map[string]any, native map[string]any, reserved ...string) *schema.ImageError {
+// ValidateNative checks the pass-through options against the fields the codec
+// owns. It exists separately from MergeNative because a host that takes its
+// options as form fields cannot be overlaid with a map at all, but still needs
+// the same guarantee: an owned field is never silently replaced.
+func ValidateNative(provider string, native map[string]any, reserved ...string) *schema.ImageError {
 	if len(native) == 0 {
 		return nil
 	}
@@ -391,7 +570,7 @@ func MergeNative(provider string, body map[string]any, native map[string]any, re
 	for _, key := range reserved {
 		blocked[key] = true
 	}
-	for key, value := range native {
+	for key := range native {
 		if blocked[key] {
 			return &schema.ImageError{
 				Kind:     schema.ImageErrorInvalidRequest,
@@ -399,6 +578,18 @@ func MergeNative(provider string, body map[string]any, native map[string]any, re
 				Detail:   fmt.Sprintf("option %q is reserved and cannot be overridden", key),
 			}
 		}
+	}
+	return nil
+}
+
+// MergeNative copies pass-through options into body, refusing to overwrite the
+// fields the codec owns. A reserved collision is an invalid_request rather than a
+// silent override: the caller would otherwise believe its value reached the wire.
+func MergeNative(provider string, body map[string]any, native map[string]any, reserved ...string) *schema.ImageError {
+	if err := ValidateNative(provider, native, reserved...); err != nil {
+		return err
+	}
+	for key, value := range native {
 		body[key] = value
 	}
 	return nil

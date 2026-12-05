@@ -434,3 +434,128 @@ func TestPostJSONBodyMarshals(t *testing.T) {
 		t.Fatal("sanity")
 	}
 }
+
+func TestResolveInputs(t *testing.T) {
+	data := pngBytes(t)
+	dir := t.TempDir()
+	path := dir + "/input.png"
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("writing fixture: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+
+	inputs, err := ResolveInputs(context.Background(), ImageEndpoint{Provider: "p", BaseURL: server.URL},
+		[]schema.ImageAssetSpec{
+			{Path: path},
+			{Data: data, MimeType: "image/jpeg"},
+			{URL: "data:image/png;base64," + onePixelPNG},
+			{URL: server.URL + "/a.png"},
+		})
+	if err != nil {
+		t.Fatalf("ResolveInputs() error: %v", err)
+	}
+	if len(inputs) != 4 {
+		t.Fatalf("inputs = %d, want 4", len(inputs))
+	}
+	for i, input := range inputs {
+		if input.MimeType != "image/png" || input.Format() != "png" {
+			t.Fatalf("input %d = %q/%q, want the sniffed png type", i, input.MimeType, input.Format())
+		}
+		if len(input.Data) == 0 {
+			t.Fatalf("input %d carries no bytes", i)
+		}
+	}
+
+	if none, err := ResolveInputs(context.Background(), ImageEndpoint{Provider: "p"}, nil); none != nil || err != nil {
+		t.Fatalf("ResolveInputs(nil) = (%v, %v), want (nil, nil)", none, err)
+	}
+}
+
+func TestResolveInputsFailures(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "gone", http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	tests := []struct {
+		name   string
+		spec   schema.ImageAssetSpec
+		kind   schema.ImageErrorKind
+		wantIn string
+	}{
+		{"unsupported scheme", schema.ImageAssetSpec{URL: "ftp://x/y.png"}, schema.ImageErrorInvalidRequest, "unsupported URL scheme"},
+		{"no source", schema.ImageAssetSpec{MimeType: "image/png"}, schema.ImageErrorInvalidRequest, "no path, URL or bytes"},
+		{"not an image", schema.ImageAssetSpec{Data: []byte("plain text")}, schema.ImageErrorInvalidRequest, "not a recognisable image"},
+		{"missing file", schema.ImageAssetSpec{Path: "/nonexistent/nope.png"}, schema.ImageErrorInvalidRequest, "cannot be read"},
+		{"remote failure", schema.ImageAssetSpec{URL: server.URL + "/missing.png"}, schema.ImageErrorUnsupportedOption, "gone"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, imgErr := ResolveInputs(context.Background(), ImageEndpoint{Provider: "p"}, []schema.ImageAssetSpec{tc.spec})
+			if imgErr == nil {
+				t.Fatal("expected an error")
+			}
+			if imgErr.Kind != tc.kind || !strings.Contains(imgErr.Detail, tc.wantIn) {
+				t.Fatalf("error = %q/%q, want %q containing %q", imgErr.Kind, imgErr.Detail, tc.kind, tc.wantIn)
+			}
+		})
+	}
+}
+
+func TestInputFromBytesOversize(t *testing.T) {
+	_, imgErr := inputFromBytes("p", 0, make([]byte, MaxInputBytes+1))
+	if imgErr == nil || !strings.Contains(imgErr.Detail, "over the") {
+		t.Fatalf("error = %v, want the byte cap named", imgErr)
+	}
+}
+
+func TestWithoutKeys(t *testing.T) {
+	native := map[string]any{"seed": 1, "quality": "high", "response_format": nil}
+	trimmed := WithoutKeys(native, "response_format")
+	if len(trimmed) != 2 || trimmed["seed"] != 1 || trimmed["quality"] != "high" {
+		t.Fatalf("WithoutKeys = %+v", trimmed)
+	}
+	if len(native) != 3 {
+		t.Fatalf("WithoutKeys mutated its input: %+v", native)
+	}
+	if WithoutKeys(nil, "x") != nil {
+		t.Fatal("WithoutKeys(nil) must stay nil")
+	}
+}
+
+func TestErrorCode(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"openai code", `{"error":{"message":"quota","type":"insufficient_quota","code":"insufficient_quota"}}`, "insufficient_quota"},
+		{"anthropic type", `{"error":{"message":"nope","type":"invalid_request_error"}}`, "invalid_request_error"},
+		{"google status", `{"error":{"code":400,"message":"bad","status":"INVALID_ARGUMENT"}}`, "INVALID_ARGUMENT"},
+		{"top level code", `{"code":"key limit exceeded","message":"no"}`, "key limit exceeded"},
+		{"error as string", `{"error":"payment_required"}`, "payment_required"},
+		{"no code", `{"message":"no code here"}`, ""},
+		{"not json", `not json at all`, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ErrorCode([]byte(tc.body)); got != tc.want {
+				t.Fatalf("ErrorCode = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHTTPErrorRecordsCode(t *testing.T) {
+	imgErr := httpError("p", 429, []byte(`{"error":{"code":"insufficient_quota","message":"spent"}}`))
+	if imgErr.Code != "insufficient_quota" {
+		t.Fatalf("Code = %q", imgErr.Code)
+	}
+	if imgErr.Kind != schema.ImageErrorRateLimit {
+		t.Fatalf("kind = %q, want the status default rate_limit", imgErr.Kind)
+	}
+}

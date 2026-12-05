@@ -432,13 +432,21 @@ internal/agentic/provider/images/params.go            descriptor parsing
                                                       per-model options
 internal/agentic/provider/images/params_test.go
 internal/agentic/provider/images/shared.go           request/response codec helpers
-                                                     (JSON body build, base64/url
-                                                     decode, usage mapping)
+                                                     (PostJSON/Post, auth, host
+                                                     error message + code, base64
+                                                     and url decode, input
+                                                     resolution, native overlay)
 internal/agentic/provider/images/sizing.go           aspect/resolution tiers →
-                                                     pixel size (fit/nearest/exact)
+                                                     pixel size (fit/nearest) and
+                                                     the OpenAI model families
 internal/agentic/provider/images/sizing_test.go
 internal/agentic/provider/openai/images.go           openai-images protocol + init()
-                                                     registration
+                                                     registration (input-mode
+                                                     switch, quota code refine,
+                                                     derived-size refine)
+internal/agentic/provider/openai/images_body.go      generations / JSON-edit /
+                                                     multipart-edit body builders
+internal/agentic/provider/openai/images_decode.go    /images envelope decode
 internal/agentic/provider/openai/images_test.go      httptest golden tests
 internal/agentic/provider/google/images.go           google-images (generateContent)
                                                      protocol + init() registration
@@ -1053,8 +1061,8 @@ func SortedParamKeys(params map[string]ParamSpec) []string // stable order for s
 ```
 
 Errors use a closed taxonomy so the tool can render actionable text without
-string matching — `schema.ImageError{Kind, Provider, Status, Detail, Option,
-Accepted, RetryAfter, Err}` with
+string matching — `schema.ImageError{Kind, Provider, Status, Detail, Code,
+Option, Accepted, RetryAfter, Err}` with
 `Kind` ∈ `auth | rate_limit | content_policy | invalid_request |
 unsupported_option | insufficient_quota | server | network | no_image`,
 mirroring the intent of `provider-error.ts`/`classifyProviderFailure` in opencode
@@ -1063,6 +1071,13 @@ but as a Go type. Three pieces keep the taxonomy from leaking outward:
 - `Error()` is the *diagnostic* half — what failed, where, and the host's own
   words, never truncated (`Detail`, falling back to the wrapped `Err` so a codec
   cannot lose the host's message).
+- `Code` is the host's machine-readable error code, verbatim, filled by
+  `images.ErrorCode` from whichever spelling the envelope uses (`error.code`,
+  `error.status`, `error.type`, a top-level `code`). It exists because a status
+  is genuinely ambiguous — OpenAI answers *both* a spent balance and a rate limit
+  with 429 — and classifying on prose is how the wrong advice reaches the user.
+  `Diagnostic()` exposes `Detail`-or-`Err` for a codec that re-classifies an error
+  and must keep the host's words.
 - `Advice(tool string)` is the *next action* half, in the caller's voice. It is
   a method rather than part of the message text precisely because `§7.7` makes
   the tool at-most-once: the retry hint a retry loop would otherwise produce has
@@ -1135,6 +1150,37 @@ pattern as `provider/openai/provider.go:34`).
     in the message, so the model can retry with `size`.
   - `Size` set together with `Aspect`/`Resolution` is an `invalid_request` error
     (explicit beats implicit, and silently ignoring one is worse).
+- **Host switches (`ImageEndpoint.Options`).** The three input modes are not
+  sniffed or probed; the provider's config `extra` sets one switch, which the
+  tool layer copies into `ImageEndpoint.Options` and this codec alone interprets:
+  - `image_input: edits` (default) — owned bytes to `/images/edits` as
+    `multipart/form-data`;
+  - `image_input: json-edits` — the same edit as JSON with data URLs, for hosts
+    that serve the path but reject multipart;
+  - `image_input: references` — every request stays on `/images/generations`
+    with `input_references`, for gateways with no edits endpoint.
+  Any other value is an `invalid_request` naming the accepted three. A request
+  with no input images never leaves the create path, and a `mask` without an
+  input image is an `invalid_request` (the create body has no mask field, so the
+  option would otherwise be silently dropped). The same switch bag is available
+  to every other codec (`google-images` reads none today), which is why it lives
+  on `ImageEndpoint` and not on a protocol-specific type.
+- **Multipart shapes are pinned by a golden test**, including one rule the
+  reference implementation gets away with but OpenAI's API does not: every part
+  filename carries the extension the sniffed MIME type warrants (`image-0.png`),
+  because `/images/edits` rejects an upload whose name has no image extension.
+- **A rejected *derived* size is `unsupported_option`, not `invalid_request`.**
+  When the caller asked for `aspect`/`resolution` and the codec picked the
+  nearest legal pixel size, a 400 from the host is reclassified with the
+  computed `WIDTHxHEIGHT` in the message — that pixel size is the one fact the
+  model can act on. A size the caller spelled out is left as
+  `invalid_request`: it was their value, not a guess.
+- **Balance vs rate limit is decided by the host's machine-readable code, not
+  the status.** `ImageError.Code` records `error.code`/`error.status`/
+  `error.type` from the host envelope (see `images.ErrorCode`); a 429 or 403
+  whose code is `insufficient_quota` (or a sibling billing code) is
+  `insufficient_quota`, whose advice is a config fix rather than a wait. Nothing
+  greps the prose.
 
 ### 7.3 `google-images`
 

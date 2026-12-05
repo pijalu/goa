@@ -44,6 +44,12 @@ type ImageEndpoint struct {
 	// Timeout bounds one Generate call; 0 means the client's own timeout
 	// applies.
 	Timeout time.Duration
+	// Options are protocol switches the tool layer copies verbatim from the
+	// provider's config `extra`. Each codec reads only the keys it defines (for
+	// example `openai-images` reads `image_input`) and ignores the rest, which
+	// keeps host-specific policy out of shared code and config knowledge out of
+	// this package.
+	Options map[string]string
 	// Verbose enables per-request diagnostics in codec logs.
 	Verbose bool
 }

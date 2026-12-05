@@ -64,6 +64,7 @@ func getJSON(ctx context.Context, endpoint ImageEndpoint, path string, out any) 
 func httpError(provider string, status int, body []byte) *schema.ImageError {
 	imgErr := schema.NewImageError(schema.KindForStatus(status), provider, nil)
 	imgErr.Status = status
+	imgErr.Code = ErrorCode(body)
 	imgErr.Detail = truncateDetail(ErrorMessage(body))
 	return imgErr
 }
