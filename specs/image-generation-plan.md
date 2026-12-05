@@ -8,8 +8,9 @@ Copyright (C) 2026 Pierre Poissinger
 
 ## Status
 
-Draft — pending implementation. This document is the implementation plan; it is
-not a description of shipped behavior.
+**Implemented and shipped** on `feature/image-generation`. This document is the
+implementation plan and the record of what was built; where the two diverged,
+the corrections below win over the text.
 
 Reviewed against the tree and against the live provider configuration; findings
 F1–F22 and their corrections are tracked in
@@ -2662,6 +2663,67 @@ Acceptance:
 - e2e scenario passes in `e2e/run_all.sh`.
 - `specs/image-generation-plan.md` status updated to "Implemented" with the
   phase-PR links.
+
+### 18.9 Implementation record — where the build corrected the plan
+
+These are the deltas between this document and the shipped code. Each was a
+finding, not a preference.
+
+1. **The hosted route's model set is the provider's configured models** (§10.2
+   rule 3, now implemented). `detectedRefs` used to skip every route without a
+   `DefaultModel`, which silently excluded `openai-codex` — the one provider
+   family that costs nothing and the reason the feature exists. Found by the
+   live tier: on a Codex-only machine the gate stayed closed. A hosted provider
+   with no models configured is now its own closed-gate reason.
+2. **A default the route cannot honour is not sent** (§7.8 boundaries). The
+   tool filled `aspect`/`resolution` from config for every route, and the
+   hosted Responses protocol publishes only `size` — so the tool's own default
+   tripped its own validator on every call. `applyDefaults` now takes the
+   route's capabilities; an *explicit* unsupported value still fails closed.
+3. **Codec packages must be imported by the binary.**
+   `provider/openrouter` was imported only by its own tests, so the shipped
+   binary had no codec for either OpenRouter route: the gate opened and the
+   call found nothing to run. `cmd/goa/main.go` registers it now, and the live
+   test imports the codec packages explicitly instead of trusting the binary
+   under test.
+4. **§11.1's `PathPolicy.OutputDirs` seam was deliberately not built.** The
+   tool polices its own destinations (traversal, `.goa`/`.git` protection, the
+   bash jail, `overwrite`), so a second policy layer would duplicate the rules
+   and could disagree with them. `perms` polices the declared `path` only, and
+   an unnamed destination is left to the tool.
+5. **The renderer lives in `tui/imagegen`, not `tools/imagegen`** (§12). `config`
+   imports `tui` for the setup wizard, so a renderer inside the config-aware
+   tool package closed an import cycle. The tool name is duplicated as
+   `tui/imagegen.ToolName` and a test keeps the two in sync.
+6. **The `Environment` seam (§6.3, §11.2, §16.4) is closures, not a snapshot.**
+   Config, credentials, project dir, session id and the bash jail all move while
+   the tool stays registered (/config, hot reload, a new session, a SOLO jail
+   toggle), so the tool reads them through functions.
+7. **The live tier is split by cost** (§16.8): T1 is the Codex subscription
+   route (must stay green), T2 is paid and refuses to run without
+   `GOA_IMAGE_LIVE_MAX_USD`, skipping — never failing — when the key is capped.
+8. **e2e is `e2e/t5_imagegen.sh`, driven by the mock LLM.** A scripted mock
+   keeps the scenario deterministic and free while still exercising the whole
+   path below the model (deferral → gate → set → codec → wire → file → text);
+   the mock gained a `tool_once` rule so a script can chain `tool_search` into
+   the tool it loads.
+9. **The coverage target is enforced per new file, not per package.** Three
+   protocol packages (`google`, `oauth`, `schema`) were already below the
+   project's 90 % internal bar before this work, and the new code raised every
+   one of them (`google` 42 % → 61 %, `schema` 72 % → 76 %, `openai` 78 % → 85 %,
+   `provider` 83.9 % → 84.0 %, `oauth` unchanged at 66 %). Measured per file, the
+   new layers sit at `provider/images` 96 %, `schema/image_request.go` 99 %,
+   `openai/images.go` 98 %, `openai/responses_images*.go` 100 %,
+   `google/images_decode.go` 96 %, `openai/images_body.go` 89 %,
+   `google/images.go` 89 % (`buildGenerateBody` 88 %), `openrouter/*` 93 %,
+   `tools/imagegen` 90 %. What remains uncovered is unreachable defensive code
+   (the `json.Marshal` failure branches in `toMap`, the empty-`Data` guards) and
+   the inherited chat codecs; both are recorded here rather than papered over
+   with tests that assert nothing.
+
+Measured on the reference machine: `openai-codex/gpt-6-luna` returns a
+1254×1254 PNG in ~15 s through the hosted tool; the e2e scenario writes a
+997,978-byte file at the requested path.
 
 ---
 

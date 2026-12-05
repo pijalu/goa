@@ -306,6 +306,30 @@ tools:
         port: 22
         user: deploy
         key_file: ~/.ssh/deploy_key
+  # ── Image generation ─────────────────────────────────────────────
+  # generate_image is ON by default and gated by PROVIDER capability, not by
+  # any model list: if any configured provider can serve an image (OpenAI,
+  # OpenRouter, Google, or a Codex/ChatGPT login), the tool exists and any
+  # chat model may call it. See "Image generation" below.
+  image_generation:
+    enabled: true                    # nil = true; false removes the tool
+    auto_detect: true                # nil = true; false = no discovery, only `models`
+    models: []                       # explicit "provider/model" set; entry 0 = default;
+                                     # a non-empty list REPLACES discovery wholesale
+    disabled_models: []              # subtracted last, always wins: "provider/model",
+                                     # "provider/*" or "provider"
+    output_dir: generated-images     # relative to the project (absolute paths allowed)
+    save_root: project               # project | session (~/.goa/images/<session>/)
+    max_outputs: 1                   # images per call (ceiling 4); each one is billed
+    max_input_images: 4              # reference/edit inputs per call
+    max_input_bytes: 20971520        # per input image (20 MiB)
+    timeout_seconds: 180             # provider call budget
+    download_timeout_seconds: 30     # fetching a remote input image
+    jail: null                       # null = inherit tools.bash.jail; false = no jail
+    overwrite: ask                   # ask | always | never
+    default_aspect: "1:1"            # shape when the model names neither aspect nor size
+    default_resolution: "1K"         # … and no resolution
+    image_cost_usd: 0                # per-image price for the cost line (0 = unknown)
 
 # ── LSP (language servers) ─────────────────────────────────────────
 # `tools.enabled.lsp` is the master switch for the whole integration:
@@ -525,6 +549,81 @@ When you add a custom model through the TUI (`/model add` or the `/config`
 model manager), Goa auto-creates this entry seeded with the model's current
 effective mapping (or the identity map when the profile defines none), so the
 knob is visible and you only edit the values the model actually accepts.
+
+## Image generation
+
+`generate_image` is **on by default** and needs no configuration on a machine
+that already has an image-capable provider. Three things are worth knowing,
+because they are the questions users actually ask.
+
+### The gate is provider capability, not a model list
+
+The tool is offered when the *provider set* can serve an image. It is never
+gated on the active chat model — a text-only local LLM can generate images
+through a remote provider, because the chat model only writes the prompt. Four
+conditions, and the closed-gate reason names whichever failed:
+
+1. `tools.image_generation.enabled` is not false;
+2. at least one configured provider is image-capable (by provider id or
+   endpoint host — `docs/PROVIDERS.md` lists the six APIs and the host families);
+3. that provider's credential resolves (config `api_key`, an environment key,
+   or a `/login` OAuth token — the same resolution chat requests use);
+4. `disabled_models` did not empty the resulting set.
+
+### Turning it off
+
+```yaml
+tools:
+  image_generation:
+    enabled: false
+```
+
+or `GOA_TOOLS_IMAGE_GENERATION_ENABLED=false` for one shell.
+
+### The model set
+
+In priority order:
+
+1. **`models`** — explicit `provider/model` refs. A non-empty list **replaces**
+discovery wholesale; entry 0 is the default and the order is the priority. The
+agent may pass any entry as its `model` argument and nothing else.
+2. **Discovery** — each provider's image route, minus `disabled_models`. For
+   `openai-codex` the set is *every model configured under that provider*,
+   because the account's chat model draws the image.
+3. **Route default** — when nothing is listed and discovery found nothing, the
+   route's own default (`gpt-image-1`, `google/gemini-3-pro-image`, …) is used
+   and the result says so once.
+
+`disabled_models` is subtracted last and always wins, so an explicit off beats
+an explicit allow. Patterns are `provider/model`, `provider/*` or `provider`.
+The three list fields (`models`, `disabled_models`, and a model entry's
+`output_types`) are **YAML only** — the env-var walker has no slice support.
+
+### Making a model discoverable
+
+Add `output_types: [image]` to its entry in
+`internal/agentic/provider/models/model_overrides.yaml`, or to its entry in your
+own config. This only affects *discovery*: it never gates the tool. The tracked
+`models/api.json` catalog carries no image-output models today, so it cannot
+drive discovery on its own.
+
+### Worked example — an OpenAI-compatible image host
+
+```yaml
+providers:
+  - id: myimagehost          # `api:` is optional: the endpoint host decides
+    endpoint: https://images.example.com/v1
+    api_key: ${IMAGEHOST_KEY}   # or leave empty and export it
+models:
+  - id: flux-1-dev
+    provider: myimagehost
+    output_types: [image]      # makes it discoverable (otherwise list it below)
+tools:
+  image_generation:
+    models:
+      - myimagehost/flux-1-dev # default (entry 0)
+    output_dir: assets/generated
+```
 
 ## Env Var Overrides
 

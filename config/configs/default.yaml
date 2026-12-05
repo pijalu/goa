@@ -377,6 +377,7 @@ tools:
     timeout_seconds: 180
     download_timeout_seconds: 30
     # Jail for image paths only: unset inherits tools.bash.jail.
+    # jail: false
     overwrite: ask
     default_aspect: "1:1"
     default_resolution: "1K"

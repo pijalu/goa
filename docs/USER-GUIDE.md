@@ -26,6 +26,7 @@ below, then explore the features that match your workflow.
 6. [Provider Quota](#6-provider-quota--usage-tracking)
 7. [Web UI — Goa in the Browser](#7-web-ui--goa-in-the-browser)
 8. [Images](#8-images)
+8a. [Generating images](#8a-generating-images)
 
 ---
 
@@ -963,6 +964,46 @@ than silently dropping it.
 Behind the scenes an attachment is Base64-encoded once per request by a single
 resolver shared by every provider adapter (OpenAI, Anthropic, Google, Bedrock),
 so all of them receive the same well-formed image payload.
+
+---
+
+## 8a. Generating images
+
+Ask for one in plain language and the agent calls `generate_image`:
+
+```
+draw a red fox in snow, flat vector style
+Make a 16:9 banner for the release notes and save it as assets/banner.png
+Take assets/fox.png and make it dusk
+```
+
+Files land in `generated-images/` inside your project, or exactly where you
+asked. The agent gets the path back, so a follow-up `read`, `write` or commit
+picks it up without guessing a name.
+
+**Nothing to configure if you already have a provider that serves images.**
+OpenAI, OpenRouter, Google and a Codex/ChatGPT login are all detected from your
+existing provider entries, and the tool is on by default. It works even when
+your chat model is a local text-only LLM — the chat model writes the prompt, the
+provider draws the picture. On a Codex/ChatGPT login, every model configured
+under that provider can generate, at no extra cost.
+
+| Want | Do this |
+|---|---|
+| Put images somewhere else | `tools.image_generation.output_dir: assets/generated` |
+| Keep the working tree clean | `save_root: session` → `~/.goa/images/<session>/` |
+| Use one model only | `tools.image_generation.models: [openai/gpt-image-1]` (entry 0 = default) |
+| Stop it being offered | `tools.image_generation.enabled: false` |
+| Turn it off for one shell | `GOA_TOOLS_IMAGE_GENERATION_ENABLED=false` |
+
+In ask mode each generation is confirmed like a write, because it writes a file
+you often did not name and it spends money; "authorize always" remembers the
+output path, so the same image does not ask twice. Every image in a multi-image
+call is billed, and the tool never retries a paid call on its own.
+
+Full reference: [TOOLS.md](TOOLS.md) for the parameters and failure taxonomy,
+[CONFIGURATION.md](CONFIGURATION.md#image-generation) for the block,
+[PROVIDERS.md](PROVIDERS.md) for the six wire protocols.
 
 ---
 

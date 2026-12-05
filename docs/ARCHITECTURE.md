@@ -238,6 +238,30 @@ transcripts left on disk.
 | **Skills as SKILL.md files** | Plain markdown with YAML frontmatter — human-readable, version-controllable |
 | **JS plugins via Goja** | Pure Go JS runtime; no CGO; agents can create plugins dynamically |
 | **The browser *is* the terminal (`goa server`)** | One engine, one renderer, one input decoder; the web UI is a transport, not a second UI |
+| **Images: provider capability, not a model list** | `generate_image` exists iff some provider can serve an image. The chat model is not an input — a text-only local model can generate images through a remote provider |
+
+### Image generation layers
+
+Four layers, each usable without the one above it:
+
+```
+tools/imagegen      config-aware: gate, model set, path policy, save, result text
+      │  (only this layer sees config.Config)
+provider/images     registry, route detection, per-protocol capabilities, option validation
+      │  (config-free, JSON-descriptor driven)
+per-protocol codecs openai · openrouter (×2) · google (×2) · openai-responses-images
+      │
+HTTP               images.Post / PostJSON — one place for headers, timeout, errors
+```
+
+The seam is data, not types: a codec receives an `ImageEndpoint` (base URL, key,
+headers, timeout, `extra`) and an `ImageRequest`, and returns an `ImageResponse`.
+That is why the registry can be exercised without a config, why the gate can run
+on every config reload without touching the network, and why a sixth protocol is
+~80 lines and one `init()`. The `openai-responses-images` route is the same
+codec shape as the rest even though it bills against a subscription: it renders
+an image and returns one, and it never creates a conversation message — a hosted
+render is not part of the append-only chat history.
 
 ## Event Types (agentic SDK)
 

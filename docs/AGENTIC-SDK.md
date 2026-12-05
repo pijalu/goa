@@ -78,6 +78,42 @@ type ToolSchema struct {
 
 Goa uses its own `ToolRegistry` that wraps `agentic.ToolRegistry` with `Documentable` support for self-documenting tools.
 
+### ImageProvider Interface (`internal/agentic/provider/images`)
+
+Image generation is a second, narrower provider axis: a codec turns an
+`ImageRequest` into bytes, and nothing about it knows what a conversation is.
+
+```go
+type ImageProvider interface {
+    API() schema.Api                                   // the wire protocol
+    Capabilities() schema.ImageCapabilities            // what it supports
+    Generate(ctx context.Context, endpoint ImageEndpoint,
+             req schema.ImageRequest) (*schema.ImageResponse, error)
+}
+```
+
+Codecs self-register from their package `init()`
+(`images.RegisterImageProvider(&MyProvider{})`), so the binary opts in by
+importing the package — the same pattern the LLM backends use. The registry is
+keyed by `schema.Api`, one codec per protocol, and registration panics on a
+duplicate or on an API that is not an image protocol: a silent second decoder
+would make the bytes depend on import order.
+
+A caller supplies `ImageEndpoint` — base URL, key, headers, timeout,
+`extra` pass-through, input byte cap — so the layer stays config-free and
+reusable; `tools/imagegen` is the only place that knows about
+`config.Config`. `Capabilities()` is the protocol default, merged with the
+model's published parameter descriptors by `CapabilitiesFor(ref)`, and
+`images.ValidateRequest` / `ValidateOptions` check a request against it before
+the call, so an unsupported knob never reaches a paid host.
+
+`Generate` must not retry: image generation is billed per completed image.
+
+**Adding a protocol** takes ~80 lines: implement the three methods, register in
+`init()`, add the API constant, and add it to the static `imageProtocols` map
+(kept static so config validation and the capability gate work even when a
+provider package was never imported).
+
 ### OutputObserver Interface (`internal/agentic.OutputObserver`)
 
 Goa's TUI subscribes to agent events via observers:

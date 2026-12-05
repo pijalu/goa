@@ -292,6 +292,90 @@ Profiles may contain `field_mappings` entries using a small template syntax:
 variables are referenced with `$name` or dot-paths, and environment variables
 use `{ENV_VAR}`.
 
+## Image generation protocols
+
+`generate_image` speaks six wire protocols. A provider does not need to name
+one: the route is detected from the provider id or the endpoint host, so an
+existing `openai`, `openrouter`, `google` or `openai-codex` provider is already
+image-capable. Name one explicitly with `api:` when the host is not in the table
+below.
+
+| `api:` | Endpoint | Detected from | Native options |
+|---|---|---|---|
+| `openai-images` | `POST {base}/images/generations`, `POST {base}/images/edits` | provider `openai`, host `api.openai.com` | `size` (and aspect/resolution mapped onto it), `n`, `background`, `output_format` png/jpeg/webp |
+| `openrouter-images` | `POST {base}/images` | provider `openrouter`, host `openrouter.ai` | whatever the model publishes in `supported_parameters` (`aspect_ratio`, `resolution`, `size`, …) |
+| `openrouter-chat-images` | `POST {base}/chat/completions` with `modalities: ["image"]` | same | model-published descriptors; returns prose alongside the image |
+| `google-images` | `POST {base}/models/{model}:generateContent` | provider `google`, hosts `generativelanguage.googleapis.com` / `aiplatform.googleapis.com` | `aspect_ratio`, `image_size` |
+| `google-imagen` | `POST {base}/models/{model}:predict` | same | `aspect_ratio`, `sample_count` |
+| `openai-responses-images` | `POST {base}/responses` with the hosted `image_generation` tool (`{base}` is `…/codex` on a Codex account) | provider `openai-codex`, host `chatgpt.com` | `size` only — the hosted tool picks the rest itself |
+
+Two of these are special and worth knowing before debugging one:
+
+- **`openai-responses-images`** is the ChatGPT/Codex subscription transport. The
+  account's own chat model draws the picture, so there is no image model to
+  name: every model configured under `openai-codex` is selectable, and the
+  request carries `originator`, `OpenAI-Beta: responses=experimental` and
+  `chatgpt-account-id` alongside the OAuth token. The image arrives base64 in a
+  `response.output_item.done` item of type `image_generation_call`.
+- **`openrouter-images` vs `openrouter-chat-images`** are two routes over the
+  same models. When a model supports both, the chat route is preferred because
+  it returns prose with the image; ids that only `/images` knows stay on that
+  route. Picking the wrong one answers 404 or text.
+
+### Options are validated per route, before the call
+
+Every codec publishes `ImageCapabilities` (size vs aspect/resolution, n,
+background, formats, input images) and, when the host describes them per model,
+a `ParamSpec` per option. The tool validates against that before a byte goes
+out, so an unsupported knob costs nothing and the error names what the route
+does accept. A host that publishes no descriptors accepts anything (`nil`
+params); a published list is authoritative. Defaults from config are only sent
+where the route publishes them — a default is the tool's suggestion, not a
+request.
+
+### `extra` pass-through
+
+Per-provider `extra` keys tune a codec without code changes. The image-relevant
+one today is `image_input`, which selects how reference images are sent:
+`edits` (OpenAI's multipart `/images/edits`, the default), `json-edits` (JSON
+with data URLs, for hosts that serve edits but reject multipart — the ChatGPT
+backend does), or `references` (keep everything on `/images/generations` and
+list the inputs as `input_references`, for gateways with no edits endpoint).
+
+### Making a model discoverable (the discovery recipe)
+
+The tool is gated by provider capability, never by a model list, but the
+*selectable set* comes from discovery. To make one model appear there:
+
+1. Add `output_types: [image]` to its entry in
+   `internal/agentic/provider/models/model_overrides.yaml` (curated, wins over
+   the catalog) — or to your own `models:` entry in `~/.goa/config.yaml`.
+2. Nothing else. The set is rebuilt on config load and on `/config`, and a
+   Codex provider needs no entry at all: its set is its configured models.
+
+The tracked `internal/agentic/provider/models/api.json` catalog carries no
+image-output models today, so it cannot drive discovery on its own — curation
+or an explicit `tools.image_generation.models` list is how a model becomes
+selectable.
+
+### Adding a seventh protocol
+
+Register a codec from your package's `init()`:
+
+```go
+func init() { images.RegisterImageProvider(&MyProvider{}) }
+
+func (*MyProvider) API() schema.Api { return "my-images" }
+func (*MyProvider) Capabilities() schema.ImageCapabilities { … }
+func (*MyProvider) Generate(ctx context.Context, ep images.ImageEndpoint, req schema.ImageRequest) (*schema.ImageResponse, error) { … }
+```
+
+Then add the API value to `schema` and to the static `imageProtocols` map in
+`provider/images/registry.go`, and a detector if the host should be recognised
+automatically. The codec sees only `ImageEndpoint` (base URL, key, headers,
+timeout, options) and `ImageRequest`/`ImageResponse` — never a config type, which
+is what keeps the provider layer reusable by any caller.
+
 ## Debug tools
 
 - `go test ./internal/agentic/provider/...` runs the full provider test suite.

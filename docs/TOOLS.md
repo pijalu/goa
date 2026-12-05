@@ -547,6 +547,83 @@ image inputs (`input_types: [text, image]` in model config).
 |-------|------|-------------|
 | `path` | string | Path to the media file (required) |
 
+### `generate_image` — Create or edit images through an image-capable provider
+
+Generates an image (or edits one from reference images) and writes it to disk.
+The file path comes back in `ToolResult.Images`, so a follow-up `read_media_file`
+or `write` can use it without guessing a name.
+
+**On by default.** The tool is offered when the *provider set* can serve an
+image, not when the chat model can: the chat model only writes the prompt. A
+workspace with an OpenAI, OpenRouter, Google or Codex/ChatGPT provider has the
+tool; a workspace with none does not, and the reason names the missing
+capability. Turn it off with `tools.image_generation.enabled: false`; see
+`docs/CONFIGURATION.md` for the block and
+[the kill switch](CONFIGURATION.md#image-generation).
+
+It is a **deferred** tool: its schema is not in the always-on prompt. Load it
+with `tool_search` (`select:generate_image`) before the first call.
+
+**Parameters:**
+| Field | Type | Description |
+|-------|------|-------------|
+| `prompt` | string | What to draw. Required, except for a reference edit where it describes the change |
+| `images` | string[] | Reference/edit inputs: project paths, `~` paths, URLs or data URIs (bounded by `max_input_images` / `max_input_bytes`) |
+| `path` | string | Output path (extension decided by the bytes returned). Omit for `<output_dir>/image_<id>.png` |
+| `model` | string | `provider/model` from the allowed set, or a bare model id when it is unique. Omit for the default |
+| `aspect` | string | `1:1`, `3:2`, `2:3`, `16:9`, `9:16`, … (routes that publish it) |
+| `resolution` | string | `1K`, `2K`, `4K` (routes that publish it) |
+| `size` | string | Exact `WIDTHxHEIGHT`; mutually exclusive with `aspect`/`resolution` |
+| `output_format` | string | `png`, `jpeg`, `webp` — the host may still answer in another format, and the extension follows the bytes |
+| `background` | string | `auto`, `opaque`, `transparent` (routes that publish it) |
+| `n` | integer | Images per call, bounded by `max_outputs`; one call, n files, **every image billed** |
+
+**Which model answers** (`docs/CONFIGURATION.md` has the full order):
+
+1. `model` from the agent — must be in the allowed set, which is what the agent
+   sees as the field's enum. An outside value is refused with
+   `model_not_allowed` and the allowed list, never silently substituted: the
+   user allowed a set, and a substitution spends against a provider they did
+   not pick.
+2. `tools.image_generation.models` when set — a non-empty list replaces
+   discovery wholesale, and entry 0 is the default.
+3. Otherwise the provider's image route (auto-detected from the provider id or
+   endpoint host), minus `disabled_models`, which always wins.
+
+A Codex/ChatGPT account is the special case worth knowing: it names no image
+model because the account's own chat model draws the picture, so every model
+configured under that provider is selectable, and generation needs no separate
+subscription or key.
+
+**Where files land:** `tools.image_generation.output_dir` (default
+`generated-images`, relative to the project) or `save_root: session` for
+`~/.goa/images/<session>/`. A `path` arg is resolved against the project, and
+the tool refuses `..`, protected paths (`.goa`, `.git`) and — with the jail on
+— anything outside the project.
+
+**Permission model:** ask mode confirms the call like a write, because it
+writes a file the caller usually did not name and every call spends money;
+"authorize always" is keyed on the output path, so the same image does not ask
+twice and a different one still does. Solo mode polices `path`.
+
+**Failure taxonomy** (`internal.ToolError.Type`): `invalid_input` (bad
+parameters, unwritable path), `unavailable` (the gate is closed and the message
+says which condition), `model_not_allowed`, `protected_path`,
+`outside_project`, `file_exists` (collision with `overwrite: ask`),
+`unsupported_option` (the route does not publish that knob, and the message
+lists what it does), `insufficient_quota`, `moderation`, `invalid_request`,
+`auth`, `server`. The tool never retries: a retry can bill twice.
+
+**Example — create:**
+```json
+{"prompt": "a red fox in snow, flat vector style", "aspect": "16:9", "path": "assets/fox.png"}
+```
+
+**Example — edit:**
+```json
+{"prompt": "same scene at dusk", "images": ["assets/fox.png"], "output_format": "webp"}
+```
+
 ### `smartsearch` — BM25 relevance-ranked code search
 
 Performs relevance-ranked code search using BM25Okapi ranking. Unlike the
