@@ -858,10 +858,11 @@ Notes that come from measurement rather than assumption:
   (§7.9, §7.10): 67 models on `POST /images`, 12 chat-served image-output models
   of which 9 appear in both listings. A model id therefore carries a route tag;
   picking the wrong codec answers 404 or returns text, not an image.
-- `openai-codex` is image-capable **once §7.5's hosted-tool encoder fix lands**
-  (verified: an OAuth codex account answers 200 and streams a PNG). Until then
-  the detector must not claim it — the fix and the detector flip in the same
-  phase.
+- `openai-codex` is image-capable with **no chat-transport change** (verified: an
+  OAuth codex account answers 200 and streams a PNG). The earlier reading — that
+  `convertResponsesTools` needed a hosted-tool branch first — is withdrawn: the
+  image codec posts its own Responses body, so the detector can claim the route
+  on its own (§7.5).
 - A provider that declares `api: openai-images` explicitly is honoured even on an
   unknown host: an explicit protocol beats detection (the user is stating what
   the host speaks), and a wrong declaration surfaces as `unsupported_option` from
@@ -1274,8 +1275,15 @@ at `protocols/openai-responses.ts:46-65`:
 - Response: output items include
   `{"type": "image_generation_call", "id", "status", "result",
     "output_format", "revised_prompt"}` where `result` is base64 image data.
-  A null `result` with a non-completed status maps to `no_image`, and to
-  `content_policy` when the item carries a refusal.
+  A null `result` is classified by `status`, and by `status` only: `failed`,
+  `cancelled` and `incomplete` are `server` (the host reports the failure in its
+  own `error` object, which is carried into `Detail`/`Code`), any other
+  non-completed status is `no_image`. A refusal is **not** sniffed out of prose —
+  the taxonomy rule (§7.1) is that classification uses structured fields, and
+  this protocol exposes no refusal field: the item simply has no `result` and its
+  status carries the verdict. `status` also wins over bytes: an item that is not
+  `completed` never contributes an image even when `result` is populated, because
+  a half-rendered blob is indistinguishable from a good one once written.
 - **Measured contract (this machine's Codex OAuth account, HTTP 200,
   1,364,937 bytes, one PNG).** The item carries exactly
   `action="generate" background="opaque" id="ig_…" output_format="png"
@@ -1305,17 +1313,21 @@ at `protocols/openai-responses.ts:46-65`:
   instruction — a provider's rewrite of the prompt must not become
   model-facing policy.
 - `partial_images` stays unset (no streaming previews, §20).
-- **The Codex transport needs one encoder fix, and it is now proven worth
-  making.** An OAuth `openai-codex` account (`{endpoint}/codex/responses`,
-  `chatgpt-account-id` + `originator` headers) serves the hosted tool: the
-  probe in `e2e/probe/imagegen_codex/` answers 200 and writes a decodable PNG.
-  What blocks the product path is `convertResponsesTools`
-  (`protocol/openai_responses.go:329`), which emits `type: "function"` for
-  every tool entry. The fix is a hosted-tool branch: entries that already carry
-  a non-`function` `type` are passed through verbatim, and the image provider
-  contributes one such entry. That single change makes a ChatGPT subscription a
-  zero-marginal-cost image route — the only one available on a machine with no
-  `api.openai.com` key and a spend-capped OpenRouter key.
+- **The Codex transport needs no encoder fix — that earlier requirement is
+  withdrawn (measured during phase 5b).** An OAuth `openai-codex` account
+  (`{endpoint}/codex/responses`, `chatgpt-account-id` + `originator` headers)
+  serves the hosted tool: the probe in `e2e/probe/imagegen_codex/` answers 200
+  and writes a decodable PNG. It was assumed this needed a hosted-tool branch
+  in `convertResponsesTools` (`protocol/openai_responses.go:329`), because that
+  function emits `type: "function"` for every entry. In practice the branch is
+  a dead seam: the codec builds its **own** Responses body
+  (`buildResponsesImageBody`) and posts it through `images.PostJSON`, so the
+  chat stream path — and therefore `convertResponsesTools` and
+  `schema.ToolSchema` — is never involved. Reusing the chat transport's body
+  builder would have meant threading a tool-item shape through the chat schema
+  (`ToolSchema.Item`) that nothing else can use. Adding it now would be code
+  without a caller. What the codec *does* reuse from the transport is
+  auth/headers/base URL, which reaches it as `ImageEndpoint` fields (§7.7).
 - Entitlement is still account-dependent: a plan that is not entitled answers
   4xx, which maps to `unsupported_option` (not `auth`) and disables the route
   for the session (§6.2 detector note).
@@ -2115,16 +2127,18 @@ Table-driven, `httptest.Server`, no external network:
   `tools:[{type:"image_generation", …}]` item with only the options the caller
   set, `background:false`, one `input` turn; response parsing picks the
   `image_generation_call` item (ignoring `message` items), reads `result` as
-  base64, maps `revised_prompt` to `ImageResponse.RevisedPrompt`, and treats a
-  response with a `status:"failed"`/`error` field as `server` (or
-  `content_policy` when the message matches policy text).
+  base64, maps `revised_prompt` to `ImageResponse.RevisedPrompt`, and classifies a
+  non-completed item by its `status` (`failed`/`cancelled`/`incomplete` → `server`,
+  anything else → `no_image`). Policy refusals are not inferred from prose: this
+  protocol exposes no structured refusal field, and prose matching is barred by
+  the taxonomy rule (§7.1).
   - **Golden body from the measured stream** (§7.5): an SSE capture containing
     two reasoning items with base64 `encrypted_content` **and** one
     `image_generation_call` must yield exactly one image; the assertion is that
     `encrypted_content` is never decoded (§7.5 rule 1).
-  - The encoder test (`protocol/openai_responses_test.go`): a tool entry whose
-    `type` is not `function` passes through verbatim, while a normal function
-    tool is still emitted unchanged — the hosted-tool fix in §7.5.
+  - The chat transport is not touched: `convertResponsesTools` and
+    `schema.ToolSchema` are unchanged by this phase, because the image codec
+    builds its own request body (§7.5).
 - Decoding never trusts declared MIME: a response claiming `image/png` with JPEG
   magic yields `image/jpeg`.
 
@@ -2576,26 +2590,28 @@ Acceptance:
 - Editing the same file twice in one session works (extension stability, no
   temp-file leftovers).
 
-### Phase 5b — Hosted Responses `image_generation` protocol (§7.5) + the codex transport fix
+### Phase 5b — Hosted Responses `image_generation` protocol (§7.5)
 
-Deliver: `provider/openai/responses_images.go` (`api: openai-responses-images`),
-registered like the others; selection through the same model-set refs; **plus the
-hosted-tool encoder branch in `protocol/openai_responses.go`**, without which the
-only free route on a machine with a Codex account stays unreachable (§7.5).
+Deliver: `provider/openai/responses_images.go` + `responses_images_decode.go`
+(`api: openai-responses-images`), registered like the others; selection through the
+same model-set refs. **No chat-transport change**: the codec builds and posts its
+own Responses body, which is what makes the only free route on a machine with a
+Codex account reachable (§7.5).
 
 Acceptance:
 - Request body carries `tools:[{type:"image_generation", …}]` with only the
   supported option subset; golden-body test.
-- `convertResponsesTools` passes non-`function` entries through verbatim and
-  leaves ordinary function tools byte-identical (regression test first, then the
-  branch).
+- `protocol/openai_responses.go` and `schema.ToolSchema` are unchanged by this
+  phase: the hosted-tool branch they were going to gain was a dead seam, since
+  nothing on the chat path can reach it (§7.5).
 - `image_generation_call` items decode to an `ImageResponse`; a null `result`
-  maps to `no_image`, a refusal to `content_policy`; `revised_prompt` lands in
+  is classified by `status`; a non-completed `status` never contributes bytes
+  even when `result` is present; `revised_prompt` lands in
   `ImageResponse.RevisedPrompt` and never in the tool result text.
 - Payload selection is by `type == "image_generation_call"`; a golden SSE body
   containing reasoning `encrypted_content` yields exactly one image (§16.1).
-- The `openai-codex` detector (§6.2) is enabled in the same commit, so gate and
-  encoder cannot disagree.
+- The `openai-codex` detector (§6.2) lands with the codec, so gate and codec
+  cannot disagree.
 - The live T1 tier (§16.8) is green against the real Codex account: one PNG,
   decodable, `Images` populated.
 - No chat-stream code path is touched (assert by grepping the diff and by a test
