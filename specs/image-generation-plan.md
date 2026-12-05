@@ -938,6 +938,7 @@ type ImageAssetSpec struct {
 }
 
 type ImageRequest struct {
+    Model      string   // wire model id; empty = the route's default (§10.3)
     Prompt     string
     Images     []ImageAssetSpec
     N          int      // requested image count; 1 unless the tool allows more
@@ -949,12 +950,14 @@ type ImageRequest struct {
     Native       map[string]any // pass-through provider options
 }
 
+func (r ImageRequest) Count() int  // N defaulted to 1
+func (r ImageRequest) HasEdits() bool
+
 type ImageResponse struct {
     Images []ImageAsset  // detected MIME + bytes + optional width/height
+    Text   string        // prose the host returned beside the images (§7.10)
     Usage  map[string]any // provider usage, surfaced in the cost line
     Rendered ImageSettings // provider-echoed format/size/quality when present
-    RevisedPrompt string // provider rewrite (Responses image_generation);
-                         // logged, never surfaced as model-facing instruction
 }
 
 type ImageSettings struct {
@@ -967,6 +970,7 @@ type ImageAsset struct {
     Data []byte
     MimeType string
     Width, Height int // 0 when unknown
+    RevisedPrompt string // per-image host rewrite (§7.5)
 }
 
 // ImageCapabilities declares what one ImageProvider implementation supports,
@@ -1018,13 +1022,43 @@ const (
     ParamRange
     ParamBool
 )
+
+// The generic primitives every codec and the tool share: one place where a
+// descriptor turns into a decision or into error-message text.
+func EnumParam(values ...string) ParamSpec
+func RangeParam(min, max int) ParamSpec
+func BoolParam() ParamSpec
+func (p ParamSpec) Accepts(value string) bool // strings in: that is what JSON args carry
+func (p ParamSpec) Domain() string            // "one of {1K, 2K, 4K}" | "1–4" | "true/false"
+
+func (c ImageCapabilities) HasParam(key string) bool
+func (c ImageCapabilities) Param(key string) (ParamSpec, bool)
+func (c ImageCapabilities) SupportsFormat(format string) bool // "" (host default) always ok
+
+func SortedParamKeys(params map[string]ParamSpec) []string // stable order for schema/messages
 ```
 
 Errors use a closed taxonomy so the tool can render actionable text without
-string matching (`schema.ImageError` with `Kind` ∈
-`auth | rate_limit | content_policy | invalid_request | unsupported_option |
-server | network | no_image`), mirroring the intent of
-`provider-error.ts`/`classifyProviderFailure` in opencode but as a Go type.
+string matching — `schema.ImageError{Kind, Provider, Status, Detail, Option,
+Accepted, RetryAfter, Err}` with
+`Kind` ∈ `auth | rate_limit | content_policy | invalid_request |
+unsupported_option | insufficient_quota | server | network | no_image`,
+mirroring the intent of `provider-error.ts`/`classifyProviderFailure` in opencode
+but as a Go type. Three pieces keep the taxonomy from leaking outward:
+
+- `Error()` is the *diagnostic* half — what failed, where, and the host's own
+  words, never truncated (`Detail`, falling back to the wrapped `Err` so a codec
+  cannot lose the host's message).
+- `Advice(tool string)` is the *next action* half, in the caller's voice. It is
+  a method rather than part of the message text precisely because `§7.7` makes
+  the tool at-most-once: the retry hint a retry loop would otherwise produce has
+  to be spoken by whoever owns the tool name. Every kind returns a non-empty
+  next action.
+- `KindForStatus(httpStatus)` is the *default* classification for codecs, and
+  `Kind.Retryable()` documents intent without ever driving an automatic retry.
+  A host that refines the default (OpenRouter's 403 `Key limit exceeded` →
+  `insufficient_quota`, not `auth`) overrides `Kind` in its codec; no string
+  matching lives in shared code.
 
 ### 7.2 `openai-images`
 

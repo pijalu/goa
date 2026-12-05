@@ -21,6 +21,26 @@ const (
 	ApiBedrockConverse      Api = "bedrock-converse-stream"
 )
 
+// Image generation protocols. These are wire protocols, not chat protocols: a
+// provider that declares one of them can serve images even when the model ids
+// it lists for chat cannot (see specs/image-generation-plan.md §6).
+const (
+	// ApiOpenAIImages is `POST /images/generations` + `/images/edits`.
+	ApiOpenAIImages Api = "openai-images"
+	// ApiGoogleImages is Gemini image-out via `:generateContent`.
+	ApiGoogleImages Api = "google-images"
+	// ApiGoogleImagen is Imagen via `:predict`.
+	ApiGoogleImagen Api = "google-imagen"
+	// ApiOpenAIResponsesImages is the hosted `image_generation` tool on the
+	// Responses API (also reachable through the Codex OAuth transport).
+	ApiOpenAIResponsesImages Api = "openai-responses-images"
+	// ApiOpenRouterImages is OpenRouter's dedicated `POST /images`.
+	ApiOpenRouterImages Api = "openrouter-images"
+	// ApiOpenRouterChatImages is OpenRouter image-out via `/chat/completions`
+	// with the `modalities` switch.
+	ApiOpenRouterChatImages Api = "openrouter-chat-images"
+)
+
 // Provider identifies an LLM service provider. Multiple providers may share
 // the same API protocol.
 type Provider string
