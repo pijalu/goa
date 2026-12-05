@@ -157,19 +157,26 @@ func (h *AuthHook) applyProviderHeaders(ctx *RequestContext) {
 // OAuth transport (opts.CodexAccountID set) additionally carries the ChatGPT
 // account id, the responses beta flag, and — when a session is active — the
 // session-id affinity header the codex backend uses for cache locality.
+//
+// The identity values themselves come from schema.CodexIdentityHeaders so the
+// image tool's hosted-tool request cannot drift from this one.
 func applyCodexHeaders(ctx *RequestContext) {
-	if !hasHeader(ctx.Headers, "originator") {
-		ctx.Headers["originator"] = "goa"
+	for key, value := range schema.CodexIdentityHeaders(ctx.Options.CodexAccountID) {
+		if key == schema.CodexAccountHeader {
+			// The account id is authoritative: it is derived from the token
+			// being sent, so a stale value must not survive it.
+			ctx.Headers[key] = value
+			continue
+		}
+		if !hasHeader(ctx.Headers, key) {
+			ctx.Headers[key] = value
+		}
 	}
 	if ctx.Options.SessionID != "" && !hasHeader(ctx.Headers, "session-id") {
 		ctx.Headers["session-id"] = ctx.Options.SessionID
 	}
 	if ctx.Options.CodexAccountID == "" {
 		return
-	}
-	ctx.Headers["chatgpt-account-id"] = ctx.Options.CodexAccountID
-	if !hasHeader(ctx.Headers, "OpenAI-Beta") {
-		ctx.Headers["OpenAI-Beta"] = "responses=experimental"
 	}
 	if !hasHeader(ctx.Headers, "accept") {
 		ctx.Headers["accept"] = "text/event-stream"

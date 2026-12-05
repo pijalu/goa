@@ -121,24 +121,54 @@ func applyProviderAPIKey(opts *agenticprovider.StreamOptions, pCfg *config.Provi
 // config API key or a stored API key means the plain api.openai.com transport,
 // so the account id stays empty.
 func applyCodexAccountID(opts *agenticprovider.StreamOptions, pCfg *config.ProviderConfig, authStore *auth.Store) {
+	opts.CodexAccountID = codexAccountIDFor(pCfg, authStore)
+}
+
+// codexAccountIDFor resolves the ChatGPT account id for a provider's OAuth
+// credential, or "" when the provider is not a Codex transport, authenticates
+// with an API key, or holds no account id.
+//
+// It is the single implementation of the precedence rule: an explicit config key or
+// a stored API key means the plain api.openai.com transport, so no account id
+// applies and the caller must not tag one.
+func codexAccountIDFor(pCfg *config.ProviderConfig, authStore *auth.Store) string {
 	if pCfg == nil || authStore == nil {
-		return
+		return ""
 	}
 	if pCfg.APIKey != "" {
-		return // explicit API key wins over OAuth
+		return "" // explicit API key wins over OAuth
 	}
 	storeID := codexStoreID(pCfg.ID)
 	if storeID == "" {
-		return
+		return ""
 	}
 	if _, hasKey := authStore.GetAPIKey(storeID); hasKey {
-		return // stored API key wins over OAuth
+		return "" // stored API key wins over OAuth
 	}
 	tokens, ok := authStore.GetOAuth(storeID)
-	if !ok || tokens == nil || tokens.AccountID == "" {
-		return
+	if !ok || tokens == nil {
+		return ""
 	}
-	opts.CodexAccountID = tokens.AccountID
+	return tokens.AccountID
+}
+
+// ResolveOAuthAccountID returns the account id carried by a provider's stored OAuth
+// credential — the ChatGPT account id for a Codex provider — or "" when the
+// provider authenticates with an API key or holds no OAuth credential.
+//
+// It exists for callers outside the chat transport that still speak a subscription
+// wire protocol (the image tool's hosted-tool request): they need the same identity
+// the streaming path tags, resolved by the same precedence rule, rather than a
+// second copy of "which store key holds which credential".
+func (pm *ProviderManager) ResolveOAuthAccountID(providerID string) string {
+	if pm == nil {
+		return ""
+	}
+	cfg := pm.cfg.Load()
+	if cfg == nil {
+		return ""
+	}
+	return codexAccountIDFor(cfg.GetProviderByID(providerID), pm.authStore)
 }
 
 // codexStoreID maps a configured provider id to the auth-store key that holds
