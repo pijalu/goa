@@ -129,6 +129,12 @@ const (
 	ParamRange
 	// ParamBool accepts true/false.
 	ParamBool
+	// ParamOpen accepts any non-empty value: the host published that the
+	// parameter exists but no domain for it. OpenRouter's descriptor uses
+	// `type: "boolean"` for exactly this — measured, `seed` is an integer and
+	// `size` a `WIDTHxHEIGHT` string behind that flag (§7.9) — so mapping it to
+	// ParamBool would reject the values the host accepts.
+	ParamOpen
 )
 
 // ParamSpec is one parameter's accepted domain, normalized from a provider's own
@@ -155,6 +161,10 @@ func RangeParam(min, max int) ParamSpec {
 // BoolParam is a convenience constructor for a boolean descriptor.
 func BoolParam() ParamSpec { return ParamSpec{Kind: ParamBool} }
 
+// OpenParam is a convenience constructor for a "supported, domain unpublished"
+// descriptor.
+func OpenParam() ParamSpec { return ParamSpec{Kind: ParamOpen} }
+
 // Accepts reports whether value is inside the declared domain. Values arrive as
 // strings because that is what CLI/TUI input and JSON tool arguments produce;
 // the conversion happens here, once.
@@ -162,6 +172,8 @@ func (p ParamSpec) Accepts(value string) bool {
 	switch p.Kind {
 	case ParamBool:
 		return acceptsBool(value)
+	case ParamOpen:
+		return strings.TrimSpace(value) != ""
 	case ParamRange:
 		return p.acceptsRange(value)
 	default:
@@ -214,6 +226,8 @@ func (p ParamSpec) Domain() string {
 	switch p.Kind {
 	case ParamBool:
 		return "true/false"
+	case ParamOpen:
+		return "any value"
 	case ParamRange:
 		switch {
 		case p.Min != 0 && p.Max != 0:
