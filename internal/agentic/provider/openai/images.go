@@ -49,6 +49,7 @@ func (*ImagesProvider) Capabilities() schema.ImageCapabilities {
 		Multi:      true,
 		Size:       true,
 		Aspect:     true,
+		Resolution: true,
 		Background: true,
 		Formats:    []string{"png", "jpeg", "webp"},
 	}

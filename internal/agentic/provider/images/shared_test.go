@@ -559,3 +559,61 @@ func TestHTTPErrorRecordsCode(t *testing.T) {
 		t.Fatalf("kind = %q, want the status default rate_limit", imgErr.Kind)
 	}
 }
+
+func TestApplyAuthSchemes(t *testing.T) {
+	// AuthSchemeFor decides the header a configured image api authenticates with;
+	// the credential must never ride in a URL, because URLs land in logs.
+	cases := []struct {
+		name       string
+		endpoint   ImageEndpoint
+		wantKey    string
+		wantBearer string
+	}{
+		{
+			name:       "google key header",
+			endpoint:   ImageEndpoint{APIKey: "k", Auth: AuthSchemeFor(schema.ApiGoogleImages)},
+			wantKey:    "k",
+			wantBearer: "",
+		},
+		{
+			name:       "imagen uses the same header",
+			endpoint:   ImageEndpoint{APIKey: "k", Auth: AuthSchemeFor(schema.ApiGoogleImagen)},
+			wantKey:    "k",
+			wantBearer: "",
+		},
+		{
+			name:       "openai defaults to bearer",
+			endpoint:   ImageEndpoint{APIKey: "k", Auth: AuthSchemeFor(schema.ApiOpenAIImages)},
+			wantBearer: "Bearer k",
+		},
+		{
+			name:       "no credential",
+			endpoint:   ImageEndpoint{},
+			wantBearer: "",
+		},
+		{
+			name:     "explicit none sends nothing",
+			endpoint: ImageEndpoint{APIKey: "k", Auth: AuthNone},
+		},
+		{
+			name:       "configured header wins over bearer",
+			endpoint:   ImageEndpoint{APIKey: "k", Headers: map[string]string{"Authorization": "Bearer oauth"}},
+			wantBearer: "Bearer oauth",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, "http://x/y", nil)
+			if err != nil {
+				t.Fatalf("building request: %v", err)
+			}
+			applyAuth(req, tc.endpoint)
+			if got := req.Header.Get("x-goog-api-key"); got != tc.wantKey {
+				t.Fatalf("x-goog-api-key = %q, want %q", got, tc.wantKey)
+			}
+			if got := req.Header.Get("Authorization"); got != tc.wantBearer {
+				t.Fatalf("Authorization = %q, want %q", got, tc.wantBearer)
+			}
+		})
+	}
+}

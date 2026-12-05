@@ -33,6 +33,7 @@ func (*ChatImagesProvider) Capabilities() schema.ImageCapabilities {
 		Multi:      false,
 		Size:       false,
 		Aspect:     true,
+		Resolution: true, // image_config.image_size
 		Background: false,
 		Formats:    []string{"png", "jpeg", "webp"},
 	}

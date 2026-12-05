@@ -77,13 +77,27 @@ func Post(ctx context.Context, endpoint ImageEndpoint, path, contentType string,
 }
 
 // applyAuth sets the credential headers. A configured Authorization header (an
-// OAuth bearer or a host-specific scheme) wins over the plain API key.
+// OAuth bearer or a host-specific scheme) wins over the plain API key, and the
+// host's scheme decides the header name: Google's API key must not ride in a URL,
+// because URLs land in logs and in error text.
 func applyAuth(req *http.Request, endpoint ImageEndpoint) {
 	for key, value := range endpoint.Headers {
 		req.Header.Set(key, value)
 	}
-	if req.Header.Get("Authorization") == "" && endpoint.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+endpoint.APIKey)
+	if endpoint.APIKey == "" {
+		return
+	}
+	switch endpoint.Auth {
+	case AuthNone:
+		return
+	case AuthGoogleKey:
+		if req.Header.Get("x-goog-api-key") == "" {
+			req.Header.Set("x-goog-api-key", endpoint.APIKey)
+		}
+	default:
+		if req.Header.Get("Authorization") == "" {
+			req.Header.Set("Authorization", "Bearer "+endpoint.APIKey)
+		}
 	}
 }
 

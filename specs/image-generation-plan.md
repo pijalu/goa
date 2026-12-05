@@ -996,7 +996,9 @@ type ImageCapabilities struct {
     Edits bool     // accepts input images (edit/reference)
     Multi bool     // accepts N > 1
     Size  bool     // accepts native WIDTHxHEIGHT
-    Aspect bool    // accepts aspect/resolution tiers
+    Aspect bool    // accepts an aspect ratio ("1:1", "16:9")
+    Resolution bool // accepts a resolution tier ("1K", "2K", "0.5K"),
+                   // natively or by lowering it onto a pixel size
     Background bool // honors Background
     Formats []string // accepted OutputFormat values
     MaxN  int      // upper bound for N when Multi
@@ -1233,7 +1235,8 @@ rather than a special case inside §7.3.
   mislabelled prediction cannot poison the saved extension.
 - `Resolution` tiers and `size` are `unsupported_option` here: Imagen exposes
   `aspectRatio` (and, on newer revisions, a sample-size field). The provider
-  declares `ImageCapabilities{Aspect: true, Size: false, Multi: true, MaxN: 4,
+  declares `ImageCapabilities{Aspect: true, Resolution: false, Size: false,
+  Multi: true, MaxN: 4,
   Edits: false}`; per-revision extra fields come from the provider's
   `extra`/`Native` pass-through, and a host rejection surfaces as
   `unsupported_option` naming the field — never a silently dropped
@@ -1335,6 +1338,13 @@ at `protocols/openai-responses.ts:46-65`:
 
 - Client: `provider.NewStreamingHTTPClient()` (existing) for API calls; per-call
   `context.WithTimeout` from `ImageGenConfig.TimeoutSeconds`.
+- Auth: `ImageEndpoint.Auth` (`images.AuthScheme`) decides the header —
+  `AuthBearer` (the zero value, `Authorization: Bearer <key>`) everywhere except
+  Google, whose `AuthGoogleKey` sends `x-goog-api-key`. `images.AuthSchemeFor(api)`
+  is the single mapping, so a codec never knows how it is authenticated and a key
+  never rides in a URL (where it would be logged). A credential supplied through
+  `headers` always wins, which is how a Vertex OAuth2 token reaches
+  `*.aiplatform.googleapis.com`.
 - Input downloads (http/https references) use `internal/netutil.Fetcher` so
   redirect limits, retry classification and body caps are shared with
   `webfetch`; the *policy* (allowed schemes, blocked hosts) is read from

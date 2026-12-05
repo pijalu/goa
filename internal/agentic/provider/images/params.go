@@ -217,6 +217,14 @@ func validateGeometry(provider string, req schema.ImageRequest, caps schema.Imag
 			Accepted: "size (WIDTHxHEIGHT)",
 		}
 	}
+	if req.Resolution != "" && !caps.Resolution {
+		return &schema.ImageError{
+			Kind:     schema.ImageErrorUnsupportedOption,
+			Provider: provider,
+			Option:   "resolution",
+			Accepted: "aspect (a ratio such as 1:1, 3:2 or 16:9)",
+		}
+	}
 	return nil
 }
 

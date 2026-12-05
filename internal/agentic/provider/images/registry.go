@@ -23,6 +23,36 @@ import (
 	"github.com/pijalu/goa/internal/agentic/provider/schema"
 )
 
+// AuthScheme is how a host expects the credential to arrive. It is data, not
+// protocol logic: the tool layer picks it from the resolved image api
+// (AuthSchemeFor) when it builds the endpoint, so a codec never has to know how it
+// is authenticated.
+type AuthScheme string
+
+const (
+	// AuthBearer sends `Authorization: Bearer <key>`. The zero value, so an
+	// endpoint that says nothing still authenticates.
+	AuthBearer AuthScheme = ""
+	// AuthGoogleKey sends `x-goog-api-key: <key>`, the scheme the Generative
+	// Language API accepts without putting the key in a URL that ends up in logs.
+	AuthGoogleKey AuthScheme = "google-key"
+	// AuthNone sends no credential at all, for a host behind a local proxy.
+	AuthNone AuthScheme = "none"
+)
+
+// AuthSchemeFor returns the scheme the given image api expects. Vertex-backed
+// Google ids are the documented exception: they want an OAuth2 token, which the
+// caller supplies through endpoint Headers (a configured Authorization header
+// always wins), so the scheme only covers the API-key form.
+func AuthSchemeFor(api schema.Api) AuthScheme {
+	switch api {
+	case schema.ApiGoogleImages, schema.ApiGoogleImagen:
+		return AuthGoogleKey
+	default:
+		return AuthBearer
+	}
+}
+
 // ImageEndpoint is everything a codec needs to talk to one configured host: the
 // base URL, the credential, extra headers and the HTTP client. The tool layer
 // builds it from config, which is what keeps this package config-free.
@@ -34,6 +64,9 @@ type ImageEndpoint struct {
 	// APIKey is the resolved credential; empty for OAuth transports whose
 	// token arrives through Headers.
 	APIKey string
+	// Auth is how APIKey reaches the host. The zero value (AuthBearer) suits every
+	// host that takes `Authorization: Bearer`, which is all of them except Google.
+	Auth AuthScheme
 	// Headers are sent verbatim on every request (OAuth bearer tokens,
 	// `chatgpt-account-id`, `originator`, host-specific extras).
 	Headers map[string]string

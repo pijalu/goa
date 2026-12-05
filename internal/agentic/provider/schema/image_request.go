@@ -258,8 +258,14 @@ type ImageCapabilities struct {
 	Multi bool `json:"multi,omitempty"`
 	// Size accepts native WIDTHxHEIGHT.
 	Size bool `json:"size,omitempty"`
-	// Aspect accepts aspect/resolution tiers.
+	// Aspect accepts an aspect ratio ("1:1", "16:9").
 	Aspect bool `json:"aspect,omitempty"`
+	// Resolution accepts a resolution tier ("1K", "2K", "0.5K"), natively or by
+	// lowering it onto a pixel size. It is a separate flag from Aspect because a
+	// host can take one without the other: Imagen takes `aspectRatio` and has no
+	// tier vocabulary at all, Gemini takes both, and OpenAI takes neither
+	// natively (its codec lowers both onto `size`).
+	Resolution bool `json:"resolution,omitempty"`
 	// Background honors Background.
 	Background bool `json:"background,omitempty"`
 	// Formats are the accepted OutputFormat values; empty means "host default

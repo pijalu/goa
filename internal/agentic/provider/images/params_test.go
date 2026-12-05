@@ -181,6 +181,7 @@ func TestValidateRequest(t *testing.T) {
 		Multi:         true,
 		Size:          true,
 		Aspect:        true,
+		Resolution:    true,
 		Background:    true,
 		Formats:       []string{"png", "webp"},
 		MaxN:          4,
@@ -196,6 +197,12 @@ func TestValidateRequest(t *testing.T) {
 		{name: "minimal prompt only", req: schema.ImageRequest{Prompt: "x"}, caps: full},
 		{name: "everything accepted", req: schema.ImageRequest{Prompt: "x", N: 4, Size: "1024x1024", OutputFormat: "png", Background: "opaque"}, caps: full},
 		{name: "tiers accepted", req: schema.ImageRequest{Prompt: "x", Aspect: "16:9", Resolution: "1K"}, caps: full},
+		{
+			name: "tiers rejected without a tier vocabulary",
+			req:  schema.ImageRequest{Prompt: "x", Aspect: "16:9", Resolution: "2K"},
+			caps: schema.ImageCapabilities{Aspect: true},
+			want: violation{wantKind: schema.ImageErrorUnsupportedOption, wantOpt: "resolution"},
+		},
 		{
 			name: "count on a single-image protocol",
 			req:  schema.ImageRequest{Prompt: "x", N: 2},
