@@ -73,6 +73,16 @@ stop_mock_llm() {
   fi
 }
 
+# restart_mock_llm [logfile] — stop and start again, so a scenario that needs a
+# MOCK_SCRIPT (a scripted-response file, read at startup) can set it after the
+# plugin-free boot check. Call it as
+#   MOCK_SCRIPT=/path/script.json restart_mock_llm /tmp/mock.log
+restart_mock_llm() {
+  local log="${1:-/tmp/goa-e2e/mock-llm.log}"
+  stop_mock_llm
+  start_mock_llm "$log"
+}
+
 # write_base_config <projdir> <active-model> — project-level .goa/config.yaml
 # that pins everything to LM Studio with thinking off (speed).
 write_base_config() {

@@ -26,6 +26,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -47,42 +48,71 @@ const codexResponsesURL = "https://chatgpt.com/backend-api/codex/responses"
 // short ones are prompts or ids, not pixels.
 const minImageB64 = 512
 
-func main() {
-	model := flag.String("model", "gpt-5.6-luna", "codex model to call")
-	prompt := flag.String("prompt", "a flat red square on a white background, no text", "image prompt")
-	authPath := flag.String("auth", "", "auth.json path (default $HOME/.goa/auth.json)")
-	out := flag.String("out", "/tmp/codex-image.png", "where to write the captured image")
-	rawPath := flag.String("raw", "", "write the raw SSE body here (contains image base64)")
-	verbose := flag.Bool("v", false, "print every SSE event line")
-	flag.Parse()
+// options is the probe's own CLI surface, parsed once so the flow below reads
+// as steps rather than as flag plumbing.
+type options struct {
+	model    string
+	prompt   string
+	authPath string
+	out      string
+	rawPath  string
+	verbose  bool
+}
 
-	if *authPath == "" {
+// parseFlags reads the CLI, defaulting the auth path to the real home.
+func parseFlags() options {
+	var opts options
+	flag.StringVar(&opts.model, "model", "gpt-5.6-luna", "codex model to call")
+	flag.StringVar(&opts.prompt, "prompt", "a flat red square on a white background, no text", "image prompt")
+	flag.StringVar(&opts.authPath, "auth", "", "auth.json path (default $HOME/.goa/auth.json)")
+	flag.StringVar(&opts.out, "out", "/tmp/codex-image.png", "where to write the captured image")
+	flag.StringVar(&opts.rawPath, "raw", "", "write the raw SSE body here (contains image base64)")
+	flag.BoolVar(&opts.verbose, "v", false, "print every SSE event line")
+	flag.Parse()
+	if opts.authPath == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			fail(2, "cannot resolve home dir: %v", err)
 		}
-		*authPath = filepath.Join(home, ".goa", "auth.json")
+		opts.authPath = filepath.Join(home, ".goa", "auth.json")
 	}
+	return opts
+}
 
-	store, err := auth.NewStore(*authPath)
+func main() {
+	opts := parseFlags()
+	store, tokens := mustTokens(opts.authPath)
+	body := fetchBody(store, tokens, opts)
+	emit(opts, body)
+}
+
+// mustTokens opens the auth store and refuses a store without a Codex login:
+// the whole point of the probe is the OAuth account, not an API key.
+func mustTokens(authPath string) (*auth.Store, *oauth.Tokens) {
+	store, err := auth.NewStore(authPath)
 	if err != nil {
-		fail(2, "open auth store %s: %v", *authPath, err)
+		fail(2, "open auth store %s: %v", authPath, err)
 	}
 	tokens, ok := store.GetOAuth("openai")
 	if !ok || tokens == nil || tokens.AccessToken == "" {
-		fail(2, "no OAuth tokens for provider \"openai\" in %s (log in with the codex flow first)", *authPath)
+		fail(2, "no OAuth tokens for provider \"openai\" in %s (log in with the codex flow first)", authPath)
 	}
 	fmt.Printf("credential: provider=openai account=%q token_len=%d expires=%s\n",
 		maskName(tokens.AccountName), len(tokens.AccessToken), describeExpiry(tokens.ExpiresAt))
+	return store, tokens
+}
 
-	status, body, err := callCodex(tokens, *model, *prompt)
+// fetchBody performs the call, refreshing the token once on 401 — the same
+// recovery a chat turn makes — and returns the SSE body.
+func fetchBody(store *auth.Store, tokens *oauth.Tokens, opts options) []byte {
+	status, body, err := callCodex(tokens, opts.model, opts.prompt)
 	if err == nil && status == http.StatusUnauthorized {
 		fmt.Println("token rejected (401) — refreshing once")
 		refreshed, rerr := refresh(store, tokens)
 		if rerr != nil {
 			fail(2, "refresh failed: %v", rerr)
 		}
-		status, body, err = callCodex(refreshed, *model, *prompt)
+		status, body, err = callCodex(refreshed, opts.model, opts.prompt)
 	}
 	if err != nil {
 		fail(1, "request failed: %v", err)
@@ -92,14 +122,19 @@ func main() {
 		fmt.Printf("body: %s\n", clip(body, 700))
 		fail(1, "backend refused the hosted image tool")
 	}
+	return body
+}
 
-	if *rawPath != "" {
-		if werr := os.WriteFile(*rawPath, body, 0o600); werr != nil {
-			fail(1, "write raw stream %s: %v", *rawPath, werr)
+// emit writes the raw stream when asked, reports what the stream carried and
+// saves the first decodable image — the probe's actual answer.
+func emit(opts options, body []byte) {
+	if opts.rawPath != "" {
+		if err := os.WriteFile(opts.rawPath, body, 0o600); err != nil {
+			fail(1, "write raw stream %s: %v", opts.rawPath, err)
 		}
-		fmt.Printf("raw stream: %s\n", *rawPath)
+		fmt.Printf("raw stream: %s\n", opts.rawPath)
 	}
-	rep := parseStream(os.Stdout, body, *verbose)
+	rep := parseStream(os.Stdout, body, opts.verbose)
 	rep.describe(os.Stdout)
 	if rep.protocolErr != "" {
 		fail(1, "backend streamed an error: %s", rep.protocolErr)
@@ -108,12 +143,12 @@ func main() {
 	if !ok {
 		fail(1, "no base64 image payload with a known magic in the stream")
 	}
-	kind, err := writeImage(*out, best)
+	kind, err := writeImage(opts.out, best)
 	if err != nil {
-		fail(1, "write %s: %v", *out, err)
+		fail(1, "write %s: %v", opts.out, err)
 	}
-	written, _ := os.Stat(*out)
-	fmt.Printf("\nimage: %s (%s, %d bytes) from %s\n", *out, kind, written.Size(), best.Path)
+	written, _ := os.Stat(opts.out)
+	fmt.Printf("\nimage: %s (%s, %d bytes) from %s\n", opts.out, kind, written.Size(), best.Path)
 	fmt.Println("RESULT: the Codex backend produced a decodable image — hosted image_generation works")
 }
 
@@ -225,46 +260,69 @@ func parseStream(out io.Writer, body []byte, verbose bool) *streamReport {
 	sc := bufio.NewScanner(bytes.NewReader(body))
 	sc.Buffer(make([]byte, 0, 1<<20), 4<<20)
 	for sc.Scan() {
-		line := sc.Text()
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
+		data, ok := ssePayload(sc.Text())
+		if !ok {
 			continue
 		}
 		var ev map[string]any
 		if json.Unmarshal([]byte(data), &ev) != nil {
 			continue
 		}
-		typ, _ := ev["type"].(string)
-		rep.events = append(rep.events, typ)
-		if verbose {
-			fmt.Fprintf(out, "  event %-46s %s\n", typ, shapeOf(ev))
-		}
-		switch {
-		case typ == "error" || strings.HasSuffix(typ, ".failed"):
-			rep.protocolErr = clip([]byte(fmt.Sprint(ev["error"])), 400)
-		case typ == "response.output_item.done":
-			if item, ok := ev["item"].(map[string]any); ok {
-				if itemType, _ := item["type"].(string); itemType == "image_generation_call" {
-					fmt.Fprintf(out, "  image item keys: %s\n", joinKeys(item))
-				}
-			}
-			collectStrings(ev, "ev", rep)
-		case typ == "response.completed":
-			if resp, ok := ev["response"].(map[string]any); ok {
-				rep.completed = shapeOf(resp)
-				collectStrings(resp, "response", rep)
-			}
-		default:
-			if !verbose && strings.Contains(typ, "image_generation") {
-				fmt.Fprintf(out, "  event %-46s %s\n", typ, shapeOf(ev))
-			}
-			collectStrings(ev, "ev", rep)
-		}
+		rep.handleEvent(out, ev, verbose)
 	}
 	return rep
+}
+
+// ssePayload extracts the JSON of one `data:` line, rejecting the frames that
+// carry no event ([DONE], keep-alives, non-data lines).
+func ssePayload(line string) (string, bool) {
+	if !strings.HasPrefix(line, "data:") {
+		return "", false
+	}
+	data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	if data == "" || data == "[DONE]" {
+		return "", false
+	}
+	return data, true
+}
+
+// handleEvent records one decoded event and prints the ones that carry the
+// answer (the image item, the failure, anything image_generation-shaped).
+func (r *streamReport) handleEvent(out io.Writer, ev map[string]any, verbose bool) {
+	typ, _ := ev["type"].(string)
+	r.events = append(r.events, typ)
+	if verbose {
+		fmt.Fprintf(out, "  event %-46s %s\n", typ, shapeOf(ev))
+	}
+	switch {
+	case typ == "error" || strings.HasSuffix(typ, ".failed"):
+		r.protocolErr = clip([]byte(fmt.Sprint(ev["error"])), 400)
+	case typ == "response.output_item.done":
+		r.noteImageItem(out, ev)
+		collectStrings(ev, "ev", r)
+	case typ == "response.completed":
+		if resp, ok := ev["response"].(map[string]any); ok {
+			r.completed = shapeOf(resp)
+			collectStrings(resp, "response", r)
+		}
+	default:
+		if !verbose && strings.Contains(typ, "image_generation") {
+			fmt.Fprintf(out, "  event %-46s %s\n", typ, shapeOf(ev))
+		}
+		collectStrings(ev, "ev", r)
+	}
+}
+
+// noteImageItem prints the key set of a finished hosted-tool item, which is how
+// the probe pins *where* the payload lands without printing the payload.
+func (*streamReport) noteImageItem(out io.Writer, ev map[string]any) {
+	item, ok := ev["item"].(map[string]any)
+	if !ok {
+		return
+	}
+	if itemType, _ := item["type"].(string); itemType == "image_generation_call" {
+		fmt.Fprintf(out, "  image item keys: %s\n", joinKeys(item))
+	}
 }
 
 // collectStrings records every long base64-looking string under a known key and
@@ -411,7 +469,7 @@ func refresh(store *auth.Store, tokens *oauth.Tokens) (*oauth.Tokens, error) {
 	if tokens.RefreshToken == "" {
 		return nil, fmt.Errorf("no refresh token stored")
 	}
-	next, err := (&oauth.OpenAICodexOAuth{}).Refresh(nil, tokens.RefreshToken)
+	next, err := (&oauth.OpenAICodexOAuth{}).Refresh(context.Background(), tokens.RefreshToken)
 	if err != nil {
 		return nil, err
 	}

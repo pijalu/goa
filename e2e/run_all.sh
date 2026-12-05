@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run_all.sh — build goa, warm up LM Studio models, run T1..T4, print summary.
+# run_all.sh — build goa, warm up LM Studio models, run T1..T5, print summary.
 #
 # Usage:
 #   e2e/run_all.sh            # full series (slow: local models, expect 1h+)
@@ -25,7 +25,7 @@ warmup_model "$QWYTHOS"
 warmup_model "$GEMMA"
 
 overall=0
-for t in t1_orchestration t2_companion t3_goals_companion t4_all; do
+for t in t1_orchestration t2_companion t3_goals_companion t4_all t5_imagegen; do
   log "=== $t ==="
   if bash "$(dirname "$0")/$t.sh"; then
     log "$t done"

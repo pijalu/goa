@@ -56,6 +56,12 @@ matches only when its first line is in the prompt, which makes it a convenient
 anchored response. Without MOCK_SCRIPT the server keeps its previous behavior
 exactly, so the t*.sh suite is unaffected.
 
+`"tool_once": true` turns a rule into one step of a chain: the rule is skipped
+once its tool name already appears in the conversation, so the next matching
+rule fires on the following request. That is how a script drives two dependent
+tool calls (e.g. `tool_search` to load a deferred schema, then the tool
+itself) without `after_tool` ending the turn early.
+
 Usage:
     MOCK_LLM_PORT=8017 python3 e2e/mockllm/server.py &
     # or via e2e/lib.sh: start_mock_llm /tmp/goa-mock.log
@@ -247,19 +253,44 @@ def tool_result_seen(messages):
     return any(isinstance(m, dict) and m.get("role") == "tool" for m in messages)
 
 
+def tool_called(messages, name):
+    """True when a prior assistant turn already requested tool `name`.
+
+    Used by `tool_once` rules: the marker stays in the prompt for the life of
+    the conversation, so a rule keyed on it must be able to say "I already had
+    my turn" without relying on the role=tool message (which any tool call
+    produces).
+    """
+    for m in messages:
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        for call in m.get("tool_calls") or []:
+            fn = (call or {}).get("function") or {}
+            if fn.get("name") == name:
+                return True
+    return False
+
+
 def marker_of_lines(rule):
     """The literal a `lines` rule expects to see in the prompt."""
     return rule.get("marker") or (rule.get("lines") or [""])[0]
 
 
 def pick_rule(messages):
-    """First rule matching the user prompt, or None in classic mode."""
+    """First rule matching the user prompt, or None in classic mode.
+
+    A `tool_once` rule whose tool has already been called is skipped, so the
+    following matching rule answers the next request: that is what lets a
+    script chain tool_search -> the tool it loads.
+    """
     if not RULES:
         return None
     user = user_text(messages)
     for rule in RULES:
         marker = rule.get("match")
         if marker and marker in user:
+            if rule.get("tool_once") and tool_called(messages, rule["tool"]["name"]):
+                continue
             return rule
     for rule in RULES:
         if rule.get("lines") and marker_of_lines(rule) in user:
@@ -316,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
         # result in the history as a role=tool message.
         if tool_result_seen(msgs) and rule.get("after_tool"):
             text, chunks, finish = rule["after_tool"], None, "stop"
-        elif rule.get("tool") and not tool_result_seen(msgs):
+        elif rule.get("tool") and (rule.get("tool_once") or not tool_result_seen(msgs)):
             text, chunks, finish = "", tool_call_chunks(rule), "tool_calls"
         else:
             text = scripted_text(rule)
