@@ -12,11 +12,23 @@ Draft — pending implementation. This document is the implementation plan; it i
 not a description of shipped behavior.
 
 Reviewed against the tree and against the live provider configuration; findings
-F1–F13 and their corrections are tracked in
-[`image-generation-plan.review.md`](image-generation-plan.review.md). The one
-structural change that review forced: `openrouter-images` (§7.9) is a first-class
-protocol shipped in Phase 1, because it is the only protocol the reference
-configuration can serve.
+F1–F22 and their corrections are tracked in
+[`image-generation-plan.review.md`](image-generation-plan.review.md).
+
+Revisions from that review (two passes):
+
+1. `openrouter-images` (§7.9) is a first-class protocol shipped in Phase 1,
+   because it is the only protocol the reference configuration can serve.
+2. **Second pass (`../kimi-code`, `../pi`):** a *second* OpenRouter route
+   (`openrouter-chat-images`, §7.10) is required — the strongest image models in
+   this config are chat-served. Image requests are **at-most-once** (§7.7).
+   Capability descriptors became data (`ParamSpec`, §7.1). The Codex hosted-tool
+   contract is now measured, not inferred (§7.5), and its encoder fix is in scope
+   (Phase 5b). kimi-code is ruled out with evidence (§1.6, §20).
+3. **Requester rule, now a hard constraint:** if **any** provider can serve
+   images the tool is enabled and **any** model may call it; the user controls
+   the *model set* through `models` / `disabled_models` / `auto_detect`
+   (§6, §10).
 
 ## Summary
 
@@ -25,16 +37,18 @@ prompt (plus optional reference/edit images) into a raster image file on disk,
 using a dedicated image-generation wire protocol that is *separate* from the
 chat completion stream path.
 
-The design is derived from three reviewed implementations:
+The design is derived from five reviewed implementations:
 
 | Source | Path in repo | What we take |
 | --- | --- | --- |
 | opencode | `packages/core/src/tool/plugin/image-generate.ts` (420 lines), `packages/ai/src/image.ts`, `packages/ai/src/protocols/openai-images.ts`, `google-images.ts` | Tool contract (prompt / images / model / path), background-job UX, protocol router shape, size-tier math, permission ladder |
 | codex | `codex-rs/core/src/tools/spec_plan.rs:885` (`image_generation_available`), `codex-rs/ext/image-generation/` | Capability gating stack (feature flag → entitlement → provider capability → model modality), artifact path layout, "image already displayed" output hint |
 | ZCode | `apps/zcode-cli/packages/design-plugin/…` + `docs/design/design-builtin-plugin.md:33` (the `image-generation` plugin itself is not in the tree) | Minimal parameter surface (`prompt`, `reference_image`, `output_path`), tool-writes-the-file ownership, no size/seed/mask knobs, honest failure reporting |
+| pi (`../pi`) | `packages/ai/src/api/openrouter-images.ts`, `openrouter-chat-images.ts`, `pi-image.ts`, `images-api-registry.ts`, `packages/ai/src/types.ts:927` | The **two-route** OpenRouter split (§7.10), API-keyed registry with per-API modules, image models as a distinct catalog type, `aspect_ratio` + resolution-tier vocabulary, at-most-once billing, media-type strictness (§1.7) |
+| kimi-code (`../kimi-code`) | `packages/agent-core-v2/src/features/providerCatalog/` | Nothing — audited and **ruled out**: no image output, 404 on `/images/generations` (§1.6, §20) |
 
-Where the three disagree, this spec picks one behavior and states why
-(§2.4). The dominant constraints are Goa-specific: append-only conversation
+Where these disagree, this spec picks one behavior and states why (§2.4). The
+dominant constraints are Goa-specific: append-only conversation
 history, an existing image-attachment pipeline
 (`internal/agentic/provider/schema/image.go`), and an existing permission
 engine (`internal/perms/`).
@@ -45,10 +59,11 @@ engine (`internal/perms/`).
   edits/references supplied images, and writes one file per generated image.
 - A clean protocol layer: image generation is a second `ApiProvider`-style
   registry with its own interface, not a special case inside `Stream()`.
-- Capability-gated registration: on by default, advertised exactly when a
-  configured or auto-detected image model can be served by the configured
-  provider and credentials — never on the strength of the active chat model —
-  with one global switch (`tools.image_generation.enabled`) to turn it off.
+- Capability-gated registration: on by default, advertised whenever **any**
+  configured provider can serve images (declared image `api:`, or a recognised
+  host family) **and** its credentials resolve — never on the strength of the
+  active chat model, and never on the strength of a model list — with one global
+  switch (`tools.image_generation.enabled`) to turn it off.
 - Discoverable without bloating every request: the tool is deferred and the
   model pulls it in through `tool_search`.
 - Reuse Goa's existing image attachment path so a vision model can *see* the
@@ -227,6 +242,54 @@ pinned by `apps/zcode-cli/docs/design/design-builtin-plugin.md:33` and
 
 ---
 
+### 1.6 kimi-code — no image generation (ruled out)
+
+`../kimi-code` (a same-family terminal agent) has **no** image-generation path.
+Only image *input* exists: the `image_in` capability, a `read-media-file` tool,
+and ACP `image_url` conversion. The `image_generation` strings in its tree are
+Codex rollout event names its **session importer** recognizes
+(`packages/session-import/src/rollout.ts:181,187`), not a Kimi protocol.
+
+Confirmed live against the provider this machine runs (`api.kimi.com/coding/v1`):
+`GET /models` returns 6 models, **all** with `modalities.output == ["text"]` and
+`supports_image_in/video_in: true` (vision input, not output), and
+`POST /images/generations` answers
+`404 {"error":{"message":"The requested resource was not found","type":"resource_not_found_error"}}`.
+
+Consequence for this plan: no protocol row for Kimi; §7.8 maps that 404 shape to
+`unsupported_option` (a host with no image API), and §20 records the ruling.
+
+### 1.7 pi — three image APIs, and the two-route OpenRouter split
+
+`../pi` ships a complete image layer (`packages/ai/src/`): a registry keyed by
+API (`images-api-registry.ts`), per-API modules, and image models as a distinct
+catalog type (`ImageModel{type:"image", output:[…]}`). Its three wire APIs:
+
+| API | Route | Notable contract |
+|---|---|---|
+| `openrouter-images` | `POST {base}/images` | `{model, prompt, response_format:"b64_json", aspect_ratio?, resolution?, input_references?}`; `data[].b64_json` + required `media_type`; `usage.cost` may be reported directly |
+| `openrouter-chat-images` | `POST {base}/chat/completions` | `{messages, stream:false, modalities:["image"…], image_config:{aspect_ratio, image_size}}`; images in `choices[0].message.images[].image_url`; `finish_reason` must be `stop`/`end` |
+| `pi-image` | `POST {base}/image` | `{model, context, options}` → `{output:[text\|image blocks], usage?, responseId?}` |
+
+Three lessons this plan adopts:
+
+1. **OpenRouter has two image routes.** pi renamed `openrouter-images` →
+   `openrouter-chat-images` in 1.8.0 and gave the old name back to `POST /images`
+   (`packages/coding-agent/CHANGELOG.md:19`). Measured on the live service:
+   `/api/v1/models` carries 12 image-output models (gemini/gpt-5-image families,
+   chat-served) while `/api/v1/images/models` carries 67 (recraft, flux, seedream,
+   mai — `/images`-served), with only 9 ids in both. One codec cannot reach both.
+2. **Billing is per completed image**, so pi sends `maxRetries: 0`. Goa's image
+   calls are at-most-once too (§7.7).
+3. **Never guess a media type**, and select payloads by item type — the codex
+   stream also carries reasoning `encrypted_content` base64 (§7.5).
+
+Deliberate divergence: pi exposes generation only inside codemode scripts
+(`models.generateImages` is a script global, not a tool). Goa has no codemode, so
+`generate_image` is a Tool (§2.1), and pi's per-model `type` maps to Goa's
+`output_types: [image]` (§5.3) — a *validation* device, never an *enablement*
+one (§6).
+
 ## 2. Design decisions
 
 ### 2.1 One tool, not three
@@ -265,8 +328,8 @@ result when the model is vision-capable.
 | Transparency | native `background` | first-class `transparent_background` | forbidden to promise | Native `background` only (protocol-specific), documented in the long doc as provider-dependent; never promised in the result text |
 | GIF | no | yes (`gif`, 2–16 frames) | no | Out of scope (needs a second output codec and an animation-aware renderer) |
 | Default save location | `$tmp/images/<session>/image_<id>` (ephemeral) | `<save_root>/…/<session>/<call>.png` | `generated-images/` (project) | Project-relative `generated-images/` (usable by pages/docs immediately), `output_dir` configurable, `~/.goa/images/<session>/` when `save_root: session` (session id from a new context helper, §11.2) |
-| Unavailable/unconfigured model | silent fallback + note | tool hidden | hard error from server | Tool hidden when no allowlisted entry is servable. Otherwise priority order applies, and a skipped entry is named in the result — never a silent substitution (§6, §10) |
-| Who picks the model | model may choose (with a catalog) | product-pinned | config only | **User owns an ordered allowlist; the agent may pick inside it.** `tools.image_generation.models` order = priority; the tool's `model` param is an enum of the usable entries (§10) |
+| Unavailable/unconfigured model | silent fallback + note | tool hidden | hard error from server | Tool stays enabled whenever a provider can serve images; the default model answers and a skipped entry is named in the result — never a silent substitution (§6, §10.3) |
+| Who picks the model | model may choose (with a catalog) | product-pinned | config only | **The user owns the set and its priority; the agent may pick inside it.** `models` order = priority, `disabled_models` always subtracts, and the `model` param is an enum of the servable entries (§10) |
 | Retry on content review | n/a | n/a | once, reworded | No automatic retry; the error text tells the model it may retry once with a reworded prompt (§7.8) |
 
 ---
@@ -289,24 +352,33 @@ Four layers, each independently testable, dependencies pointing down:
 │                 (ImageResponse, error)}                       │
 │   RegisterImageProvider / GetImageProvider                    │
 │   APISupportsImageGeneration(api) bool                        │
+│   DetectRoutes(ProviderSignature) []ImageRoute                │
+│   RegisterDetector(Detector) · ModelSource                   │
 └───────────────┬──────────────────────────────────────────────┘
                   │ HTTP
 ┌───────────────▼──────────────────────────────────────────────┐
 │ provider/openai/images.go            → ApiOpenAIImages       │
-│ provider/google/images.go            → ApiGoogleImages       │
 │ provider/openai/responses_images.go  → ApiOpenAIResponsesImages│
+│ provider/google/images.go            → ApiGoogleImages       │
 │ provider/google/imagen.go            → ApiGoogleImagen       │
-│ provider/images/{shared,sizing}.go (codec helpers)            │
-└──────────────────────────────────────────────────────────────┘
+│ provider/openrouter/images.go        → ApiOpenRouterImages   │
+│ provider/openrouter/images_chat.go   → ApiOpenRouterChatImages│
+│ provider/images/{shared,sizing,params}.go   (codec helpers)   │
+│ provider/images/detect.go            host → ImageRoute table  │
+│ provider/images/discovery.go         ModelSource implementations│
+└────────────────────────────────────────────────────────────────┘
 ```
 
-The capability query lives with the allowlist logic in the config-aware layer
-(`imagegen.ImageGenAvailable(cfg *config.Config) (bool, string)`,
-`tools/imagegen/resolve.go`), used both by the bootstrap-time registration gate
-and by `generate_image` at call time. The provider layer stays config-free:
-`images.APISupportsImageGeneration(api schema.Api) bool` is the only capability
-primitive it exports. The query answers only "is an image model configured and
-reachable with the current credentials"; the active chat model is not an input
+The capability query lives with the model-set logic in the config-aware layer
+(`imagegen.ImageGenAvailable(cfg *config.Config) (bool, string)` and
+`imagegen.ModelSet(cfg)`, `tools/imagegen/resolve.go`), used both by the
+bootstrap-time registration gate and by `generate_image` at call time. Capability
+itself is decided by the protocol layer's `images.DetectRoutes` (§6.2), so the
+tool never names a host. The provider layer stays config-free:
+`images.APISupportsImageGeneration(api schema.Api) bool` is the only *protocol*
+primitive it exports, plus the host detectors of §6.2. The query answers only "is
+any configured provider able to serve images with the current credentials"; the
+active chat model is not an input
 (§6).
 
 ---
@@ -321,17 +393,37 @@ internal/agentic/provider/schema/image_request.go   ImageRequest, ImageResponse,
                                                      ImageCapabilities, ImageError
                                                      taxonomy
 internal/agentic/provider/schema/api.go               ApiOpenAIImages / ApiGoogleImages /
-                                                     ApiGoogleImagen /
-                                                     ApiOpenAIResponsesImages
-                                                     constants (extend the existing
-                                                     Api block — every Api value
-                                                     lives here)
+                                                      ApiGoogleImagen /
+                                                      ApiOpenAIResponsesImages /
+                                                      ApiOpenRouterImages /
+                                                      ApiOpenRouterChatImages
+                                                      constants (extend the existing
+                                                      Api block — every Api value
+                                                      lives here)
 internal/agentic/provider/openrouter/images.go      openrouter-images protocol (§7.9:
-                                                      POST /images, capability
-                                                      descriptors, url|b64_json)
+                                                       POST /images, capability
+                                                       descriptors, url|b64_json)
+internal/agentic/provider/openrouter/images_chat.go openrouter-chat-images protocol
+                                                       (§7.10: chat completions +
+                                                       modalities, image_config,
+                                                       message.images[])
+internal/agentic/provider/openrouter/models.go       POST /images' discovery: GET
+                                                       /images/models + GET /models
+                                                       merge, route tagging (§10.2)
+internal/agentic/provider/openrouter/images_test.go  httptest golden tests (both routes)
 internal/agentic/provider/images/registry.go         ImageProvider interface,
-                                                     Register/Get/Clear +
-                                                     APISupportsImageGeneration
+                                                      Register/Get/Clear +
+                                                      APISupportsImageGeneration
+internal/agentic/provider/images/detect.go            ProviderSignature + Detector
+                                                      registry + built-in host table
+                                                      (openrouter/openai/google/
+                                                      openai-codex → ImageRoute)
+internal/agentic/provider/images/discovery.go         ModelSource interface +
+                                                      catalog-backed source
+                                                      (curated families, no network)
+internal/agentic/provider/images/params.go            ParamSpec + descriptor
+                                                      validation (enum/range/bool)
+internal/agentic/provider/images/params_test.go
 internal/agentic/provider/images/shared.go           request/response codec helpers
                                                      (JSON body build, base64/url
                                                      decode, usage mapping)
@@ -369,12 +461,10 @@ tools/imagegen/params.go                            param structs + validation
 tools/imagegen/inputs.go                            input-image loading
                                                      (path/URL/data URL), MIME sniff,
                                                      size caps
-tools/imagegen/resolve.go                         allowlist parsing, auto-detection,
-                                                     ImageGenAvailable +
-                                                     ResolveImageModel + capability
-                                                     checks (config-aware; the
-                                                     provider package stays
-                                                     config-free)
+tools/imagegen/resolve.go                         model-set evaluation (allow/deny/
+                                                      discovery/default) +
+                                                      ImageGenAvailable + the
+                                                      config-aware gate (§6, §10)
 tools/imagegen/save.go                             stem/path resolution, extension
                                                      replacement, atomic write,
                                                      multi-file naming
@@ -414,15 +504,22 @@ Package choice notes:
 `config/config_imagegen.go`:
 
 ```go
-// ImageGenConfig controls the generate_image tool. Models is the user's
-// ordered allowlist of image models: entry 0 is the default, later entries are
-// lower priority, and the agent may choose among them but never outside them.
-// An empty list means auto-detect from the configured providers (§6.2);
-// Enabled:false is the only way to keep the tool off (§6.1).
+// ImageGenConfig controls the generate_image tool. Three fields decide the
+// model set (§10.1); none of them decide whether the tool exists — that is the
+// provider capability gate (§6.1).
 type ImageGenConfig struct {
-    Enabled     bool     `yaml:"enabled"`      // default true
-    Models      []string `yaml:"models"`       // ordered allowlist, "provider/model" refs
-    OutputDir   string   `yaml:"output_dir"`   // default "generated-images"
+    Enabled        bool     `yaml:"enabled"`         // default true
+    // AutoDetect fills the model set from the configured providers when Models
+    // is empty (§10.2).
+    AutoDetect     *bool    `yaml:"auto_detect"`     // nil = true
+    // Models is the optional explicit set, "provider/model" refs. Non-empty →
+    // it REPLACES detection; entry 0 is the default (§10.1).
+    Models         []string `yaml:"models"`
+    // DisabledModels subtracts from whatever the set would otherwise be,
+    // including an explicit Models list. Accepts "provider/model", "provider/*"
+    // or "provider". Explicit off wins (semantics mirror skills.disabled).
+    DisabledModels []string `yaml:"disabled_models"`
+    OutputDir   string `yaml:"output_dir"`   // default "generated-images"
     SaveRoot    string `yaml:"save_root"`    // "project" (default) | "session"
     MaxOutputs  int    `yaml:"max_outputs"`  // default 1  (requested count; n is sent verbatim when >1, §9 step 10)
     MaxInputImages int `yaml:"max_input_images"` // default 4
@@ -452,11 +549,13 @@ Wiring into the existing tree:
   relative `output_dir` that escapes the project (`..`), `max_outputs` outside
   `1..4` (per-call image count bound), and `default_aspect`/
   `default_resolution` outside the tool enums (§8). An *empty* `models` list is
-  **not** a validation error — it means auto-detect (§6.2); the way to keep
+  **not** a validation error — it means detection (§10.1/§10.2); the way to keep
   the tool off is `enabled: false`, which surfaces as a gate reason (§6.1)
   rather than a config failure that would block unrelated work. Individual
-  entries are validated though: each must be a well-formed `provider/model`
-  ref, and duplicate refs are rejected (priority would be ambiguous).
+  entries are validated though: each must be a well-formed `provider/model` ref,
+  duplicate refs are rejected (priority would be ambiguous), and the same holds
+  for `disabled_models` (a `provider`, `provider/*` or `provider/model` ref, no
+  duplicates).
 - Cascade: embedded → `~/.goa/config.yaml` → `.goa/config.yaml` →
   `.goa/config.local.yaml` → `GOA_TOOLS_IMAGE_GENERATION_*` env → flags.
   Env overrides come free for scalar fields (`enabled`, `output_dir`,
@@ -473,20 +572,26 @@ Wiring into the existing tree:
 
 ```yaml
   image_generation:
-    # Master switch for the generate_image tool.
+    # Master switch for the generate_image tool. It is the ONLY switch that
+    # hides the tool when a provider can serve images (§6.1).
     enabled: true
-    # Ordered allowlist of image models, as "provider/model" refs. Entry 0 is
-    # the default; the order IS the user's priority. The agent may pass any
-    # entry of this list as the tool's `model` argument, and nothing else.
-    # Empty = auto-detect from the configured providers (§6.2): with no
-    # image-capable provider the tool stays hidden, so the default config costs
-    # nothing on text-only setups. Set enabled: false to hide it regardless.
+    # Discover image models from the configured providers when `models` is
+    # empty (default). With any image-capable provider the tool is enabled and
+    # every model may call it (§6).
+    auto_detect: true
+    # Ordered model set, as "provider/model" refs. Non-empty REPLACES
+    # detection; entry 0 is the default and the order is the priority. The
+    # agent may pass any entry as the tool's `model` argument, and nothing else.
     models: []
     # e.g.
     # models:
     #   - openai/gpt-image-1              # default (highest priority)
-    #   - google/gemini-2.5-flash-image   # agent may fall to this
+    #   - openrouter/google/gemini-3-pro-image
     #   - openai/gpt-image-1-mini         # cheapest last resort
+    # Models to switch OFF, whatever source would have offered them. Accepts
+    # "provider/model", "provider/*" or "provider". Explicit off wins.
+    disabled_models: []
+    # e.g. disabled_models: [recraft, "openrouter/*", openai/dall-e-2]
     # Where generated images are written. Relative paths resolve under the
     # project directory; absolute paths must be inside the jail when
     # tools.bash.jail is on.
@@ -513,28 +618,30 @@ Wiring into the existing tree:
 
 ### 5.3 Provider declaration and optional output metadata
 
-The gate is a resolvable `tools.image_generation.models` allowlist of
-`provider/model` refs — written by the user, or auto-detected from curated
-`output_types` when the list is empty (§6.1, §6.2, §10) — ordered by the user's
-priority. The provider entries themselves need no new fields: the existing
-`api:` selects the protocol, and the image protocol values are
-`openai-images` / `google-images` / `google-imagen` / `openai-responses-images`
-(`config/config_types.go:213`). `base_url`/`endpoint`, `api_key`, `headers`,
-`timeout`, `max_retries` and `extra` are all reused as-is, so an image generator
-is configured with the same vocabulary as a chat model.
+Enablement needs **no model vocabulary at all** (§6): a provider that declares an
+image `api:` — or matches a host detector — makes the tool available, and the
+answer is the route's default model when nothing else is configured. The
+provider entries therefore need no new fields: the existing `api:` selects the
+protocol, and the image protocol values are `openai-images` / `google-images` /
+`google-imagen` / `openai-responses-images` / `openrouter-images` /
+`openrouter-chat-images` (`config/config_types.go:213`). `base_url`/`endpoint`,
+`api_key`, `headers`, `timeout`, `max_retries` and `extra` are all reused as-is,
+so an image generator is configured with the same vocabulary as a chat model.
 
-One metadata field is worth adding — display metadata *and* the auto-detection hook:
+Two optional layers sit on top, both about *which model answers* (§10): the
+user's `models`/`disabled_models` lists, and one metadata field that also feeds
+detection:
 
 ```go
     // OutputTypes lists the content kinds this model can produce: text
-    // (default) and/or image. Display metadata, and the auto-detection hook
-    // (§6.2): a user-declared model with output_types: [image] joins the
-    // auto-detected allowlist when tools.image_generation.models is empty.
+    // (default) and/or image. Display metadata, and the discovery hook (§10.2):
+    // a user-declared model with output_types: [image] joins the discovered set.
+    // It never gates the tool — that is provider capability (§6.1).
     OutputTypes []string `yaml:"output_types,omitempty"`
 ```
 
-Example user config — the only part `generate_image` requires is the bottom
-block:
+Example user config — an explicit `models` list is optional, and the provider
+block alone is enough:
 
 ```yaml
 providers:
@@ -562,36 +669,43 @@ models:
   - id: qwen3-8b
     provider: lmstudio
     model: qwen3-8b
-  - id: gpt-image-1            # optional declaration; the allowlist can
+  - id: gpt-image-1            # optional declaration; the model set can
     provider: openai           # also reference undeclared provider/model
     model: gpt-image-1         # refs directly
 
 tools:
   image_generation:
-    # Ordered allowlist: first = default and highest priority. Refs are
-    # "provider/model" where provider is a ProviderConfig id and model is the
-    # wire model id — no ModelConfig entry is required.
+    # OPTIONAL. Non-empty = the whole selectable set, in priority order (first
+    # entry is the default). Refs are "provider/model" where provider is a
+    # ProviderConfig id and model is the wire model id — no ModelConfig entry is
+    # required. Omit the list entirely to let discovery fill it (§10.2).
     models:
       - openai/gpt-image-1
-      - openrouter/google/gemini-2.5-flash-image
+      - openrouter/google/gemini-3-pro-image
       - local-ark/seedream-4
+    # OPTIONAL. Subtract from whatever the set would be; explicit off wins.
+    disabled_models:
+      - openai/dall-e-2
 ```
 
 `endpoint` is the primary host key (`ProviderConfig.Endpoint`); `base_url` still
-works and *overrides* it, so both spellings resolve. `api:` is **mandatory** for
-an image provider — it is the only thing that selects one of the image
-protocols; a provider with a chat `api:` can never serve `generate_image`.
-`api_key`, `headers`, `timeout`, `max_retries` and `extra` reuse the existing
-vocabulary unchanged.
+works and *overrides* it, so both spellings resolve. `api:` is **mandatory** when
+the host is not a recognised family: it is the only thing that selects one of
+the image protocols. A recognised family (`openrouter`, `openai`, `google`, and
+`openai-codex` once §7.5's fix lands) needs no `api:` on the provider — the
+detector supplies the route (§6.2). `api_key`, `headers`, `timeout`,
+`max_retries` and `extra` reuse the existing vocabulary unchanged.
 
-Out of the box (empty `models:`, no curated image catalog) the gate stays
-**closed** — see §6.2. On a tree where `models/api.json` carries no image-output
-models, the tool becomes available the moment one allowlist line like
-`openrouter/google/gemini-2.5-flash-image` exists, or a declared model carries
-`output_types: [image]`.
+Out of the box (empty `models:`, `auto_detect` on, no curated image catalog) the
+gate is **open for any image-capable provider**: `openrouter` is detected from
+its host family and serves `google/gemini-3-pro-image` by default, a Codex OAuth
+account serves the hosted tool, and a plain text-only setup (no provider with an
+image capability) keeps the tool hidden at no cost. A mis-declared `api:` is the
+one configuration that fails late — the host's own 404 maps to
+`unsupported_option` naming the provider (§7.8).
 
-Phases 1, 2 and 5b ship five protocol implementations (`openai-images`,
-`openrouter-images`, `google-images`, `google-imagen`,
+Phases 1, 2 and 5b ship six protocol implementations (`openai-images`,
+`openrouter-images`, `openrouter-chat-images`, `google-images`, `google-imagen`,
 `openai-responses-images`); every additional
 host is configuration, because the protocols take `base_url` and pass unknown
 native options through (`native:`/`extra`), matching how `provider/openai`
@@ -601,25 +715,36 @@ already serves many hosts from one code path.
 
 ## 6. Capability detection
 
-The rule is deliberately simple and **on by default**:
+The rule is deliberately simple, **on by default**, and stated as a product
+requirement:
 
-> If the user has configured an image model, or their configured providers can
-> serve one, `generate_image` is available — regardless of which chat model is
-> active, and regardless of whether that chat model can see images.
+> If the user has **any** provider that can serve images, `generate_image` is
+> enabled — and **any** model may call it, whichever chat model is active and
+> whether or not that model can see images. If no provider can serve images, the
+> tool does not exist.
 
-Nothing extra has to be switched on: a user with an OpenAI or Google key gets
-the tool without touching config, and one switch turns it off globally (§6.1).
+Nothing has to be switched on: an OpenAI, Google, OpenRouter or Codex-account
+user gets the tool without touching config, and one switch turns it off globally
+(§6.1). Enablement changes when the *config* changes, never when the user
+switches chat model.
 
-This is the stated user contract ("any LLM can generate images if the provider
-supports it") and the only rule that keeps availability predictable: it changes
-when the *config* changes, never when the user switches chat model.
+Two things this rule separates that the previous draft conflated:
+
+- **Enablement** (this section) is a property of the *providers*. It never
+  depends on a non-empty model list: a provider that declares an image `api:` —
+  or is a known image-capable host family — is enough, and if discovery finds no
+  model the route's default model is used (§10.3).
+- **Selection** (§10) is a property of the *model set*, which the user controls
+  completely: list, enable, disable (`models` / `disabled_models` /
+  `auto_detect`, §5.1). That decides which model answers, never whether the tool
+  exists.
 
 ### 6.1 The gate
 
 ```go
 // ImageGenAvailable is the single source of truth for the tool gate
-// (tools/imagegen/resolve.go). It takes no active model: the chat model is
-// not an input to this decision.
+// (tools/imagegen/resolve.go). It takes no active model: the chat model is not
+// an input to this decision.
 func ImageGenAvailable(cfg *config.Config) (bool, string)
 ```
 
@@ -629,25 +754,38 @@ user sees in the tool listing and in an `unavailable` tool error:
 1. `cfg.Tools.ImageGeneration.Enabled` — the single global kill switch (default
    true). When false the tool is not registered, so it also disappears from
    `tool_search` (§6.5). Reason: `"tools.image_generation.enabled is false"`.
-2. An **allowlist resolves**: either the user's explicit
-   `tools.image_generation.models`, or — when that list is empty — the
-   auto-detected set (§6.2). Both empty →
-   `"no image model configured or detected (set tools.image_generation.models)"`.
-3. At least one allowlist entry is **servable**: its provider exists and its
-   `api:` is an image protocol (`openai-images` / `google-images` /
-   `google-imagen` / `openai-responses-images`) and its credentials resolve
-   (`ProviderConfig.APIKey` or `provider.GetEnvAPIKey`) — else
-   `"none of the image models is servable: <per-entry reasons>"`
-   (e.g. `"openai/gpt-image-1: provider has no API key"`).
-4. Jail consistency: `tools.bash.jail` on with an absolute `output_dir` outside
+2. At least one configured provider is **image-capable**. Cheap and config-only
+   (no network, no catalog):
+   - its `api:` is an image protocol (`openai-images`, `google-images`,
+     `google-imagen`, `openai-responses-images`, `openrouter-images`,
+     `openrouter-chat-images`), **or**
+   - it matches a registered host detector
+     (`images.DetectRoutes(ProviderSignature{Name, API, Endpoint})`, §6.2) —
+     `openrouter` (both routes), `openai` (`/images/generations`), `google`
+     (`:generateContent`, `:predict`), `openai-codex` (hosted `image_generation`
+     tool).
+   Else: `"no configured provider can serve images (add one with api:
+   openai-images | google-images | google-imagen | openai-responses-images |
+   openrouter-images | openrouter-chat-images, §7)"`.
+3. That provider's **credentials resolve** (`ProviderConfig.APIKey`, or
+   `provider.GetEnvAPIKey`, or stored OAuth for `openai-codex`) — else
+   `"provider <id> can serve images but has no credential"`.
+4. `disabled_models` does not empty the set (§10.1) — else
+   `"every image model is disabled by tools.image_generation.disabled_models"`.
+5. Jail consistency: `tools.bash.jail` on with an absolute `output_dir` outside
    the project — config validation catches it at load (§5.1); this is defence
    in depth for hot-reloaded configs.
+
+Notice what is **not** a condition: a non-empty model list, a catalog entry, or
+the active chat model. The gate is a pure function of provider capability plus
+one switch, which is why it is stable across model switches and cheap enough to
+run on every config reload.
 
 What the gate deliberately does **not** consult:
 
 - the active chat model's `output_types`, `input_types` or `IsVisionModel`;
-- any catalog entry (`model_overrides.yaml`, `api.json`) for an allowlisted model;
-- image-capable providers the user did not put in the allowlist.
+- any catalog entry (`model_overrides.yaml`, `api.json`) for a specific model;
+- providers other than through the two capability checks above.
 
 Consequence worth stating explicitly: a user on a local text-only chat model,
 with an image provider configured, can generate images. The result carries the
@@ -658,59 +796,61 @@ model to `read` with `include_image: true` if it wants to see the file (§8.1,
 
 Contrast with codex (`spec_plan.rs:885`), which ANDs five conditions including
 model modality and OpenAI-backend auth. That shape is right for a hosted,
-entitlement-based product; Goa's rule must hold for any OpenAI- or
-Google-Images-compatible host a user configures, so provider capability plus
-configured allowlist plus credentials is the whole gate.
+entitlement-based product; Goa's rule must hold for any host a user configures,
+so provider capability plus credentials is the whole gate.
 
-### 6.2 Auto-detection (how the tool is on without configuration)
+### 6.2 Host detection (how a provider becomes image-capable)
 
-`models.api.json` contains **zero** models with an image output modality
-(verified), so auto-detection cannot come from the models.dev catalog today. It
-comes from the curated table instead:
+Capability lives with the protocols, not in the tool: a `Detector` maps a
+provider signature to the routes that host serves, and each route carries the
+wire API plus a `ModelSource` (§10.2). Detectors are registered from `init()` in
+`provider/images/detect.go`, so a new host is one small function, no switch
+statement anywhere:
 
-- Phase 2 adds `output_types: [image]` entries to
-  `internal/agentic/provider/models/model_overrides.yaml` for the image models
-  Goa knows by name (`gpt-image-1`, `gpt-image-2`, `chatgpt-image*`,
-  `dall-e-2/3`, `gemini-*-image`, `imagen-*`, `flux-*`, `seedream-*`,
-  `cogview-*`, and the OpenRouter image families reachable through
-  `openrouter-images`: `google/gemini-*-image`, `black-forest-labs/flux*`,
-  `bytedance-seed/seedream-*`, `recraft/*`, `qwen/qwen-image-*`,
-  `microsoft/mai-image-*`, `minimax/minimax-*-image`) — the same file that
-  already pins reasoning and context windows, so no new file format.
-- `imagegen.ImageModels(cfg)` (`tools/imagegen/resolve.go`) builds the
-  auto-detected allowlist from **two** sources, in this order:
-  1. user-declared models: walk the top-level `models:` list (`ModelConfig`
-     entries, `config/config_types.go:279`) whose own `output_types` contains
-     `image`, **active chat provider's entries first** (`cfg.ActiveModel` ->
-     `ModelConfig.ProviderID`), then the remaining ones in config order;
-  2. curated detections: for every configured provider whose `api:` is an image
-     protocol, collect the curated `model_overrides.yaml` image models known
-     for that host family (`openai-images` -> `gpt-image-*`, `dall-e-*`, ...;
-     `google-images` -> `gemini-*-image`; `google-imagen` -> `imagen-*`) in
-     catalog order, again active chat provider first.
-  Credentials are *not* consulted here; the servability filter is condition 3 of
-  §6.1, so a keyed-out entry stays visible in the rejection report. The
-  provider package stays config-free — all config walking lives in
-  `tools/imagegen`.
-- The result is treated exactly like an explicit allowlist for everything
-  downstream (§10): it is ordered, it feeds the `model` enum, and the agent may
-  pick only inside it.
-- Precedence: an explicit `tools.image_generation.models` **replaces** the
-  auto-detected set entirely (no merging). A user who writes a list is stating
-  both the allowed set and its priority; silently appending detected entries
-  would defeat the restriction. Within auto-detection the curated
-  `model_overrides.yaml` entry wins over any `output_types` a provider or
-  catalog source supplies for the same model id, so curation stays the single
-  authoritative table (`models/api.json` contributes nothing today — it has no
-  image-output models — but the rule prevents surprises if that changes).
-- `config.ModelConfig.OutputTypes` / `provider.Model.OutputTypes`
-  (`config/config_types.go:279`, `provider/schema/types.go:171`) plus a
-  `modelsdev.go` mapping for `modalities.output` (today only `modalities.input`
-  at `:545-548`) are the user-facing half of the same idea: they let a
-  user-declared model mark itself as an image model for display. For a model the
-  user declares as a top-level `models:` entry (no curated entry), flipping
-  `output_types: [image]` makes it auto-detectable — that is the documented way
-  to make a brand-new hosted model available without touching Goa's source.
+```go
+// provider/images/detect.go — config-free.
+type ProviderSignature struct {
+    Name     string // ProviderConfig.Name / ID, e.g. "openrouter", "openai-codex"
+    API      string // ProviderConfig.API, when the user pinned a protocol
+    Endpoint string // ProviderConfig.Endpoint (BaseURL already applied)
+}
+
+type ImageRoute struct {
+    API          schema.Api // one of the image protocol constants (§7.1)
+    Source       ModelSource // nil = static defaults only
+    DefaultModel string      // used when discovery returns nothing (§10.3)
+}
+
+type Detector func(ProviderSignature) []ImageRoute
+
+func RegisterDetector(d Detector)                    // init() per host family
+func DetectRoutes(sig ProviderSignature) []ImageRoute // union of registered
+```
+
+Built-in detectors, all verified against live services:
+
+| Host | Routes | Default model | Discovery |
+|---|---|---|---|
+| `openrouter` (`openrouter.ai`) | `openrouter-images` **+** `openrouter-chat-images` | `google/gemini-3-pro-image` (chat route) | `GET /images/models` ∪ `GET /models` filtered on `output_modalities ∋ image` (§10.2) |
+| `openai` (`api.openai.com`) | `openai-images` | `gpt-image-1` | curated `model_overrides.yaml` families |
+| `google` (`generativelanguage…`) | `google-images`, `google-imagen` | `gemini-3-pro-image` | curated `imagen-*` / `gemini-*-image` |
+| `openai-codex` (`chatgpt.com/backend-api`) | `openai-responses-images` | the provider's active model | none (the chat model generates) |
+| *anything else* with `api: <image protocol>` | that protocol | its `default_model` | curated families for that protocol |
+
+Notes that come from measurement rather than assumption:
+
+- `openrouter` gets **two** routes because the service has two image endpoints
+  (§7.9, §7.10): 67 models on `POST /images`, 12 chat-served image-output models
+  of which 9 appear in both listings. A model id therefore carries a route tag;
+  picking the wrong codec answers 404 or returns text, not an image.
+- `openai-codex` is image-capable **once §7.5's hosted-tool encoder fix lands**
+  (verified: an OAuth codex account answers 200 and streams a PNG). Until then
+  the detector must not claim it — the fix and the detector flip in the same
+  phase.
+- A provider that declares `api: openai-images` explicitly is honoured even on an
+  unknown host: an explicit protocol beats detection (the user is stating what
+  the host speaks), and a wrong declaration surfaces as `unsupported_option` from
+  the host's own 404 (§7.8), not as a silent skip.
 
 ### 6.3 Registration and refresh
 
@@ -837,11 +977,47 @@ type ImageCapabilities struct {
     Edits bool     // accepts input images (edit/reference)
     Multi bool     // accepts N > 1
     Size  bool     // accepts native WIDTHxHEIGHT
-    Aspect bool     // accepts aspect/resolution tiers
+    Aspect bool    // accepts aspect/resolution tiers
     Background bool // honors Background
     Formats []string // accepted OutputFormat values
     MaxN  int      // upper bound for N when Multi
+    MaxReferences int // accepted input images when Edits (0 = derived from Params)
+    // Params is the per-model parameter domain as the provider publishes it
+    // (§7.9: OpenRouter's `supported_parameters`). A key MISSING here is
+    // unsupported for this model: sending it is `unsupported_option` before a
+    // byte goes out. nil = unknown, and unknown fails closed for options the
+    // caller set explicitly.
+    Params map[string]ParamSpec
 }
+
+// ImageModelRef identifies one selectable image model: the provider the user
+// configured, the wire model id, the route that serves it, and the parameter
+// domain for that model. The tool layer builds these from config and discovery;
+// the provider layer never sees a config type.
+type ImageModelRef struct {
+    Provider string              // ProviderConfig.ID, e.g. "openrouter"
+    Model    string              // wire model id, e.g. "google/gemini-3-pro-image"
+    API      schema.Api          // the route: which codec answers (Open/Closed)
+    Params   map[string]ParamSpec // nil = unknown (fail closed, see above)
+    Default  bool                 // the route's default when nothing is configured
+}
+
+// ParamSpec is one parameter's accepted domain, normalized from the provider's
+// own descriptor syntax (open/closed: the descriptor is data, never a switch).
+type ParamSpec struct {
+    Kind   ParamKind // enum | range | bool
+    Values []string  // Kind == ParamEnum: accepted values, in provider order
+    Min    int       // Kind == ParamRange (0 = unbounded below)
+    Max    int       // Kind == ParamRange (0 = unbounded above)
+}
+
+type ParamKind int
+
+const (
+    ParamEnum ParamKind = iota
+    ParamRange
+    ParamBool
+)
 ```
 
 Errors use a closed taxonomy so the tool can render actionable text without
@@ -1003,6 +1179,26 @@ at `protocols/openai-responses.ts:46-65`:
     "output_format", "revised_prompt"}` where `result` is base64 image data.
   A null `result` with a non-completed status maps to `no_image`, and to
   `content_policy` when the item carries a refusal.
+- **Measured contract (this machine's Codex OAuth account, HTTP 200,
+  1,364,937 bytes, one PNG).** The item carries exactly
+  `action="generate" background="opaque" id="ig_…" output_format="png"
+  quality="low" result=<base64, 1,351,744 chars> revised_prompt=<175 chars>
+  size="1254x1254" status="completed" type="image_generation_call"`, and the
+  SSE event that delivers it is `response.output_item.done` (the same item also
+  appears inside `response.completed`'s `response.output[]`). Two rules follow
+  and both are test obligations (§16.1):
+  1. **Select payloads by item type**, never by scanning for long base64. The
+     same body carries reasoning items whose `encrypted_content` is base64
+     (2 occurrences here) — a scanner picks the wrong blob.
+  2. **Never assume OpenAI's documented sizes.** This account returns
+     `1254x1254` for a `size` it was not asked for and `quality: "low"` by
+     default; echo what the item reports (§7.1 `ImageSettings`), never what the
+     request implied.
+- Request-side knobs accepted by the hosted tool: `action`
+  (`auto|generate|edit`), `background`, `input_fidelity`, `moderation`,
+  `output_compression`, `output_format`, `partial_images`, `quality`, `size`.
+  Unverified knobs are passed through only when the caller set them, and a host
+  that rejects one returns 400 → `invalid_request` naming it.
 - Implementation: `api: openai-responses-images`. Goa's Responses transport is
   reused only for auth/headers/base URL; the codec is its own `ImageProvider`
   (an `ImageRequest` in, an `ImageResponse` out), so the chat stream path is
@@ -1012,17 +1208,20 @@ at `protocols/openai-responses.ts:46-65`:
   instruction — a provider's rewrite of the prompt must not become
   model-facing policy.
 - `partial_images` stays unset (no streaming previews, §20).
-- **`openai-codex` cannot carry this tool today.** The Codex base
-  (`{endpoint}/codex/responses`, `chatgpt-account-id` + `originator` headers)
-  runs the same Responses protocol, but `convertResponsesTools`
-  (`protocol/openai_responses.go`) emits `type: "function"` for every entry, so
-  a hosted tool item is unsendable — the builder needs a hosted-tool path before
-  an OAuth Codex account can generate images. Separately, whether a ChatGPT plan
-  is entitled to `image_generation` is account-dependent and must be probed at
-  registration (gate reason, not a crash). Reachability today therefore requires
-  a provider with a real image API: an `api.openai.com` provider with an
-  `api-key`, or any gateway that serves OpenAI image models (`openrouter` serves
-  `openai/gpt-image-2`, `openai/gpt-5-image`, … — §7.9).
+- **The Codex transport needs one encoder fix, and it is now proven worth
+  making.** An OAuth `openai-codex` account (`{endpoint}/codex/responses`,
+  `chatgpt-account-id` + `originator` headers) serves the hosted tool: the
+  probe in `e2e/probe/imagegen_codex/` answers 200 and writes a decodable PNG.
+  What blocks the product path is `convertResponsesTools`
+  (`protocol/openai_responses.go:329`), which emits `type: "function"` for
+  every tool entry. The fix is a hosted-tool branch: entries that already carry
+  a non-`function` `type` are passed through verbatim, and the image provider
+  contributes one such entry. That single change makes a ChatGPT subscription a
+  zero-marginal-cost image route — the only one available on a machine with no
+  `api.openai.com` key and a spend-capped OpenRouter key.
+- Entitlement is still account-dependent: a plan that is not entitled answers
+  4xx, which maps to `unsupported_option` (not `auth`) and disables the route
+  for the session (§6.2 detector note).
 
 ### 7.6 Seedream (ZCode path) and other hosts
 
@@ -1051,35 +1250,52 @@ at `protocols/openai-responses.ts:46-65`:
   `Content-Length` header when present and on the bounded read — and on output
   bytes (a single image over 32 MiB is a `server` error: something is wrong with
   the host, not the request).
-  - No retries inside the protocol layer. `GenerateImageTool.IsRetryable`
-    returns true only for `network` and `server` (5xx/connection reset)
-    kinds; `content_policy`, `invalid_request` and `unsupported_option` are
-    never retryable (a paid deterministic failure must not loop).
-  - **Agent-loop retry seam (new work, part of this plan):** `Tool.IsRetryable`
-    exists on the interface (`internal/agentic/tool.go:51`) and `BaseTool`
-    defaults it to false, but **no caller consumes it today** — it is a dead
-    seam. `internal/agentic/tool_retry.go` wires it: when `Execute` returns an
-    error and `tool.IsRetryable(err)` is true, the loop retries the call once
-    (single automatic retry, same input, after a short backoff) before
-    surfacing the error to the model. Tools returning false (the `BaseTool`
-    default) keep today's behavior exactly; the generate_image tool opts in
-    through its `IsRetryable` implementation. Tests live in
-    `internal/agentic/tool_retry_test.go` (retryable → retried once then
-    surfaced if still failing; non-retryable → surfaced immediately; retry
-    counts against nothing in the token budget).
+  - No retries inside the protocol layer, and **no automatic retry of a generate
+    call at all**: image generation is billed per *completed* image, so a retry can
+    double-bill a render the provider already produced (pi hard-codes
+    `maxRetries: 0` for the same reason, §1.7). `GenerateImageTool.IsRetryable`
+    therefore returns **false for every kind** — including `network` and `server` —
+    and the result text tells the model it may call again when it decides the
+    failure was transient (§7.8). This is the at-most-once rule; it is a property
+    of the *tool*, not of the HTTP client.
+    - **Agent-loop retry seam (generic, unchanged in scope):** `Tool.IsRetryable`
+      exists on the interface (`internal/agentic/tool.go:51`) and `BaseTool`
+      defaults it to false, but **no caller consumes it today** — it is a dead
+      seam. `internal/agentic/tool_retry.go` wires it: when `Execute` returns an
+      error and `tool.IsRetryable(err)` is true, the loop retries the call once
+      (single automatic retry, same input, after a short backoff) before
+      surfacing the error to the model. Tools returning false keep today's
+      behavior exactly, which is why `generate_image` opts out (above) while the
+      seam still serves future tools. Tests live in
+      `internal/agentic/tool_retry_test.go` (retryable → retried once then
+      surfaced if still failing; non-retryable → surfaced immediately; the image
+      tool's own test asserts it never opts in).
 
 ### 7.8 Error text contract
 
-Every error message ends with a next action, in the tool's voice:
+Every error message ends with a next action, in the tool's voice. Because the
+tool is at-most-once (§7.7), the transient kinds carry the "you may retry"
+instruction that a retry loop would otherwise hide:
 
 - `auth` → "Provider <id> rejected the API key. Set providers[].api_key or <ENV>."
-- `rate_limit` → "Rate limited by <provider> (retry after <n>s). Wait or switch image model."
+- `rate_limit` → "Rate limited by <provider> (retry after <n>s). Wait, then call generate_image again."
 - `content_policy` → "The provider's content policy rejected the prompt: <reason>. You may retry once with a reworded prompt." (ZCode's rule: exactly one retry, never a silent loop.)
-- `unsupported_option` → names the option and the alternatives (e.g. "google-images does not accept `size`; use `aspect`/`resolution`").
-- `no_image` → "The provider returned no image for this prompt (finishReason: <r>)."
+- `unsupported_option` → names the option, the accepted domain from the model's
+  descriptor (`Params`, §7.1) and the alternatives (e.g. "google-images does not
+  accept `size`; use `aspect` ∈ {1:1, 3:2, 16:9} / `resolution` ∈ {1K, 2K}").
+  Two host conditions map here as well:
+  - a **404 `resource_not_found_error`** on an image path means the host serves
+    no image API at all (measured on `api.kimi.com/coding/v1`, §1.6) — the fix is
+    a config change, not a retry, so the message names the provider and the
+    protocols it could declare;
+  - a 4xx on a hosted-tool call means the account/plan is not entitled (§7.5).
+- `no_image` → "The provider returned no image for this prompt (finishReason: <r>). You may retry with a different model or a plainer prompt."
 - `insufficient_quota` → "<provider> refused the call: <provider message>. Raise
-  the key's spend limit (or use another key) and retry." — distinct from `auth`,
-  and never retried automatically.
+  the key's spend limit (or use another key) and call again." — distinct from
+  `auth`, and never retried automatically.
+- `server` / `network` → "<provider> failed while generating (<detail>). The
+  request may or may not have been billed; call generate_image again if you want
+  another attempt."
 
 ---
 
@@ -1120,9 +1336,12 @@ Rules:
   `resolution` ← `resolution` tier (`1K`/`2K`/`4K`, **no** `0.5K` remap — that
   is `google-images` only), `n` ← requested count, `input_references` ← input
   images (0–14 per model), plus optional `output_format`, `quality`, `background`,
-  `seed`, and `provider` pass-through. There is no `size` field: a caller that
-  passes a native `size` gets `unsupported_option` naming `aspect_ratio` /
-  `resolution`.
+  `seed`, and `provider` pass-through. `size` is **not assumed absent**: it is
+  advertised by only 4 of 67 models, so it is accepted when the model's
+  descriptor carries `size` and rejected with `unsupported_option` (naming
+  `aspect_ratio`/`resolution`) when it does not. `resolution` values come from
+  the descriptor too — the tiers in the wild are `1K/1.5K/2K/2.5K/3.5K/4K`,
+  not a fixed `{1K,2K,4K}`.
 - `media_type` is authoritative when present; sniff only as fallback (a host may
   return JPEG for `output_format: png`).
 - Capabilities: `GET /images/models` returns per-model `supported_parameters`
@@ -1143,6 +1362,66 @@ Rules:
   reset.`, HTTP 403 with `error.code: 403`). The 403 case is *not* `auth`: the
   key authenticates, its spend cap is what blocks the call. `insufficient_quota`
   is never retryable and is checked before the retry seam (§7.7).
+
+### 7.10 `openrouter-chat-images`: chat completions
+
+The second OpenRouter route, and the only one that serves the strongest image
+models in this configuration (`google/gemini-3-pro-image`,
+`openai/gpt-5-image`). Measured: `/api/v1/models` lists 12 models whose
+`architecture.output_modalities` contains `image`; 9 of them also appear on
+`/images/models`, 3 (`openrouter/auto*`) do not. pi shipped this shape first
+(`openrouter-chat-images`, §1.7).
+
+```
+POST {endpoint}/chat/completions
+{"model":"google/gemini-3-pro-image",
+ "messages":[{"role":"user","content":[{"type":"text","text":"a lighthouse at dusk"}]}],
+ "stream":false,
+ "modalities":["image","text"],
+ "image_config":{"aspect_ratio":"3:2", "image_size":"2K"}}
+```
+
+```json
+{"id":"gen-…",
+ "choices":[{"finish_reason":"stop",
+              "message":{"content":"Here is the image…",
+                         "images":[{"type":"image_url",
+                                     "image_url":{"url":"data:image/png;base64,iVBORw0…"}}]}}],
+ "usage":{"prompt_tokens":12,"completion_tokens":4175,"total_tokens":4187,
+          "completion_tokens_details":{"image_tokens":4160}}}
+```
+
+Rules:
+
+- **`modalities` is the switch.** `["image"]` asks for an image only; add
+  `"text"` when the model also returns prose (every Gemini image model does).
+  Without that field the same model answers text only — which is precisely why
+  this route needs its own codec and cannot be folded into the chat codec's
+  default wiring.
+- **Knob names differ from §7.9**: `image_config.aspect_ratio` and
+  `image_config.image_size` (not `aspect_ratio` / `resolution` at the top level).
+  One `ImageRequest` maps differently per route: the mapping lives in the codec,
+  the vocabulary in `ImageRequest` (§7.1).
+- **Images are data URLs** in `choices[0].message.images[].image_url.url`.
+  Both the string and the `{url: …}` object shapes appear in the wild; accept
+  both (pi does). Parse the data URL; bytes whose magic contradicts the declared
+  MIME are `server`, never silently relabelled (§7.7).
+- **`finish_reason` must be `stop`/`end`.** Anything else (typically `error` or
+  `content_filter`) maps to `no_image`, quoting `native_finish_reason` when the
+  host reports one. `choices[0].error` and the top-level `error` are both error
+  channels; check the choice's first.
+- `content` text is *surfaced*, not discarded: it becomes part of
+  `ImageResponse`'s text output so a model that explains its image keeps that
+  sentence in the tool result (§8.1).
+- `stream: false` always: image generation is one atomic render, and a streamed
+  partial image is not a deliverable (§20).
+- Errors and kinds are shared with §7.9 (same host, same envelope family).
+  Capability descriptors come from `/api/v1/models` (`architecture`,
+  `supported_parameters`) rather than `/images/models`; an absent descriptor
+  means the option is unsupported.
+- Cost: `usage.completion_tokens_details.image_tokens` is the generated-pixel
+  count (map it to the cost line; absent ≠ 0); `usage.cost` when present wins
+  (§14).
 
 ## 8. Tool schema
 
@@ -1172,7 +1451,7 @@ Rules:
       "model": {
         "type": "string",
         "enum": ["openai/gpt-image-1", "local-ark/seedream-4"],
-        "description": "Optional. One of the image models this workspace allows; omit for the default (<first usable allowlist entry>). Never pick a model the user did not allow, and omit this unless the request needs a specific one."
+        "description": "Optional. One of the image models this workspace allows; omit for the default (<first servable set entry>). Never pick a model the user did not allow, and omit this unless the request needs a specific one."
       },
       "aspect": {
         "type": "string",
@@ -1218,10 +1497,10 @@ Validation in `params.go` (before any network or disk work):
 | `size` with `aspect`/`resolution` | `invalid_input` |
 | `aspect`/`resolution` outside enums | `invalid_input` |
 | `path` escaping the jail / protected dir | `protected_path` / `outside_project` |
-| `model` not in the allowlist | `model_not_allowed` listing the allowed refs |
+| `model` not in the model set | `model_not_allowed` listing the allowed refs |
 | `n` outside `1..max_outputs` | `invalid_input` naming the configured cap |
 | `n > 1` against a provider with `ImageCapabilities.Multi == false` | `unsupported_option` (before any spend) |
-| `images` non-empty against a provider with `ImageCapabilities.Edits == false` | `unsupported_option` naming an edit-capable allowlist entry |
+| `images` non-empty against a provider with `ImageCapabilities.Edits == false` | `unsupported_option` naming an edit-capable set entry |
 | `size` against `Capabilities.Size == false`, or `aspect`/`resolution` against `Capabilities.Aspect == false` | `unsupported_option` (before any spend) |
 
 ### 8.1 Model-facing result text
@@ -1282,7 +1561,8 @@ claims transparency or exact pixels the provider did not confirm.
    before any spend.
 2. **Gate check** — `imagegen.ImageGenAvailable(cfg)`; `unavailable` error
    otherwise (§6.4). Done *before* any spend.
-3. **Select image model** from the allowlist (§10).
+3. **Select image model** from the model set (§10.1) — the agent's choice, else
+   the default.
 4. **Resolve output path(s)** (§11.2): stem, jail/protected checks, overwrite
    policy, one target per requested image. All filesystem decisions happen
    before the paid call, so a bad path never costs money.
@@ -1319,60 +1599,126 @@ rejects `n > 1` up front). Multi-image responses save one file per image with a
 
 ## 10. Image model selection
 
-The user owns the allowlist and its priority; the agent may choose **within** it.
-The list has two sources, and the explicit one wins whole (§6.2):
-`tools.image_generation.models` when set, otherwise the auto-detected image
-models of the configured providers (active chat provider first).
+Two separate questions, which the earlier draft conflated:
 
-`tools.image_generation.models` is an ordered list of `provider/model` refs:
+- **Enablement** — "can this user generate images at all?" → provider capability
+  (§6). Never depends on a model list.
+- **Selection** — "which model answers this call?" → this section, resolved per
+  call, from a set the user fully controls.
 
-- index 0 = the default and the highest priority;
-- the order is the priority (no separate weight field — one obvious meaning);
-- entries are the *only* models a call can use.
+### 10.1 The model set (user-controlled)
 
-`tools/imagegen/resolve.go`:
-
-```go
-// ImageModels parses the allowlist into resolvable models, preserving order and
-// dropping entries whose provider/api/credentials cannot serve image generation
-// (with the reason kept for the tool listing).
-func ImageModels(cfg *config.Config) (usable []provider.Model, rejected []Rejection)
-
-// ResolveImageModel picks the model for one call: the agent's choice when it
-// named an allowed entry, otherwise the first usable entry in priority order.
-func ResolveImageModel(cfg *config.Config, requested string) (provider.Model, error)
+```yaml
+tools:
+  image_generation:
+    enabled: true            # gate switch (§6.1)
+    auto_detect: true        # default true
+    models: []               # explicit set + priority; non-empty REPLACES detection
+    disabled_models: []      # always subtracts from whatever the set would be
 ```
 
-Rules:
+Evaluation order (`imagegen.ModelSet`, `tools/imagegen/resolve.go`):
 
-1. **Agent names a model** (`model` param, §8): it must match an allowlist entry
-   exactly (`provider/model`). Matching is also allowed on a bare model id when
-   that id is unique in the list (`gpt-image-1` → `openai/gpt-image-1`), because
-   forcing the model to retype a provider prefix it already sees in the enum is
-   noise. Outside the list → `model_not_allowed` naming the allowed refs.
-2. **No model named**: first *usable* entry in priority order. Entries are
-   usable when their provider exists, its `api:` is an image protocol, and
-   credentials resolve (§6.1 condition 3). A skipped higher-priority entry
-   appends one line to the result: `(openai/gpt-image-1 has no API key; used
-   google/gemini-2.5-flash-image, next in tools.image_generation.models.)` —
-   priority is respected, and the substitution is never silent.
-3. `model` goes on the wire verbatim from the allowlist entry's `model` field;
-   no catalog validation (image catalogs are provider-specific and incomplete;
-   the host is the authority). A 404/400 "model not found" surfaces as
-   `invalid_request` naming the ref.
+1. `models` non-empty → start from it verbatim (ordered; entry 0 = default).
+2. else `auto_detect` true → discovery (§10.2).
+3. else → empty set (the user turned both sources off).
+4. subtract `disabled_models`, **last**, so an explicit off always wins — even
+   over an explicit allow entry (that is what the word "disable" means, and it
+   mirrors `skills.disabled`).
+5. filter to *servable*: provider exists, route is known (§6.2), credentials
+   resolve (§6.1 condition 3). Rejections keep their reason for the tool listing.
+6. if the result is empty **and** a provider is image-capable → use that route's
+   `DefaultModel` (§10.3) instead of failing. The tool stays enabled (F21).
+
+Matching for `disabled_models` accepts three forms, and nothing fuzzier:
+`openai/gpt-image-1` (exact ref), `openai/*` (provider wildcard), `openai`
+(same as the wildcard). No substring globs: a typo must fail loudly at config
+load (§5.1), not silently disable the wrong model.
+
+### 10.2 Discovery
+
+The provider layer exposes the primitive; the config-aware layer calls it:
+
+```go
+// provider/images/discovery.go
+type ModelSource interface {
+    // Models lists the image models this host serves, each tagged with the
+    // route (wire API) that serves it and the parameter domain for the model.
+    Models(ctx context.Context, host HostAccess) ([]ImageModelRef, error)
+}
+
+type HostAccess struct { // config-free credentials, never printed
+    Endpoint string
+    APIKey   string
+    Headers  map[string]string
+}
+```
+
+Three implementations cover every host in §6.2:
+
+1. **`openrouter` — live, two listings, merged.** Measured on this machine:
+   `GET /images/models` returns 67 models with `supported_parameters` descriptors
+   (route `openrouter-images`); `GET /models` returns 428 models of which 12 have
+   `image` in `architecture.output_modalities` (route `openrouter-chat-images`).
+   Nine ids appear in both; the **chat route wins** for those (it is the one that
+   returns prose alongside the image, and it is the route pi treats as default),
+   while `/images`-only ids get the `/images` route. Both listings cache in the
+   model catalog (`internal/agentic/provider/models/`), refreshed on the same
+   TTL as chat models, and a network failure degrades to the curated table
+   instead of failing the gate.
+2. **`catalog` — curated families, no network.** For `openai`, `google` and any
+   host that declares an image `api:`, families are read from
+   `model_overrides.yaml` entries carrying `output_types: [image]`
+   (`gpt-image-*`, `dall-e-*`, `gemini-*-image`, `imagen-*`, `flux-*`,
+   `seedream-*`, `cogview-*`) plus any user-declared `ModelConfig` whose
+   `output_types` contains `image`. Curation wins over any catalog value for the
+   same id, so one table stays authoritative.
+3. **`hosted` — no discovery at all.** `openai-codex` generates with the
+   *chat* model (§7.5), so the set is exactly the provider's configured models;
+   nothing to enumerate.
+
+Credentials are **not** consulted during discovery: the servability filter is
+step 5 (§10.2's caller), so a keyed-out model stays visible in the rejection
+report.
+
+### 10.3 The default, and substitution
+
+The first entry of the final set is the default. When the set is empty but a
+provider is image-capable, the route's `DefaultModel` (§6.2 table) is used, and
+the result text says so once:
+`(no image model is configured; used openrouter/google/gemini-3-pro-image)`.
+
+If a higher-priority entry is unusable (no key, dead route), the next usable
+entry answers and the result carries one line naming the skip and the reason —
+priority is respected, and the substitution is never silent.
+
+### 10.4 What the agent may choose
+
+1. **Agent names a model** (`model` param, §8): it must match an entry of the
+   final set exactly (`provider/model`). A bare model id is also accepted when it
+   is unique in the set (`gpt-image-1` → `openai/gpt-image-1`), because forcing
+   the model to retype a prefix it already sees in the enum is noise. Outside the
+   set → `model_not_allowed` naming the allowed refs.
+2. **No model named**: the default (§10.3).
+3. The wire model id is the entry's `Model`, sent verbatim; no catalog
+   validation (image catalogs are provider-specific and incomplete; the host is
+   the authority). A 404/400 "model not found" surfaces as `invalid_request`
+   naming the ref.
 4. `base_url`, `api_key`, `headers`, `timeout`, `max_retries` and `extra` come
    from the same `ProviderConfig` the chat path uses
    (`config/config_types.go:213`), so credentials are shared and never printed.
-5. The tool's `model` enum in the JSON schema is generated from the *usable*
-   entries at registration time (§8), so the model sees exactly what it may
-   choose and a stale/denied entry cannot be selected by guessing.
+5. The `model` enum in the JSON schema is generated from the *servable* entries at
+   registration time (§8), so the model sees exactly what it may choose and a
+   stale/denied entry cannot be selected by guessing.
 
-Why an allowlist rather than a free-form `provider/model` string (opencode's
+Why a bounded set rather than a free-form `provider/model` string (opencode's
 shape): Goa users routinely hold several provider keys and several price tiers.
-An allowlist keeps spending bounded by configuration, keeps the schema enum
-short, and still gives the agent the one choice that matters in practice —
-"this request needs the stronger model" — without letting it invent a model id
-or drift onto a provider the user never sanctioned.
+A bounded set keeps spending bounded by configuration, keeps the schema enum
+short, and still gives the agent the one choice that matters in practice — "this
+request needs the stronger model" — without letting it invent a model id or drift
+onto a provider the user never sanctioned. Because enablement no longer depends
+on that set (§6), an empty `models:` list is *not* a broken configuration any
+more: it means "discover, and let the user's disable list have the last word".
 
 ---
 
@@ -1608,7 +1954,7 @@ Targets from the project gate: `tools` ≥ 80 % (imagegen: ≥ 85 %), `internal`
 90 % for new protocol code, and every test < 100 ms except the intentionally
 network-simulating ones (still < 5 s per package).
 
-### 16.1 Protocol codecs (`provider/openai/images_test.go`, `provider/google/images_test.go`, `provider/openai/responses_images_test.go`)
+### 16.1 Protocol codecs (`provider/openai/images_test.go`, `provider/google/images_test.go`, `provider/openai/responses_images_test.go`, `provider/openrouter/images_test.go`)
 
 Table-driven, `httptest.Server`, no external network:
 
@@ -1622,7 +1968,9 @@ Table-driven, `httptest.Server`, no external network:
   unknown-model fallback.
 - Error mapping: 401→`auth`, 429 (+`Retry-After`)→`rate_limit`, 400 with
   `content_policy`-shaped body→`content_policy`, 501→`unsupported_option`,
-  500→`server`, dead connection→`network`, empty `data`→`no_image`.
+  500→`server`, dead connection→`network`, empty `data`→`no_image`, and
+  **404 `resource_not_found_error`→`unsupported_option` with the host named**
+  (the measured kimi-code shape, §1.6).
 - Google: `aspectRatio`/`imageSize` (`0.5K`→`512`), `n>1` rejection, `size`
   rejection, multi-part response with a text part and two `inlineData` parts,
   `finishReason: SAFETY` → `content_policy`.
@@ -1631,6 +1979,21 @@ Table-driven, `httptest.Server`, no external network:
   `predictions[0].bytesBase64Encoded`; a `raiFilteredReason` present →
   `content_policy`; an empty `predictions` array → `no_image`; the URL is
   `{base}/models/{id}:predict` with no `/v1beta`-specific duplication.
+- OpenRouter `POST /images` (§7.9): golden request body for
+  `aspect`+`resolution`+`input_references`; `data[].b64_json` with and without
+  `media_type`; `data[].url` when `response_format` is `url`; `usage.cost`
+  preferred over the static table; 403 key-limit body → `insufficient_quota`
+  (never `auth`, never retried).
+- OpenRouter chat route (§7.10): request carries `stream:false`,
+  `modalities:["image",…]` and `image_config` with the **renamed** knobs;
+  `choices[0].message.images[].image_url.url` parsed as a data URL in **both**
+  shapes (bare string and `{url}` object); `content` text preserved; a
+  `finish_reason:"content_filter"` → `no_image` quoting
+  `native_finish_reason`; `choices[0].error` wins over the top-level `error`.
+- Shared descriptor validation (`provider/images/params_test.go`): enum accept /
+  reject, range clamp for `n`, `bool` params, nil `Params` → fail closed for
+  explicitly set options, and the emitted `unsupported_option` message listing
+  the accepted domain.
 - Hosted Responses `image_generation`: request body carries the
   `tools:[{type:"image_generation", …}]` item with only the options the caller
   set, `background:false`, one `input` turn; response parsing picks the
@@ -1638,6 +2001,13 @@ Table-driven, `httptest.Server`, no external network:
   base64, maps `revised_prompt` to `ImageResponse.RevisedPrompt`, and treats a
   response with a `status:"failed"`/`error` field as `server` (or
   `content_policy` when the message matches policy text).
+  - **Golden body from the measured stream** (§7.5): an SSE capture containing
+    two reasoning items with base64 `encrypted_content` **and** one
+    `image_generation_call` must yield exactly one image; the assertion is that
+    `encrypted_content` is never decoded (§7.5 rule 1).
+  - The encoder test (`protocol/openai_responses_test.go`): a tool entry whose
+    `type` is not `function` passes through verbatim, while a normal function
+    tool is still emitted unchanged — the hosted-tool fix in §7.5.
 - Decoding never trusts declared MIME: a response claiming `image/png` with JPEG
   magic yields `image/jpeg`.
 
@@ -1646,37 +2016,54 @@ Table-driven, `httptest.Server`, no external network:
 - Defaults present and equal to §5.2 (assert against `DefaultConfigYAML()` so
   the embedded file cannot drift).
 - Validation table: every rejection rule in §5.1, each with the expected error
-  substring.
+  substring — including a malformed `disabled_models` entry and a duplicate
+  across `models`/`disabled_models`.
 - Cascade: project config overrides home; env override wins; `output_dir`
   escaping the project rejected.
+- `auto_detect` is tri-state: unset → true, explicit `false` → detection off.
 
-### 16.3 Capability detection (`provider/images/registry_test.go`, `internal/app/…`)
+### 16.3 Capability detection (`provider/images/registry_test.go`, `tools/imagegen/resolve_test.go`, `internal/app/…`)
 
 - `APISupportsImageGeneration` matrix: `openai-images`, `google-images`,
-  `google-imagen`, `openai-responses-images` true; every chat API
-  (`openai-completions`, `openai-responses`, `anthropic-messages`,
-  `google-generative-ai`, `google-vertex`, etc.) false.
-- `ImageGenAvailable` reasons, one test each: disabled, auto-detection yields
-  nothing (no provider has an image API, no model declares
-  `output_types: [image]`, and `models` is empty), no servable entry (unknown
-  provider / non-image api / missing key, one case each), jail conflict, and
-  the all-true case.
-- Empty `models` is **not** a rejection reason: with `models: []` and one
-  keyed image provider the gate must be open, and the resolved allowlist must
-  equal `imagegen.ImageModels(cfg)`.
+  `google-imagen`, `openai-responses-images`, `openrouter-images`,
+  `openrouter-chat-images` true; every chat API (`openai-completions`,
+  `openai-responses`, `anthropic-messages`, `google-generative-ai`,
+  `google-vertex`, etc.) false.
+- `DetectRoutes` per built-in detector: `openrouter` yields **two** routes with
+  the chat route as default; `openai` yields `openai-images`; `google` yields
+  `google-images`+`google-imagen`; `openai-codex` yields
+  `openai-responses-images`; an unknown host with `api: openai-images` yields
+  that route (explicit declaration wins); an unknown host with a chat api yields
+  nothing.
+- `ImageGenAvailable` reasons, one test each: `enabled: false`; no image-capable
+  provider at all; image-capable provider with no credential; every model in
+  `disabled_models` (deny empties the set); jail conflict; and the all-true
+  case.
+- **The product rule (F21), stated as tests:** with `models: []`, no
+  `output_types` anywhere and one keyed `openrouter` provider, the gate is open
+  and the resolved set is non-empty (discovery result, or the route default when
+  discovery is stubbed empty). With `models: []` and a config whose providers are
+  all chat-only, it is closed.
+- **Deny list beats allow list (F22):** `models: [openrouter/x]` plus
+  `disabled_models: [openrouter/*]` closes the gate with the deny reason;
+  `disabled_models: [some-other-provider]` leaves it open; a single disabled
+  model out of three leaves two selectable and the disabled one absent from the
+  schema enum.
 - **Chat-model independence (regression test):** the same config with a
   text-only active model and with a vision active model must both report
   available. The function takes no `provider.Model`, so this is enforced
   structurally — assert it by calling `registerImageGenTool` for both and
   comparing registry contents.
 - `output_types` curation is not gating: removing a `model_overrides.yaml`
-  `output_types: [image]` entry must leave `ImageGenAvailable` unchanged.
+  `output_types: [image]` entry must leave `ImageGenAvailable` unchanged (it
+  only affects the discovered *set*).
 - Registration: `registerImageGenTool` adds the tool when available, removes it
-  when no allowlist entry stays servable (key removed, provider dropped, list
-  emptied), and is re-entrant under the registry lock (`registry_test.go` race
-  pattern). **Hot reload:** the `tools_reload.go` hook re-runs it on a config
-  change (edit `config.local.yaml` in the test, fire the watcher callback) and
-  the registry reflects the new gate without a restart.
+  when the provider is dropped or `enabled: false` lands, and is re-entrant under
+  the registry lock (`registry_test.go` race pattern). **Hot reload:** the
+  `tools_reload.go` hook re-runs it on a config change (edit `config.local.yaml`
+  in the test, fire the watcher callback) and the registry reflects the new gate
+  without a restart — including a model added to `disabled_models` disappearing
+  from the `model` enum.
 - `Deferred()` marker: the tool is absent from the eager schema block and
   present in `tool_search`'s catalog; removing it from the registry removes it
   from the catalog too (deferred set is derived live, `tools/tool_search.go:57-62`).
@@ -1705,12 +2092,12 @@ Fake `ImageProvider` registered in `provider/images` test helper:
   provider was never invoked).
 - Input images: path, http URL (fake fetcher), data URL; oversized; wrong MIME;
   GIF accepted; more than `max_input_images` rejected.
-- Model selection: `model` naming an allowlist entry → that model on the wire;
+- Model selection: `model` naming a set entry → that model on the wire;
   bare unique id (`gpt-image-1`) resolves to its ref; `model` outside the
-  allowlist → `model_not_allowed` listing the refs; omitted → first *usable*
+  set → `model_not_allowed` listing the refs; omitted → first *usable*
   entry in priority order; a skipped higher-priority entry (missing key) appends
   the priority note to the result text.
-- Schema enum matches the usable allowlist (no stale ref after removing an
+- Schema enum matches the servable set (no stale ref after removing an
   entry from config and reloading).
 - Error taxonomy → message content (each kind once).
 - Cancellation: cancel the context mid-call → `cancelled`, no file.
@@ -1760,49 +2147,75 @@ builds a normal `config.Config` from a temp project (`.goa/config.yaml` with
 `providers:` + `tools.image_generation`), so §5.1's cascade and §6.1's gate run
 for real; env vars are *not* a backdoor around them.
 
-Reference host: the configuration this repo is developed against has exactly one
-image-capable provider, `openrouter` (verified: its `/images/models` lists 67
-models, while `zai` exposes GLM text only and the rest carry no image capability).
-So the live test is:
+**Two live tiers, because this machine has two different routes and only one is
+free.**
+
+**T1 — Codex OAuth, hosted tool (zero marginal cost, the default tier).**
+Verified end to end on this machine: HTTP 200, one PNG, item contract per §7.5.
+
+```yaml
+providers:
+  - id: openai-codex
+    endpoint: https://chatgpt.com/backend-api
+    api: openai-responses-images
+models:
+  - id: any-chat           # the codex chat model; irrelevant to the gate
+tools:
+  image_generation:
+    models: [openai-codex/gpt-5.6-luna]
+```
+
+Assertions: the request carries the hosted tool item (not a `function` entry);
+the decoded item is selected by `type == "image_generation_call"`; the bytes
+are a decodable PNG; `Images` is populated and the result text names model +
+dimensions; `revised_prompt` is logged, never in the model-facing text. This is
+the tier that must be green for the completion criterion, and it is the only
+one that costs nothing.
+
+**T2 — OpenRouter, both routes (paid, opt-in).**
 
 ```yaml
 providers:
   - id: openrouter
-    api: openrouter-images
     endpoint: https://openrouter.ai/api/v1
     api_key: ${OPENROUTER_API_KEY}
 models:
-  - id: mock-chat            # any chat model; irrelevant to the gate
+  - id: mock-chat          # any chat model; irrelevant to the gate
 tools:
   image_generation:
-    models: [openrouter/google/gemini-2.5-flash-image]
+    models:
+      - openrouter/google/gemini-3-pro-image     # chat route (§7.10)
+      - openrouter/recraft/recraft-v4.1-flash-v2 # /images route (§7.9)
 ```
 
-Assertions, two paid calls maximum:
+Assertions, four paid calls maximum:
 
-1. create → one file under `generated-images/`, sniffs as PNG/JPEG, `Images`
-   populated, result text names model + dimensions + size; `usage.cost` is
-   surfaced in the cost clause.
-2. edit → same model, `input_references: [<file 1>]`, prompt "make it blue" →
-   a second, distinct file; the first is not rewritten.
-3. no-spend failures: empty prompt → `invalid_request`; a ref outside the
-   allowlist → `model_not_allowed`. Neither may reach the network.
+1. chat route create → one file under `generated-images/`, sniffs as PNG/JPEG,
+   `Images` populated, result text names model + dimensions + size; the prose
+   `content` from the choice is preserved in the result.
+2. `/images` route create → same assertions, different codec.
+3. edit → `input_references: [<file 1>]`, prompt "make it blue" → a second,
+   distinct file; the first is not rewritten.
+4. no-spend failures: empty prompt → `invalid_request`; a ref outside the set →
+   `model_not_allowed`; a `size` on a model whose descriptor lacks it →
+   `unsupported_option`. None of the three may reach the network.
 
 Guards: `GOA_IMAGE_LIVE_MAX_USD` (default `0.05`) aborts before the call when the
 model's discovered per-image price exceeds the cap; `GOA_IMAGE_LIVE_MODEL`
-overrides the model. Cheap alternates recorded for the runbook (per-image, from
+overrides the model; `GOA_IMAGE_LIVE_TIER=codex|openrouter|both` selects tiers
+(default `codex`). Cheap alternates for the runbook (per-image, from
 `/images/models/{id}/endpoints`): `recraft/recraft-v4.1-flash-v2` `$0.007`,
-`bytedance-seed/seedream-5-0-pro` `$0.003`; `$0`-priced entries are promos and
-must not be treated as free. Never assert pixel content — only decodability,
+`bytedance-seed/seedream-5-5` `$0.02`; `$0`-priced entries are promos and must
+not be treated as free. Never assert pixel content — only decodability,
 dimensions and file identity.
 
 **Precondition — spend capability.** The reference environment's OpenRouter key
 is capped at `$0.00` (verified: `POST /images` → 403 `Key limit exceeded`), so
-the paid tier **skips, does not fail**, when the spend preflight hits
-`insufficient_quota` (§7.9). The free half — discovery (`GET /images/models`),
-pricing (`/images/models/{id}/endpoints`) and the gate — always runs and is
-verified by `e2e/imagegen_probe.sh`; the paid half runs as soon as a key with a
-real limit is configured.
+T2 **skips, does not fail**, when the preflight hits `insufficient_quota`
+(§7.9). The free half — discovery (`GET /images/models`), pricing
+(`/images/models/{id}/endpoints`) and the gate — always runs and is verified by
+`e2e/imagegen_probe.sh`; T2 runs as soon as a key with a real limit is
+configured. T1 has no such precondition, which is why it is the default tier.
 
 ### 16.9 e2e
 
@@ -1811,14 +2224,19 @@ Two tiers. **T-mock** is the CI/`run_all.sh` scenario; **T-live** is opt-in.
 **T-mock — `e2e/t5_imagegen.sh`** (new file; `t1..t4` stay untouched):
 
 1. `e2e/mockllm/server.py` gains `POST /v1/images` returning a real 1×1 PNG as
-   `data[0].b64_json` with `usage.cost: 0`, plus a `?format=url` variant
-   returning `data[0].url` and a matching `GET /img/one.png` byte route; and
-   canned responses that (a) call `generate_image`, (b) answer with
-   `read include_image` for the returned path, (c) end the turn.
+   `data[0].b64_json` with `usage.cost: 0`, a `?format=url` variant returning
+   `data[0].url` plus a matching `GET /img/one.png` byte route, and a
+   `POST /v1/chat/completions` variant answering with
+   `modalities:["image"]` + `choices[0].message.images[].image_url` (data URL) so
+   **both** OpenRouter routes are exercised (§7.9, §7.10); plus canned chat
+   responses that (a) call `generate_image`, (b) answer with `read include_image`
+   for the returned path, (c) end the turn.
 2. The scenario writes `PROJ/.goa/config.yaml` with
    `providers: [{id: mockimg, api: openai-images, endpoint: <mock>/v1, api_key: mock}]`
    and `tools.image_generation.models: [mockimg/mock-image-1]` — the **real**
-   loader and gate, no test-only bypass.
+   loader and gate, no test-only bypass. A second variant omits `models`
+   entirely and asserts the tool still appears (§6: provider capability is the
+   only enablement condition, and the route default answers).
 3. It runs `ptydrive` against `goa` in `$PROJ` and asserts: the tool-call block
    renders; a non-empty result line names the model and path;
    `$PROJ/generated-images/*.png` exists and starts with the PNG magic; a second
@@ -1829,10 +2247,12 @@ Two tiers. **T-mock** is the CI/`run_all.sh` scenario; **T-live** is opt-in.
 
 **T-live — `e2e/t6_imagegen_live.sh`** (opt-in via `GOA_E2E_LIVE=1`): drives the
 same TUI scenario as T-mock but against the host configured in the user's own
-`~/.goa/config.yaml` (openrouter on this machine), asserting exactly the §16.8
-two paid calls plus the two no-spend failures. Skips with a clear message when
-no image-capable provider is configured, and prints the resolved model + price
-it is about to spend.
+`~/.goa/config.yaml`, asserting the §16.8 assertions for the tier selected by
+`GOA_IMAGE_LIVE_TIER` (default `codex`: the zero-cost hosted-tool path; `both`
+adds the OpenRouter routes and their no-spend failures). Skips with a clear
+message when no image-capable provider is configured, when the required
+credential is absent, and when the key is spend-capped; prints the resolved model
++ price it is about to spend.
 
 **T-probe — `e2e/imagegen_probe.sh`** (shipped with this review; runs today, no
 implementation needed): the free path lists `/images/models`, prints the
@@ -1861,31 +2281,36 @@ Exit `3` = the key is spend-capped (skip, not a test failure).
 
 ## 17. Documentation
 
-- `docs/TOOLS.md`: new section "generate_image" — schema, allowlist
-  resolution order, capability gate (6.1), failure taxonomy, worked example
-  (create + edit), and the "one call, n files, every image billed" rule.
+- `docs/TOOLS.md`: new section "generate_image" — schema, model-set
+  resolution order (allow / deny / discovery / default), capability gate (6.1),
+  failure taxonomy, worked example (create + edit), and the "one call, n files,
+  every image billed" rule.
   Must state explicitly that the tool is **on by default** and reachable
   through `tool_search` (`select:generate_image`) rather than the always-on tool
   list, so an agent that needs an image searches for it instead of guessing a
   name.
 - `docs/CONFIGURATION.md`: `tools.image_generation` block with defaults; the
   global kill switch (`enabled: false`, or
-  `GOA_TOOLS_IMAGE_GENERATION_ENABLED=false`); the ordered `models` allowlist
-  semantics (index 0 = default, list replaces auto-detection wholesale, agent
-  may pick only from the list; YAML-only — the env walker has no slice
-  support); `output_types` on top-level model entries; worked example for an
-  OpenAI-compatible image host.
-- `docs/PROVIDERS.md`: all four image API values — `openai-images`
-  (`/images/generations`, `/images/edits`), `google-images`
-  (`:generateContent`), `google-imagen` (`:predict`), and
-  `openai-responses-images` (hosted `image_generation` tool) — their base URLs,
-  which native options each accepts, and the `extra`/`native` pass-through
-  rules.
-- `docs/PROVIDERS.md` (auto-detection recipe): how a model becomes
-  auto-detectable — add `output_types: [image]` to its entry in
+  `GOA_TOOLS_IMAGE_GENERATION_ENABLED=false`); the model-set semantics
+  (`models` index 0 = default, a non-empty list replaces discovery wholesale,
+  `disabled_models` always subtracts and wins, `auto_detect: false` turns
+  discovery off; the three list fields are YAML-only — the env walker has no
+  slice support); the rule that **the tool is enabled by provider capability,
+  not by a model list**; `output_types` on top-level model entries; worked
+  example for an OpenAI-compatible image host.
+- `docs/PROVIDERS.md`: all six image API values — `openai-images`
+  (`/images/generations`, `/images/edits`), `openrouter-images`
+  (`POST /images`), `openrouter-chat-images` (chat completions +
+  `modalities`), `google-images` (`:generateContent`), `google-imagen`
+  (`:predict`), and `openai-responses-images` (hosted `image_generation`
+  tool) — their base URLs, which host families are detected automatically, which
+  native options each accepts, and the `extra`/`native` pass-through rules.
+- `docs/PROVIDERS.md` (discovery recipe): how a model becomes auto-discovered —
+  add `output_types: [image]` to its entry in
   `internal/agentic/provider/models/model_overrides.yaml`, so a user with no
-  explicit `models` list still gets the tool (the tracked `models/api.json`
-  carries no image-output models, so it cannot drive the gate).
+  explicit `models` list gets it in the selectable set (the tracked
+  `models/api.json` carries no image-output models, so it cannot drive discovery;
+  and neither table gates the tool — that is provider capability).
 - Single reverse-reference: both `docs/TOOLS.md` and `docs/CONFIGURATION.md`
   cross-link to a one-line "turn it off" snippet, since "default on" is the
   only behavior a user is likely to want to undo.
@@ -1914,12 +2339,13 @@ tree green (`go vet ./...`, `go test -count=1 -race -cover ./...`,
 
 ### Phase 0 — Types and registry skeleton (no behavior change)
 
-Deliver: `schema/image_request.go` (incl. `ImageCapabilities`),
-`provider/images/registry.go` + `ImageProvider` interface (incl.
-`Capabilities()`), the `ApiOpenAIImages`/`ApiGoogleImages`/
-`ApiGoogleImagen`/`ApiOpenAIResponsesImages` constants in `schema/api.go`,
+Deliver: `schema/image_request.go` (incl. `ImageCapabilities`, `ParamSpec`,
+`ImageModelRef`), `provider/images/registry.go` + `ImageProvider` interface
+(incl. `Capabilities()`), the `ApiOpenAIImages`/`ApiGoogleImages`/
+`ApiGoogleImagen`/`ApiOpenAIResponsesImages`/`ApiOpenRouterImages`/
+`ApiOpenRouterChatImages` constants in `schema/api.go`,
 `images.APISupportsImageGeneration`, and the `provider/model` ref parser used
-by the allowlist, plus two small agentic additions:
+by the model set, plus two small agentic additions:
 `internal/agentic/session_context.go` (`WithSessionID` +
 `SessionIDFromContext`) and `internal/agentic/tool_retry.go` (bounded retry
 consuming `Tool.IsRetryable`, see 7.7).
@@ -1934,26 +2360,34 @@ Acceptance:
 - 16.10 green: retryable-error retry-once, non-retryable untouched, session
   helper round-trip.
 
-### Phase 1 — OpenAI-Images + OpenRouter-Images protocols
+### Phase 1 — OpenAI-Images + both OpenRouter protocols
 
-Deliver: `provider/images/sizing.go` + `provider/openai/images.go` +
-`provider/images/shared.go` + `provider/openrouter/images.go` (§7.9);
-registration in `init()`.
+Deliver: `provider/images/sizing.go` + `provider/images/params.go` +
+`provider/openai/images.go` + `provider/images/shared.go` +
+`provider/openrouter/images.go` (§7.9) +
+`provider/openrouter/images_chat.go` (§7.10) +
+`provider/openrouter/models.go` (the two-listing merge) + registration in
+`init()`.
 
-`openrouter-images` ships here, not later: it is the only protocol the reference
-configuration can exercise, so it is what makes §16.8/§16.9's live tier possible
-before any other host is available, and it validates that the `ImageRequest`
-variant (`aspect`/`resolution`/`input_references`) is not OpenAI-shaped by
-accident.
+Both OpenRouter routes ship here, not later: they are the only protocols the
+reference configuration can exercise, so they are what makes §16.8/§16.9's live
+tier possible before any other host is available, and together they validate
+that the `ImageRequest` variant is not OpenAI-shaped by accident — the chat
+route maps the same vocabulary onto `image_config` instead of top-level fields.
 
 Acceptance:
 - All §16.1 OpenAI cases green against `httptest`, including multipart edit and
   every size family.
+- Both OpenRouter codecs green, including the chat route's `finish_reason`
+  guard, `message.images[]` data-URL parsing, and `content` preservation.
+- Descriptor validation: a `size` on a model whose descriptor lacks it is
+  `unsupported_option` **before** any HTTP call (assert the server never sees a
+  request), and `resolution` accepts `1.5K`/`2.5K`/`3.5K` when advertised.
 - No goroutine leaks (`goleak`-style check via `t.Cleanup` + `httptest`
   `CloseClientConnections`); p95 of the package suite < 5 s.
 - Protocol file under complexity budget; `staticcheck` clean.
 
-### Phase 2 — Google protocols + auto-detection metadata
+### Phase 2 — Google protocols + discovery metadata
 
 Deliver: `provider/google/images.go` (`generateContent`, §7.3) and
 `provider/google/imagen.go` (`:predict`, §7.4); `output_types` in `ModelConfig`,
@@ -1970,27 +2404,29 @@ Acceptance:
 ### Phase 3 — Config block and gate
 
 Deliver: `config/config_imagegen.go`, `default.yaml` block, validation, env
-cascade; `tools/imagegen/resolve.go` with `ImageModels(cfg)` (auto-detection
-walker, 6.2), `ImageGenAvailable(cfg)` + `ResolveImageModel(cfg, requested)`;
-`internal/app/tools_reload.go` hot-reload hook (6.3).
+cascade; `tools/imagegen/resolve.go` with `ModelSet(cfg)` (allow/deny/
+discovery/default, §10.1), `ImageGenAvailable(cfg)` + `ResolveImageModel(cfg,
+requested)`; `provider/images/detect.go` + `discovery.go` (host detectors and
+model sources, §6.2/§10.2); `internal/app/tools_reload.go` hot-reload hook (6.3).
 
 Acceptance:
 - 16.2 and 16.3 green, including the chat-model-independence regression test
   (text-only and vision active models produce identical availability).
-- Defaults asserted against the embedded YAML, and a default-config test
-  proving the tool is ON when an image provider + key are configured and
-  `models` is empty (auto-detection), plus OFF when `enabled: false`.
+- Defaults asserted against the embedded YAML, and a default-config test proving
+  the tool is ON when any image-capable provider is configured (no `models`
+  needed), plus OFF when `enabled: false`.
 - Env cascade: `GOA_TOOLS_IMAGE_GENERATION_ENABLED=false` observed in
-  `cfg.Tools.ImageGeneration.Enabled` (scalar fields only; `models` is
-  YAML-only, see 5.1).
-- Auto-detection test: a config with one OpenAI image provider and no explicit
-  `models` yields an ordered allowlist, active chat provider's models first;
-  adding an explicit list replaces it entirely (no merge).
+  `cfg.Tools.ImageGeneration.Enabled` (scalar fields only; `models` and
+  `disabled_models` are YAML-only, see 5.1).
+- Detection test: a config with one `openrouter` provider and no explicit
+  `models` yields an ordered set tagged with routes (chat route first); adding an
+  explicit list replaces discovery entirely (no merge); `disabled_models` then
+  subtracts from that list.
 - A user-declared top-level model with `output_types: [image]` and no curated
   entry is auto-detected (the documented "new hosted model" path).
 - Hot reload: editing the config and firing the watcher callback re-runs
   `registerImageGenTool`; the tool appears/disappears without a restart.
-- A config whose allowlist has one servable and one unservable entry registers
+- A config whose model set has one servable and one unservable entry registers
   the tool, exposes only the servable entry in the schema enum, and reports the
   rejection reason for the other.
 
@@ -2023,17 +2459,28 @@ Acceptance:
 - Editing the same file twice in one session works (extension stability, no
   temp-file leftovers).
 
-### Phase 5b — Hosted Responses `image_generation` protocol (§7.5)
+### Phase 5b — Hosted Responses `image_generation` protocol (§7.5) + the codex transport fix
 
 Deliver: `provider/openai/responses_images.go` (`api: openai-responses-images`),
-registered like the others; selection through the same allowlist refs.
+registered like the others; selection through the same model-set refs; **plus the
+hosted-tool encoder branch in `protocol/openai_responses.go`**, without which the
+only free route on a machine with a Codex account stays unreachable (§7.5).
 
 Acceptance:
 - Request body carries `tools:[{type:"image_generation", …}]` with only the
   supported option subset; golden-body test.
+- `convertResponsesTools` passes non-`function` entries through verbatim and
+  leaves ordinary function tools byte-identical (regression test first, then the
+  branch).
 - `image_generation_call` items decode to an `ImageResponse`; a null `result`
   maps to `no_image`, a refusal to `content_policy`; `revised_prompt` lands in
   `ImageResponse.RevisedPrompt` and never in the tool result text.
+- Payload selection is by `type == "image_generation_call"`; a golden SSE body
+  containing reasoning `encrypted_content` yields exactly one image (§16.1).
+- The `openai-codex` detector (§6.2) is enabled in the same commit, so gate and
+  encoder cannot disagree.
+- The live T1 tier (§16.8) is green against the real Codex account: one PNG,
+  decodable, `Images` populated.
 - No chat-stream code path is touched (assert by grepping the diff and by a test
   that the chat `ApiProvider` registry is unchanged).
 
@@ -2074,16 +2521,18 @@ Acceptance:
 
 | Risk | Mitigation |
 | --- | --- |
-| A call bills a model the user did not allow | Allowlist is the only source of truth; the `model` enum is generated from it, and out-of-list requests fail with `model_not_allowed` (§10) |
-| Priority silently ignored | Default = first usable entry in priority order; a skip is named in the result text (§10) |
-| Tool advertised with a broken configuration | Four-condition gate returns a specific reason per rejected allowlist entry; the tool is hidden (no tokens spent) until at least one entry is servable (§6.1) |
+| A call bills a model the user did not allow | The model set is the only source of truth; the `model` enum is generated from it, and out-of-set requests fail with `model_not_allowed` (§10.4) |
+| Priority silently ignored | Default = first usable entry in priority order; a skip is named in the result text (§10.3) |
+| Tool advertised with a broken configuration | The gate asks only "is a provider image-capable and credentialed?", returns a specific reason otherwise, and the tool is hidden (no tokens spent) (§6.1) |
+| The tool is off although a provider could serve images | Enablement never depends on a model list; an empty set falls back to the route default (§6.1, §10.3) |
+| A disabled model still answers | `disabled_models` is applied last and subtracts from an explicit `models` list too; the schema enum is rebuilt on reload (§10.1, §16.3) |
 | Path policy gap: default output dir bypasses approval | `extractToolPaths` returns the effective dir; `generate_image` is always-ask in confirm modes (§11.1) |
 | Parallel generations race on one file | `toolaccess.WritePaths` (one per output file) conflict on overlap; unique `image_<ulid>` stems by default; empty `Category` so different-file generations still run in parallel (§11.4) |
 | Huge or malformed provider output | Sniffed MIME whitelist, 32 MiB output cap, `no_image`/`server` taxonomy |
 | Attachment inflates context on every round | Attach only for vision models (dropped in `appendToolResults`); at most 4 attachments per call; downscale note; long doc discourages redundant `read include_image` |
 | Host-specific quirks (size sets, `response_format`) | Per-model size table + model-family-aware `response_format` + `extra`/`native` pass-through + `unsupported_option` message naming the alternative |
 | Long call trips loop/stall guards | 180 s default timeout, progress ticker, `n` capped by `max_outputs` |
-| Retry seam misfires on a paid call | Only `network`/`server` kinds are retryable (at most one automatic retry); `content_policy`/`invalid_request`/`unsupported_option` never retry (§7.7) |
+| Retry double-bills a completed image | Image generation is **at-most-once**: `IsRetryable` is false for every kind, and the error text invites an explicit retry instead (§7.7, §7.8) |
 | Secret leakage in errors/logs | Errors never echo headers or keys; the tool logs model ref + path only (`internal/agentic` logger conventions) |
 | Signed provider URL expires before download (`data[].url`, 24 h) | Download inside the same call; `b64_json` is the default so most hosts skip the URL entirely; a fetch failure is `network` (retryable), never `no_image` (§7.9, F10) |
 | `n` accepted by config but rejected by the model | Clamp to the model's capability descriptor intersected with `max_outputs`, failing with `unsupported_option` naming both numbers **before** spending (§7.9, F9) |
@@ -2111,10 +2560,21 @@ Acceptance:
    `ImageCostUSD` proves too coarse.
 7. **ZCode-server ToolHub provider** — only if Goa grows a server-backed tool
    proxy; the interface is ready (`api: zcode-toolhub`).
-8. **Per-model allowlist metadata** — the list is a flat ordered set of refs;
+8. **Per-model set metadata** — the list is a flat ordered set of refs;
    per-entry overrides (its own cost, timeout, default aspect) would need a
    struct form (`models: [{ref, cost_usd, timeout_seconds}]`). Deferred until a
    real need appears; the string form stays the documented one.
+9. **kimi-code / Kimi for Coding — ruled out, do not revisit.** Measured: 6
+   models with `modalities.output: ["text"]`, and `POST /images/generations`
+   answers 404 `resource_not_found_error` (§1.6, §2.3 of the review). Kimi
+   support is vision *input* only. If the provider ever ships an image API, it is
+   one `Detector` plus one codec registered against its endpoint — no tool-layer
+   change (§6.2).
+10. **A `pi-image`-style native gateway protocol** — `POST {base}/image` with
+    `{model, context, options}` returning typed output blocks is the cleanest
+    shape seen (§1.7) and would remove per-provider knob mapping. Out of scope
+    while Goa's providers are OpenAI/Google/OpenRouter-shaped; the `ImageProvider`
+    interface already admits it.
 
 ## 21. Appendix — request/response samples
 
@@ -2208,3 +2668,50 @@ Content-Type: application/json
 With `response_format: "url"` the same call returns
 `{"data":[{"url":"https://storage.googleapis.com/…","media_type":"image/png"}],"expires_at":1748458800}`
 — download before the 24 h expiry.
+
+### 21.8 OpenRouter chat route create (§7.10)
+
+```http
+POST /api/v1/chat/completions
+Authorization: Bearer $OPENROUTER_API_KEY
+Content-Type: application/json
+
+{"model":"google/gemini-3-pro-image",
+ "messages":[{"role":"user","content":[{"type":"text","text":"a lighthouse at dusk, oil painting"}]}],
+ "stream":false,
+ "modalities":["image","text"],
+ "image_config":{"aspect_ratio":"3:2","image_size":"2K"}}
+```
+
+```json
+{"id":"gen-1754500000-abc",
+ "choices":[{"finish_reason":"stop",
+              "message":{"role":"assistant",
+                         "content":"Here is the lighthouse painting.",
+                         "images":[{"type":"image_url",
+                                     "image_url":{"url":"data:image/png;base64,iVBORw0KGgo…"}}]}}],
+ "usage":{"prompt_tokens":14,"completion_tokens":4180,"total_tokens":4194,
+          "completion_tokens_details":{"image_tokens":4160},"cost":0.04}}
+```
+
+Note the differences from §21.7 that justify a separate codec: the path
+(`/chat/completions`), the knob names (`image_config.image_size` rather than
+`resolution`), the `modalities` switch, and images arriving as data URLs inside
+the assistant message instead of `data[]`.
+
+### 21.9 Codex hosted-tool item (§7.5, measured)
+
+```
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":1,
+       "item":{"type":"image_generation_call",
+               "id":"ig_0bafb88e…",
+               "action":"generate","background":"opaque","output_format":"png",
+               "quality":"low","size":"1254x1254","status":"completed",
+               "revised_prompt":"A simple minimalist graphic: one solid flat red square…",
+               "result":"iVBORw0KGgo…"}}
+```
+
+The same `item` also appears under `response.completed` → `response.output[]`.
+The sibling `reasoning` items in the same stream carry a base64
+`encrypted_content` field — decoys, never image bytes (§7.5 rule 1).

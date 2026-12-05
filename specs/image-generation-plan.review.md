@@ -17,6 +17,19 @@ useful implementation: **no protocol in the spec can serve the only
 image-capable provider in the current config** (F1), and the **e2e section is a
 sketch, not a plan** (F4/F5). Everything else is correction, not redesign.
 
+Re-review (second pass, external references). Two sibling trees were audited for
+prior art: `../kimi-code` (**no** image generation — ruled out, F20) and `../pi`
+(a complete image layer with **three** wire APIs, one of which the spec is
+missing: the chat-completions image route, F15). The second pass also promoted a
+requester rule to a hard design constraint — **if any configured provider can
+serve images, the tool is enabled and every model may call it** — which retires
+F3 and forces the gate to be provider-capability-based rather than
+allowlist-based (F21), with the *model set* remaining user-controlled through
+config (list / enable / disable, F22). Two correctness rules came out of measured
+wire traffic: image requests are **at-most-once**, because they are billed per
+completed image (F18), and base64 must be selected **by item type**, never by
+scanning for long base64 (F19).
+
 ---
 
 ## 1. Method
@@ -106,7 +119,78 @@ OpenRouter's image API, read from its live docs and probed against the key:
   $0. Map this to a dedicated `quota` kind, never `auth` — the fix the user
   needs is raising a key limit, not re-entering the key.
 
-### 2.3 The e2e harness
+### 2.3 External references (`../kimi-code`, `../pi`)
+
+Audited because both are same-family terminal agents with an image story to
+compare against — one absent, one complete.
+
+#### kimi-code — no image generation
+
+| Claim | Status | Evidence |
+|---|---|---|
+| kimi-code has an image-generation path | **absent** | no `image_generation` / `images/generations` / `generateImage` outside imported rollout names |
+| `image_generation` strings in the tree | false positive | `packages/session-import/src/rollout.ts:181,187` — Codex rollout event names the *importer* recognizes (`image_generation_end`, `ImageGeneration`), not Kimi's protocol |
+| image support that does exist | input only | capability `image_in` (`…/providerCatalog/config/envOverlay.ts:15`), `agent/tools/read-media-file/*`, ACP `image_url` conversion (`packages/acp-server/src/convert.ts:23`) |
+| `GET https://api.kimi.com/coding/v1/models` | 200, 6 models | `kimi-for-coding`, `kimi-for-coding-highspeed`, `k3`, `k3-256k`, `k3.1-pro`, `k3.1-pro-highspeed`; **every one** `modalities.output == ["text"]` |
+| those models' input modalities | text + image (+video) | `supports_image_in: true`, `supports_video_in: true` — vision **input**, not output |
+| `POST https://api.kimi.com/coding/v1/images/generations` | **404** | `{"error":{"message":"The requested resource was not found","type":"resource_not_found_error"}}` |
+
+Conclusion: `kimi-code` cannot generate images. It must not get a protocol row,
+and the 404 above is exactly what a mis-declared `api:` looks like, so the gate
+has to reject on `api:` **before** spending and §7.8 has to map that 404 to
+`unsupported_option` (F20).
+
+#### pi — a complete image layer, three wire APIs
+
+| Element | Where | Contract |
+|---|---|---|
+| Model type | `packages/ai/src/types.ts:927` | `ImageModel{type:"image", output:["text"\|"image"], input:[…]}` — image models are a **separate catalog type**, never chat models |
+| API vocabulary | `types.ts:80` | `ImageApi = "openrouter-images" \| "openrouter-chat-images" \| "pi-image" \| (string & {})` |
+| Registry | `images-api-registry.ts` | `registerImagesApiProvider({api, generateImages})`, `getImagesApiProvider(api)`; each entry wrapped with a `model.api !== api` mismatch guard |
+| Built-in wiring | `providers/images/register-builtins.ts` | lazy `import()` per API module, so an unused protocol costs nothing |
+| API 1 | `api/openrouter-images.ts` (103 L) | `POST {base}/images` — `{model, prompt, response_format:"b64_json", aspect_ratio?, resolution?, input_references?}` |
+| API 2 | `api/openrouter-chat-images.ts` (122 L) | `POST {base}/chat/completions` — `{messages, stream:false, modalities:["image",…], image_config:{aspect_ratio, image_size}}`; images return in `choices[0].message.images[].image_url` |
+| API 3 | `api/pi-image.ts` (111 L) | `POST {base}/image` — `{model, context:{input}, options:{aspectRatio,size,sessionId,metadata}}` → `{output:[{type:"text"}\|{type:"image",data,mimeType}], usage?, responseId?}` |
+| Option vocabulary | `types.ts:382` | `aspectRatio` (`"1:1"`,`"16:9"`…), `size` = **resolution tier** (`"1K"`,`"2K"`,`"4K"`), sent unchanged; never pixels |
+| Billing discipline | `openrouter-images.ts:33` | `maxRetries: options?.maxRetries ?? 0` — "billed per completed image", so **no automatic retry** |
+| Media-type strictness | `openrouter-images.ts:88` | fails when `data[].media_type` is absent: "guessing one would mislabel the image" |
+| Chat-route guard | `openrouter-chat-images.ts:86` | `finish_reason` must be `stop`/`end`, else error incl. `native_finish_reason`; `choices[0].error` handled |
+| Cost | `openrouter-images-shared.ts:72` | `POST /images` may report `usage.cost` directly (no `is_byok`); `completion_tokens_details.image_tokens` → `usage.imageOutput` (absent ≠ 0) |
+| Catalog | `coding-agent/src/core/remote-catalog-provider.ts:23` | `REMOTE_CATALOG_MODEL_TYPES = ["chat","image","classifier"]` — image models refresh from the remote catalog |
+| Exposure | `durable/src/codemode/models.ts:28` | **no first-class tool**: `models.generateImages` is a codemode script global (journaled, concurrency-capped) |
+
+#### What pi settles, and where Goa still differs
+
+Adopt (corroborates this plan): one registry keyed by `api`; per-protocol modules;
+`aspect_ratio` + resolution-tier vocabulary; `input_references` as data URLs;
+`b64_json` on by default; provider-reported `usage.cost` preferred over a static
+table; a distinct image-model identity that is not a chat model.
+
+Adopt (new, from this pass):
+
+1. The **chat-completions image route** exists and is the only route for
+   Gemini/`gpt-5-image`-class models. Goa needs a second OpenRouter codec (F15).
+2. **Image requests are at-most-once** — no automatic retry, because a retry can
+   double-bill an image the provider already rendered (F18).
+3. **Never label an image on a guess.** pi errors when `media_type` is missing;
+   Goa can do better and sniff magic bytes, but it must never invent a
+   `mimeType` (F18/F19).
+4. **Select image payloads by item type**, not by looking for long base64: the
+   measured codex stream also carries reasoning `encrypted_content` in the same
+   body (F19).
+
+Diverge, deliberately:
+
+- pi exposes image generation only inside codemode scripts. Goa has no codemode,
+  so a `Tool` is the right unit (it also matches opencode and codex, §1.1/§1.3).
+  The *separation* pi enforces with a model `type` is what Goa expresses as
+  `output_types: [image]` (F8).
+- pi gates on catalog model type; Goa's product rule is provider-capability
+  gated — "any provider that supports images enables the tool, any model may
+  call it" (F21). pi's per-model `type` is therefore a *validation* device in
+  Goa, not an *enablement* device.
+
+### 2.4 The e2e harness
 
 `e2e/run_all.sh` builds `goa` + `e2e/ptydrive`, warms three **LM Studio** models
 (`qwen/qwen3.5-9b`, `qwythos-9b-v2`, `google/gemma-4-e4b`), then loops
@@ -297,6 +381,102 @@ fall back to `usage.cost` from the response.
 
 ---
 
+### F15 — BLOCKER: the chat-completions image route is missing from the spec
+
+`../pi` ships **two** OpenRouter image APIs and renamed them in 1.8.0 precisely
+because they are different routes
+(`packages/coding-agent/CHANGELOG.md:19`):
+
+> Renamed OpenRouter's chat-completions image API from `openrouter-images` to
+> `openrouter-chat-images`; `openrouter-images` now means OpenRouter's
+> `POST /images` endpoint.
+
+Measured on the live service (free endpoints, this machine's `openrouter` key):
+
+| Listing | Count | Meaning |
+|---|---|---|
+| `GET /api/v1/models` | 428 total, **12** with `architecture.output_modalities` containing `image` | chat-route models (`google/gemini-*-image`, `openai/gpt-5-image`, `openai/gpt-5.4-image-2`, `openrouter/auto*`) |
+| `GET /api/v1/images/models` | **67** | `/images`-route models (`recraft/*`, `black-forest-labs/flux-*`, `bytedance-seed/seedream-*`, `microsoft/mai-image-*`, …) |
+| both | 9 of the 12 | gemini/gpt-5-image families are listed on **both** |
+
+So the two routes are not interchangeable: the strongest image models in this
+config are *chat-served*, and the spec's single `openrouter-images` codec cannot
+reach them. Add a second codec (§7.10) and a discovery rule that tags each model
+with the route that serves it.
+
+### F16 — M: "there is no `size` field" is wrong as a blanket rule
+
+Measured `supported_parameters` keys across the 67 `/images` models: `aspect_ratio`
+66, `input_references` 63, `n` 63, `resolution` 31, `output_format` 28, `seed` 18,
+`background` 15, `quality` 9, `output_compression` 7, **`size` 4**. Resolution is
+an enum of tiers (`["1K","1.5K","2K","2.5K","3.5K","4K"]` variants), `n` is a
+range (often 1–6). Validation must therefore come from the descriptor map, per
+model, not from a hand-written assumption about the endpoint.
+
+### F17 — M: capability descriptors are not in the type layer
+
+`ImageCapabilities` (§7.1) is a bag of booleans. The wire truth is *enum values*
+and *ranges* per parameter. Without a descriptor type the §7.9 promise — "a field
+absent from the descriptor map is unsupported → `unsupported_option` **before**
+spending" — cannot be implemented, and the tool cannot tell the model which
+`aspect_ratio`/`resolution` values the chosen model accepts. Add
+`Params map[string]ParamSpec` to `ImageCapabilities`, with
+`ParamSpec{Kind: enum|range|boolean, Values []string, Min, Max int}`.
+
+### F18 — M: image generation is at-most-once, so the retry seam must not retry it
+
+Image generation is billed per **completed** image; pi hard-codes `maxRetries: 0`
+for exactly that reason. §7.7 proposes `IsRetryable` = `network`/`server`, which
+can double-bill after a read timeout or a 5xx that still rendered. Rule: the tool
+reports **not retryable** for every kind; the *model* may retry explicitly, and
+§7.8's error text says so. The generic `tool_retry.go` seam stays (it is dead
+today and other tools can use it), with image generation opting out.
+
+### F19 — M: base64 must be selected by item type, never by scanning
+
+Measured codex stream (1,364,937 bytes, one image): the same body carries
+**2** reasoning items with base64 `encrypted_content` plus **1** image payload at
+`ev.item.result`. A scanner keyed on "long base64" picks the wrong blob. Rule:
+only `output[]` items with `type == "image_generation_call"` and a non-null
+`result` are image bytes; `encrypted_content` is never inspected.
+
+### F20 — L: kimi-code is not an image provider (ruled out, with evidence)
+
+See §2.3: 6 models, all `modalities.output == ["text"]`; `POST /images/generations`
+→ 404 `resource_not_found_error`. Actions: no protocol row; §7.8 maps that 404 to
+`unsupported_option`; §20 records the ruling so the question is not reopened.
+
+### F21 — M: the gate must be provider-capability based, not allowlist based
+
+The requester's product rule: *if the user has any provider that supports image
+generation, the tool is enabled and any model may call it.* §6 as written fails
+this twice — condition 2 needs a non-empty allowlist, and the shipped catalog has
+zero image models, so on this machine the tool starts **off** (F3). Fix: the gate
+asks "is any configured provider image-capable?"; the model is resolved **at call
+time** (§10), with a per-API default when discovery finds nothing. A user with an
+`openrouter` key and no config edits gets a working tool.
+
+### F22 — M: the model set is user-controlled, and the spec has no vocabulary for it
+
+"The user can use config to list/enable/disable models." §5.1 has only
+`models:` (an allowlist). The repo's established vocabulary for this is
+`skills.enabled` / `skills.disabled` (`config/config_features.go:223`), where an
+explicit off always wins. Mirror it:
+
+```yaml
+tools:
+  image_generation:
+    enabled: true            # global kill switch (unchanged)
+    models: [ … ]            # optional: explicit allowlist AND priority order
+    disabled_models: [ … ]   # optional: subtract from any source; explicit off wins
+    auto_detect: true        # default true: discover from configured providers
+```
+
+Rules: `models` replaces detection (F3 semantics preserved) but `disabled_models`
+always subtracts; matching accepts an exact id, a `provider/*` prefix, or a
+provider id; the deny list is applied last and its effect is reported in the
+`unavailable` reason so a user who disabled everything sees why.
+
 ## 4. e2e test plan (the missing piece)
 
 Two tiers, deliberately separated: **T-mock** runs in CI and in
@@ -414,12 +594,50 @@ Companion edits to `specs/image-generation-plan.md`:
 6. §19: risks for signed-URL expiry, per-model `n` bounds, promo pricing.
 7. §21.7 (new): OpenRouter request/response sample.
 
+Second pass (external references + requester rules):
+
+8. §1.6/§1.7 (new prior art): kimi-code ruled out with evidence; pi's three-API
+   image layer summarized, including the codemode-only exposure (F20, §2.3).
+9. §5.1/§5.2: `models` / `disabled_models` / `auto_detect`, mirroring
+   `skills.enabled`/`skills.disabled` semantics (F22).
+10. §6 rewritten: the gate asks "is any configured provider image-capable?" and
+   the model is resolved at call time, with a per-API default; the allowlist is no
+   longer an enablement condition (F21, retires F3).
+11. §7.1: `ImageCapabilities.Params map[string]ParamSpec` + `ImageModelRef`
+    (provider/model/api/params/priority) so validation is descriptor-driven (F17,
+    F16).
+12. §7.9: `size` accepted when the model's descriptor advertises it (F16).
+13. §7.10 (new): `openrouter-chat-images` — `modalities`, `image_config`,
+    `choices[0].message.images[]`, `finish_reason` guard, `choices[0].error` (F15).
+14. §7.5: the hosted-tool item contract is now **measured**, not inferred — exact
+    keys, `size:"1254x1254"`, and the rule that payload selection is by item type
+    because of reasoning `encrypted_content` (F19).
+15. §7.7/§7.8: image generation is at-most-once; the retry seam stays generic and
+    the tool opts out, error text tells the model it may retry (F18).
+16. §7.8: 404 `resource_not_found_error` → `unsupported_option` (kimi-code
+    evidence, F20).
+17. §10: discovery merge (`/models` ∪ `/images/models`) tags each model with its
+    route; explicit list → declared models → discovery → per-API default.
+18. §16/§18/§19/§20/§21: tests, phases, risks and samples extended for the second
+    route, the descriptor vocabulary, the deny list and the kimi ruling.
+
 ## 6. Residual risks
 
 - **Cost during validation.** A live create+edit with
   `google/gemini-2.5-flash-image` costs ≈ `$0.06`. The scenario is opt-in and
   capped, but a user running it on `openai/gpt-image-2`-class models would pay
   ~`$0.26`. The cap is the guard, not the model choice.
+- **Two routes, one model id.** A gemini image model is reachable over both
+  `POST /images` and chat completions, with different knobs and different
+  envelopes. Discovery must tag the route; picking the wrong codec yields a 404
+  or a text-only reply, not an image.
+- **Descriptor drift.** `supported_parameters` is live data. Cache it, and when a
+  descriptor is missing treat the option as unsupported (fail closed) rather than
+  sending it optimistically — a rejected request still costs a round trip.
+- **At-most-once vs. useful retries.** Refusing to retry means a transient 5xx
+  surfaces to the model as a failure. That is the right trade for a paid,
+  non-idempotent call, but the message must say "you may retry" or users will
+  read it as a dead end.
 - **Promo pricing.** Several OpenRouter image models currently advertise
   `$0`/image. Do not encode "free" anywhere; treat it as unknown.
 - **Provider churn.** OpenRouter's image API is new (`/images`, capability
