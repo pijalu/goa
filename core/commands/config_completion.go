@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/pijalu/goa/core"
+	"github.com/pijalu/goa/internal/agentic/provider/images"
 	"github.com/pijalu/goa/tools"
 )
 
@@ -147,6 +148,22 @@ func configKeyCompletions(prefix string) []core.ArgCompletion {
 		{"tools.bash.jail", "true | false"},
 		{"tools.bash.max_complexity_score", "integer (0 = default)"},
 		{"tools.terminal.sandbox.enabled", "true | false"},
+		{"tools.image_generation.enabled", "true | false (master switch for generate_image)"},
+		{"tools.image_generation.auto_detect", "true | false (discover models from the configured providers)"},
+		{"tools.image_generation.models", "comma list of provider/model refs, entry 0 = default (empty = detect)"},
+		{"tools.image_generation.disabled_models", "comma list: provider/model, provider/* or provider"},
+		{"tools.image_generation.output_dir", "directory (relative to the project, or absolute inside the jail)"},
+		{"tools.image_generation.save_root", "project | session"},
+		{"tools.image_generation.overwrite", "ask | always | never"},
+		{"tools.image_generation.default_aspect", "1:1 | 16:9 | 9:16 | 4:3 | 3:4 | 3:2 | 2:3"},
+		{"tools.image_generation.default_resolution", "1K | 2K | 4K"},
+		{"tools.image_generation.max_outputs", "integer 1-4 (images per call)"},
+		{"tools.image_generation.max_input_images", "integer (reference/edit inputs per call)"},
+		{"tools.image_generation.max_input_bytes", "integer bytes per input image"},
+		{"tools.image_generation.timeout_seconds", "integer seconds per provider call (default 180)"},
+		{"tools.image_generation.download_timeout_seconds", "integer seconds for fetching a remote input"},
+		{"tools.image_generation.jail", "inherit | on | off (image paths only)"},
+		{"tools.image_generation.image_cost_usd", "number: per-image price for the cost line (0 = unknown)"},
 		{"orchestrator.roles.*", "{ model: <id>, provider: <id>, allowed_tools: [<names>] }"},
 		{"orchestrator.pool.max_total_agents", "integer (0 = unlimited pool delegation)"},
 		{"orchestrator.pool.max_agents_per_model.*", "integer >= 1"},
@@ -227,6 +244,23 @@ func staticCompletion(key, prefix string) []core.ArgCompletion {
 		"thinking_level":     thinkingLevelCompletionValues,
 		"tools.enabled.goal": boolCompletionValues, "tools.bash.enable_complexity_analysis": boolCompletionValues,
 		"tools.bash.jail": boolCompletionValues, "tools.terminal.sandbox.enabled": boolCompletionValues,
+		"tools.image_generation.enabled":     boolCompletionValues,
+		"tools.image_generation.auto_detect": boolCompletionValues,
+		"tools.image_generation.save_root": func(p string) []core.ArgCompletion {
+			return filteredCompletions([]string{"project", "session"}, p, "")
+		},
+		"tools.image_generation.overwrite": func(p string) []core.ArgCompletion {
+			return filteredCompletions([]string{"ask", "always", "never"}, p, "")
+		},
+		"tools.image_generation.jail": func(p string) []core.ArgCompletion {
+			return filteredCompletions([]string{"inherit", "on", "off"}, p, "")
+		},
+		"tools.image_generation.default_aspect": func(p string) []core.ArgCompletion {
+			return filteredCompletions(images.Aspects, p, "")
+		},
+		"tools.image_generation.default_resolution": func(p string) []core.ArgCompletion {
+			return filteredCompletions(images.Resolutions, p, "")
+		},
 		"orchestrator.defaults.topology": func(p string) []core.ArgCompletion {
 			return filteredCompletions([]string{"hub", "fanout", "pipeline"}, p, "")
 		},

@@ -36,6 +36,32 @@ func ToolRestartMessage(name string) string {
 	return fmt.Sprintf("Tool %s could not be instantiated at runtime. Restart Goa to apply the change.", name)
 }
 
+// ToolGateBlockedMessage is the wording for a tool whose flag is on but whose
+// live gate is closed (generate_image without an image-capable provider). The
+// gate belongs to the host, so the host answers through Context.ToolGateReason
+// and the surfaces only render it: "restart to apply" would be a lie when the
+// real blocker is a missing provider, and the reason is what tells the user what
+// to configure.
+//
+// ok is false when no gate stands in the way (or the tool has no gate).
+func ToolGateBlockedMessage(ctx core.Context, name string) (string, bool) {
+	reason := ToolGateReasonText(ctx, name)
+	if reason == "" {
+		return "", false
+	}
+	return fmt.Sprintf("Tool %s is switched on but cannot be offered: %s", name, reason), true
+}
+
+// ToolGateReasonText is the host's reason text for a blocked tool, or "" when
+// nothing stands in the way. Surfaces that only show the reason (the /tools
+// completion label) use this instead of parsing the full message.
+func ToolGateReasonText(ctx core.Context, name string) string {
+	if ctx.ToolGateReason == nil {
+		return ""
+	}
+	return ctx.ToolGateReason(name)
+}
+
 // ToolToggleMessage returns the user-facing outcome line for a toggle.
 func ToolToggleMessage(name string, enabled bool, outcome ToolToggleOutcome) string {
 	switch outcome {

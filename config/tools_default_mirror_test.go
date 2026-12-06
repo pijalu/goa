@@ -5,7 +5,6 @@
 package config
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/pijalu/goa/tools"
@@ -14,14 +13,23 @@ import (
 // TestConfigurableTools_AllDefaultsMirrorEmbeddedConfig generalizes the goal
 // mirror (TestConfigurableTools_GoalDefaultMatchesEmbeddedConfig) to EVERY
 // runtime-toggleable tool: the `Default` field ConfigurableTools reports must
-// equal the tools.enabled.<name> value the embedded default config ships.
+// equal the state the embedded default config ships.
 // /config, /docs completions and the Tools menu render these Defaults, so a
 // stale Default lies to the user about the state of a fresh install
 // (bugs.md B51: B46 flipped default.yaml but left the registry Defaults on
 // the pre-B46 values).
 //
-// ask_user_question is the documented inverted flag: its Default tracks
-// !clarify_disabled. Every other yaml key equals the tool name.
+// The shipped state is read from the tool's OWN switch (ConfigurableTool.FlagPath),
+// so the three flag shapes are covered without a per-tool branch:
+//
+//   - tools.enabled.<name>                        (most tools)
+//   - tools.enabled.clarify_disabled, inverted    (ask_user_question)
+//   - tools.smartsearch.enabled,                  (own section)
+//     tools.image_generation.enabled
+//
+// A configurable tool whose switch the embedded config does not state at all is a
+// failure: "unset" means every surface has to guess, and the guess is not the
+// shipped state.
 func TestConfigurableTools_AllDefaultsMirrorEmbeddedConfig(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -32,39 +40,16 @@ func TestConfigurableTools_AllDefaultsMirrorEmbeddedConfig(t *testing.T) {
 		t.Fatalf("Load failed: %v", err)
 	}
 
-	// Build yaml-tag → shipped value from the loaded ToolEnabledConfig so a
-	// future flag is covered the moment it gains a yaml key.
-	flags := map[string]bool{}
-	en := reflect.ValueOf(cfg.Tools.Enabled)
-	for i := 0; i < en.NumField(); i++ {
-		f := en.Type().Field(i)
-		tag := f.Tag.Get("yaml")
-		if tag == "" || tag == "-" || f.Type.Kind() != reflect.Bool {
-			continue
-		}
-		flags[tag] = en.Field(i).Bool()
-	}
-
 	for _, ct := range tools.ConfigurableTools() {
-		if ct.Name == "smartsearch" {
-			// Not a tools.enabled.* flag: smartsearch is gated by its own
-			// tools.smartsearch.enabled key (documented restart-only tool).
-			continue
+		stored, stated := BoolFlag(cfg, ct.FlagPath())
+		if !stated {
+			t.Fatalf("embedded default config states no value at %q for configurable tool %q",
+				ct.FlagPath(), ct.Name)
 		}
-		key, invert := ct.Name, false
-		if ct.Name == "ask_user_question" {
-			key, invert = "clarify_disabled", true
-		}
-		shipped, ok := flags[key]
-		if !ok {
-			t.Fatalf("ToolEnabledConfig has no yaml flag %q for configurable tool %q", key, ct.Name)
-		}
-		if invert {
-			shipped = !shipped
-		}
-		if ct.Default != shipped {
-			t.Errorf("ConfigurableTools() %s Default = %v, want %v (embedded default config tools.enabled.%s)",
-				ct.Name, ct.Default, shipped, key)
+		want := ct.FlagValue(stored)
+		if ct.Default != want {
+			t.Errorf("ConfigurableTools() %s Default = %v, want %v (embedded default config %s = %v)",
+				ct.Name, ct.Default, want, ct.FlagPath(), stored)
 		}
 	}
 }

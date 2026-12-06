@@ -2785,6 +2785,37 @@ Measured on the reference machine: `openai-codex/gpt-6-luna` returns a
     shape seen (§1.7) and would remove per-provider knob mapping. Out of scope
     while Goa's providers are OpenAI/Google/OpenRouter-shaped; the `ImageProvider`
     interface already admits it.
+11. **Visibility is a surface, not a side effect (§12, §16.5).** The tool was
+    listed in `/tools` and documented, but `/config` reached it only as one row in
+    the generic optional-tool picker, and `tools.image_generation.*` had no
+    setters — so a knob could be read but not changed from the UI. `/config` →
+    **Image generation** is now its own page with a single table
+    (`imageGenRows`) driving both the render and the edit, each row carrying the
+    config key it writes; the switch goes through `ApplyToolToggle`, so it
+    registers or unregisters the tool through the same gate the startup path uses
+    and needs no restart. A closed gate is stated where the switch is
+    (`on · blocked: <reason>`) instead of reading as a plain `on`.
+12. **The setter wrote to the wrong layer for a project-scoped section.**
+    `persistConfigValue` defaulted to the HOME file, while the enable switch it
+    belonged to was already being written to `<project>/.goa/config.yaml` by
+    `persistToolToggle` — so one section split across two files and a toggle read
+    back a different value than it had written. `projectScopedConfigPrefixes`
+    (`tools.image_generation.`) makes the whole section land in one file, whichever
+    layer the previous value came from. Found by the filmstrip test asserting on
+    the file's bytes, not on the in-memory config.
+13. **A cleared tri-state must persist as a key removal.** `jail: inherit`
+    resolved to a nil `*bool`, and the value writer fell back to "write the scalar
+    I was given" — writing the string `"inherit"` into a `*bool` field and making
+    the config file fail to load on the next start. `configValueAtPathOK` reports
+    *not stated* separately from *false*, and the writer removes the key instead
+    of inventing a value.
+14. **The e2e scenario was not hermetic.** `e2e/t5_imagegen.sh` reuses its
+    project dir, so a `t5.png` from an earlier run made the tool correctly refuse
+    with `file_exists` — and T5.3/T5.4 then passed on the *stale* bytes, which is
+    the worst kind of green. The scenario now clears the target artifact before
+    the run, so "the image exists" means "this run wrote it"; a file that cannot be
+    cleared fails the scenario instead of being ignored. Two consecutive runs pass
+    with fresh bytes each time (967,659 B and 999,106 B on the reference machine).
 
 ## 21. Appendix — request/response samples
 

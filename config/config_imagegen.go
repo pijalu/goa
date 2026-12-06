@@ -49,6 +49,11 @@ const (
 	imageGenOverwriteNever    = "never"
 )
 
+// ImageGenMaxOutputsCeiling is the largest max_outputs the tool accepts. Exported
+// so the config surfaces bound the value with the same number the validator and
+// the tool use, instead of hard-coding a second copy that can drift.
+func ImageGenMaxOutputsCeiling() int { return imageGenMaxOutputsCeiling }
+
 // ImageGenConfig controls the generate_image tool.
 //
 // Three fields decide the *model set* (specs/image-generation-plan.md §10.1);

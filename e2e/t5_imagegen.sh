@@ -177,6 +177,18 @@ tools:
 YAML
 
 # ---------- run ----------
+# The scenario must start from a CLEAN artifact: with a file left over from an
+# earlier run the tool correctly refuses with `file_exists`, and T5.3/T5.4 would
+# then pass on stale bytes instead of on what this run wrote.
+IMG="$PROJ/generated-images/t5.png"
+if [ -e "$IMG" ]; then
+  note "clearing stale artifact t5.png from a previous run"
+  rm -f "$IMG"
+fi
+if [ -e "$IMG" ]; then
+  fail "T5.0 could not clear $IMG"; record T5 FAIL "stale artifact not removable"; exit 1
+fi
+
 log "T5 run: scripted tool_search -> generate_image (timeout $TIMEOUT)"
 ( cd "$PROJ" && "$GOA_BIN" --prompt "$MARKER: use the tools to make one image." \
     --yes --timeout "$TIMEOUT" --no-memory --no-plugins --plain ) > "$LOG" 2>&1 || true
@@ -195,7 +207,6 @@ else
   fail "T5.2 no generate_image tool call (see $LOG)"; fails=$((fails+1))
 fi
 
-IMG="$PROJ/generated-images/t5.png"
 if [ -f "$IMG" ]; then
   pass "T5.3 image written at the requested path ($(wc -c < "$IMG" | tr -d ' ') B)"
 else

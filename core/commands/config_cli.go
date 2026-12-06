@@ -189,6 +189,29 @@ var projectScopedConfigKeys = map[string]bool{
 	"execution.auto_heal_tool_calls": true,
 }
 
+// projectScopedConfigPrefixes lists config SECTIONS that belong to the project
+// layer, so a whole section lands in one file.
+//
+// tools.image_generation is one: its enable switch is written to .goa/config.yaml
+// by the tool-toggle path (persistToolToggle → SaveProjectField), so its sibling
+// knobs must land there too. Splitting one section across two files makes "what
+// this project generates, with which models, into which directory" a question no
+// single file answers — and the project file is the layer a team commits.
+var projectScopedConfigPrefixes = []string{"tools.image_generation."}
+
+// isProjectScopedKey reports whether a key persists to the project layer.
+func isProjectScopedKey(key string) bool {
+	if projectScopedConfigKeys[key] {
+		return true
+	}
+	for _, prefix := range projectScopedConfigPrefixes {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // modeDefaultsPath returns the YAML path for persisting the autonomy level of
 // the current major mode. This makes /config:set execution.mode yolo survive a
 // restart even when the previous session had a non-yolo default.
@@ -496,27 +519,58 @@ func persistConfigValue(ctx core.Context, key string, path []string, value strin
 	if override, ok := configSavePaths[key]; ok {
 		savePath = override
 	}
-	// Per-model compression overrides: an empty value means "clear this field so
-	// the model inherits the global section". Persist that as a key removal
-	// rather than writing an empty scalar, so the override entry stays clean
-	// (and disappears entirely once its last field is cleared).
-	if _, _, isPerModel := parsePerModelCompressionKey(path); isPerModel && value == "" {
-		if err := ctx.ConfigSaver.DeleteHomeField(savePath); err != nil {
-			return fmt.Errorf("cleared %s in memory, but failed to persist the clear: %v", key, err)
-		}
-		return nil
+	if handled, err := persistPerModelClear(ctx, path, savePath, key, value); handled {
+		return err
 	}
 	// Project-scoped keys (e.g. execution.auto_heal_tool_calls) must survive
 	// restarts even when the project config already pins the key: writing to
 	// the home layer would be shadowed by the project file on next load.
-	committedValue := configValueAtPath(ctx.Config, savePath, value)
-	if projectScopedConfigKeys[key] {
+	projectScoped := isProjectScopedKey(key)
+	committedValue, stated := configValueAtPathOK(ctx.Config, savePath)
+	if !stated {
+		// The key now holds "not stated in this layer" — a tri-state knob the user
+		// cleared (tools.image_generation.jail = inherit). Such a value has no
+		// scalar form: writing the raw word would store a string in a *bool and the
+		// next load would reject the file. Persist the clear as a KEY REMOVAL in the
+		// same layer the value would otherwise have been written to.
+		return clearConfigKey(ctx, key, savePath, projectScoped)
+	}
+	if err := saveConfigField(ctx, key, value, savePath, committedValue, projectScoped); err != nil {
+		return err
+	}
+	return persistConfigSideEffects(ctx, key, value)
+}
+
+// persistPerModelClear handles a cleared per-model compression override by
+// removing the key, so the entry stays clean (and disappears entirely once its
+// last field is cleared). handled reports that nothing more must be persisted.
+func persistPerModelClear(ctx core.Context, path, savePath []string, key, value string) (handled bool, err error) {
+	if _, _, isPerModel := parsePerModelCompressionKey(path); !isPerModel || value != "" {
+		return false, nil
+	}
+	if err := ctx.ConfigSaver.DeleteHomeField(savePath); err != nil {
+		return true, fmt.Errorf("cleared %s in memory, but failed to persist the clear: %v", key, err)
+	}
+	return true, nil
+}
+
+// saveConfigField writes the committed value to the layer the key belongs to.
+func saveConfigField(ctx core.Context, key, value string, savePath []string, committedValue any, projectScoped bool) error {
+	if projectScoped {
 		if err := ctx.ConfigSaver.SaveProjectField(savePath, committedValue); err != nil {
 			return fmt.Errorf("set %s = %s (in memory, but failed to persist to project config: %v)", key, value, err)
 		}
-	} else if err := ctx.ConfigSaver.SaveHomeField(savePath, committedValue); err != nil {
+		return nil
+	}
+	if err := ctx.ConfigSaver.SaveHomeField(savePath, committedValue); err != nil {
 		return fmt.Errorf("set %s = %s (in memory, but failed to persist: %v)", key, value, err)
 	}
+	return nil
+}
+
+// persistConfigSideEffects applies the extra writes a few keys need: the
+// deprecated legacy alias they replace, or a per-mode default derived from them.
+func persistConfigSideEffects(ctx core.Context, key, value string) error {
 	// Setting the tiered trigger_percent clears the deprecated legacy
 	// threshold_percent alias (see setTriggerPercentClearLegacy); remove the
 	// legacy key from the home config too so it cannot re-shadow the tiered
@@ -530,6 +584,21 @@ func persistConfigValue(ctx core.Context, key string, path []string, value strin
 		if err := persistModeDefault(ctx, value); err != nil {
 			return fmt.Errorf("set %s = %s (mode default not persisted: %v)", key, value, err)
 		}
+	}
+	return nil
+}
+
+// clearConfigKey persists "this key is not stated in this layer" as a key
+// removal, in the layer the value would otherwise have been written to.
+func clearConfigKey(ctx core.Context, key string, savePath []string, projectScoped bool) error {
+	var err error
+	if projectScoped {
+		err = ctx.ConfigSaver.DeleteProjectField(savePath)
+	} else {
+		err = ctx.ConfigSaver.DeleteHomeField(savePath)
+	}
+	if err != nil {
+		return fmt.Errorf("cleared %s in memory, but failed to persist the clear: %v", key, err)
 	}
 	return nil
 }
@@ -630,25 +699,30 @@ func tempKindToConfigInfix(kind string) string {
 	return "tool"
 }
 
-// configValueAtPath returns the committed field's actual value so persistence
-// preserves its YAML type. Raw string inference is only a fallback for synthetic
-// paths: strconv.ParseBool accepts "0" and "1", so inferring first would write
-// booleans into integer settings (and inferring integers first would do the
-// reverse for boolean settings).
-func configValueAtPath(cfg *config.Config, path []string, raw string) any {
-	value := reflect.ValueOf(cfg)
+// configValueAtPathOK resolves the committed field's actual value so persistence
+// preserves its YAML type.
+//
+// stated is false when the path ends on a nil pointer: "not stated in this layer"
+// has no scalar form, and the caller must persist a removal rather than invent a
+// value (see persistConfigValue). A path the config does not own is also not
+// stated: it has no type to preserve.
+func configValueAtPathOK(cfg *config.Config, path []string) (value any, stated bool) {
+	if cfg == nil {
+		return nil, false
+	}
+	field := reflect.ValueOf(cfg)
 	for _, segment := range path {
-		child, ok := configPathChild(value, segment)
+		child, ok := configPathChild(field, segment)
 		if !ok {
-			return scalarValue(raw)
+			return nil, false
 		}
-		value = child
+		field = child
 	}
-	value, ok := indirectConfigValue(value)
-	if !ok || !value.IsValid() || !value.CanInterface() {
-		return scalarValue(raw)
+	field, ok := indirectConfigValue(field)
+	if !ok || !field.IsValid() || !field.CanInterface() {
+		return nil, false
 	}
-	return value.Interface()
+	return field.Interface(), true
 }
 
 func configPathChild(value reflect.Value, segment string) (reflect.Value, bool) {

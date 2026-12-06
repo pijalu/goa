@@ -17,6 +17,7 @@ import (
 	"github.com/pijalu/goa/multiagent"
 	"github.com/pijalu/goa/tools"
 	"github.com/pijalu/goa/tools/ask"
+	"github.com/pijalu/goa/tools/imagegen"
 	"github.com/pijalu/goa/tui"
 )
 
@@ -32,6 +33,7 @@ func coreContextForCommand(subs *subsystems, app *App) core.Context {
 		ToolRegistry:           toolRegistryFor(subs),
 		ToolFactory:            makeToolFactory(subs),
 		ToolTeardown:           makeToolTeardown(subs),
+		ToolGateReason:         makeToolGateReason(subs),
 		LiveTools:              liveToolSetProvider(subs),
 		SkillRegistry:          skillRegistryFor(subs),
 		ProviderManager:        subs.providerMgr,
@@ -316,7 +318,10 @@ func runtimeToolBuilders(subs *subsystems) map[string]func() (agentic.Tool, bool
 			return &tools.SessionEventReadTool{Store: subs.sessionStore}
 		}),
 		"request_review": func() (agentic.Tool, bool) { return makeAgentDrivenTool(subs, "request_review") },
-		"delegate_to":    func() (agentic.Tool, bool) { return makeAgentDrivenTool(subs, "delegate_to") },
+		// generate_image is built through its gate (see makeImageGenTool): the
+		// enable flag alone is not enough to offer it.
+		imagegen.ToolImageGen: func() (agentic.Tool, bool) { return makeImageGenTool(subs) },
+		"delegate_to":         func() (agentic.Tool, bool) { return makeAgentDrivenTool(subs, "delegate_to") },
 		"todo_list": func() (agentic.Tool, bool) {
 			if subs.goalManager == nil {
 				return nil, false
@@ -383,6 +388,36 @@ func skillRegistryFor(subs *subsystems) core.SkillRegistry {
 		return nil
 	}
 	return subs.skillRegistry
+}
+
+// makeToolGateReason answers "why can this tool not be offered although its flag
+// is on?" for the tools whose registration is decided by a live gate rather than
+// by the config flag alone.
+//
+// generate_image is one: the switch says the user wants it, but the tool exists
+// only when a configured provider can serve images and its credential resolves
+// (§6.1 of specs/image-generation-plan.md). Without this answer the /config row
+// and the /tools toggle would report a tool as available that the model cannot
+// see, which is exactly the confusion this hook removes.
+func makeToolGateReason(subs *subsystems) func(name string) string {
+	return func(name string) string {
+		if name != imagegen.ToolImageGen {
+			return ""
+		}
+		return imagegen.ImageGenAvailability(subs.liveConfig(), subs.imageGenCredentials())
+	}
+}
+
+// makeImageGenTool builds the image tool for the runtime factory. It asks the gate
+// first, so "enable" can only report success for a tool that would actually be
+// registered: a provider that cannot serve images has to surface as the gate's
+// reason, never as a registered tool that fails on the first call.
+func makeImageGenTool(subs *subsystems) (agentic.Tool, bool) {
+	env := subs.imageGenEnvironment()
+	if available, _ := imagegen.ImageGenAvailable(env.Config(), env.Credentials); !available {
+		return nil, false
+	}
+	return imagegen.NewTool(env), true
 }
 
 // makeToolTeardown returns the /tools:name:off hook tearing integrations

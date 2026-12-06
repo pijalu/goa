@@ -564,6 +564,22 @@ capability. Turn it off with `tools.image_generation.enabled: false`; see
 It is a **deferred** tool: its schema is not in the always-on prompt. Load it
 with `tool_search` (`select:generate_image`) before the first call.
 
+**Where you see it, and where you change it.** Three inventories list it and
+they agree, because all three read the same live registry:
+
+| Surface | Shows |
+|---|---|
+| `/tools` | the tool inventory for the running session |
+| `/config` → `Tools` | the optional-tool list, with its switch |
+| `/config` → `Image generation` | its own page: the switch plus every knob below |
+
+With the gate closed the tool is **absent from `/tools`** — the model cannot
+call it, so advertising it would be a lie — and every surface that still shows
+the switch says *on · blocked: <reason>* instead of *on*. Toggling it there
+registers or unregisters it in the running session (no restart) and writes the
+setting to the project config file; see
+[`docs/CONFIGURATION.md`](CONFIGURATION.md#changing-it-in-the-ui).
+
 **Parameters:**
 | Field | Type | Description |
 |-------|------|-------------|

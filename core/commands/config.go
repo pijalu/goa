@@ -191,6 +191,9 @@ func (m *configMenu) showRoot() error {
 		{Value: "orchestrator", Label: "Orchestrator", Description: orchestratorLabel(cfg)},
 		{Value: "teams", Label: "Teams", Description: teamsLabel(cfg)},
 		{Value: "tools", Label: "Tools", Description: toolsEnabledLabel(cfg)},
+		// generate_image's switch, model set and limits live in its own section, so
+		// the page is listed here next to the tool inventories that also show it.
+		{Value: "image_generation", Label: "Image generation", Description: imageGenLabel(m.ctx)},
 		{Value: "bash", Label: "Bash", Description: bashSettingsLabel(cfg)},
 		{Value: "mcp", Label: "MCP servers", Description: mcpServersLabel(cfg)},
 		{Value: "sandbox", Label: "Sandbox", Description: sandboxLabel(cfg)},
@@ -235,6 +238,7 @@ func (m *configMenu) subMenuHandlers() map[string]func(*configMenu) {
 		"orchestrator":     (*configMenu).openOrchestratorMenu,
 		"teams":            (*configMenu).openTeamsMenu,
 		"tools":            (*configMenu).openTools,
+		"image_generation": (*configMenu).openImageGen,
 		"bash":             (*configMenu).openBash,
 		"mcp":              (*configMenu).openMCP,
 		"sandbox":          (*configMenu).openSandbox,

@@ -990,6 +990,7 @@ under that provider can generate, at no extra cost.
 
 | Want | Do this |
 |---|---|
+| Change any of it live | `/config` → **Image generation** — switch plus every knob, applies immediately |
 | Put images somewhere else | `tools.image_generation.output_dir: assets/generated` |
 | Keep the working tree clean | `save_root: session` → `~/.goa/images/<session>/` |
 | Use one model only | `tools.image_generation.models: [openai/gpt-image-1]` (entry 0 = default) |
@@ -1000,6 +1001,12 @@ In ask mode each generation is confirmed like a write, because it writes a file
 you often did not name and it spends money; "authorize always" remembers the
 output path, so the same image does not ask twice. Every image in a multi-image
 call is billed, and the tool never retries a paid call on its own.
+
+Settings changed from the menu land in your **project** config
+(`.goa/config.yaml`), so they travel with the project rather than the machine.
+If no configured provider can serve an image, the tool is not offered at all and
+the `/config` row tells you why — set up a provider (or `/login` a ChatGPT
+account) and the switch starts working without a restart.
 
 Full reference: [TOOLS.md](TOOLS.md) for the parameters and failure taxonomy,
 [CONFIGURATION.md](CONFIGURATION.md#image-generation) for the block,

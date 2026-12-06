@@ -319,6 +319,13 @@ type Context struct {
 	// its manager and detaches read/edit/write linking — Issue LSP).
 	ToolTeardown func(name string)
 
+	// ToolGateReason, when set, reports why a config-gated tool cannot be offered
+	// even though its enable flag is on ("no image-capable provider is
+	// configured", …). The host owns the gate, so it answers; the surfaces render
+	// the answer instead of claiming the tool is available. An empty reason means
+	// "nothing else stands in the way".
+	ToolGateReason func(name string) string
+
 	// LiveTools, when set, returns the tool set a session would START with —
 	// the mode-filtered view of the live registry. The host (internal/app)
 	// wires it to filterToolsForCurrentMode(toolRegistry.All()), the single

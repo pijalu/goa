@@ -518,7 +518,14 @@ Inspect and modify configuration at runtime.
 Settings menu entries include:
   Profile, Active model, Provider, Manage models, Execution mode,
   Compression, Theme, Spinner, Thinking level, Thinking blocks,
-  Show thinking, Multi-agent, Tools
+  Show thinking, Multi-agent, Tools, Image generation
+
+The **Image generation** entry is `generate_image`'s own page: its switch, the
+live model set, and every `tools.image_generation.*` knob. The switch registers
+or unregisters the tool in the running session through the image gate and
+persists to the project config, so no restart is needed. With no image-capable
+provider the row reads `on · blocked: <reason>` and `/tools` does not list the
+tool at all.
 
 ### `/skill` — Manage skills
 

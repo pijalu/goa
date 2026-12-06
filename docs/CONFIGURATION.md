@@ -580,6 +580,23 @@ tools:
 
 or `GOA_TOOLS_IMAGE_GENERATION_ENABLED=false` for one shell.
 
+### Changing it in the UI
+
+`/config` → **Image generation** is the tool's own page: the switch, the live
+model set, and every knob in the block above, editable in place — the same page
+that `/config` → **Tools** reaches through the optional-tool list. `/tools`
+prints the inventory from the live registry, so with the gate closed the tool is
+absent there and the switch reads *on · blocked: <reason>* rather than *on*.
+
+A change applies to the running session immediately: the switch registers or
+unregisters the tool through the same gate the startup path uses, so nothing
+restarts and no reload is needed. Values are written to the **project** file
+(`.goa/config.yaml`) — the same layer the switch lives in — whichever layer the
+previous value happened to come from. One section in one file is what makes a
+toggle reversible; an override that resolves back to *inherit* (for example
+`jail`) is written as a key **removal**, never as a null or a string, because a
+string in a `*bool` field makes the file unloadable.
+
 ### The model set
 
 In priority order:

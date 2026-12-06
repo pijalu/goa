@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/pijalu/goa/config"
+	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/tools"
 	"github.com/pijalu/goa/tui"
 )
@@ -86,15 +87,30 @@ func (c *configMenu) settingTools() {
 	c.current = c.settingTools
 	// B56: sticky picker — Enter flips the highlighted tool and the handler
 	// refreshes the same overlay in place; Escape closes (onSelected "").
-	c.ctx.SelectOptionSticky("Toggle optional tools:", buildToolItems(c.ctx.Config), "", c.toolToggleHandler)
+	c.ctx.SelectOptionSticky("Toggle optional tools:", buildToolItems(c.ctx), "", c.toolToggleHandler)
 }
-func buildToolItems(c *config.Config) []tui.SelectorItem {
-	names := tools.ConfigurableTools()
-	out := make([]tui.SelectorItem, len(names))
-	for i, t := range names {
-		out[i] = tui.SelectorItem{Value: t.Name, Label: t.Name, Description: boolLabel(getToolEnabled(c, t.Name))}
+
+func buildToolItems(ctx core.Context) []tui.SelectorItem {
+	entries := tools.ConfigurableTools()
+	out := make([]tui.SelectorItem, len(entries))
+	for i, t := range entries {
+		out[i] = tui.SelectorItem{Value: t.Name, Label: t.Name, Description: toolItemDescription(ctx, t)}
 	}
 	return out
+}
+
+// toolItemDescription renders one /config → Tools row: the on/off state, and — for
+// a tool whose registration is gated by something other than its flag — why it is
+// still not offered. Without the second half the row would claim a tool is on
+// while the model cannot see it.
+func toolItemDescription(ctx core.Context, t tools.ConfigurableTool) string {
+	if !getToolEnabled(ctx.Config, t.Name) {
+		return boolLabel(false)
+	}
+	if reason := ToolGateReasonText(ctx, t.Name); reason != "" {
+		return boolLabel(true) + " · blocked: " + reason
+	}
+	return boolLabel(true)
 }
 
 // toolToggleHandler is the /config → Tools entry point of the shared
@@ -109,22 +125,34 @@ func (c *configMenu) toolToggleHandler(s string, ok bool) {
 	}
 	next := !getToolEnabled(c.ctx.Config, s)
 	outcome, err := ApplyToolToggle(c.ctx, s, next)
+	c.reportToolToggle(s, next, outcome, err)
+	// B56: stay in the SAME picker — refresh the flipped row in place so the
+	// screen does not rebuild and the selection never jumps.
+	c.ctx.UpdateSelectorItems(buildToolItems(c.ctx))
+}
+
+// reportToolToggle renders ApplyToolToggle's outcome with the ONE wording every
+// surface uses. The config pages and /tools both call it, so a toggle can never
+// be described two ways.
+func (c *configMenu) reportToolToggle(name string, next bool, outcome ToolToggleOutcome, err error) {
 	switch {
 	case err != nil:
 		c.flash(ToolToggleErrorText(err))
 	case outcome == ToolToggleRestartRequired:
 		// Durable as well as transient: a toast alone is easy to miss, and the
-		// user must know the change only lands after a restart.
-		c.ctx.WriteSystem(ToolRestartMessage(s)+"\n", false)
-		c.flash(ToolRestartMessage(s))
+		// user must know the change only lands after a restart. When a live gate is
+		// the real blocker, say that instead of sending them to restart.
+		msg := ToolRestartMessage(name)
+		if blocked, isBlocked := ToolGateBlockedMessage(c.ctx, name); isBlocked {
+			msg = blocked
+		}
+		c.ctx.WriteSystem(msg+"\n", false)
+		c.flash(msg)
 	case outcome == ToolToggleUnchanged:
-		c.flash(fmt.Sprintf("Tool %s is already %s", s, onOffLabel(next)))
+		c.flash(fmt.Sprintf("Tool %s is already %s", name, onOffLabel(next)))
 	default:
-		c.flash(fmt.Sprintf("Tool %s %s", s, onOffLabel(next)))
+		c.flash(fmt.Sprintf("Tool %s %s", name, onOffLabel(next)))
 	}
-	// B56: stay in the SAME picker — refresh the flipped row in place so the
-	// screen does not rebuild and the selection never jumps.
-	c.ctx.UpdateSelectorItems(buildToolItems(c.ctx.Config))
 }
 
 // toggleNextLabel names the state a toggle lands on (used by the MCP row).

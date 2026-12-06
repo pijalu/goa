@@ -226,6 +226,17 @@ func ImageGenAvailable(cfg *config.Config, creds Credentials) (bool, string) {
 	return true, ""
 }
 
+// ImageCapableProviders lists, in stable order, the configured provider ids that
+// can serve images. It is config-only — no credential, no network — so a config
+// surface can show which providers the discovery walk would visit without paying
+// for a resolution it does not own (§6.1 condition 3 belongs to the host).
+func ImageCapableProviders(cfg *config.Config) []string {
+	if cfg == nil {
+		return nil
+	}
+	return candidateIDs(imageProviders(cfg))
+}
+
 // providerRoutes resolves every configured provider's image routes.
 func imageProviders(cfg *config.Config) []imageProvider {
 	var out []imageProvider

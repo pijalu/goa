@@ -11,6 +11,7 @@ import (
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/spinner"
+	"github.com/pijalu/goa/tools"
 )
 
 // configSetter updates a single config field from a string value.
@@ -703,27 +704,61 @@ func setConfigField(cfg *config.Config, path []string, value string) error {
 	return fmt.Errorf("unknown config key: %s", key)
 }
 
-// setToolsEnabledKey handles tools.enabled.<name> and
-// tools.smartsearch.enabled for configurable tool names. handled is false when
-// the key is some other shape (callers fall through to the unknown-key error).
+// setToolsEnabledKey handles the enable key of every configurable tool —
+// tools.enabled.<name> for the tools that live there, plus the tools whose switch
+// has its own section (tools.smartsearch.enabled,
+// tools.image_generation.enabled). The key is looked up in the tool registry by
+// YAML path rather than duplicated here, so a tool that gains its own section is
+// settable the moment it declares EnablePath. handled is false when the key is
+// some other shape (callers fall through to the unknown-key error).
 func setToolsEnabledKey(cfg *config.Config, path []string, value string) (error, bool) {
-	v, err := strconv.ParseBool(strings.TrimSpace(value))
-	if err != nil {
-		return fmt.Errorf("tool enabled flag must be true or false, got %q", value), true
-	}
-	if len(path) == 3 && path[0] == "tools" && path[1] == "enabled" {
-		name := path[2]
-		if isConfigurableTool(name) {
-			setToolEnabled(cfg, name, v)
-			return nil, true
+	if ct, found := configurableToolAtPath(strings.Join(path, ".")); found {
+		v, err := parseToolFlagBool(value)
+		if err != nil {
+			return err, true
 		}
-		return fmt.Errorf("unknown configurable tool: %s", name), true
-	}
-	if len(path) == 3 && path[0] == "tools" && path[1] == "smartsearch" && path[2] == "enabled" {
-		setToolEnabled(cfg, "smartsearch", v)
+		// Write the stored value directly: the key the user typed IS the stored
+		// path, so routing through setToolEnabled would re-apply the inversion.
+		config.SetBoolFlag(cfg, ct.FlagPath(), v)
 		return nil, true
 	}
-	return nil, false
+	// Alias form: tools.enabled.<tool> always means "enable <tool>", even for a
+	// tool whose switch lives elsewhere (tools.image_generation.enabled) or is
+	// stored inverted (clarify_disabled). Both spellings write the ONE switch, so
+	// there is still no second kill path — only a second name for it.
+	if len(path) != 3 || path[0] != "tools" || path[1] != "enabled" {
+		return nil, false
+	}
+	name := path[2]
+	if !isConfigurableTool(name) {
+		return fmt.Errorf("unknown configurable tool: %s", name), true
+	}
+	v, err := parseToolFlagBool(value)
+	if err != nil {
+		return err, true
+	}
+	setToolEnabled(cfg, name, v)
+	return nil, true
+}
+
+// parseToolFlagBool parses a tool enable value.
+func parseToolFlagBool(value string) (bool, error) {
+	v, err := strconv.ParseBool(strings.TrimSpace(value))
+	if err != nil {
+		return false, fmt.Errorf("tool enabled flag must be true or false, got %q", value)
+	}
+	return v, nil
+}
+
+// configurableToolAtPath finds the configurable tool whose enable flag is the
+// given dotted YAML path.
+func configurableToolAtPath(path string) (tools.ConfigurableTool, bool) {
+	for _, ct := range tools.ConfigurableTools() {
+		if ct.FlagPath() == path {
+			return ct, true
+		}
+	}
+	return tools.ConfigurableTool{}, false
 }
 
 // parsePerModelCompressionKey splits a context_compression.per_model.<modelID>.<field>

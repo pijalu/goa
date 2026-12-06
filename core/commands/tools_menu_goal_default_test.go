@@ -36,7 +36,7 @@ func TestToolsMenu_GoalShowsOnWithShippedDefaults(t *testing.T) {
 	cfg := shippedDefaultConfig(t)
 
 	var goalRow *string
-	for _, item := range buildToolItems(cfg) {
+	for _, item := range buildToolItems(core.Context{Config: cfg}) {
 		if item.Value == "goal" {
 			desc := item.Description
 			goalRow = &desc

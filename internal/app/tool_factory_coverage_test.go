@@ -10,9 +10,11 @@ import (
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
 	internal "github.com/pijalu/goa/internal"
+	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/agentic/provider"
 	"github.com/pijalu/goa/internal/event"
 	"github.com/pijalu/goa/multiagent"
+	providermgr "github.com/pijalu/goa/provider"
 	"github.com/pijalu/goa/skills"
 	"github.com/pijalu/goa/tools"
 	"github.com/pijalu/goa/tools/ask"
@@ -33,6 +35,7 @@ func runtimeFactorySubsystems(t *testing.T, cfg *config.Config) *subsystems {
 	skillsRegistry.SetEmbeddedFS(skills.EmbeddedSkillsFS)
 	return &subsystems{
 		cfg:           cfg,
+		providerMgr:   providermgr.NewProviderManager(cfg),
 		projectDir:    dir,
 		toolRegistry:  tools.NewToolRegistry(),
 		skillRegistry: skillsRegistry,
@@ -53,11 +56,22 @@ func runtimeFactorySubsystems(t *testing.T, cfg *config.Config) *subsystems {
 // tools.enabled.lsp flag true — the /config toggle flips that very flag BEFORE
 // the factory builds the tool, so the post-toggle state is what the factory
 // sees (LSP's manager gate reads the same flag).
+//
+// It also carries one image-capable provider with a credential, because
+// generate_image's factory entry is gate-checked: without a provider that can
+// serve images there is nothing to build, and the coverage table below would
+// report a fixture artifact as a product gap.
 func factoryConfig() *config.Config {
 	cfg := &config.Config{}
 	cfg.Tools.WebFetch.Enabled = true
 	cfg.Tools.Enabled.SetEnabled("goal", true)
 	cfg.Tools.Enabled.LSP = true
+	cfg.Providers = append(cfg.Providers, config.ProviderConfig{
+		ID:       "openai",
+		Name:     "OpenAI",
+		Endpoint: "https://api.openai.com/v1",
+		APIKey:   "sk-test-image-capable",
+	})
 	return cfg
 }
 
@@ -82,25 +96,38 @@ func TestMakeToolFactory_BuildsEveryConfigurableTool(t *testing.T) {
 		// MEMBER (and the coverage must hold for every member) — the family
 		// lifecycle calls the factory per member (bugs.md B51).
 		for _, name := range ct.MembersOrSelf() {
-			tool, ok := factory(name)
-			if !ok {
-				if !restartOnlyTools[ct.Name] {
-					t.Errorf("factory cannot build %q and it is not documented as restart-only: enabling it at runtime would silently do nothing", name)
-				}
-				continue
-			}
-			if tool == nil {
-				t.Errorf("factory reported success for %q but returned a nil tool", name)
-				continue
-			}
-			if got := tool.Schema().Name; got != name {
-				t.Errorf("factory(%q) built a tool whose schema name is %q", name, got)
-			}
+			assertFactoryBuilds(t, factory, ct.Name, name)
 		}
 	}
 
-	// The Clarify hook is the exclusive channel for ask_user_question: a
-	// runtime-built instance must reach the user, not answer into the void.
+	assertAskUserQuestionReachesUser(t, factory)
+}
+
+// assertFactoryBuilds proves one configurable name is constructible at runtime, or
+// that it is documented as restart-only.
+func assertFactoryBuilds(t *testing.T, factory func(string) (agentic.Tool, bool), family, name string) {
+	t.Helper()
+	tool, ok := factory(name)
+	if !ok {
+		if !restartOnlyTools[family] {
+			t.Errorf("factory cannot build %q and it is not documented as restart-only: enabling it at runtime would silently do nothing", name)
+		}
+		return
+	}
+	if tool == nil {
+		t.Errorf("factory reported success for %q but returned a nil tool", name)
+		return
+	}
+	if got := tool.Schema().Name; got != name {
+		t.Errorf("factory(%q) built a tool whose schema name is %q", name, got)
+	}
+}
+
+// assertAskUserQuestionReachesUser proves the Clarify hook — the exclusive channel
+// for ask_user_question — is attached to a runtime-built instance: without it the
+// tool answers into the void.
+func assertAskUserQuestionReachesUser(t *testing.T, factory func(string) (agentic.Tool, bool)) {
+	t.Helper()
 	tool, ok := factory("ask_user_question")
 	if !ok {
 		t.Fatal("ask_user_question must be constructible at runtime")

@@ -90,27 +90,24 @@ func TestFreshInstall_RegistryHasMCPOnlyDefaults(t *testing.T) {
 }
 
 // TestFreshInstall_DefaultMetadataMirrorsFlags pins layer 3: the Default
-// flags /config and /docs render must agree with the fresh-install reality
-// (same inverted-key rule the config mirror test documents:
-// ask_user_question tracks !clarify_disabled; smartsearch ships via its own
-// tools.smartsearch.enabled gate, pinned by TestFreshInstall_Flags).
+// flags /config and /docs render must agree with the fresh-install reality. The
+// shipped state is read from each tool's own switch (ConfigurableTool.FlagPath),
+// so the shapes the old per-tool branches covered — tools.enabled.<name>,
+// tools.enabled.clarify_disabled inverted, and the own-section switches
+// (tools.smartsearch.enabled, tools.image_generation.enabled) — are all pinned
+// without a name list that goes stale the moment a tool gains its own section.
 func TestFreshInstall_DefaultMetadataMirrorsFlags(t *testing.T) {
 	cfg := freshInstallConfig(t)
 
 	for _, ct := range tools.ConfigurableTools() {
-		if ct.Name == "smartsearch" {
+		stored, stated := config.BoolFlag(cfg, ct.FlagPath())
+		if !stated {
+			t.Errorf("fresh install states no value at %q for %q", ct.FlagPath(), ct.Name)
 			continue
 		}
-		key, invert := ct.Name, false
-		if ct.Name == "ask_user_question" {
-			key, invert = "clarify_disabled", true
-		}
-		shipped := cfg.Tools.Enabled.GetEnabled(key)
-		if invert {
-			shipped = !shipped
-		}
-		if ct.Default != shipped {
-			t.Errorf("ConfigurableTools %q Default=%v disagrees with the fresh-install flag tools.enabled.%s=%v", ct.Name, ct.Default, key, shipped)
+		if want := ct.FlagValue(stored); ct.Default != want {
+			t.Errorf("ConfigurableTools %q Default=%v disagrees with the fresh-install flag %s=%v",
+				ct.Name, ct.Default, ct.FlagPath(), stored)
 		}
 	}
 }

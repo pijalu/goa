@@ -318,12 +318,8 @@ func isToolToggleOnOff(s string) bool {
 
 // isConfigurableTool reports whether name is a runtime-toggleable tool.
 func isConfigurableTool(name string) bool {
-	for _, n := range tools.ConfigurableToolNames() {
-		if n == name {
-			return true
-		}
-	}
-	return false
+	_, ok := tools.ConfigurableToolByName(name)
+	return ok
 }
 
 // toolStatusLabel returns a short description of the configured state.
@@ -331,48 +327,55 @@ func toolStatusLabel(ctx core.Context, name string) string {
 	if ctx.Config == nil {
 		return "unknown"
 	}
-	enabled := getToolEnabled(ctx.Config, name)
-	if enabled {
-		return "enabled"
+	if !getToolEnabled(ctx.Config, name) {
+		return "disabled"
 	}
-	return "disabled"
+	// An enabled tool can still be gated off by the host (generate_image with no
+	// image-capable provider). The completion line is the only place the user sees
+	// that before selecting the tool, so it must carry the reason.
+	if reason := ToolGateReasonText(ctx, name); reason != "" {
+		return "blocked — " + reason
+	}
+	return "enabled"
 }
 
 // getToolEnabled reads the enabled flag for a configurable tool.
+//
+// The flag is resolved by YAML path from the tool's own metadata
+// (ConfigurableTool.FlagPath), so a tool whose switch lives in its own section —
+// tools.image_generation.enabled, tools.smartsearch.enabled — or is stored
+// inverted (ask_user_question on clarify_disabled) needs no branch here. A switch
+// the config does not state falls back to the tool's declared Default, which is
+// what keeps "not configured" from reading as "disabled".
 func getToolEnabled(cfg *config.Config, name string) bool {
-	switch name {
-	case "ask_user_question":
-		return !cfg.Tools.Enabled.ClarifyDisabled
-	case "smartsearch":
-		return cfg.Tools.SmartSearch.Enabled
+	ct, ok := tools.ConfigurableToolByName(name)
+	if !ok {
+		return false
 	}
-	return cfg.Tools.Enabled.GetEnabled(name)
+	stored, stated := config.BoolFlag(cfg, ct.FlagPath())
+	if !stated {
+		return ct.Default
+	}
+	return ct.FlagValue(stored)
 }
 
 // setToolEnabled updates the enabled flag for a configurable tool.
 func setToolEnabled(cfg *config.Config, name string, enabled bool) {
-	switch name {
-	case "smartsearch":
-		cfg.Tools.SmartSearch.Enabled = enabled
-		return
-	case "ask_user_question":
-		cfg.Tools.Enabled.SetEnabled("clarify_disabled", !enabled)
+	ct, ok := tools.ConfigurableToolByName(name)
+	if !ok {
 		return
 	}
-	cfg.Tools.Enabled.SetEnabled(name, enabled)
+	config.SetBoolFlag(cfg, ct.FlagPath(), ct.FlagValue(enabled))
 }
 
 // toolSaveKeyValue returns the config-saver path and YAML value for a tool's
-// enabled flag. Most tools map 1:1, but ask_user_question is stored on the
-// inverted clarify_disabled flag (enabled=true → clarify_disabled=false).
+// enabled flag, taken from the tool's own metadata.
 func toolSaveKeyValue(name string, enabled bool) (path []string, value bool) {
-	switch name {
-	case "smartsearch":
-		return []string{"tools", "smartsearch", "enabled"}, enabled
-	case "ask_user_question":
-		return []string{"tools", "enabled", "clarify_disabled"}, !enabled
+	ct, ok := tools.ConfigurableToolByName(name)
+	if !ok {
+		return []string{"tools", "enabled", name}, enabled
 	}
-	return []string{"tools", "enabled", name}, enabled
+	return strings.Split(ct.FlagPath(), "."), ct.FlagValue(enabled)
 }
 
 // toggleTool enables or disables a configurable tool, persists the change,
@@ -392,6 +395,14 @@ func toggleTool(ctx core.Context, name, onOff string) error {
 	ctx.Writef("%s\n", ToolToggleMessage(name, enabled, outcome))
 	if outcome != ToolToggleUnchanged {
 		ctx.Flash(fmt.Sprintf("Tool %s %s", name, onOffLabel(enabled)))
+	}
+	// A config-gated tool whose flag is now on can still be blocked by its live
+	// gate. Say which, once, right after the outcome line: "restart to apply"
+	// would send the user looking for the wrong problem.
+	if enabled {
+		if blocked, ok := ToolGateBlockedMessage(ctx, name); ok {
+			ctx.Writef("%s\n", blocked)
+		}
 	}
 	return nil
 }

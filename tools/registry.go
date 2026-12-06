@@ -183,6 +183,43 @@ type ConfigurableTool struct {
 	Description string
 	Default     bool     // default enabled state (true = opt-out, false = opt-in)
 	Members     []string // family members gated by this one flag; nil = single tool
+	// EnablePath is the dotted YAML path of this tool's on/off switch, e.g.
+	// "tools.image_generation.enabled". Empty means the default
+	// "tools.enabled.<Name>". A tool whose switch lives in its own section still
+	// has exactly ONE switch: EnablePath names it, it never adds a second one.
+	EnablePath string
+	// Invert marks a flag stored with the opposite polarity. ask_user_question is
+	// the one such tool: its switch is tools.enabled.clarify_disabled, so
+	// enabled=true means the stored value is false.
+	Invert bool
+}
+
+// FlagPath is the dotted YAML path of the tool's on/off switch.
+func (c ConfigurableTool) FlagPath() string {
+	if c.EnablePath != "" {
+		return c.EnablePath
+	}
+	return "tools.enabled." + c.Name
+}
+
+// FlagValue converts between the tool's enabled state and the stored flag value,
+// applying Invert. It is its own inverse, which is what keeps the read and write
+// paths from disagreeing.
+func (c ConfigurableTool) FlagValue(enabled bool) bool {
+	if c.Invert {
+		return !enabled
+	}
+	return enabled
+}
+
+// ConfigurableToolByName returns the registry entry for a configurable tool.
+func ConfigurableToolByName(name string) (ConfigurableTool, bool) {
+	for _, t := range ConfigurableTools() {
+		if t.Name == name {
+			return t, true
+		}
+	}
+	return ConfigurableTool{}, false
 }
 
 // MembersOrSelf returns the member tool names for a configurable tool: the tool
@@ -224,7 +261,10 @@ func ConfigurableTools() []ConfigurableTool {
 		{Name: "agent_swarm", Description: "Fan out a swarm of sub-agents", Default: false},
 		{Name: "goa", Description: "Run Goa slash commands from the model", Default: false},
 		{Name: "verify", Description: "Run the test suite, report pass/fail", Default: false},
-		{Name: "ask_user_question", Description: "Ask the user a question", Default: true},
+		{Name: "ask_user_question", Description: "Ask the user a question", Default: true,
+			// Stored inverted on the opt-out flag, so the toggle surfaces do not
+			// grow a second switch for the same tool.
+			EnablePath: "tools.enabled.clarify_disabled", Invert: true},
 		{Name: "python", Description: "Execute Python code with gpython", Default: false},
 		{Name: "run_code", Description: "Python program with multi-tool dispatch (code-mode)", Default: false},
 		{Name: "bg_exec", Description: "Background process execution", Default: false},
@@ -234,7 +274,15 @@ func ConfigurableTools() []ConfigurableTool {
 		{Name: "memento", Description: "Persistent memory files", Default: false},
 		{Name: "terminals", Description: "Persistent terminal sessions", Default: false},
 		{Name: "request_review", Description: "Request companion review", Default: false},
-		{Name: "smartsearch", Description: "BM25 code search (needs restart)", Default: false},
+		{Name: "smartsearch", Description: "BM25 code search (needs restart)", Default: false,
+			EnablePath: "tools.smartsearch.enabled"},
+		// generate_image has its own config section rather than a tools.enabled
+		// flag: the switch, the model set and the output policy belong together
+		// (§5.1 of specs/image-generation-plan.md). It is listed here so every
+		// tool inventory — /tools, /config → Tools, /docs — shows it with its
+		// live state instead of hiding a tool the model can already call.
+		{Name: "generate_image", Description: "Create or edit images (needs an image-capable provider)", Default: true,
+			EnablePath: "tools.image_generation.enabled"},
 		{Name: "ssh_bash", Description: "Remote SSH command execution", Default: false},
 		{Name: "todo_list", Description: "Session todo list (goal-linked when a goal is active)", Default: false},
 		{Name: "mcp", Description: "Drive MCP servers via the agent-mcp daemon (connect, discover, call, resources, prompts)", Default: true},
