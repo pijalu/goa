@@ -18,6 +18,7 @@ import (
 
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/internal"
+	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/agentic/provider/images"
 	// The image codecs register themselves in their package init, exactly as the
 	// shipped binary does by importing them (cmd/goa/main.go); without these the
@@ -187,8 +188,10 @@ func liveTimeout(cfg *config.Config) time.Duration {
 	return timeout + 30*time.Second
 }
 
-// runLive generates one image through the tool and returns the saved path.
-func runLive(t *testing.T, tool *imagegen.Tool, cfg *config.Config, args map[string]any) (string, string) {
+// executeLive runs one generation and returns the raw result. It deliberately does
+// NOT fail on error: the paid tier has to classify the failure first, because a key
+// without a spend allowance is an environment precondition, not a defect.
+func executeLive(t *testing.T, tool *imagegen.Tool, cfg *config.Config, args map[string]any) (agentic.ToolResult, error) {
 	t.Helper()
 	input, err := json.Marshal(args)
 	if err != nil {
@@ -196,7 +199,13 @@ func runLive(t *testing.T, tool *imagegen.Tool, cfg *config.Config, args map[str
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), liveTimeout(cfg))
 	defer cancel()
-	result, callErr := tool.ExecuteContextWithResult(ctx, string(input))
+	return tool.ExecuteContextWithResult(ctx, string(input))
+}
+
+// runLive generates one image through the tool and returns the saved path.
+func runLive(t *testing.T, tool *imagegen.Tool, cfg *config.Config, args map[string]any) (string, string) {
+	t.Helper()
+	result, callErr := executeLive(t, tool, cfg, args)
 	if callErr != nil || result.Error != nil {
 		err := callErr
 		if err == nil {
@@ -208,6 +217,45 @@ func runLive(t *testing.T, tool *imagegen.Tool, cfg *config.Config, args map[str
 		t.Fatalf("no image path returned; output: %s", result.Output)
 	}
 	return result.Images[0], result.Output
+}
+
+// runPaidLive is runLive for the paid tier: when the key itself has no spend
+// allowance the scenario skips instead of failing, because no code change can fix
+// an account limit.
+func runPaidLive(t *testing.T, tool *imagegen.Tool, cfg *config.Config, args map[string]any) (string, string) {
+	t.Helper()
+	result, callErr := executeLive(t, tool, cfg, args)
+	if callErr != nil || result.Error != nil {
+		reason := string(result.Output)
+		if callErr != nil {
+			reason = callErr.Error()
+		}
+		if strings.Contains(reason, string(schema.ImageErrorInsufficientQuota)) ||
+			strings.Contains(reason, "insufficient_quota") ||
+			strings.Contains(reason, "Key limit exceeded") {
+			t.Skipf("the OpenRouter key has no spend allowance: %s", reason)
+		}
+		t.Fatalf("generate_image failed: %s", reason)
+	}
+	if len(result.Images) == 0 {
+		t.Fatalf("no image path returned; output: %s", result.Output)
+	}
+	return result.Images[0], result.Output
+}
+
+// skipUnlessOpenRouterTier gates the paid tier on three explicit preconditions:
+// the opt-in, the tier selector and a non-zero spend ceiling.
+func skipUnlessOpenRouterTier(t *testing.T) {
+	t.Helper()
+	if os.Getenv("GOA_IMAGE_LIVE") != "1" {
+		t.Skip("set GOA_IMAGE_LIVE=1 to run the live image generation tests")
+	}
+	if tier := strings.ToLower(os.Getenv("GOA_IMAGE_LIVE_TIER")); tier != "openrouter" && tier != "both" {
+		t.Skip("set GOA_IMAGE_LIVE_TIER=openrouter (or both) to spend on the paid tier")
+	}
+	if limit := os.Getenv("GOA_IMAGE_LIVE_MAX_USD"); limit == "" || limit == "0" {
+		t.Skip("set GOA_IMAGE_LIVE_MAX_USD to allow spending on this tier")
+	}
 }
 
 // assertDecodableImage proves the bytes are an image this side can read: the formats the
@@ -286,16 +334,7 @@ tools:
 // — a spend ceiling is a precondition of the environment, not a defect in the code — and
 // it refuses to run without an explicit allowance.
 func TestLiveImageGenOpenRouter(t *testing.T) {
-	if os.Getenv("GOA_IMAGE_LIVE") != "1" {
-		t.Skip("set GOA_IMAGE_LIVE=1 to run the live image generation tests")
-	}
-	tier := strings.ToLower(os.Getenv("GOA_IMAGE_LIVE_TIER"))
-	if tier != "openrouter" && tier != "both" {
-		t.Skip("set GOA_IMAGE_LIVE_TIER=openrouter (or both) to spend on the paid tier")
-	}
-	if cap := os.Getenv("GOA_IMAGE_LIVE_MAX_USD"); cap == "" || cap == "0" {
-		t.Skip("set GOA_IMAGE_LIVE_MAX_USD to allow spending on this tier")
-	}
+	skipUnlessOpenRouterTier(t)
 
 	cfg, projectDir := liveProject(t, `
 tools:
@@ -307,33 +346,12 @@ tools:
 	ref := liveRef(t, s, "openrouter")
 	tool := liveImageTool(t, s)
 
-	input, err := json.Marshal(map[string]any{
+	path, _ := runPaidLive(t, tool, s.liveConfig(), map[string]any{
 		"prompt": "a single small blue square centred on a plain white background",
 		"model":  liveRefName(ref),
 	})
-	if err != nil {
-		t.Fatalf("marshalling args: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), liveTimeout(s.liveConfig()))
-	defer cancel()
-	result, callErr := tool.ExecuteContextWithResult(ctx, string(input))
-	if callErr != nil || result.Error != nil {
-		reason := string(result.Output)
-		if callErr != nil {
-			reason = callErr.Error()
-		}
-		if strings.Contains(reason, string(schema.ImageErrorInsufficientQuota)) ||
-			strings.Contains(reason, "insufficient_quota") ||
-			strings.Contains(reason, "Key limit exceeded") {
-			t.Skipf("the OpenRouter key has no spend allowance: %s", reason)
-		}
-		t.Fatalf("generate_image failed: %s", reason)
-	}
-	if len(result.Images) == 0 {
-		t.Fatalf("no image path returned; output: %s", result.Output)
-	}
-	format, width, height := assertDecodableImage(t, result.Images[0])
-	t.Logf("openrouter %s (%s): %s (%dx%d)", ref.String(), format, result.Images[0], width, height)
+	format, width, height := assertDecodableImage(t, path)
+	t.Logf("openrouter %s (%s): %s (%dx%d)", ref.String(), format, path, width, height)
 }
 
 // TestLiveImageGenRoutesResolve is the network-free rehearsal of both tiers: it proves the

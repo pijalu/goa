@@ -218,37 +218,54 @@ func (am *AgentManager) executeRunner(ctx context.Context, runner agentRunner, i
 	} else {
 		err = runner.Run(ctx, input)
 	}
-	if err != nil {
-		ev := agentic.OutputEvent{Type: agentic.EventEnd}
-		if errors.Is(err, context.Canceled) {
-			am.mu.Lock()
-			source, cancelReason := am.cancelSource, am.cancelReason
-			loopReason := am.loopStopReason
-			am.mu.Unlock()
-			if source == "" {
-				source = "external_context"
-				cancelReason = "run context canceled without manager cancellation record"
-			}
-			if loopReason != "" {
-				ev.Text = loopReason
-			}
-			ev.Metadata = map[string]string{
-				"cancelled": "true", "cancel_source": source, "cancel_reason": cancelReason,
-			}
-			if source == "user_interrupt" {
-				ev.Metadata["cancelled_by_user"] = "true"
-			}
-		} else if errors.Is(err, context.DeadlineExceeded) {
-			ev.Metadata = map[string]string{
-				"cancelled": "true", "cancel_source": "deadline",
-				"cancel_reason": "run context deadline exceeded",
-			}
-		} else {
-			ev.Text = err.Error()
+	if err == nil {
+		return
+	}
+	ev := am.endEventForError(err)
+	// EventEnd must always reach the UI so the turn is marked complete; do
+	// not drop it under load (CORE-BUG-3). Block (backpressure) instead.
+	am.emitAgentEvent(ev)
+	am.emitInternalEvent(ev)
+}
+
+// endEventForError classifies a failed run into the terminal event the UI reads:
+// a cancellation carries who cancelled it and why, a deadline says so, and any
+// other failure carries the error text.
+func (am *AgentManager) endEventForError(err error) agentic.OutputEvent {
+	ev := agentic.OutputEvent{Type: agentic.EventEnd}
+	switch {
+	case errors.Is(err, context.Canceled):
+		am.fillCancellationEvent(&ev)
+	case errors.Is(err, context.DeadlineExceeded):
+		ev.Metadata = map[string]string{
+			"cancelled": "true", "cancel_source": "deadline",
+			"cancel_reason": "run context deadline exceeded",
 		}
-		// EventEnd must always reach the UI so the turn is marked complete; do
-		// not drop it under load (CORE-BUG-3). Block (backpressure) instead.
-		am.emitAgentEvent(ev)
-		am.emitInternalEvent(ev)
+	default:
+		ev.Text = err.Error()
+	}
+	return ev
+}
+
+// fillCancellationEvent records the manager's cancellation record on the event,
+// falling back to "external" when the run was cancelled from outside the manager
+// (no record to attribute it to).
+func (am *AgentManager) fillCancellationEvent(ev *agentic.OutputEvent) {
+	am.mu.Lock()
+	source, cancelReason := am.cancelSource, am.cancelReason
+	loopReason := am.loopStopReason
+	am.mu.Unlock()
+	if source == "" {
+		source = "external_context"
+		cancelReason = "run context canceled without manager cancellation record"
+	}
+	if loopReason != "" {
+		ev.Text = loopReason
+	}
+	ev.Metadata = map[string]string{
+		"cancelled": "true", "cancel_source": source, "cancel_reason": cancelReason,
+	}
+	if source == "user_interrupt" {
+		ev.Metadata["cancelled_by_user"] = "true"
 	}
 }

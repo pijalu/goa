@@ -177,33 +177,37 @@ func (c *OrchestrateCommand) runNewInteractive(ctx core.Context, in OrchestrateI
 }
 
 func (c *OrchestrateCommand) runResumeInteractive(ctx core.Context, in OrchestrateInput) error {
-	if in.ID == "" {
-		if !isInteractive(ctx) {
-			return fmt.Errorf("missing required argument 'id'")
-		}
-		runs, err := c.listableRuns()
-		if err != nil {
-			return err
-		}
-		items := runSelectorItems(runs, true)
-		if len(items) == 0 {
-			flashStr(ctx, "No resumable runs found.\n")
-			return nil
-		}
-		ctx.SelectOption("Resume run:", items, "", func(selected string, ok bool) {
-			if !ok || selected == "" {
-				return
-			}
-			in.ID = selected
-			if err := c.runResumeInteractive(ctx, in); err != nil {
-				ctx.Flash(err.Error())
-			}
-		})
-		return nil
+	if in.ID != "" {
+		return c.doResume(ctx, in)
 	}
-	if err := c.doResume(ctx, in); err != nil {
+	if !isInteractive(ctx) {
+		return fmt.Errorf("missing required argument 'id'")
+	}
+	runs, err := c.listableRuns()
+	if err != nil {
 		return err
 	}
+	return c.selectRunInteractive(ctx, in, "Resume run:", "No resumable runs found.\n",
+		runSelectorItems(runs, true), c.runResumeInteractive)
+}
+
+// selectRunInteractive prompts for a run id and re-enters the calling step with the
+// selection. Resume and delete want the same flow — list, prompt, re-enter, report —
+// so it lives here once and each caller supplies only its items and its next step.
+func (c *OrchestrateCommand) selectRunInteractive(ctx core.Context, in OrchestrateInput, prompt, emptyMsg string, items []tui.SelectorItem, reenter func(core.Context, OrchestrateInput) error) error {
+	if len(items) == 0 {
+		flashStr(ctx, emptyMsg)
+		return nil
+	}
+	ctx.SelectOption(prompt, items, "", func(selected string, ok bool) {
+		if !ok || selected == "" {
+			return
+		}
+		in.ID = selected
+		if err := reenter(ctx, in); err != nil {
+			ctx.Flash(err.Error())
+		}
+	})
 	return nil
 }
 
@@ -229,26 +233,16 @@ func (c *OrchestrateCommand) promptDeleteID(ctx core.Context, in OrchestrateInpu
 	if err != nil {
 		return err
 	}
-	items := runSelectorItems(runs, false)
-	items = append(items, tui.SelectorItem{
+	if len(runs) == 0 {
+		flashStr(ctx, "No runs to delete.\n")
+		return nil
+	}
+	items := append(runSelectorItems(runs, false), tui.SelectorItem{
 		Value:       "*",
 		Label:       "— delete all —",
 		Description: "remove every orchestration run",
 	})
-	if len(items) == 1 {
-		flashStr(ctx, "No runs to delete.\n")
-		return nil
-	}
-	ctx.SelectOption("Delete run:", items, "", func(selected string, ok bool) {
-		if !ok || selected == "" {
-			return
-		}
-		in.ID = selected
-		if err := c.runDeleteInteractive(ctx, in); err != nil {
-			ctx.Flash(err.Error())
-		}
-	})
-	return nil
+	return c.selectRunInteractive(ctx, in, "Delete run:", "No runs to delete.\n", items, c.runDeleteInteractive)
 }
 
 func (c *OrchestrateCommand) promptDeleteConfirm(ctx core.Context, in OrchestrateInput) {

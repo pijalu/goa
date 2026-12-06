@@ -93,8 +93,15 @@ func initGoalSystem(cfg *config.Config, projectDir string, eventBus *event.Bus, 
 	}
 	// Wire goal token tracking: each token stats event reports cumulative
 	// tokens for the current turn; compute the delta and accrue to goal.
-	// Token totals are per-turn (reset between turns), so a smaller total
-	// signals a new turn — reset the accumulator.
+	wireGoalTokenTracking(agentMgr, manager)
+	wireGoalTurnHooks(agentMgr, manager, driver, swarmState)
+	return manager, driver
+}
+
+// wireGoalTokenTracking accrues each turn's token delta onto the active goal.
+// Token totals are per-turn (reset between turns), so a smaller total signals a new
+// turn — reset the accumulator.
+func wireGoalTokenTracking(agentMgr *core.AgentManager, manager *core.GoalManager) {
 	var lastGoalTokens int
 	agentMgr.SetGoalTokenRecorder(func(total int) {
 		if total < lastGoalTokens {
@@ -108,20 +115,23 @@ func initGoalSystem(cfg *config.Config, projectDir string, eventBus *event.Bus, 
 			lastGoalTokens = total
 		}
 	})
+}
+
+// wireGoalTurnHooks drives the active goal after each turn and applies the
+// end-of-turn swarm auto-exit (kimi-code parity): task/tool triggers deactivate
+// after the turn, the manual toggle persists, and an auto-exit injects the exit
+// reminder so the model drops the swarm workflow.
+func wireGoalTurnHooks(agentMgr *core.AgentManager, manager *core.GoalManager, driver *core.GoalDriver, swarmState *swarm.State) {
 	agentMgr.SetPostTurnHook(func() {
 		if active := manager.Mode.GetActiveGoal(); active != nil {
 			_ = driver.Drive(context.Background())
 		}
 	})
-	// End-of-turn swarm auto-exit (kimi-code parity): task/tool triggers
-	// deactivate after the turn; the manual toggle persists. On auto-exit,
-	// inject the exit reminder so the model drops the swarm workflow.
 	agentMgr.SetPostTurnHook(func() {
 		if swarmState.MaybeAutoExit() {
 			_ = agentMgr.InjectSystemMessage(swarm.ExitReminder())
 		}
 	})
-	return manager, driver
 }
 
 // wireDreamScheduler registers a post-turn hook that records completed
