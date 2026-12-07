@@ -9,6 +9,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/pijalu/goa/internal"
@@ -54,14 +55,14 @@ func (t *BGExecTool) Schema() agentic.ToolSchema {
 			"type": "object",
 			"properties": map[string]any{
 				"action": map[string]any{
-					"type": "string", "description": "Action to perform",
+					"type": "string", "description": "action",
 					"enum": []string{"start", "status", "read", "write", "stop", "list"},
 				},
 				"command": map[string]any{
-					"type": "string", "description": "command to start",
+					"type": "string", "description": "command to run",
 				},
 				"id": map[string]any{
-					"type": "string", "description": "process ID for status/read/write/stop",
+					"type": "string", "description": "process id",
 				},
 				"workdir": map[string]any{
 					"type": "string", "description": "working directory",
@@ -74,7 +75,10 @@ func (t *BGExecTool) Schema() agentic.ToolSchema {
 					"type": "string", "description": "stdin input",
 				},
 				"tail_lines": map[string]any{
-					"type": "integer", "description": "lines to read (default: 20)",
+					"type": "integer", "description": "lines to read",
+				},
+				"notify": map[string]any{
+					"type": "boolean", "description": "start: tell me when it exits",
 				},
 			},
 			"required": []string{"action"},
@@ -91,6 +95,7 @@ type bgExecParams struct {
 	Env       map[string]string `json:"env"`
 	Input     string            `json:"input"`
 	TailLines int               `json:"tail_lines"`
+	Notify    bool              `json:"notify"`
 }
 
 // Execute runs the requested background process action.
@@ -136,6 +141,7 @@ func (t *BGExecTool) LongDoc() string  { return readDoc(bgexecDocs, "bgexec.long
 func (t *BGExecTool) Examples() []string {
 	return []string{
 		`{"action": "start", "command": "npm run dev"}`,
+		`{"action": "start", "command": "go test ./...", "notify": true}`,
 		`{"action": "status", "id": "proc-1"}`,
 		`{"action": "read", "id": "proc-1", "tail_lines": 50}`,
 		`{"action": "stop", "id": "proc-1"}`,
@@ -150,11 +156,37 @@ func (t *BGExecTool) start(p bgExecParams) (string, error) {
 		}
 	}
 
-	task, err := t.mgr.Start(p.Command, p.Workdir, p.Env)
+	task, err := t.mgr.StartWithNotify(p.Command, p.Workdir, p.Env, p.Notify)
 	if err != nil {
 		return "", bgErr("start_failed", err.Error())
 	}
-	return fmt.Sprintf("[bg_exec: start] Process %s started — PID %d\nCommand: %s", task.ID, task.PID, p.Command), nil
+	out := fmt.Sprintf("[bg_exec: start] Process %s started — PID %d\nCommand: %s", task.ID, task.PID, p.Command)
+	if p.Notify {
+		out += fmt.Sprintf("\nNotification: you will be told when %s exits — keep working, do not poll status.", task.ID)
+	}
+	return out, nil
+}
+
+// bgNoticeCommandMax bounds the command echoed in a completion notice.
+const bgNoticeCommandMax = 200
+
+// BGNoticeText renders the message the agent receives when a background
+// process it asked about exits on its own. It carries identity, outcome and
+// the way to read the output — never the output itself: process output is
+// untrusted (build logs, fetched pages) and must not be what starts an
+// agent turn. The text is one paragraph so it survives being merged with
+// other queued messages.
+func BGNoticeText(task *background.Task) string {
+	status := string(task.Status)
+	duration := ""
+	if task.EndTime != nil {
+		duration = " after " + task.EndTime.Sub(task.StartTime).Round(time.Second).String()
+	}
+	command := truncateCommand(strings.ReplaceAll(task.Command, "\n", " "), bgNoticeCommandMax)
+	return fmt.Sprintf(
+		"[bg_exec] Background process %s exited on its own: %s (exit code %d)%s. Command: %s. "+
+			"Read its output with {\"action\":\"read\",\"id\":%q} if you need it; it is not included here.",
+		task.ID, status, task.ExitCode, duration, command, task.ID)
 }
 
 func (t *BGExecTool) status(p bgExecParams) (string, error) {

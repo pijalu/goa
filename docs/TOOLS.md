@@ -372,22 +372,37 @@ Runs shell commands on SSH hosts using the system `ssh` binary.
 
 ### `bg_exec` — Background process execution
 
-Starts a background process with pipe I/O (stdin/stdout/stderr).
+Manages long-running background processes with pipe I/O (stdin/stdout/stderr).
+Output is buffered in a 10,000-line ring buffer per stream and teed to disk.
 
 **Parameters:**
 | Field | Type | Description |
 |-------|------|-------------|
-| `command` | string | Command to run (required) |
-| `args` | array | Command arguments (optional) |
-| `stdin` | string | Stdin content (optional) |
-| `timeout` | number | Timeout in seconds (optional) |
+| `action` | string | `start` \| `status` \| `read` \| `write` \| `stop` \| `list` (required) |
+| `command` | string | Shell command to run (required for `start`) |
+| `id` | string | Process id, e.g. `proc-1` (required for `status`/`read`/`write`/`stop`) |
+| `workdir` | string | Working directory (optional) |
+| `env` | object | Extra environment variables (optional) |
+| `input` | string | Stdin text for `write` (optional) |
+| `tail_lines` | integer | Lines per stream for `read` (default 20) |
+| `notify` | boolean | `start` only: ask to be told when the process exits on its own (optional) |
+
+**Completion notifications.** `start` with `notify: true` registers a
+completion request. When the process exits on its own, the agent receives a
+`[bg_exec] Background process proc-N exited …` system message — at its next
+step if it is still working, or as a new turn if it is idle — carrying the
+exit code, duration and how to `read` the output (never the output itself,
+which is untrusted). This replaces status polling and `sleep` loops: start
+the build, keep working, act on the notification. No notification is sent
+when the process is stopped (`stop`, goa shutdown) or when it outlives a goa
+restart.
 
 **Example:**
 ```json
 {
-  "command": "npm",
-  "args": ["test"],
-  "timeout": 120
+  "action": "start",
+  "command": "go test ./...",
+  "notify": true
 }
 ```
 

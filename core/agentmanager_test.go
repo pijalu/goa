@@ -120,7 +120,7 @@ func TestAgentManager_ExecuteRunner_DoesNotBlockInternalChannelInTUIMode(t *test
 	go func() {
 		defer close(done)
 		for i := 0; i < 150; i++ {
-			am.executeRunner(ctx, &cancelRunner{}, "hello", nil)
+			am.executeRunner(ctx, &cancelRunner{}, "hello", nil, nil)
 		}
 	}()
 

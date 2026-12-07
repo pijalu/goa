@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/event"
@@ -82,14 +81,25 @@ type agentRunner interface {
 	RunWithImages(ctx context.Context, input string, images []string) error
 }
 
-// steeringSourceAdapter adapts *SteeringQueue (Flush) to the agentic
-// SteeringSource interface (Drain) so the agent can poll for mid-turn steering
-// between stream rounds.
+// steeringSourceAdapter adapts *SteeringQueue to the agentic SteeringSource
+// interface so the agent can poll for mid-turn steering between stream
+// rounds. It also implements TaggedSteeringSource so queued host notices keep
+// their metadata when woven into the turn.
 type steeringSourceAdapter struct{ q *SteeringQueue }
 
 func (a steeringSourceAdapter) Drain() []string { return a.q.Flush() }
 
+// DrainTagged implements agentic.TaggedSteeringSource.
+func (a steeringSourceAdapter) DrainTagged() []agentic.SteeringEntry { return a.q.FlushEntries() }
+
 func (am *AgentManager) runAgentTurn(ctx context.Context, cancel context.CancelFunc, gen int, runner agentRunner, input string, images []string) {
+	am.runAgentTurnOrigin(ctx, cancel, gen, runner, input, images, turnOriginUser, nil)
+}
+
+// runAgentTurnOrigin runs one manager-owned turn. origin and meta come from
+// the dispatcher (SendUserInputWithImages: user; Notify: notice + tag) and
+// shape the turn's entry behaviour and the message the agent records.
+func (am *AgentManager) runAgentTurnOrigin(ctx context.Context, cancel context.CancelFunc, gen int, runner agentRunner, input string, images []string, origin turnOrigin, meta map[string]string) {
 	// turnEndedCleanly gates the post-turn hook: a panicking turn must not
 	// re-drive goals (the agent may panic again). The hook itself runs in the
 	// cleanup defer — AFTER am.running is cleared and steering dispatched —
@@ -107,8 +117,7 @@ func (am *AgentManager) runAgentTurn(ctx context.Context, cancel context.CancelF
 		am.running = false
 		// Capture pending steering while holding the lock so finalizeTurn
 		// cannot overwrite it after we release.
-		pending := am.pendingSteering
-		am.pendingSteering = ""
+		pending, notices := am.takeLeftoverSteeringLocked()
 		// Capture any armed loop auto-resume. Steering takes precedence: a
 		// user who typed mid-turn wants their message delivered, not an
 		// automated resume on top of it.
@@ -134,6 +143,10 @@ func (am *AgentManager) runAgentTurn(ctx context.Context, cancel context.CancelF
 			am.emitSteeringInjected(resume)
 			_ = am.SendUserInput(resume)
 		}
+		// Host notices left undelivered go last: typed input and the loop
+		// auto-resume keep precedence, and each notice becomes its own
+		// system-originated turn (or is re-queued if one of those started).
+		am.dispatchNotices(notices)
 
 		if turnEndedCleanly && am.postTurnHook != nil {
 			am.postTurnHook()
@@ -149,9 +162,11 @@ func (am *AgentManager) runAgentTurn(ctx context.Context, cancel context.CancelF
 	// repeat counters: the guardrail stops a runaway exchange, never the
 	// session (runaway-loop bricking). Goal continuation turns
 	// bypass runAgentTurn and keep their guardrail state so cross-turn
-	// driver loops still latch. Optional interface: test runners need not
-	// implement it.
-	if lr, ok := runner.(interface{ ResetLoopStop() }); ok {
+	// driver loops still latch. A host notice turn (background-process
+	// completion) is not a human deciding to retry and keeps the latch too:
+	// if the guardrail stopped the session, a finished process must not be
+	// what resumes it. Optional interface: test runners need not implement it.
+	if lr, ok := runner.(interface{ ResetLoopStop() }); ok && origin != turnOriginNotify {
 		lr.ResetLoopStop()
 	}
 	// Defense in depth: a turn that ends without EventEnd (loop-detector
@@ -161,20 +176,16 @@ func (am *AgentManager) runAgentTurn(ctx context.Context, cancel context.CancelF
 	if am.loopDetector != nil {
 		am.loopDetector.ResetThinking()
 	}
-	am.executeRunner(ctx, runner, input, images)
+	am.executeRunner(ctx, runner, input, images, meta)
 
-	// After the runner finishes, flush any steering still pending and queue it
-	// as the next user turn. Mid-turn steering is normally already woven into
-	// the turn by the agent's between-round drain (SetSteeringSource); only
+	// After the runner finishes, flush any steering still pending and stash it
+	// for the post-turn dispatch. Mid-turn steering is normally already woven
+	// into the turn by the agent's between-round drain (SetSteeringSource); only
 	// leftovers remain — steering typed during the final no-tool round (which
 	// has no subsequent round to drain into), or during a turn that errored or
-	// was interrupted before draining.
-	am.mu.Lock()
-	pending := am.steering.Flush()
-	if len(pending) > 0 {
-		am.pendingSteering = strings.Join(pending, "\n\n")
-	}
-	am.mu.Unlock()
+	// was interrupted before draining. Tagged host notices are kept apart so
+	// they are dispatched as notice turns, not merged into typed input.
+	am.stashLeftoverSteering(am.steering.FlushEntries(), "\n\n")
 
 	turnEndedCleanly = true
 }
@@ -209,13 +220,26 @@ func (am *AgentManager) recoverTurnPanic() {
 	}
 }
 
-// executeRunner runs the agent and emits an EventEnd on error. It is split
-// out of runAgentTurn to keep the turn lifecycle within the complexity budget.
-func (am *AgentManager) executeRunner(ctx context.Context, runner agentRunner, input string, images []string) {
+// executeRunner runs the agent turn and emits an EventEnd on error. It is
+// split out of runAgentTurn to keep the turn lifecycle within the complexity
+// budget. A turn carrying host metadata (a notice turn) goes through the
+// notice turn) goes through the runner's optional RunWithMetadata so the
+// recorded user message keeps its tag; runners without it (tests) fall back
+// to the plain paths.
+func (am *AgentManager) executeRunner(ctx context.Context, runner agentRunner, input string, images []string, meta map[string]string) {
 	var err error
-	if len(images) > 0 {
+	switch {
+	case len(meta) > 0 && len(images) == 0:
+		if rm, ok := runner.(interface {
+			RunWithMetadata(ctx context.Context, input string, metadata map[string]string) error
+		}); ok {
+			err = rm.RunWithMetadata(ctx, input, meta)
+		} else {
+			err = runner.Run(ctx, input)
+		}
+	case len(images) > 0:
 		err = runner.RunWithImages(ctx, input, images)
-	} else {
+	default:
 		err = runner.Run(ctx, input)
 	}
 	if err == nil {

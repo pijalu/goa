@@ -59,10 +59,19 @@ func (a *App) handleStreamContent(ev *agentic.OutputEvent) {
 
 // handleUserOrSystemContent renders user/system-role stream events. Live user
 // content is suppressed (the submit handler already rendered it) except for
-// replayed history and mid-turn drained steering, both of which must appear.
+// replayed history, mid-turn drained steering and host notices, all of which
+// must appear.
 func (a *App) handleUserOrSystemContent(ev *agentic.OutputEvent) {
 	if ev.Role == agentic.User && ev.Text != "" {
 		switch {
+		case isSystemNotification(ev):
+			// Host-originated notice (background-process completion, delivered
+			// as a notice turn or woven mid-turn as tagged steering). The model
+			// receives it as a user message; the human sees a system line — it is
+			// not something the user typed, and the steering bubble (if any) is
+			// about typed input, so it is left alone. Checked before replay so a
+			// restored session renders it the same way.
+			a.subs.chat.AddSystemMessage(ev.Text)
 		case isSteeringDrained(ev):
 			// Mid-turn steering was drained from the queue and woven into the
 			// conversation: clear the pending bubble and show the consumed text

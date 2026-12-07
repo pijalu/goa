@@ -48,6 +48,11 @@ type Task struct {
 	Workdir   string            `json:"workdir,omitempty"`
 	Env       map[string]string `json:"env,omitempty"`
 	OutputDir string            `json:"output_dir"`
+	// Notify records that the requester wants to be told when the process
+	// exits on its own (Manager.OnExit). It is part of the durable record so
+	// the request survives a restart of the host; a task reattached after a
+	// restart has no exit watcher and drops the flag (reconcileLoaded).
+	Notify bool `json:"notify,omitempty"`
 }
 
 // Manager is a durable registry of background tasks.
@@ -57,6 +62,13 @@ type Manager struct {
 	tasks   map[string]*Task
 	procs   map[string]*runningProc
 	counter int
+	// onExit, when set, is invoked once for every task started with
+	// notify=true that exits on its own (completed or error) — never for a
+	// task that was stopped, so a host shutdown (StopAll) does not surface
+	// as a flood of completions. It runs on the task's exit goroutine, after
+	// the final status is recorded and persisted, with a snapshot of the
+	// task; it must not call back into the Manager's Stop paths.
+	onExit func(*Task)
 }
 
 // runningProc holds the runtime handles for an active task.
@@ -101,6 +113,22 @@ func NewManager(path string) (*Manager, error) {
 // The returned Task is a snapshot; callers may inspect it without holding a
 // lock. Mutating it does not affect the manager's internal state.
 func (m *Manager) Start(command, workdir string, env map[string]string) (*Task, error) {
+	return m.StartWithNotify(command, workdir, env, false)
+}
+
+// SetOnExit installs the completion callback (see Manager.onExit). Passing
+// nil removes it.
+func (m *Manager) SetOnExit(fn func(*Task)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onExit = fn
+}
+
+// StartWithNotify is Start with a completion request: when notify is true and
+// the process exits on its own, Manager.OnExit is invoked with the final
+// task snapshot. The decision is taken atomically with the registration so
+// a process that exits immediately cannot slip past the request.
+func (m *Manager) StartWithNotify(command, workdir string, env map[string]string, notify bool) (*Task, error) {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/bash"
@@ -147,6 +175,7 @@ func (m *Manager) Start(command, workdir string, env map[string]string) (*Task, 
 		Workdir:   workdir,
 		Env:       env,
 		OutputDir: outputDir,
+		Notify:    notify,
 	}
 	m.tasks[id] = task
 	proc := &runningProc{
@@ -305,7 +334,6 @@ func (m *Manager) waitForExit(task *Task, proc *runningProc) {
 
 	endTime := time.Now()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	switch {
 	case proc.killed.Load():
 		task.Status = StatusKilled
@@ -319,7 +347,17 @@ func (m *Manager) waitForExit(task *Task, proc *runningProc) {
 	}
 	task.EndTime = &endTime
 	_ = m.persistLocked()
+	// Snapshot and callback under the same lock so SetOnExit/Stop racing
+	// here cannot observe a half-finalised task; the callback itself runs
+	// outside the lock (it may call back into the Manager).
+	final := cloneTask(task)
+	notify := task.Notify && task.Status != StatusKilled
+	onExit := m.onExit
+	m.mu.Unlock()
 	close(proc.done)
+	if notify && onExit != nil {
+		onExit(final)
+	}
 }
 
 func (m *Manager) terminate(proc *runningProc, grace time.Duration) {
@@ -420,9 +458,19 @@ func (m *Manager) load() error {
 // reconciles the status of tasks that were still running when the previous
 // process exited.
 func (m *Manager) reconcileLoaded() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	changed := false
 	for id, t := range m.tasks {
 		if n := procNumber(id); n > m.counter {
 			m.counter = n
+		}
+		// A notify request cannot be honoured across a restart: a reattached
+		// task has no exit watcher, so nothing would ever deliver it. Drop it
+		// rather than leave a request that silently never completes.
+		if t.Notify {
+			t.Notify = false
+			changed = true
 		}
 		if t.Status != StatusRunning {
 			continue
@@ -434,8 +482,12 @@ func (m *Manager) reconcileLoaded() {
 			t.ExitCode = -1
 			end := time.Now()
 			t.EndTime = &end
+			changed = true
 		}
 		// If still alive, leave it Running so Stop/StopAll can kill it by PID.
+	}
+	if changed {
+		_ = m.persistLocked()
 	}
 }
 

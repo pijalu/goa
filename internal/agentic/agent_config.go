@@ -196,6 +196,24 @@ type SteeringSource interface {
 	Drain() []string
 }
 
+// SteeringEntry is one drained steering message with the host metadata to
+// attach to the woven history message (merged over metaSteeringDrained).
+// Metadata is never sent to the provider; hosts read it to render the entry
+// correctly — e.g. a host-originated notice tagged "category:
+// system-notification" is shown as a system line, not as user input.
+type SteeringEntry struct {
+	Text     string
+	Metadata map[string]string
+}
+
+// TaggedSteeringSource is the optional, metadata-carrying extension of
+// SteeringSource. drainSteeringIntoHistory prefers DrainTagged when the
+// source implements it; a plain SteeringSource keeps working untagged.
+type TaggedSteeringSource interface {
+	SteeringSource
+	DrainTagged() []SteeringEntry
+}
+
 // SetSteeringSource wires the queue the agent polls between stream rounds for
 // mid-turn steering. Pass nil to disable (tests / single-shot runners).
 func (a *Agent) SetSteeringSource(s SteeringSource) {
@@ -228,18 +246,34 @@ func (a *Agent) drainSteeringIntoHistory() {
 	if src == nil {
 		return
 	}
-	pending := src.Drain()
-	for _, text := range pending {
-		text = strings.TrimSpace(text)
+	for _, entry := range drainSteeringEntries(src) {
+		text := strings.TrimSpace(entry.Text)
 		if text == "" {
 			continue
 		}
-		msg := Message{Type: Content, Role: User, Content: text, Metadata: map[string]string{metaSteeringDrained: "true"}}
+		meta := map[string]string{metaSteeringDrained: "true"}
+		for k, v := range entry.Metadata {
+			meta[k] = v
+		}
+		msg := Message{Type: Content, Role: User, Content: text, Metadata: meta}
 		a.mu.Lock()
 		a.history = append(a.history, msg)
 		a.mu.Unlock()
 		a.emitMessage(msg)
 	}
+}
+
+// drainSteeringEntries drains a steering source, keeping host metadata when
+// the source can supply it.
+func drainSteeringEntries(src SteeringSource) []SteeringEntry {
+	if tagged, ok := src.(TaggedSteeringSource); ok {
+		return tagged.DrainTagged()
+	}
+	var entries []SteeringEntry
+	for _, text := range src.Drain() {
+		entries = append(entries, SteeringEntry{Text: text})
+	}
+	return entries
 }
 
 // InjectSystemMessage appends a system message to the conversation history.

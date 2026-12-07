@@ -66,15 +66,18 @@ type AgentManager struct {
 	agentDriven          *AgentDrivenGate
 	steering             *SteeringQueue
 	pendingSteering      string // steering text saved during finalizeTurn, dispatched after am.running=false
-	companionBuf         strings.Builder
-	goalStateProvider    agentic.GoalStateProvider
-	stickyProvider       agentic.StickyProvider
-	preTurnProvider      agentic.PreTurnProvider
-	spillPolicyFactory   func(sessionID string) agentic.SpillPolicy
-	postTurnHook         func()
-	lifecycleRegistry    LifecycleRegistry
-	projectDir           string
-	confirmTool          func(ctx context.Context, toolName, input string) (bool, error)
+	// pendingNotices holds tagged host notices (Notify) left undelivered by
+	// a finished turn; dispatched as notice turns after am.running=false.
+	pendingNotices     []agentic.SteeringEntry
+	companionBuf       strings.Builder
+	goalStateProvider  agentic.GoalStateProvider
+	stickyProvider     agentic.StickyProvider
+	preTurnProvider    agentic.PreTurnProvider
+	spillPolicyFactory func(sessionID string) agentic.SpillPolicy
+	postTurnHook       func()
+	lifecycleRegistry  LifecycleRegistry
+	projectDir         string
+	confirmTool        func(ctx context.Context, toolName, input string) (bool, error)
 
 	// goalTokenRecorder is called with the latest total token count for
 	// the active agent turn. Used by the goal system to track token budget.
@@ -303,20 +306,7 @@ func (am *AgentManager) SendUserInputWithImages(input string, images []string) e
 	// lost the session's cache stats exactly while a goal ran (the finalized
 	// TurnRecord came out empty).
 	am.turnRecorder.ResetTurn(time.Now())
-
-	ctx, cancel := context.WithCancel(context.Background())
-	am.mu.Lock()
-	am.cancelGen++
-	gen := am.cancelGen
-	am.running = true
-	am.cancel = cancel
-	am.cancelSource = ""
-	am.cancelReason = ""
-	am.loopStopReason = ""
-	am.mu.Unlock()
-
-	go am.runAgentTurn(ctx, cancel, gen, agent, input, images)
-	return nil
+	return am.startTurn(agent, input, images, turnOriginUser, nil)
 }
 
 // StopSession stops the active agent session.

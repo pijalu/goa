@@ -179,3 +179,83 @@ func assertPrefixExtension(t *testing.T, earlier, later []schema.Message) {
 		}
 	}
 }
+
+// taggedSteeringSource is a SteeringSource that also implements
+// TaggedSteeringSource, so drained entries carry host metadata.
+type taggedSteeringSource struct {
+	steeringTestSource
+	meta map[string]map[string]string
+}
+
+func (s *taggedSteeringSource) AppendTagged(text string, meta map[string]string) {
+	s.meta[text] = meta
+	s.steeringTestSource.Add(text)
+}
+
+// DrainTagged returns the queued texts with their metadata.
+func (s *taggedSteeringSource) DrainTagged() []SteeringEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]SteeringEntry, 0, len(s.pending))
+	for _, text := range s.pending {
+		out = append(out, SteeringEntry{Text: text, Metadata: s.meta[text]})
+	}
+	s.pending = nil
+	return out
+}
+
+// TestAgent_SteeringDrainCarriesMetadata: when the steering source can
+// supply metadata, the woven user message keeps it alongside the
+// steering_drained tag, so the host can render a host-originated notice
+// (e.g. a background-process completion queued while the agent was busy)
+// as a system line instead of as text the user supposedly typed.
+func TestAgent_SteeringDrainCarriesMetadata(t *testing.T) {
+	src := &taggedSteeringSource{steeringTestSource: steeringTestSource{}, meta: map[string]map[string]string{}}
+	p := &steeringCaptureProvider{
+		api:      provider.Api("test-steering-meta"),
+		toolName: "mock_tool",
+		onAfterFirst: func() {
+			src.AppendTagged("[bg_exec] proc-1 finished", map[string]string{"category": "system-notification"})
+		},
+	}
+	provider.RegisterApiProvider(p)
+
+	agent := NewAgent(Config{
+		Model:        testModel(p.API()),
+		SystemPrompt: "You are a test assistant.",
+		Logger:       NewLogger(Error),
+		Tools: []Tool{mockTool{
+			name:   "mock_tool",
+			schema: ToolSchema{Name: "mock_tool", Description: "test"},
+		}},
+	})
+	agent.SetSteeringSource(src)
+
+	go func() {
+		for range agent.Output {
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := agent.Run(ctx, "do the work"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	var found *Message
+	for i := range agent.GetHistory() {
+		m := agent.GetHistory()[i]
+		if m.Role == User && strings.Contains(m.Content, "proc-1 finished") {
+			found = &m
+		}
+	}
+	if found == nil {
+		t.Fatal("steering notice not woven into history")
+	}
+	if found.Metadata[metaSteeringDrained] != "true" {
+		t.Errorf("drained message lacks %s tag: %v", metaSteeringDrained, found.Metadata)
+	}
+	if found.Metadata["category"] != "system-notification" {
+		t.Errorf("drained message lost its host metadata: %v", found.Metadata)
+	}
+}

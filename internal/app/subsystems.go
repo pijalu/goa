@@ -352,6 +352,11 @@ func InitSubsystems(cfg *config.Config, loader *config.CascadeLoader, projectDir
 	// start of the next turn (user turns and goal continuation turns alike).
 	wireScheduleDelivery(agentBundle.agentMgr, subs.scheduleStore)
 
+	// Background-process completions the agent asked about (bg_exec notify)
+	// reach it as host notices — mid-turn at the next round boundary, or as
+	// a system-originated turn when idle — instead of status polling.
+	wireBackgroundNotifications(agentBundle.agentMgr, subs.bgMgr)
+
 	// Steering queue: shared between AgentManager (consumes at turn end) and
 	// TUI submit handler (appends while a turn is running).
 	steeringQueue := core.NewSteeringQueue()

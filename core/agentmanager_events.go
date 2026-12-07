@@ -261,18 +261,13 @@ func (am *AgentManager) finalizeTurn() {
 		am.loopDetector.ResetThinking()
 	}
 
-	pending := am.steering.Flush()
+	// Leftover steering: typed input is stashed for the post-turn dispatch,
+	// tagged host notices are kept apart (dispatched as notice turns).
+	am.stashLeftoverSteering(am.steering.FlushEntries(), "\n")
 	mainOutput := am.companionBuf.String()
 	am.companionBuf.Reset()
 
 	am.companion.RunPostTurn(mainOutput, am.emitFlash)
-
-	if len(pending) > 0 {
-		merged := strings.Join(pending, "\n")
-		am.mu.Lock()
-		am.pendingSteering = merged
-		am.mu.Unlock()
-	}
 }
 
 func (am *AgentManager) logEvent(event agentic.OutputEvent) {

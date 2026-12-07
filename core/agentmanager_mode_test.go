@@ -183,7 +183,7 @@ func TestAgentManager_LoopStopReason_EmitsClearEventEnd(t *testing.T) {
 	am.handleLoopWarning(LoopInterrupt)
 
 	runner := &canceledRunner{}
-	am.executeRunner(ctx, runner, "hello", nil)
+	am.executeRunner(ctx, runner, "hello", nil, nil)
 
 	var got event.AgentEvent
 	select {
@@ -220,7 +220,7 @@ func TestAgentManager_UserInterruptHasExplicitProvenance(t *testing.T) {
 	if err := am.Interrupt(); err != nil {
 		t.Fatal(err)
 	}
-	am.executeRunner(ctx, &canceledRunner{}, "hello", nil)
+	am.executeRunner(ctx, &canceledRunner{}, "hello", nil, nil)
 	got := <-bus.Agent
 	if got.Event.Metadata["cancel_source"] != "user_interrupt" || got.Event.Metadata["cancelled_by_user"] != "true" {
 		t.Fatalf("user interrupt provenance = %v", got.Event.Metadata)
@@ -234,7 +234,7 @@ func TestAgentManager_ExternalContextCancellationHasUnknownSource(t *testing.T) 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	am.executeRunner(ctx, &canceledRunner{}, "hello", nil)
+	am.executeRunner(ctx, &canceledRunner{}, "hello", nil, nil)
 	select {
 	case got := <-bus.Agent:
 		if got.Event.Metadata["cancel_source"] != "external_context" {

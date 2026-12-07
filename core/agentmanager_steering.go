@@ -16,21 +16,25 @@ import (
 // pending bubble never clears. Emits SteeringInjected so the UI clears the
 // bubble and renders the consumed text. No-op when both buffers are empty.
 func (am *AgentManager) DispatchPendingSteering() {
+	entries := am.steering.FlushEntries()
 	am.mu.Lock()
 	stashed := am.pendingSteering
 	am.pendingSteering = ""
+	stashedNotices := am.pendingNotices
+	am.pendingNotices = nil
 	am.mu.Unlock()
 
-	pending := am.steering.Flush()
+	plain, notices := splitSteering(entries)
 	if stashed != "" {
-		pending = append([]string{stashed}, pending...)
+		plain = append([]string{stashed}, plain...)
 	}
-	if len(pending) == 0 {
-		return
+	notices = append(stashedNotices, notices...)
+	if len(plain) > 0 {
+		text := strings.Join(plain, "\n\n")
+		am.emitSteeringInjected(text)
+		_ = am.SendUserInput(text)
 	}
-	text := strings.Join(pending, "\n\n")
-	am.emitSteeringInjected(text)
-	_ = am.SendUserInput(text)
+	am.dispatchNotices(notices)
 }
 
 // SteeringQueue returns the session's steering queue. The TUI uses it to
