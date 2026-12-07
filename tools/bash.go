@@ -126,15 +126,15 @@ const (
 	DefaultMaxCaptureBytes = 10 * 1024 * 1024
 )
 
-// bashProcessWaitDelay bounds how long Wait may keep blocking on inherited
-// stdout/stderr pipes after the shell itself is gone.
+// processWaitDelay bounds how long Wait may keep blocking on inherited
+// stdout/stderr pipes after the direct child itself is gone.
 //
 // Without it a killed command still blocks the tool call until every child that
 // inherited the pipe exits: `sleep 60` with timeout 3 returned after 65s on
 // Windows (a backgrounded child delayed Linux the same way). The timeout "fired"
 // but the tool call, and the turn's elapsed timer, kept running. With the delay,
 // Wait unblocks shortly after the kill and the captured output is still complete.
-const bashProcessWaitDelay = 2 * time.Second
+const processWaitDelay = 2 * time.Second
 
 // LoopHints supplies tool-loop-controller metadata so the controller does not
 // need to special-case the "bash" name: raw arguments heal under "command",
@@ -360,7 +360,7 @@ func (t *BashTool) runCommand(ctx context.Context, p *bashParams) ([]byte, time.
 	cmd.Env = buildCommandEnv(p.Env)
 
 	var stdout, stderr bytes.Buffer
-	capture := newCaptureWriter(&stdout, &stderr, t.captureLimit(), func() { killBashProcessTree(cmd) })
+	capture := newCaptureWriter(&stdout, &stderr, t.captureLimit(), func() { killProcessTree(cmd) })
 	cmd.Stdout = capture.stdoutWriter()
 	cmd.Stderr = capture.stderrWriter()
 
@@ -402,11 +402,11 @@ func (t *BashTool) runCommand(ctx context.Context, p *bashParams) ([]byte, time.
 	case <-ctx.Done():
 		// Turn cancellation: kill the whole process tree promptly so a stopped
 		// turn does not keep child processes alive until the bash timeout.
-		killBashProcessTree(cmd)
+		killProcessTree(cmd)
 		<-done
 	case <-time.After(time.Duration(timeoutS) * time.Second):
 		timedOut = true
-		killBashProcessTree(cmd)
+		killProcessTree(cmd)
 		<-done
 	}
 
@@ -999,9 +999,9 @@ func newBashCommand(shell, command string) *exec.Cmd {
 	args := append(shellInvocationArgs(shell), command)
 	cmd := exec.Command(shell, args...)
 	// Never let Wait block on a pipe held by a surviving descendant; see
-	// bashProcessWaitDelay.
-	cmd.WaitDelay = bashProcessWaitDelay
-	return configureBashCommand(cmd)
+	// processWaitDelay.
+	cmd.WaitDelay = processWaitDelay
+	return configureProcessGroup(cmd)
 }
 
 // exitCode extracts the exit code from an exec error.

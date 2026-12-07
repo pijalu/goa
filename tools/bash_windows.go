@@ -148,17 +148,16 @@ func userLoginShell() string {
 	return os.Getenv("COMSPEC")
 }
 
-// configureBashCommand leaves the shell in its default process group on
-// Windows.  Process-tree termination is handled by taskkill in
-// killBashProcessTree.
-func configureBashCommand(cmd *exec.Cmd) *exec.Cmd {
+// configureProcessGroup leaves the command in its default process group on
+// Windows. Process-tree termination is handled by taskkill in killProcessTree.
+func configureProcessGroup(cmd *exec.Cmd) *exec.Cmd {
 	return cmd
 }
 
-// killBashProcessTree kills the shell and any child processes: the job object
+// killProcessTree kills the command and any child processes: the job object
 // when one was created (authoritative, catches the whole tree), with taskkill and
 // Process.Kill as fallbacks.
-func killBashProcessTree(cmd *exec.Cmd) {
+func killProcessTree(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}

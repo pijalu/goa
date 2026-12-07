@@ -12,10 +12,9 @@ import (
 	"syscall"
 )
 
-// configureBashCommand puts the shell in its own process group so that a
-// timeout can kill the entire process tree, not just the shell itself.
-// killProcessTree sends SIGTERM then SIGKILL to the process group on POSIX systems.
-func configureBashCommand(cmd *exec.Cmd) *exec.Cmd {
+// configureProcessGroup puts the command in its own process group so that a
+// timeout can kill the entire process tree, not just the direct child.
+func configureProcessGroup(cmd *exec.Cmd) *exec.Cmd {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
@@ -23,9 +22,9 @@ func configureBashCommand(cmd *exec.Cmd) *exec.Cmd {
 	return cmd
 }
 
-// killBashProcessTree kills the shell and any processes it spawned by
-// sending SIGKILL to its process group.
-func killBashProcessTree(cmd *exec.Cmd) {
+// killProcessTree kills the command and any processes it spawned by sending
+// SIGKILL to its process group.
+func killProcessTree(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
@@ -47,8 +46,8 @@ func userLoginShell() string {
 	return os.Getenv("SHELL")
 }
 
-// trackBashProcess is a no-op on Unix: configureBashCommand already puts the
-// shell in its own process group, which killBashProcessTree signals as a unit.
+// trackBashProcess is a no-op on Unix: configureProcessGroup already puts the
+// command in its own process group, which killProcessTree signals as a unit.
 func trackBashProcess(*exec.Cmd) {}
 
 // releaseBashProcess is a no-op on Unix; the kernel reclaims the process group.

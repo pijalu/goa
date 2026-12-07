@@ -9,6 +9,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"time"
@@ -116,9 +117,11 @@ func (t *SSHBashTool) ExecuteContext(ctx context.Context, input string) (string,
 		}
 	}
 
-	// Execute synchronously under a derived context. This avoids the former
-	// goroutine + timer pattern, which could return while CombinedOutput was
-	// still blocked after a failed Process.Kill.
+	// Execute under a watchdog we own: CommandContext would kill only the
+	// direct ssh process, so a local descendant that inherited the output pipe
+	// could keep the call (and the turn) blocked long after the timeout fired.
+	// Owning the process group lets the timeout kill the whole tree, and
+	// WaitDelay bounds the wait for the pipes afterwards.
 	runCtx := ctx
 	cancel := func() {}
 	if timeoutSec > 0 {
@@ -127,8 +130,7 @@ func (t *SSHBashTool) ExecuteContext(ctx context.Context, input string) (string,
 	defer cancel()
 	start := time.Now()
 	cmd := exec.CommandContext(runCtx, "ssh", sshArgs...)
-	output, runErr := cmd.CombinedOutput()
-	result := execResult{output: output, err: runErr}
+	result := runSSHCommand(runCtx, cmd)
 	if ctx.Err() != nil {
 		return "", &internal.ToolError{
 			Tool: "ssh_bash", Type: "cancelled",
@@ -159,6 +161,37 @@ func (t *SSHBashTool) ExecuteContext(ctx context.Context, input string) (string,
 }
 
 var _ agentic.ContextTool = (*SSHBashTool)(nil)
+
+// runSSHCommand runs cmd to completion, its timeout, or its cancellation, and
+// always reaps it before returning: the process group is killed, then Wait is
+// awaited so no goroutine and no zombie is left behind. Output keeps stdout
+// before stderr, matching the documented result format.
+func runSSHCommand(runCtx context.Context, cmd *exec.Cmd) execResult {
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = processWaitDelay
+	configureProcessGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		return execResult{err: err}
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var runErr error
+	select {
+	case runErr = <-done:
+	case <-runCtx.Done():
+		killProcessTree(cmd)
+		runErr = <-done
+	}
+	output := append(stdout.Bytes(), stderr.Bytes()...)
+	if errors.Is(runErr, exec.ErrWaitDelay) {
+		// A descendant kept the pipe open after the child exited; the child
+		// itself finished, so this is not a failure of the command.
+		runErr = nil
+	}
+	return execResult{output: output, err: runErr}
+}
 
 func (t *SSHBashTool) IsRetryable(err error) bool { return false }
 

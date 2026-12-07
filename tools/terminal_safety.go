@@ -82,12 +82,24 @@ func findBlockedCommands(command string, extraBlocked []string) []string {
 	return out
 }
 
+// mergeBlocked returns the effective blocklist: the built-in set plus any
+// caller-supplied extras. The extras are merged into a COPY — on POSIX
+// blockedCommands hands back the package-level map, so merging in place would
+// write to a shared global from the read path, which races whenever two tool
+// calls check safety concurrently.
 func mergeBlocked(extra []string) map[string]bool {
 	all := blockedCommands()
-	for _, b := range extra {
-		all[strings.ToLower(b)] = true
+	if len(extra) == 0 {
+		return all
 	}
-	return all
+	merged := make(map[string]bool, len(all)+len(extra))
+	for name := range all {
+		merged[name] = true
+	}
+	for _, b := range extra {
+		merged[strings.ToLower(b)] = true
+	}
+	return merged
 }
 
 func scanCommandPosition(tokens []string, allBlocked map[string]bool) map[string]bool {

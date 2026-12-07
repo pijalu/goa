@@ -16,7 +16,7 @@ import (
 // flight (widget running, spinner active), pressing ESC must reach the app's
 // escape handler — i.e. the key is NOT swallowed by the running-tool state,
 // the chat viewport, or any overlay. The downstream kill mechanics
-// (Interrupt → ctx cancel → killBashProcessTree) are covered separately by
+// (Interrupt → ctx cancel → killProcessTree) are covered separately by
 // tools/bash_test.go TestBashTool_ExecuteContext_CancelInterruptsLongCommand.
 func TestEscapeReachesInterruptWhileToolRuns(t *testing.T) {
 	sc := newUIScenario(t, 100, 24)
