@@ -285,9 +285,10 @@ type goalStage struct {
 	// restart mid-verification simply re-challenges the next complete attempt.
 	pendingVerification bool
 	// verifyFailures counts consecutive failed machine verifications
-	// (verifyCommand non-zero or judge FAIL). At maxVerifyFailures the goal
-	// is auto-blocked for user review instead of looping forever. In-memory
-	// only; a session restart resets the streak.
+	// (verifyCommand non-zero or judge FAIL). At maxVerifyFailures the failure
+	// message escalates (stop retrying this completion, fix it or request a
+	// re-scope) — the goal stays active and is never parked for user
+	// acceptance. In-memory only; a session restart resets the streak.
 	verifyFailures int
 	// verifyDisabled records that the recorded verify command was CLEARED by an
 	// explicit user authorization, so completion runs no command and rests on

@@ -359,9 +359,10 @@ func TestRequestComplete_VerifyCommandFailKeepsActive(t *testing.T) {
 	}
 }
 
-// TestRequestComplete_EscalationAutoBlocks: at the configured failure cap the
-// goal is auto-blocked for user review instead of retrying forever.
-func TestRequestComplete_EscalationAutoBlocks(t *testing.T) {
+// TestRequestComplete_EscalationInformsModel: at the configured failure cap the
+// goal stays ACTIVE and the failure is escalated in the MESSAGE only. A failing
+// verification must never park the goal for the user to accept.
+func TestRequestComplete_EscalationInformsModel(t *testing.T) {
 	m := gatedMode(t, DoneGateEvidence)
 	m.SetMaxVerifyFailures(2)
 	verifier := &fakeVerifier{ok: false, output: "still failing"}
@@ -379,7 +380,7 @@ func TestRequestComplete_EscalationAutoBlocks(t *testing.T) {
 	if res.Outcome != CompleteVerifyFailed || !res.Failure.Escalated {
 		t.Fatalf("second failure must escalate, got %v %+v", res.Outcome, res.Failure)
 	}
-	assertAutoBlocked(t, res)
+	assertStillActiveEscalated(t, res, m)
 }
 
 // createVerifyGoal seeds a goal with criterion + verify command for the gate
@@ -397,19 +398,38 @@ func createVerifyGoal(t *testing.T, m *GoalMode, objective, criterion string) {
 	}
 }
 
-// assertAutoBlocked pins the escalation side effects: blocked status with a
-// user-review expectation surfaced in snapshot and failure message.
-func assertAutoBlocked(t *testing.T, res CompleteResult) {
+// assertStillActiveEscalated pins the escalation side effects: the goal stays
+// active, no terminal reason/expectation is recorded, every failure is returned
+// to the model, and the escalated message tells the model to change approach
+// instead of asking the user to accept the failure.
+func assertStillActiveEscalated(t *testing.T, res CompleteResult, m *GoalMode) {
 	t.Helper()
-	if res.Snapshot == nil || res.Snapshot.Status != GoalBlocked {
-		t.Fatalf("escalation must auto-block, got %+v", res.Snapshot)
+	if res.Snapshot == nil || res.Snapshot.Status != GoalActive {
+		t.Fatalf("escalation must keep the goal active, got %+v", res.Snapshot)
 	}
-	if res.Snapshot.TerminalExpectation == nil || !strings.Contains(*res.Snapshot.TerminalExpectation, "user review") {
-		t.Errorf("escalation expectation = %v", res.Snapshot.TerminalExpectation)
+	if res.Snapshot.TerminalExpectation != nil {
+		t.Errorf("escalation must not record a user-facing expectation, got %q", *res.Snapshot.TerminalExpectation)
+	}
+	active := m.GetActiveGoal()
+	if active == nil {
+		t.Fatal("goal must still be the active goal after escalation")
 	}
 	msg := BuildVerifyFailureMessage(res)
-	if !strings.Contains(msg, "auto-BLOCKED") {
-		t.Errorf("escalated message must say the goal was blocked: %q", msg)
+	if !strings.Contains(msg, "still active") || !strings.Contains(msg, "Do NOT retry") {
+		t.Errorf("escalated message must keep ownership with the model: %q", msg)
+	}
+	if strings.Contains(msg, "auto-BLOCKED") || strings.Contains(msg, "ask how to proceed") {
+		t.Errorf("escalated message must not ask the user to accept the failure: %q", msg)
+	}
+}
+
+// TestVerifyFailureMessage_ScopeChangeNeedsUserApproval pins the other half of
+// the ownership rule: the model may REQUEST a criterion/verify-command change,
+// and the message says that change needs the user's approval.
+func TestVerifyFailureMessage_ScopeChangeNeedsUserApproval(t *testing.T) {
+	msg := BuildVerifyFailureMessage(CompleteResult{Failure: &VerifyFailure{Kind: "command", Streak: 3, Escalated: true, Detail: "boom"}})
+	if !strings.Contains(msg, "only if") || !strings.Contains(msg, "user approves") {
+		t.Errorf("escalated message must scope user approval to a requested change: %q", msg)
 	}
 }
 

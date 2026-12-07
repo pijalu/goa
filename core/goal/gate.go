@@ -36,8 +36,10 @@ const (
 const DefaultDoneGate = DoneGateVerify
 
 // DefaultMaxVerifyFailures is the default escalation bound: after this many
-// consecutive machine-verification failures the goal is auto-blocked for
-// user review instead of retrying forever.
+// consecutive machine-verification failures the failure message stops asking
+// for another retry and demands a different approach. The goal is never
+// auto-blocked on a verification failure — a failing check is the model's to
+// fix; only a re-scope of the criterion or verify command needs user approval.
 const DefaultMaxVerifyFailures = 3
 
 // ParseDoneGate normalizes a config value into a DoneGateMode. An empty
@@ -64,8 +66,9 @@ const (
 	// goal stays active and the model must re-confirm with evidence.
 	CompleteChallenged
 	// CompleteVerifyFailed means machine verification (verify command or
-	// judge) rejected the completion; the goal stays active unless the
-	// failure streak escalated it to blocked (see VerifyFailure.Escalated).
+	// judge) rejected the completion; the goal stays active and the model must
+	// fix the failure. At the streak cap the failure is flagged Escalated,
+	// which escalates the MESSAGE only (see VerifyFailure.Escalated).
 	CompleteVerifyFailed
 	// CompleteNoGoal means there was no active goal to complete.
 	CompleteNoGoal
@@ -75,8 +78,7 @@ const (
 type CompleteResult struct {
 	// Snapshot is the goal snapshot at the moment of the outcome: the
 	// completed snapshot for CompleteClosed, the still-active snapshot for
-	// CompleteChallenged, the active (or auto-blocked) snapshot for
-	// CompleteVerifyFailed. Nil for CompleteNoGoal.
+	// CompleteChallenged and CompleteVerifyFailed. Nil for CompleteNoGoal.
 	Snapshot *GoalSnapshot
 	Outcome  CompleteOutcome
 	// Failure carries machine-verification details for CompleteVerifyFailed.
@@ -106,8 +108,11 @@ type VerifyFailure struct {
 	// Streak is the number of consecutive verification failures including
 	// this one.
 	Streak int
-	// Escalated is true when the streak reached the configured cap and the
-	// goal was auto-blocked for user review.
+	// Escalated is true when the streak reached the configured cap. It is a
+	// MESSAGE escalation only: the goal stays active and the model is told to
+	// stop retrying this completion, fix the underlying failure, or request a
+	// criterion/verify-command change (which the user must approve). Never
+	// used to park the goal for user acceptance.
 	Escalated bool
 	// TimedOut marks a command failure caused by the execution bound (the
 	// wrapper timeout), not by the command itself. It is reported so the user
@@ -383,9 +388,13 @@ func (m *GoalMode) finishCompletion(input GoalReasonInput, actor GoalActor, veri
 	return CompleteResult{Snapshot: snap, Outcome: CompleteClosed}, err
 }
 
-// failCompletion records a verification failure: the streak increments, and
-// at the configured cap the goal is auto-blocked for user review instead of
-// looping forever. No-op when the goal state changed while unlocked.
+// failCompletion records a verification failure: the streak increments and the
+// goal STAYS ACTIVE. A failed verification is the model's problem to fix, not a
+// decision for the user to accept, so nothing here parks the goal or stops the
+// turn. At the configured cap the failure is flagged Escalated, which only
+// upgrades the message the model receives ("stop retrying this completion, fix
+// the failure or request a re-scope"). No-op when the goal state changed while
+// unlocked.
 func (m *GoalMode) failCompletion(decision completionDecision, failure *VerifyFailure) CompleteResult {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -404,19 +413,12 @@ func (m *GoalMode) failCompletion(decision completionDecision, failure *VerifyFa
 		state.lastVerifyTimedOutAtMs = boundMs
 		state.lastVerifyTimedOutLimit = failure.TimeoutMs
 	}
+	failure.Escalated = m.maxVerifyFailures > 0 && state.verifyFailures >= m.maxVerifyFailures
 	m.telemetry.Track(TelemetryGoalVerifyFailed, map[string]any{
-		"kind":   failure.Kind,
-		"streak": failure.Streak,
+		"kind":      failure.Kind,
+		"streak":    failure.Streak,
+		"escalated": failure.Escalated,
 	})
-	if m.maxVerifyFailures > 0 && state.verifyFailures >= m.maxVerifyFailures {
-		reason := fmt.Sprintf("verification failed %d times consecutively", state.verifyFailures)
-		expectation := "user review of the completion criterion or verify command"
-		input := GoalReasonInput{Reason: &reason, Expectation: &expectation}
-		snap, _ := m.markBlockedLocked(input, GoalActorSystem)
-		m.telemetry.Track(TelemetryGoalAutoBlocked, map[string]any{"reason": reason})
-		failure.Escalated = true
-		return CompleteResult{Snapshot: snap, Outcome: CompleteVerifyFailed, Failure: failure}
-	}
 	snap := m.toSnapshot(state)
 	return CompleteResult{Snapshot: &snap, Outcome: CompleteVerifyFailed, Failure: failure}
 }
@@ -490,8 +492,10 @@ func BuildVerificationChallenge(snapshot GoalSnapshot) string {
 }
 
 // BuildVerifyFailureMessage builds the tool-result text for a rejected
-// machine verification. The goal stays active (or is auto-blocked at the
-// escalation cap); the message says exactly which and what to do next.
+// machine verification. The goal stays ACTIVE in every case — including at the
+// escalation cap, where the message stops asking for another retry — because a
+// failed verification is the model's to fix, never something the user has to
+// accept. The message always says what to do next.
 func BuildVerifyFailureMessage(result CompleteResult) string {
 	f := result.Failure
 	if f == nil {
@@ -514,8 +518,10 @@ func BuildVerifyFailureMessage(result CompleteResult) string {
 	b.WriteString(f.Detail)
 	b.WriteString("\n\n")
 	if f.Escalated {
-		b.WriteString(fmt.Sprintf("This was failure #%d — the goal was auto-BLOCKED for user review. ", f.Streak))
-		b.WriteString("Explain the situation to the user and ask how to proceed.")
+		b.WriteString(fmt.Sprintf("This was failure #%d in a row without progress. Do NOT retry the same completion. ", f.Streak))
+		b.WriteString("The goal is still active and it is yours to fix: address what the failure shows, then complete again with the new evidence. ")
+		b.WriteString("If — and only if — the recorded completion criterion or the verify command itself is wrong, request that change ")
+		b.WriteString("(`goal` action \"update\" with the new objective/criterion/verifyCommand); a scope change is applied only after the user approves it.")
 		return b.String()
 	}
 	b.WriteString(fmt.Sprintf("Verification failure #%d. The goal is still active: ", f.Streak))

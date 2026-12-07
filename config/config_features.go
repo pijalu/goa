@@ -62,8 +62,11 @@ type GoalsConfig struct {
 	// Nil = default (enabled); explicit false disables machine verification.
 	VerifyCommands *bool `yaml:"verify_commands,omitempty"`
 	// MaxVerifyFailures caps consecutive machine-verification failures
-	// (verify command non-zero or judge FAIL) before the goal is auto-blocked
-	// for user review. 0 = inherit default; -1 = no cap (not recommended).
+	// (verify command non-zero or judge FAIL) before the failure message
+	// escalates to demanding a different approach. The goal is never blocked
+	// by a failure: the model is told and keeps working; only a criterion or
+	// verify-command change it requests needs user approval. 0 = inherit
+	// default; -1 = no cap (not recommended).
 	MaxVerifyFailures int `yaml:"max_verify_failures,omitempty"`
 	// StallTurns is the number of consecutive continuation turns with no
 	// measurable progress (todo transitions or workspace changes) before the

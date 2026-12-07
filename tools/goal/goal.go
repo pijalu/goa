@@ -1136,8 +1136,11 @@ func (t *GoalTool) updateBlocked(args goalArgs) (agentic.ToolResult, error) {
 // stopping the turn, so the model audits the criterion and re-calls complete
 // with the evidence in `reason`. A confirmed request then runs the recorded
 // verify command (exit 0 required) and judge; a failure keeps the goal
-// active with the failure detail, escalating to blocked at the configured
-// streak cap. Without a criterion (or gate off), completion is immediate.
+// active with the failure detail and does NOT stop the turn — the model is
+// made aware and keeps working. Verification failures never park the goal for
+// user acceptance; only a scope change (criterion / verify command) the model
+// requests needs the user's approval. Without a criterion (or gate off),
+// completion is immediate.
 //
 // Transparency (Bug A): the confirming call ANNOUNCES the verify
 // command before running it (exact command + timeout, via the execution
@@ -1157,7 +1160,11 @@ func (t *GoalTool) updateComplete(ctx context.Context, args goalArgs) (agentic.T
 		return agentic.ToolResult{Output: goal.BuildVerificationChallenge(*result.Snapshot)}, nil
 	case goal.CompleteVerifyFailed:
 		t.challenged = false
-		return agentic.ToolResult{Output: goal.BuildVerifyFailureMessage(result), StopTurn: result.Failure != nil && result.Failure.Escalated}, nil
+		// The turn continues: a failed verification is the MODEL's to handle.
+		// Stopping here would hand the failure to the user for acceptance,
+		// which is exactly the wrong owner (bugs.md: "a goal failure must make
+		// the model aware, not ask the user to accept it").
+		return agentic.ToolResult{Output: goal.BuildVerifyFailureMessage(result)}, nil
 	case goal.CompleteClosed:
 		t.challenged = false
 		// A completion is progress: the consecutive-spawn cap for the

@@ -129,7 +129,7 @@ continue the work rather than re-read or restart it.
 | `goals.default_turn_budget` | `50` | Implicit hard turn ceiling given to every newly created goal unless a budget was set explicitly. `-1` = unlimited. Editable at /config → Goals; applies live to goals created afterwards. |
 | `goals.stall_turns` | `5` | Consecutive continuation turns with an unchanged progress fingerprint (todos + git status) before a stall challenge is injected. `0`/`-1` disables. Tuning applies live. |
 | Stall challenge limit *(code)* | `2` | Unanswered stall challenges before the goal auto-blocks for user review. |
-| `goals.max_verify_failures` | `3` | Consecutive machine-verification failures before the goal auto-blocks. `-1` = no cap. Any transition out of `active` or a restart resets the streak. |
+| `goals.max_verify_failures` | `3` | Consecutive machine-verification failures before the failure message escalates to demanding a different approach (the goal stays active — a failing check is the model's to fix, and only a criterion/verify-command change the model requests needs user approval). `-1` = no cap. Any transition out of `active` or a restart resets the streak. |
 | `goals.verify_timeout` | `"2m"` | Hard bound on a single verify-command execution at goal completion. Max `1h`; `/config:set goals.verify_timeout` applies live to the running gate. |
 | `goals.done_gate` | `verify` | Completion gate strictness: `verify` / `evidence` / `off`. |
 | `goals.verify_commands` | `true` | Execute recorded verify commands at completion. |

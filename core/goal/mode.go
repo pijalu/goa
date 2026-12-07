@@ -148,8 +148,10 @@ func (m *GoalMode) SetVerifyTimeout(d time.Duration) {
 // SetJudge wires the independent completion judge (nil disables judging).
 func (m *GoalMode) SetJudge(j GoalJudge) { m.judge = j }
 
-// SetMaxVerifyFailures sets the consecutive-failure cap that auto-blocks a
-// goal for user review. Values <= 0 disable escalation.
+// SetMaxVerifyFailures sets the consecutive-failure cap at which the failure
+// message stops asking for another retry and demands a different approach. It
+// never blocks the goal: a failing verification stays the model's to fix.
+// Values <= 0 disable escalation.
 func (m *GoalMode) SetMaxVerifyFailures(n int) { m.maxVerifyFailures = n }
 
 // SetDefaultTurnBudget gives newly created goals a hard turn ceiling when

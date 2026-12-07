@@ -98,7 +98,7 @@ A goal may record a **verify command** — a machine-checkable done-condition su
 - **Transparency:** before the confirming `complete` call runs the command, the goal widget announces it live (`Running goal verification (timeout 2m0s): $ <command>`), and a successful completion returns the full evidence block in the chat bubble — exact command, elapsed time, applied timeout, and output tail — so you can always see what validated the goal.
 - `goals.verify_commands: false` disables execution globally: the gate then skips the command (judge/streak logic still runs), and `/goal:verify` errors.
 - **Todo consistency:** a gated `complete` is rejected while any goal todo is not `done` — finish the checklist or update it first.
-- **Escalation:** consecutive verification failures increment an in-memory streak; at `goals.max_verify_failures` (default 3) the goal is **auto-blocked** for user review (reason: "verification failed N times consecutively"). `-1` removes the cap (not recommended). Any transition out of `active` or a session restart resets the streak.
+- **Escalation:** consecutive verification failures increment an in-memory streak. A failure never blocks the goal or stops the turn — the model is told exactly what failed and keeps working, because a failing check is the model's to fix, not something the user has to accept. At `goals.max_verify_failures` (default 3) the message escalates: it tells the model to stop retrying the same completion, fix the underlying failure, or — only if the recorded criterion or verify command itself is wrong — request that change, which is applied only after the user approves it. `-1` removes the cap (not recommended). Any transition out of `active` or a session restart resets the streak.
 - `/goal:verify` runs the recorded command on demand and prints its output plus PASS/FAIL.
 
 ### Independent judge (`goals.judge`)
@@ -225,7 +225,7 @@ Use **goals** for work that must run autonomously across turns; use **todos** to
 | `goals.done_gate` | `verify` | Completion gate: `verify` (challenge round-trip), `evidence` (reason required), `off`. |
 | `goals.verify_commands` | `true` | Execute recorded verify commands at completion. |
 | `goals.verify_timeout` | `2m` | Hard bound on a single verify-command execution; shown in the completion evidence. Max `1h`; runtime-settable via `/config:set goals.verify_timeout` (applies live). |
-| `goals.max_verify_failures` | `3` | Consecutive verification failures before auto-block. `-1` = no cap. |
+| `goals.max_verify_failures` | `3` | Consecutive verification failures before the failure message escalates to demanding a different approach. Never blocks the goal. `-1` = no cap. |
 | `goals.stall_turns` | `5` | Stale turns before a stall challenge. `-1`/`0` = disabled. |
 | `goals.default_turn_budget` | `50` | Implicit hard turn ceiling for new goals. `-1` = unlimited. |
 | `goals.judge` | `off` | Independent completion auditor: `off`, `same`, `model:<id>`. |
