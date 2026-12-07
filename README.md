@@ -37,11 +37,8 @@ On first run, Goa walks you through:
 
 ## Web UI & Terminal Interop
 
-The UI has exactly one engine and three equal surfaces. `goa server` runs the
-*same* interactive session against a virtual terminal; a browser renders that
-screen as HTML blocks with the input line as live cells, and a **real terminal
-attaches as a client over the same WebSocket** — whatever one surface sees,
-the other sees, because it *is* the same screen.
+`goa server` runs the same interactive session in a browser and in attached
+terminals. All connected clients share the same screen and conversation.
 
 **Serve (browser + terminal):**
 
@@ -73,11 +70,10 @@ from `goa attach --path`:
 ./goa attach --server 127.0.0.1:7331 --path ~/repos/goa
 ```
 
-Binding a non-loopback address without credentials is refused at startup — the
-unsafe choice is the one you have to type (`--insecure-no-auth`). Keys reach
-the agent as the bytes a real terminal would have written in every surface, so
-multiline editing, kill-ring, history, autocomplete and overlays behave
-identically everywhere. Full details: [docs/WEBUI.md](docs/WEBUI.md).
+Binding a non-loopback address without credentials is refused at startup. The
+explicit override is `--insecure-no-auth`. Keyboard input, multiline editing,
+history, autocomplete, and overlays work consistently across clients. See
+[docs/WEBUI.md](docs/WEBUI.md) for details.
 
 ## Features
 
@@ -89,19 +85,19 @@ identically everywhere. Full details: [docs/WEBUI.md](docs/WEBUI.md).
 | **👤 Agent Profiles** | Built-in profiles: coder, planner, reviewer — custom via `extends` |
 | **🧩 Skills** | Reusable prompt templates — inline (system prompt injection) or sub-agent |
 | **🔁 Multi-Agent** | Pair (planner → coder) and reviewer (coder → reviewer) collaboration |
-| **🧠 Orchestrator** | Multi-agent orchestration with hub/fanout/pipeline topologies, bounded agent pool, goal binding, event-sourced run log, and headless resume |
-| **📋 Workflows** | Multi-stage, multi-agent workflows with team collaboration and AgentBus |
+| **🧠 Orchestrator** | Coordinate agents with hub, fanout, or pipeline workflows; bind goals and resume runs without the TUI |
+| **📋 Workflows** | Multi-stage, multi-agent workflows with team collaboration and messaging |
 | **🎯 Goals** | Autonomous long-running goals with lifecycle, budgets, and queue management |
 | **📋 Plans** | Structured, event-sourced work planning with review pager and annotation |
 | **🤝 Companion** | Sub-agent code review — automatic diff review on every change |
 | **🧪 Loop Detection** | 5 heuristics (identical calls, token budget, timeout, activity, error rate) |
-| **💾 Session Persistence** | Full JSONL session history with `/save` and `/restore` |
+| **💾 Session Persistence** | Save and restore session history in JSON Lines format |
 | **📦 Diagnostic Export** | Self-contained ZIP bundle via `/export` with events, logs, config, and issue description |
 | **🖥 Rich TUI** | Chat, thinking stream, tool ledger, log, token budget, side panel, modals |
 | **🌐 Web UI** | `goa server` serves the same TUI as a web page — HTML blocks + live cell band, loopback-only by default, optional token/basic auth, read-only mode |
 | **🔗 TUI/WEB Interop** | One session, every surface: browsers and attached terminals (`goa attach`) share the same screen — a browser on the HTML blocks plane and a terminal on the cells plane watch and drive the identical conversation |
 | **🕹 Terminal Attach** | `goa attach` renders the served session in a real terminal — truecolor, native scrollback, verbatim keystrokes — and detaches with `Ctrl+]` while the session keeps running |
-| **🗂 Multi-Project Server** | `--server-projects-root` fronts one full session per project directory (own config/plugins/skills) with a session index, path ACL, idle reaping and per-child process isolation |
+| **🗂 Multi-Project Server** | Serve separate sessions for projects under `--server-projects-root`, each with its own config and plugins |
 | **🔌 JS Plugins** | Extend Goa with JavaScript plugins via Goja |
 | **🔄 Execution Modes** | yolo (auto-approve), confirm (pause before each tool), review (queue edits) |
 | **🔒 Git Worktree Isolation** | Sandboxed agent filesystem via `git worktree` |

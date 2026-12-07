@@ -218,12 +218,13 @@ Copyright (C) 2026 Pierre Poissinger
   </div>
 </nav>
 
-<section class="doc-hero">
-  <h1>Documentation</h1>
-  <p>Every layer of Goa is documented &mdash; from the high-level architecture down to individual tools, skills, and profiles.</p>
-</section>
+<main>
+  <section class="doc-hero">
+    <h1>Documentation</h1>
+    <p>Every layer of Goa is documented &mdash; from the high-level architecture down to individual tools, skills, and profiles.</p>
+  </section>
 
-<div class="doc-grid">{{ range . }}
+  <div class="doc-grid">{{ range . }}
   <a class="doc-card" href="{{ .Href }}">
     <div class="t">{{ .Title }}</div>
     {{ if .Blurb }}<div class="b">{{ .Blurb }}</div>{{ end }}
@@ -231,6 +232,7 @@ Copyright (C) 2026 Pierre Poissinger
   </a>{{ end }}
 </div>
 
+</main>
 <footer>
   <div class="footer-inner">
     <span><strong style="color:var(--text)">goa</strong> &mdash; terminal-native AI coding agent</span>

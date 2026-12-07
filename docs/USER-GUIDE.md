@@ -8,9 +8,8 @@ Copyright (C) 2026 Pierre Poissinger
 
 > **Terminal-native AI coding agent with multi-agent collaboration, workflow automation, and full LLM transparency.**
 
-Welcome to the Goa user guide. This document covers core usage, the three most
-powerful multi-agent features (Workflows, Orchestrator, Companion), and
-configuration references.
+This guide covers core usage, multi-agent features (Workflows, Orchestrator,
+and Companion), and configuration references.
 
 If you're new to Goa, start with the [Quick Start](#0-quick-start) section
 below, then explore the features that match your workflow.
@@ -70,7 +69,7 @@ The agent will:
 
 | Concept | Description |
 |---------|-------------|
-| **Slash Commands** | Type `/` to access commands (help, mode, model, skills, etc.) |
+| **Slash commands** | Type `/` to browse commands such as help, mode, model, and skills |
 | **Execution Mode** | Controls tool approval: `yolo` (auto), `confirm` (pause before tools), `review` (queue writes) |
 | **Agent Mode** | Your role: `coder` (default), `planner`, `reviewer` |
 | **Tools** | Agent capabilities: read, write, edit, search, bash, and more |

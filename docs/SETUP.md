@@ -32,7 +32,7 @@ make build
 
 ## First Run
 
-When you run `./goa` for the first time, the **Setup Wizard** launches interactively:
+When you run Goa for the first time, the **Setup Wizard** launches interactively. Use `goa` after installing with Go, or `./goa` when running a source build:
 
 ```
 ⟡  First run detected — launching setup wizard
@@ -53,10 +53,10 @@ The wizard guides you through these steps:
    - Endpoint URL (e.g., `http://localhost:1234/v1/chat/completions`)
    - Model name (e.g., `gpt-4o`, `llama-3.2-1b-instruct`)
    - API key (optional, for OpenAI/managed services)
-3. **WebFetch Summarization** — Enable sub-agent summarization for fetched pages
+3. **WebFetch summarization** — Summarize fetched pages with a separate agent
 4. **Memory Dreams** — Enable automatic memory consolidation
-   - `Yes` — Periodically merge `.goa/memory/*.md` into a single cleaned file
-   - `No` — Keep memories as individual files only
+   - `Yes` — Periodically combine `.goa/memory/*.md` into one cleaned file
+   - `No` — Keep each memory in its own file
 5. **Companion Model** — Use the same model for the companion agent or configure separately
 6. **Mode** — Choose a major mode
    - `coder` — Implements code changes
@@ -67,7 +67,7 @@ The wizard guides you through these steps:
    - `confirm` — Pause before each tool call
    - `review` — Queue writes for batch approval
 8. **Advanced Options** — Compression, tool limits, fuzzy edits
-9. **Prompts & Workflows** — Copy built-in prompts/workflows to `.goa/`
+9. **Prompts and workflows** — Copy built-in prompts and workflows to `.goa/`
 10. **Done** — Summary and save
 
 Configuration is saved to `~/.goa/config.yaml`. You can edit it directly at any time.
