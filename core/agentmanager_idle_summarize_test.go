@@ -115,6 +115,7 @@ func TestAgentManagerStopSessionCancelsIdleSummarize(t *testing.T) {
 }
 
 type idleManagerE2EFixture struct {
+	am              *AgentManager
 	agent           *agentic.Agent
 	provider        *idleSessionStopProvider
 	originalRequest string
@@ -138,7 +139,7 @@ func newIdleManagerE2EFixture(t *testing.T) *idleManagerE2EFixture {
 		t.Fatalf("StartSession: %v", err)
 	}
 	f := &idleManagerE2EFixture{
-		agent: am.CurrentAgent(), provider: p,
+		am: am, agent: am.CurrentAgent(), provider: p,
 		originalRequest: "MANAGER ORIGINAL REQUEST " + strings.Repeat("old-request-payload ", 100),
 		originalAnswer:  "MANAGER ORIGINAL ANSWER " + strings.Repeat("old-answer-payload ", 100),
 	}
@@ -206,6 +207,52 @@ func TestAgentManagerIdleSummarizeEndToEnd(t *testing.T) {
 	cacheIDBefore := f.runFirstExchange(t)
 	f.waitForCompaction(t)
 	f.assertNextUsesCheckpoint(t, cacheIDBefore)
+}
+
+// TestAgentManagerIdleSummarizeWhileWaitingOnBackground pins the bg_exec
+// notify contract at the manager level: the agent's turn ends with a process
+// still running, so the idle window that follows is exactly when idle
+// summarize must run — and the completion notice (AgentManager.Notify, a
+// system-originated turn) then starts on the compacted history.
+func TestAgentManagerIdleSummarizeWhileWaitingOnBackground(t *testing.T) {
+	f := newIdleManagerE2EFixture(t)
+	// Turn 1: the agent starts a background process and stops.
+	if err := f.am.SendUserInput("start the build with bg_exec notify"); err != nil {
+		t.Fatalf("SendUserInput: %v", err)
+	}
+	f.amWaitIdle(t)
+	f.waitForCompaction(t) // idle after the start turn → summarize
+
+	// Turn 2: the process finishes; the host notice starts a turn.
+	if err := f.am.Notify("[bg_exec] Background process proc-1 exited on its own: completed (exit code 0)."); err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+	f.amWaitIdle(t)
+
+	requests := f.provider.snapshot()
+	if len(requests) != 3 || requests[1].purpose != provider.PurposeCompaction || requests[2].purpose == provider.PurposeCompaction {
+		t.Fatalf("request sequence = %+v, want conversation → summarize → notice conversation", requests)
+	}
+	noticeText := idleManagerRequestText(requests[2])
+	if !strings.Contains(noticeText, "manager idle checkpoint") || !strings.Contains(noticeText, "proc-1 exited") {
+		t.Errorf("notice turn did not run on the checkpoint + notice:\n%s", noticeText)
+	}
+	if strings.Contains(noticeText, f.originalRequest) {
+		t.Error("notice turn retained the full pre-compaction transcript")
+	}
+}
+
+// amWaitIdle blocks until the manager-owned turn has ended.
+func (f *idleManagerE2EFixture) amWaitIdle(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !f.am.IsRunning() && !f.agent.IsProcessing() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("manager turn did not end")
 }
 
 func TestAgentManagerIdleSummarizePerModelEndToEnd(t *testing.T) {

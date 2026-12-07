@@ -113,6 +113,14 @@ func (f *idleSummarizeE2EFixture) runFirstExchange(t *testing.T) (uint64, string
 	if err := f.agent.Run(context.Background(), "first exchange"); err != nil {
 		t.Fatalf("first Run: %v", err)
 	}
+	return f.assertPostStopArmed(t)
+}
+
+// assertPostStopArmed verifies the completed exchange armed the idle timer
+// with the configured delay and that no compaction ran yet. Returns the
+// cache generation and the conversation request's cache id.
+func (f *idleSummarizeE2EFixture) assertPostStopArmed(t *testing.T) (uint64, string) {
+	t.Helper()
 	if delay := f.clock.activeDelay(t); delay > 4*time.Minute || delay < 4*time.Minute-time.Second {
 		t.Fatalf("post-stop timer delay = %v, want four minutes", delay)
 	}
@@ -183,4 +191,25 @@ func TestAgentIdleSummarizeEndToEnd(t *testing.T) {
 	f.clock.fire()
 	f.waitForCompaction(t, generationBefore)
 	f.assertNextUsesCheckpoint(t, cacheIDBefore)
+}
+
+// TestAgentIdleSummarizeAfterHostNoticeTurn pins the bg_exec notify contract:
+// when the agent ends its turn waiting on a background process (idle, no user
+// input), the idle timer MUST arm — a host-notice turn (RunWithMetadata, the
+// path AgentManager.Notify takes) is a completed exchange like any other, so
+// the waiting window is exactly when idle summarize has room to run. Then the
+// completion notice starts the next exchange on the compacted history.
+func TestAgentIdleSummarizeAfterHostNoticeTurn(t *testing.T) {
+	f := newIdleSummarizeE2EFixture(t)
+	notice := "[bg_exec] Background process proc-1 exited on its own: completed (exit code 0)."
+	if err := f.agent.RunWithMetadata(context.Background(), notice, map[string]string{"category": "system-notification"}); err != nil {
+		t.Fatalf("notice turn: %v", err)
+	}
+	generation, cacheID := f.assertPostStopArmed(t)
+	f.clock.fire()
+	f.waitForCompaction(t, generation)
+
+	// The completion notice arrives after compaction and must run on the
+	// checkpoint, cache identity rotated — never on the pre-compaction text.
+	f.assertNextUsesCheckpoint(t, cacheID)
 }
