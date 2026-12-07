@@ -75,6 +75,10 @@ func toolResultMessageIsError(m Message) bool {
 }
 
 func migrateMessages(msgs []Message) []provider.Message {
+	// Restore call/result adjacency first (sessions persisted before host
+	// injections were deferred during a tool round carry the wedge; see
+	// repairToolResultAdjacency), then apply the orphan filter below.
+	msgs = repairToolResultAdjacency(msgs)
 	// liveToolCallIDs is the whitelist of call IDs that will actually appear
 	// as invocable tool_call blocks in the output — non-elided calls from
 	// assistant messages still present in the snapshot. Any tool result whose
@@ -104,6 +108,52 @@ func migrateMessages(msgs []Message) []provider.Message {
 		result = append(result, pm)
 	}
 	return result
+}
+
+// repairToolResultAdjacency restores the pairing strict OpenAI-compatible
+// providers enforce on the wire: every tool result must directly follow the
+// assistant message that issued its call. A message of any other role that
+// landed between the two is pushed after the results; the results keep their
+// relative order. The scan for a batch stops at the next assistant message,
+// which is the boundary of that round.
+//
+// Live histories no longer produce the wedge (injectHostMessage parks host
+// injections while a tool round is open), but sessions persisted before that
+// — and their EventsToHistory replay — still do, and the provider rejection
+// is not retryable: every later turn resends the same broken shape until the
+// session is compacted (goa-export-20261207-142848). This is the repair seam
+// for them, sitting next to the existing orphan-result filter. The transform
+// is a pure function of the history snapshot, so consecutive requests remain
+// prefix-extensions of each other (Hard Rule 7: the request sequence stays
+// append-only; nothing already accepted by a provider is rewritten — the
+// wedged shape never was).
+func repairToolResultAdjacency(msgs []Message) []Message {
+	out := make([]Message, 0, len(msgs))
+	for i := 0; i < len(msgs); i++ {
+		m := msgs[i]
+		out = append(out, m)
+		want := liveToolCallIDsOf(m)
+		if len(want) == 0 {
+			continue
+		}
+		j := i + 1
+		var results, deferred []Message
+		for ; j < len(msgs) && msgs[j].Role != Assistant; j++ {
+			if msgs[j].Role == ToolRole && want[msgs[j].ToolCallID] {
+				results = append(results, msgs[j])
+				delete(want, msgs[j].ToolCallID)
+				continue
+			}
+			deferred = append(deferred, msgs[j])
+		}
+		if len(deferred) == 0 {
+			continue
+		}
+		out = append(out, results...)
+		out = append(out, deferred...)
+		i = j - 1
+	}
+	return out
 }
 
 func elidedToolCallNames(m Message) []string {
@@ -149,13 +199,30 @@ func liveToolCallIDs(msgs []Message) map[string]bool {
 		if m.Role != Assistant {
 			continue
 		}
-		for _, tc := range m.ToolCalls {
-			if tc.ID != "" && tc.Arguments != elidedToolCallArguments {
-				if ids == nil {
-					ids = make(map[string]bool)
-				}
-				ids[tc.ID] = true
+		for id := range liveToolCallIDsOf(m) {
+			if ids == nil {
+				ids = make(map[string]bool)
 			}
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
+// liveToolCallIDsOf returns the call IDs of a single assistant message that
+// will be serialized as invocable tool_call blocks (non-elided). Nil for any
+// other role.
+func liveToolCallIDsOf(m Message) map[string]bool {
+	if m.Role != Assistant {
+		return nil
+	}
+	var ids map[string]bool
+	for _, tc := range m.ToolCalls {
+		if tc.ID != "" && tc.Arguments != elidedToolCallArguments {
+			if ids == nil {
+				ids = make(map[string]bool)
+			}
+			ids[tc.ID] = true
 		}
 	}
 	return ids

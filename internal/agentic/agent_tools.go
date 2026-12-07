@@ -75,6 +75,10 @@ func (a *Agent) appendAssistantToolCallMessage(tcs []provider.ContentBlock) {
 		}
 	}
 	a.mu.Lock()
+	// Open the tool round: from here until closeToolRound, history ends with
+	// this assistant tool_calls message awaiting its results, so host
+	// injections must be parked (injectHostMessage).
+	a.toolRoundOpen = true
 	a.history = append(a.history, assistantMsg)
 	a.mu.Unlock()
 }

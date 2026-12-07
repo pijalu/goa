@@ -487,6 +487,11 @@ func (a *Agent) executeBufferedToolCalls(ctx context.Context) bool {
 	// stream-loop strike counter (no-op when no strike is outstanding).
 	a.noteStreamLoopCleanActivity(len(realResults))
 	a.appendToolResults(tcs, realResults)
+	// Every result of the batch is in history: the tool round is closed, so
+	// host injections parked during execution (toolset notices, mode switches,
+	// ...) can now land at the tail — after the results, never between the
+	// call and them (strict providers 400 that shape; see injectHostMessage).
+	a.closeToolRound()
 	// Workspace-instruction lifecycle (gap CX5): after successful
 	// read/write/edit touches, surface newly reachable, changed, or removed
 	// AGENTS.md/CLAUDE.md scopes as durable user messages before the next

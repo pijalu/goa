@@ -5,7 +5,9 @@
 package core
 
 import (
+	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -120,5 +122,127 @@ func TestAgentManager_SetTools_NoChangeNoNotice(t *testing.T) {
 	}
 	if n := collectNotices(am.CurrentAgent()); len(n) != 0 {
 		t.Errorf("identical toolset produced notices: %v", n)
+	}
+}
+
+// gatingProbeTool blocks inside Execute until released so the test can toggle
+// the toolset strictly inside the open tool round.
+type gatingProbeTool struct {
+	agentic.BaseTool
+	name    string
+	started chan struct{}
+	release chan struct{}
+}
+
+func (t *gatingProbeTool) Schema() agentic.ToolSchema {
+	return agentic.ToolSchema{Name: t.name, Description: "gate", Schema: map[string]interface{}{"type": "object"}}
+}
+
+func (t *gatingProbeTool) Execute(input string) (string, error) {
+	close(t.started)
+	<-t.release
+	return "gated", nil
+}
+
+// toolCallProvider streams one bash tool call on its first request and a
+// text answer afterwards.
+type toolCallProvider struct {
+	api      provider.Api
+	toolName string
+	mu       sync.Mutex
+	attempts int
+}
+
+func (p *toolCallProvider) API() provider.Api { return p.api }
+
+func (p *toolCallProvider) Stream(model provider.Model, ctx provider.Context, opts provider.StreamOptions) (*provider.AssistantMessageEventStream, error) {
+	p.mu.Lock()
+	p.attempts++
+	attempt := p.attempts
+	p.mu.Unlock()
+	result := provider.NewAssistantMessageEventStream(64)
+	go func() {
+		if attempt == 1 {
+			result.Push(provider.AssistantMessageEvent{
+				Type:         provider.EventToolCallEnd,
+				ContentIndex: 0,
+				ToolCall: &provider.ContentBlock{
+					Type:          provider.ContentBlockToolCall,
+					ToolCallID:    "call_toggle",
+					ToolName:      p.toolName,
+					ToolArguments: `{}`,
+				},
+			})
+		} else {
+			result.Push(provider.AssistantMessageEvent{Type: provider.EventTextStart, ContentIndex: 0})
+			result.Push(provider.AssistantMessageEvent{Type: provider.EventTextDelta, ContentIndex: 0, Delta: "done."})
+			result.Push(provider.AssistantMessageEvent{Type: provider.EventTextEnd, ContentIndex: 0})
+		}
+		result.End(&provider.AssistantMessage{
+			Content:    []provider.ContentBlock{{Type: provider.ContentBlockText, Text: "done"}},
+			StopReason: provider.StopReasonEndTurn,
+		})
+	}()
+	return result, nil
+}
+
+func (p *toolCallProvider) StreamSimple(model provider.Model, ctx provider.Context, opts provider.SimpleStreamOptions) (*provider.AssistantMessageEventStream, error) {
+	return p.Stream(model, ctx, provider.StreamOptions{})
+}
+
+// Regression test for goa-export-20261207-142848: toggling tools in /config
+// while a tool call is executing must not wedge the toolset notice between
+// the assistant tool_calls message and its tool result (strict providers
+// reject that shape with HTTP 400 and every later turn resends it). The
+// notice lands right after the result instead.
+func TestAgentManager_SetTools_DuringToolRound_NoticeFollowsResult(t *testing.T) {
+	gate := &gatingProbeTool{name: "alpha", started: make(chan struct{}), release: make(chan struct{})}
+	p := &toolCallProvider{api: provider.Api("test-toolnotice-round-" + time.Now().Format("150405.000000000")), toolName: "alpha"}
+	provider.RegisterApiProvider(p)
+	cfg := &config.Config{}
+	am := NewAgentManager(cfg, nil, nil, nil, nil, "")
+	mdl := provider.Model{ID: "test-model", Name: "test-model", Api: p.api, Provider: provider.ProviderCustom}
+	if _, err := am.StartSession(mdl, provider.StreamOptions{}, "sys", []agentic.Tool{gate}, cfg); err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	agent := am.CurrentAgent()
+
+	errCh := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		errCh <- agent.Run(ctx, "do the work")
+	}()
+
+	<-gate.started
+	if err := am.SetTools([]agentic.Tool{gate, &noticeProbeTool{name: "beta"}}); err != nil {
+		t.Fatalf("SetTools: %v", err)
+	}
+	// The toggle is invisible to history while the round is open.
+	h := agent.GetHistory()
+	if tail := h[len(h)-1]; tail.Role != agentic.Assistant || len(tail.ToolCalls) == 0 {
+		t.Errorf("history tail during open tool round = role %s, want the assistant tool_calls message", tail.Role)
+	}
+	close(gate.release)
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var roles []agentic.Role
+	for _, m := range agent.GetHistory() {
+		roles = append(roles, m.Role)
+	}
+	want := []agentic.Role{agentic.Assistant, agentic.ToolRole, agentic.User, agentic.Assistant}
+	if len(roles) < len(want) {
+		t.Fatalf("history roles %v too short", roles)
+	}
+	got := roles[len(roles)-len(want):]
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("history tail roles = %v, want suffix %v (toolset notice wedged between call and result)", roles, want)
+		}
+	}
+	if n := collectNotices(agent); len(n) != 1 || !strings.Contains(n[0], "Enabled: beta") {
+		t.Errorf("want one notice enabling beta after the result, got %v", n)
 	}
 }

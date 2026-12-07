@@ -224,6 +224,20 @@ type Agent struct {
 	// prefix-extension of the prior request (guideline #9 cache-safe).
 	steeringSource SteeringSource
 
+	// toolRoundOpen is true from appendAssistantToolCallMessage until the last
+	// result of that batch is in history: history then ends with an assistant
+	// tool_calls message whose results are not in yet. Host injections
+	// arriving meanwhile (InjectUserMessage / InjectSystemMessage: toolset
+	// notices, mode switches, goal/sandbox notices) are parked in
+	// pendingInjections instead of being appended, because a message of any
+	// other role between the call and its results is rejected by strict
+	// OpenAI-compatible providers (HTTP 400 "an assistant message with
+	// 'tool_calls' must be followed by tool messages responding to each
+	// 'tool_call_id'") — goa-export-20261207-142848. They are flushed, in
+	// arrival order, right after the results (closeToolRound).
+	toolRoundOpen     bool
+	pendingInjections []Message
+
 	// genStartTime is the wall-clock time the current stream started (window
 	// opens in consumeStream). Used to compute output tok/s as a fallback when
 	// the provider (LM Studio, llama.cpp, Ollama) omits timing fields.

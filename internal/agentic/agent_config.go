@@ -34,6 +34,10 @@ func (a *Agent) SetHistory(history []Message) {
 	}
 
 	a.history = history
+	// A wholesale replacement starts from a closed tool round: anything
+	// parked for the replaced context is dropped with it.
+	a.toolRoundOpen = false
+	a.pendingInjections = nil
 	a.cacheGeneration++
 	// History was replaced wholesale (session restore): any recorded provider
 	// prompt size belongs to the previous conversation, and the sticky dedup
@@ -241,12 +245,52 @@ func (a *Agent) drainSteeringIntoHistory() {
 // InjectSystemMessage appends a system message to the conversation history.
 // It is sent to the model on the next turn so the model can be informed of
 // runtime changes (for example newly enabled tools) without losing history.
+//
+// While a tool round is open the message is deferred (see injectHostMessage).
 func (a *Agent) InjectSystemMessage(content string) {
-	msg := Message{Type: Content, Role: System, Content: content}
+	a.injectHostMessage(Message{Type: Content, Role: System, Content: content})
+}
+
+// injectHostMessage appends a host-generated message to history and emits it,
+// unless a tool round is open — in which case history currently ends with an
+// assistant tool_calls message awaiting its results, and any message of
+// another role appended now would sit between the call and its results.
+// Strict OpenAI-compatible providers reject that shape outright (HTTP 400
+// "an assistant message with 'tool_calls' must be followed by tool messages
+// responding to each 'tool_call_id'"), and the rejection is not retryable:
+// the wedged history is resent on every later turn until compacted
+// (goa-export-20261207-142848: a toolset notice injected during a 157s bash
+// call). The message is parked instead and flushed by closeToolRound right
+// after the results, in arrival order. Emission is deferred with the append
+// so the persisted event order (EventsToHistory replay) stays identical to
+// history — a restored session must not re-create the wedge.
+//
+// Append-only either way (Hard Rule 7): the message lands later, never
+// anywhere but the tail, so request N+1 remains a prefix-extension of N.
+func (a *Agent) injectHostMessage(msg Message) {
 	a.mu.Lock()
+	if a.toolRoundOpen {
+		a.pendingInjections = append(a.pendingInjections, msg)
+		a.mu.Unlock()
+		return
+	}
 	a.history = append(a.history, msg)
 	a.mu.Unlock()
 	a.emitMessage(msg)
+}
+
+// closeToolRound ends the open tool round (all results appended) and flushes
+// the host injections parked meanwhile, in arrival order, at the tail.
+func (a *Agent) closeToolRound() {
+	a.mu.Lock()
+	a.toolRoundOpen = false
+	pending := a.pendingInjections
+	a.pendingInjections = nil
+	a.history = append(a.history, pending...)
+	a.mu.Unlock()
+	for i := range pending {
+		a.emitMessage(pending[i])
+	}
 }
 
 // MetaToolsetNotice marks an injected user-role toolset-change notice
@@ -261,12 +305,10 @@ const MetaToolsetNotice = "toolset_notice"
 // session system messages lightly, while user messages are reliably attended
 // to. Append-only, so request N+1 stays a strict prefix-extension of request
 // N (prompt-cache safe).
+//
+// While a tool round is open the message is deferred (see injectHostMessage).
 func (a *Agent) InjectUserMessage(content string) {
-	msg := Message{Type: Content, Role: User, Content: content, Metadata: map[string]string{MetaToolsetNotice: "true"}}
-	a.mu.Lock()
-	a.history = append(a.history, msg)
-	a.mu.Unlock()
-	a.emitMessage(msg)
+	a.injectHostMessage(Message{Type: Content, Role: User, Content: content, Metadata: map[string]string{MetaToolsetNotice: "true"}})
 }
 
 // metaEphemeral marks a history message as transient: it is sent to the model

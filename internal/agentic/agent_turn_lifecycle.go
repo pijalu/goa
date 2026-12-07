@@ -308,6 +308,11 @@ func (a *Agent) streamLoopMinPeriod() int {
 }
 
 func (a *Agent) prepareTurn(ctx context.Context) (provider.Model, provider.StreamOptions, provider.Context) {
+	// Belt and braces: a tool round is always closed before a turn ends
+	// (closeToolRound runs right after the results are appended), so this is a
+	// no-op today; if a future path ever leaves one open, flush the parked
+	// injections at a safe tail instead of stranding them.
+	a.closeToolRound()
 	a.mu.Lock()
 	a.turnToolCalls = make(map[string]int)
 	a.turnToolCallCount = 0
