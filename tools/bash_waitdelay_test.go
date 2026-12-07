@@ -17,6 +17,7 @@ import (
 // to block Wait — and therefore the tool call and the turn's elapsed timer —
 // until that child exited. The 120s-timeout-ran-for-1000s report is this shape.
 func TestBashTool_TimeoutReturnsWhileChildHoldsPipe(t *testing.T) {
+	t.Parallel()
 	tool := &BashTool{}
 	start := time.Now()
 	_, err := tool.ExecuteContext(context.Background(), `{"command": "(sleep 8 &); echo started", "timeout": 30}`)
@@ -34,6 +35,7 @@ func TestBashTool_TimeoutReturnsWhileChildHoldsPipe(t *testing.T) {
 // TestBashTool_TimeoutKillsPromptly pins that a killed command returns close to
 // its timeout instead of waiting for the process to finish naturally.
 func TestBashTool_TimeoutKillsPromptly(t *testing.T) {
+	t.Parallel()
 	tool := &BashTool{}
 	start := time.Now()
 	_, err := tool.ExecuteContext(context.Background(), `{"command": "sleep 20", "timeout": 2}`)
@@ -55,6 +57,7 @@ func TestBashTool_TimeoutKillsPromptly(t *testing.T) {
 // as a non-zero-exit failure (that would turn every `cmd &` into a spurious
 // error).
 func TestBashTool_WaitDelayIsNotAnError(t *testing.T) {
+	t.Parallel()
 	tool := &BashTool{}
 	out, err := tool.ExecuteContext(context.Background(), `{"command": "(sleep 5 &); echo survives", "timeout": 30}`)
 	if err != nil {

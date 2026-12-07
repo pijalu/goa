@@ -67,6 +67,7 @@ func TestCollectLSPDiagnostics_FastPath(t *testing.T) {
 // TestCollectLSPDiagnostics_EmptyTimesOut confirms the collector returns empty
 // (bounded, not hanging) when gopls never publishes for the file.
 func TestCollectLSPDiagnostics_EmptyTimesOut(t *testing.T) {
+	t.Parallel()
 	mgr := &pollFakeManager{diags: nil, delay: 0, started: time.Now()}
 	start := time.Now()
 	diags := collectLSPDiagnostics(context.Background(), mgr, "/tmp/x.go")

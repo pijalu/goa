@@ -142,6 +142,7 @@ func TestAgent_CompleteAnswerHeldOpenStream_FinalizesWithoutReplay(t *testing.T)
 // existing watchdog + retry behaviour. If the "complete answer" relaxation
 // were too broad, this test would hang or finalize an empty turn.
 func TestAgent_ProductiveSilence_StillStalls(t *testing.T) {
+	t.Parallel()
 	p := &silentStreamProvider{api: provider.Api(fmt.Sprintf("test-productive-silence-%d", testProviderCounter.Add(1)))}
 	provider.RegisterApiProvider(p)
 

@@ -41,6 +41,7 @@ func (p *silentStreamProvider) StreamSimple(model provider.Model, ctx provider.C
 // stream and the retry path must engage (or surface a fatal error) — in all
 // cases the turn MUST end. A hang here reproduces the 6-hour stuck session.
 func TestAgent_SilentStreamStall_RecoversOrHangs(t *testing.T) {
+	t.Parallel()
 	p := &silentStreamProvider{api: provider.Api(fmt.Sprintf("test-silent-%d", testProviderCounter.Add(1)))}
 	provider.RegisterApiProvider(p)
 
@@ -81,6 +82,7 @@ func TestAgent_SilentStreamStall_RecoversOrHangs(t *testing.T) {
 // session: round 0 streams a tool call (executed fine), round 1's stream is
 // silent. The turn must end via the stall watchdog + retry path, not hang.
 func TestAgent_SilentStreamAfterToolRound_RecoversOrHangs(t *testing.T) {
+	t.Parallel()
 	toolEvents := []provider.AssistantMessageEvent{
 		{Type: provider.EventToolCallEnd, ToolCall: &provider.ContentBlock{
 			Type: provider.ContentBlockToolCall, ToolName: "echo", ToolArguments: `{"text":"hi"}`, ToolCallID: "c1",

@@ -220,6 +220,7 @@ func TestManager_WaitClientForSpawn(t *testing.T) {
 // but never answers Initialize is marked broken after the handshake timeout
 // instead of wedging the caller forever.
 func TestManager_SpawnHandshakeTimeout(t *testing.T) {
+	t.Parallel()
 	orig := spawnHandshakeTimeout
 	spawnHandshakeTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { spawnHandshakeTimeout = orig })

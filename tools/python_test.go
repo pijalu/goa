@@ -259,6 +259,7 @@ func TestPythonTool_Execute_MissingCode(t *testing.T) {
 }
 
 func TestPythonTool_Execute_Timeout(t *testing.T) {
+	t.Parallel()
 	tool := &PythonTool{}
 	// A tight loop in gpython should hit the short timeout.
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)

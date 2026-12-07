@@ -162,6 +162,7 @@ func (p *startOnlyProvider) StreamSimple(m provider.Model, c provider.Context, o
 // must NOT be satisfied by it. A stream that opens and then carries nothing is
 // a truncated response and must keep taking the retry path, not end silently.
 func TestEventStart_AloneIsStillAnEmptyResponse(t *testing.T) {
+	t.Parallel()
 	p := &startOnlyProvider{api: provider.Api(fmt.Sprintf("test-start-only-%d", testProviderCounter.Add(1)))}
 	provider.RegisterApiProvider(p)
 

@@ -211,6 +211,7 @@ func TestAgent_EmptyResponseRetried(t *testing.T) {
 // keeps returning empty streams, the failure is surfaced as a system
 // notification (never a silent stop) after retries are exhausted.
 func TestAgent_EmptyResponseExhaustsSurfaced(t *testing.T) {
+	t.Parallel()
 	p := registerEmptySequenceProvider(100, "") // always empty
 	agent := NewAgent(Config{
 		Model:         testModel(p.API()),

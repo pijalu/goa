@@ -564,6 +564,7 @@ func TestRunCodeTool_RequiredArgs(t *testing.T) {
 // TestRunCodeTool_Timeout verifies a program that exceeds the timeout is cut
 // off with a timeout error.
 func TestRunCodeTool_Timeout(t *testing.T) {
+	t.Parallel()
 	tool, _ := newRunCodeFixture(t)
 	code := `
 import time

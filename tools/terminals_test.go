@@ -107,6 +107,7 @@ func TestTerminals_Open_NoManager_ReturnsError(t *testing.T) {
 }
 
 func TestTerminals_OpenThenRead_OutputCaptured(t *testing.T) {
+	t.Parallel()
 	mgr := internal.NewPTYManager()
 	defer mgr.Cleanup()
 	tool := &TerminalsTool{Mgr: mgr}
@@ -144,6 +145,7 @@ func TestTerminals_Send_WithoutSession_Errors(t *testing.T) {
 }
 
 func TestTerminals_Send_HealedRawArgument_DefaultsToSend(t *testing.T) {
+	t.Parallel()
 	mgr := internal.NewPTYManager()
 	defer mgr.Cleanup()
 	tool := &TerminalsTool{Mgr: mgr}
@@ -243,6 +245,7 @@ func TestTerminals_List_NoSessions(t *testing.T) {
 }
 
 func TestTerminals_Signal_InterruptsCommand(t *testing.T) {
+	t.Parallel()
 	mgr := internal.NewPTYManager()
 	defer mgr.Cleanup()
 	tool := &TerminalsTool{Mgr: mgr}
@@ -325,6 +328,7 @@ func TestTerminals_InvalidJSON_ReturnsError(t *testing.T) {
 // output must contain no carriage returns, and a rewritten line must show its
 // final visible state.
 func TestTerminals_Read_StripsCarriageReturns(t *testing.T) {
+	t.Parallel()
 	mgr := internal.NewPTYManager()
 	defer mgr.Cleanup()
 	tool := &TerminalsTool{Mgr: mgr}
@@ -360,6 +364,7 @@ func TestTerminals_Read_StripsCarriageReturns(t *testing.T) {
 // TestTerminals_Read_SanitizesControlBytes: tool output must not leak
 // terminal-corrupting control bytes (bell, backspace) into the renderer.
 func TestTerminals_Read_SanitizesControlBytes(t *testing.T) {
+	t.Parallel()
 	mgr := internal.NewPTYManager()
 	defer mgr.Cleanup()
 	tool := &TerminalsTool{Mgr: mgr}
@@ -387,6 +392,7 @@ func TestTerminals_Read_SanitizesControlBytes(t *testing.T) {
 // parameters are accepted end-to-end; precise paging semantics are unit-tested
 // at the manager level (TestPTYManager_ReadRange_Paging).
 func TestTerminals_Read_OffsetCount_Succeeds(t *testing.T) {
+	t.Parallel()
 	mgr := internal.NewPTYManager()
 	defer mgr.Cleanup()
 	tool := &TerminalsTool{Mgr: mgr}
@@ -417,6 +423,7 @@ func TestTerminals_Read_OffsetCount_Succeeds(t *testing.T) {
 // TestTerminals_PersistentShell_AcrossCalls verifies the persistent-shell
 // mode: state survives between tool calls (cwd changes persist).
 func TestTerminals_PersistentShell_AcrossCalls(t *testing.T) {
+	t.Parallel()
 	mgr := internal.NewPTYManager()
 	defer mgr.Cleanup()
 	tool := &TerminalsTool{Mgr: mgr}
@@ -458,6 +465,7 @@ func TestTerminals_BackgroundSend_ReturnsJobID(t *testing.T) {
 // TestTerminals_MultipleSessions_Independent verifies sessions do not share
 // state.
 func TestTerminals_MultipleSessions_Independent(t *testing.T) {
+	t.Parallel()
 	mgr := internal.NewPTYManager()
 	defer mgr.Cleanup()
 	tool := &TerminalsTool{Mgr: mgr}
@@ -484,6 +492,7 @@ func TestTerminals_MultipleSessions_Independent(t *testing.T) {
 // allow-list: blocked commands are rejected before reaching the shell, and
 // argument-position uses of blocked names pass.
 func TestTerminals_Send_SafetyAllowList(t *testing.T) {
+	t.Parallel()
 	mgr := internal.NewPTYManager()
 	defer mgr.Cleanup()
 	tool := &TerminalsTool{
@@ -517,6 +526,7 @@ func TestTerminals_Send_SafetyAllowList(t *testing.T) {
 // TestTerminals_Send_AllowedListRestricts verifies the allow-list restricts
 // commands when configured.
 func TestTerminals_Send_AllowedListRestricts(t *testing.T) {
+	t.Parallel()
 	mgr := internal.NewPTYManager()
 	defer mgr.Cleanup()
 	tool := &TerminalsTool{

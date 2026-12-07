@@ -20,6 +20,7 @@ import (
 // in production (2026-07-16, writing internal/app/*.go). Each sub-case runs
 // with a recover that prints the full stack so the failing line is visible.
 func TestWritePanicRepro(t *testing.T) {
+	t.Parallel()
 	if isRaceDetector() {
 		t.Skip("skipping under -race: live LSP startup is too slow for the 30s suite budget")
 	}

@@ -47,6 +47,7 @@ func (p *unmappedFloodProvider) StreamSimple(model provider.Model, ctx provider.
 // Unmapped events must NOT re-arm the guard, so the stall fires, the retry
 // path engages, and the turn ends.
 func TestUnmappedEventFlood_TripsStallWatchdog(t *testing.T) {
+	t.Parallel()
 	p := &unmappedFloodProvider{api: provider.Api(fmt.Sprintf("test-flood-%d", testProviderCounter.Add(1)))}
 	provider.RegisterApiProvider(p)
 

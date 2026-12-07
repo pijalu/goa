@@ -15,6 +15,7 @@ import (
 )
 
 func TestAgent_RetriesStreamError(t *testing.T) {
+	t.Parallel()
 	p := registerFlakyTestProvider(1, []provider.AssistantMessageEvent{
 		{Type: provider.EventTextDelta, Delta: "Recovered"},
 	})
@@ -57,6 +58,7 @@ func TestAgent_RetriesStreamError(t *testing.T) {
 }
 
 func TestAgent_RetriesStreamError_EmitsSystemNotification(t *testing.T) {
+	t.Parallel()
 	p := registerFlakyTestProvider(1, []provider.AssistantMessageEvent{
 		{Type: provider.EventTextDelta, Delta: "Recovered"},
 	})
@@ -155,6 +157,7 @@ func TestFormatRetryMessage(t *testing.T) {
 }
 
 func TestAgent_StreamErrorRetriesExhausted(t *testing.T) {
+	t.Parallel()
 	p := registerFlakyTestProvider(3, []provider.AssistantMessageEvent{
 		{Type: provider.EventTextDelta, Delta: "Never reached"},
 	})
@@ -182,6 +185,7 @@ func TestAgent_StreamErrorRetriesExhausted(t *testing.T) {
 }
 
 func TestAgent_RetriesStreamError_HonorsMaxRetries(t *testing.T) {
+	t.Parallel()
 	p := registerFlakyTestProvider(2, []provider.AssistantMessageEvent{
 		{Type: provider.EventTextDelta, Delta: "Recovered on third retry"},
 	})

@@ -34,6 +34,7 @@ import (
 // GOA_REPLAY_EVENTS at a full session export (e.g. the 91K-event frigolite
 // dump) for the deep pass.
 func TestSessionReplay_MascotNeverRedrawn(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping slow integration replay in -short mode")
 	}

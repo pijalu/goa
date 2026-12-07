@@ -147,6 +147,7 @@ func TestRequestStop_SendsTheQuitControlEvent(t *testing.T) {
 // reader (a full bus with no consumer): the stop must still happen — the defect
 // was an unstoppable process, so a lost event is not an acceptable outcome.
 func TestRequestStop_FallsBackToStoppingTheEngine(t *testing.T) {
+	t.Parallel()
 	subs := serverSessionSubsystems(t, &testTerminal{w: 80, h: 24})
 	// Unbuffered and unread: the send can never succeed.
 	subs.events.Control = make(chan event.ControlEvent)

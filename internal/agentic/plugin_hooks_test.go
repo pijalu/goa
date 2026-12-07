@@ -243,6 +243,7 @@ func assertPayloadField(t *testing.T, payload map[string]any, key string, want a
 // final history to wiring an all-Pass sink. Identical outputs prove the seams
 // are pure pass-through when unused.
 func TestPluginHooks_NilSinkUnchanged(t *testing.T) {
+	t.Parallel()
 	scenarios := []struct {
 		name string
 		run  func(t *testing.T, sink PluginHookSink) ([]eventKey, []Message)
@@ -777,6 +778,7 @@ func TestPluginHooks_ReplyPre_ModifiedAndDenied(t *testing.T) {
 // one notification per failure episode, notify-mode only, carrying error /
 // model / classified / will_retry (+ next_delay_ms when retrying).
 func TestPluginHooks_LLMError_NotifyPayloads(t *testing.T) {
+	t.Parallel()
 	t.Run("retryable_transport", testLLMErrorNotifyRetryableTransport)
 	t.Run("non_retryable", testLLMErrorNotifyNonRetryable)
 }

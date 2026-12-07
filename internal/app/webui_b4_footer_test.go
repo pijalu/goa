@@ -342,6 +342,7 @@ func b4RequireSameBand(t *testing.T, label string, ptyRows, webRows []string, co
 // them, and the status/model rows are the last two rows — the same rows, in the
 // same places, the web grid produces (bugs.md B4).
 func TestWebUI_BottomBandMatchesPTY(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("builds and runs the goa binary in a PTY")
 	}

@@ -102,6 +102,7 @@ func TestTitleController_BootShowsBrand(t *testing.T) {
 // g⬡a → g⬡ → ⬡ transition at startup completion, ending in normal mode on
 // the base title.
 func TestTitleController_StartupDonePlaysTransition(t *testing.T) {
+	t.Parallel()
 	skipSlowTitleTest(t)
 	sink := &titleSink{}
 	tc := newTitleController(sink.set, hexDef(), true)
@@ -132,6 +133,7 @@ func TestTitleController_StartupDonePlaysTransition(t *testing.T) {
 // TestTitleController_StartupDoneOnce verifies a second startupDone call is a
 // no-op (the fallback timer and the explicit hook may both fire).
 func TestTitleController_StartupDoneOnce(t *testing.T) {
+	t.Parallel()
 	skipSlowTitleTest(t)
 	sink := &titleSink{}
 	tc := newTitleController(sink.set, hexDef(), true)
@@ -157,6 +159,7 @@ func TestTitleController_StartupDoneOnce(t *testing.T) {
 // title bar while working": in normal mode, working=true spins the title with
 // the spinner frames, preserving the contextual suffix; idle restores base.
 func TestTitleController_WorkingAnimatesWithFrames(t *testing.T) {
+	t.Parallel()
 	skipSlowTitleTest(t)
 	sink := &titleSink{}
 	tc := newTitleController(sink.set, hexDef(), true)
@@ -187,6 +190,7 @@ func TestTitleController_WorkingAnimatesWithFrames(t *testing.T) {
 // TestTitleController_AnimatedOffStaysStatic verifies the config-off path:
 // working never animates the title (configurable, default on).
 func TestTitleController_AnimatedOffStaysStatic(t *testing.T) {
+	t.Parallel()
 	skipSlowTitleTest(t)
 	sink := &titleSink{}
 	tc := newTitleController(sink.set, hexDef(), false) // animated = false
@@ -211,6 +215,7 @@ func TestTitleController_AnimatedOffStaysStatic(t *testing.T) {
 // recorded (not lost) when set during the startup/transition phase and
 // applied once normal mode begins.
 func TestTitleController_WorkingBeforeStartupDone(t *testing.T) {
+	t.Parallel()
 	skipSlowTitleTest(t)
 	sink := &titleSink{}
 	tc := newTitleController(sink.set, hexDef(), true)
@@ -279,6 +284,7 @@ func TestTitleSpinnerDefFor_NoneDisables(t *testing.T) {
 // transition plays (g⬡a → g⬡ → ⬡) and the title settles on the base. It
 // proves the explicit startup-done hook drives the sequence end-to-end.
 func TestTitleStartupHook_FiresOnBothLoadsDone(t *testing.T) {
+	t.Parallel()
 	skipSlowTitleTest(t)
 	sink := &titleSink{}
 	a := New(testSubsystems())
@@ -319,6 +325,7 @@ func TestTitleStartupHook_FiresOnBothLoadsDone(t *testing.T) {
 // feasible here, so this asserts the hook fires when channels are nil = both
 // already done).
 func TestTitleStartupHook_NilChannelsFireImmediately(t *testing.T) {
+	t.Parallel()
 	skipSlowTitleTest(t)
 	sink := &titleSink{}
 	a := New(testSubsystems())

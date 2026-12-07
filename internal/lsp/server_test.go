@@ -13,6 +13,7 @@ import (
 )
 
 func TestServer_StartAndClose(t *testing.T) {
+	t.Parallel()
 	bindir := t.TempDir()
 	script := filepath.Join(bindir, "gopls")
 	content := `#!/bin/sh
@@ -65,6 +66,7 @@ func indexOf(s, sub string) int {
 }
 
 func TestServer_StartWithEnv(t *testing.T) {
+	t.Parallel()
 	bindir := t.TempDir()
 	script := filepath.Join(bindir, "gopls")
 	content := `#!/bin/sh

@@ -367,6 +367,7 @@ func TestBashTool_Execute_Timeout_HitsDefault(t *testing.T) {
 }
 
 func TestBashTool_Execute_Timeout_Expires(t *testing.T) {
+	t.Parallel()
 	tool := &BashTool{}
 	_, err := tool.Execute(`{"command": "sleep 10", "timeout": 1}`)
 	if err == nil {
@@ -384,6 +385,7 @@ func TestBashTool_Execute_Timeout_Expires(t *testing.T) {
 // fix: a timeout must hint at the TIMEOUT (raise `timeout` or split the work),
 // not the generic "See /docs TOOLS" usage line.
 func TestBashTool_Execute_Timeout_HintIsActionable(t *testing.T) {
+	t.Parallel()
 	tool := &BashTool{}
 	_, err := tool.Execute(`{"command": "sleep 10", "timeout": 1}`)
 	if err == nil {

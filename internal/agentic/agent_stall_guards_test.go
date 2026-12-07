@@ -82,6 +82,7 @@ func TestStallGuards_SingleOwnerOrdering(t *testing.T) {
 // were armed on the same budget and whichever timer won the race decided which
 // error the user saw.
 func TestStallGuards_SilentStreamOwnedByEventWatchdog(t *testing.T) {
+	t.Parallel()
 	p := &silentStreamProvider{api: provider.Api(fmt.Sprintf("test-single-owner-%d", testProviderCounter.Add(1)))}
 	provider.RegisterApiProvider(p)
 

@@ -738,6 +738,7 @@ func TestWebFetchServer(t *testing.T) {
 // --- STUB-05: webfetch must enforce TimeoutSeconds via context. ---
 
 func TestWebFetch_TimeoutCancelsSlowFetcher(t *testing.T) {
+	t.Parallel()
 	cache := NewWebFetchCache(
 		filepath.Join(t.TempDir(), ".goa", "cache", "webfetch"),
 		1*time.Hour, 10, 1024*1024, 1*time.Hour,

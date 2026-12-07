@@ -53,6 +53,7 @@ func (f *fakeLSPManager) ServerIDFor(path string) string {
 }
 
 func TestWriteFileTool_LSPManager_Notify(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	mgr := &fakeLSPManager{opened: make(map[string]string)}
 	tool := &WriteFileTool{
@@ -122,6 +123,7 @@ func TestWriteFileTool_LSPManager_NotifyPython(t *testing.T) {
 }
 
 func TestEditFileTool_LSPManager_Notify(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "main.go")
 	if err := os.WriteFile(path, []byte("package main\n\nfunc main() {}"), 0644); err != nil {
@@ -159,6 +161,7 @@ func TestWriteFileTool_LSPManager_Nil(t *testing.T) {
 }
 
 func TestEditFileTool_LSPManager_NotifyOperation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "main.go")
 	if err := os.WriteFile(path, []byte("package main\n\nfunc main() {}"), 0644); err != nil {

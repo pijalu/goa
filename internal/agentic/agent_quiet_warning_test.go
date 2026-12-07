@@ -104,6 +104,7 @@ func hasQuietWarning(obs *mockEventObserver) bool {
 // is execution.activity_warn_after (30s of the shipped 45s window; two thirds of
 // the window when unset — see effectiveStallWarnAfter).
 func TestSilentStream_EmitsQuietProviderWarning(t *testing.T) {
+	t.Parallel()
 	p := &silentStreamProvider{api: provider.Api(fmt.Sprintf("test-quiet-%d", testProviderCounter.Add(1)))}
 	provider.RegisterApiProvider(p)
 
