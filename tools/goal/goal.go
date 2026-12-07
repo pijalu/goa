@@ -184,7 +184,7 @@ func (t *GoalTool) Schema() agentic.ToolSchema {
 				},
 				"goalId": map[string]any{
 					"type":        "string",
-					"description": "cancel/reorder: id|name; 'current'|'all'",
+					"description": "cancel (user-only)/reorder: id|name; 'current'|'all'",
 				},
 				"direction": map[string]any{
 					"type":        "string",
@@ -202,7 +202,7 @@ func (t *GoalTool) Schema() agentic.ToolSchema {
 				},
 				"verifyCommand": map[string]any{
 					"type":        "string",
-					"description": "create: done-check; update: ''=disable",
+					"description": "create: done-check; update: timeout-only rewrite, same scope (scope change or ''=disable needs user approval)",
 				},
 				"verifyTimeout": map[string]any{
 					"type":        "string",
@@ -210,7 +210,7 @@ func (t *GoalTool) Schema() agentic.ToolSchema {
 				},
 				"replace": map[string]any{
 					"type":        "boolean",
-					"description": "create: replace current",
+					"description": "create: discard current goal (needs user approval)",
 				},
 				"freshContext": map[string]any{
 					"type":        "boolean",

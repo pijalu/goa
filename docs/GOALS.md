@@ -155,7 +155,7 @@ active always appends to the end.
 - `postpone` — demote the **active** goal to the **back** of the queue and start the next scheduled goal: the deprioritize primitive. The goal keeps objective, criterion, verify command, and context mode. With an empty queue the goal simply parks until promoted.
 - `promote` — activate a queued goal **now** (`goalId`): the current goal is demoted to the **front** of the queue (resumes right after) and the chosen goal becomes active atomically.
 
-With `create` (append/front), `postpone`, `promote`, `reorder`, and `cancel` the model has full todo-list-style control over what runs when. `create` never fails because a goal already exists: behind an active, paused, or blocked goal it appends to the queue; and when the `action` field is omitted it is inferred from the fields present (e.g. `status` → `update`, `objective` → `create`).
+With `create` (append/front), `postpone`, `promote`, `reorder`, and `cancel` the model has full todo-list-style control over what runs when (`cancel` needs user authorization — see *Autonomy and starting goals*). `create` never fails because a goal already exists: behind an active, paused, or blocked goal it appends to the queue; and when the `action` field is omitted it is inferred from the fields present (e.g. `status` → `update`, `objective` → `create`).
 
 ### Auto-unblock (goals.auto_unblock)
 
@@ -242,3 +242,9 @@ Telemetry: `goal_challenged`, `goal_verify_failed`, `goal_judge_error`, `goal_au
 ## Autonomy and starting goals
 
 In non-yolo autonomy modes, starting a goal shows a permission dialog. You can switch to auto/yolo mode or proceed in the current mode.
+
+**The model is told to work through goals** — and does not need to ask first. The goal tool description (which ships on every request, since the tool is always registered) recommends putting non-trivial work in a goal *even when nobody asked*, for one reason: the gate. A recorded completion criterion and verify command prove the result — exit 0 plus the evidence block in the transcript — instead of the model asserting it; freehand multi-step work carries no such check. Autonomous creation is only gated by `tools.enabled.goal` (or `--goal`); when it is refused, the model is told to work without goals rather than retry.
+
+**What the model may do on its own:** `create` (append or `priority: "front"`), `reorder`, `promote`, `postpone`, `add_todo`/`update_todo`, status transitions (`active`, `complete`, `paused`, `blocked`) and the scope-preserving `verifyTimeout` correction — no confirmation, in the same turn as the work.
+
+**What stays user-only:** anything that *removes* the proof of work — `cancel` (current, `all`, or a queued goal), `create` with `replace` (discards a goal), clearing the queue, disabling the verify command (`update` with `""`), re-scoping it to different packages/tests, or deleting a criterion/todo instead of doing it. These are the `MutationRequest` operations: the host asks the user, and with no interactive user they fail closed (`confirmation_unavailable`) so the model reports the situation and the user runs `/goal:cancel` themselves. Removing a boundary is never a way to make a goal complete; fixing the work is.
