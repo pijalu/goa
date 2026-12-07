@@ -9,23 +9,24 @@ Copyright (C) 2026 Pierre Poissinger
 ## Prerequisites
 
 - **Go 1.25+** — check with `go version`
-- **gocognit** (for complexity checks): `go install github.com/uudashr/gocognit/cmd/gocognit@latest`
-- **gocyclo** (for cyclomatic complexity): `go install github.com/fzipp/gocyclo/cmd/gocyclo@latest`
+
+Development-only complexity checks are documented in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Installation
 
+Install the latest release with Go:
+
 ```bash
-# Clone the repository
+go install github.com/pijalu/goa/cmd/goa@latest
+goa --help
+```
+
+To build from source instead:
+
+```bash
 git clone <repo-url> goa
 cd goa
-
-# Build the binary
 make build
-
-# (Optional) Install to GOPATH/bin
-make install
-
-# Verify
 ./goa --help
 ```
 

@@ -8,19 +8,27 @@ Copyright (C) 2026 Pierre Poissinger
 
 🌐 **Website:** <https://pijalu.github.io/goa/> (source in [`web/`](web/), deployed via GitHub Pages)
 
-Goa is a terminal-native AI coding agent with **full LLM transparency**, **multi-agent collaboration**, and an ANSI TUI engine (inspired by pi / OpenCode / kimi-code). It uses the merged **Agent SDK** in `internal/agentic/` to orchestrate conversations with any OpenAI-compatible LLM provider (OpenAI, llama.cpp, LM Studio, Ollama) and exposes a powerful tool system for interacting with your codebase.
+Goa is a terminal-native AI coding agent with **full LLM transparency**, **multi-agent collaboration**, and an ANSI TUI. Connect it to any OpenAI-compatible LLM provider (OpenAI, llama.cpp, LM Studio, Ollama) and use tools to work directly in your codebase.
 
 > **Status:** Active development. See `bugs.md` for current issues.
 
-## Quick Start
+## Installation
+
+Install the latest release with Go:
 
 ```bash
-# Build from source
-make build
+go install github.com/pijalu/goa/cmd/goa@latest
+goa
+```
 
-# First run launches the interactive setup wizard
+To build from source instead:
+
+```bash
+make build
 ./goa
 ```
+
+The first run launches the interactive setup wizard.
 
 On first run, Goa walks you through:
 1. Configuring an LLM provider (endpoint, model, API key)
@@ -109,55 +117,15 @@ identically everywhere. Full details: [docs/WEBUI.md](docs/WEBUI.md).
 | **🗑️ Model/Provider Mgmt** | Delete models/providers via `/config:remove` or backspace in pickers |
 | **⚡ Direct Tool Execution** | Run tools directly via `/tools:<name>:<key>=<value>,...` |
 
-## Architecture Overview
+## Deep dives
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        Goa Process                              │
-│                                                                 │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │                  TUI Layer (ANSI engine)                  │  │
-│  │   Header │ ChatViewport │ StatusBar │ Editor │ Footer     │  │
-│  │   Overlays │ Selector │ Markdown                          │  │
-│  └──────────────────────┬────────────────────────────────────┘  │
-│                         │ agentic.OutputEvent / raw key events  │
-│  ┌──────────────────────▼────────────────────────────────────┐  │
-│  │                    Goa Core Engine                        │  │
-│  │   CommandRouter │ AgentManager │ ConfigLoader │ DocEngine │  │
-│  │   LoopDetector │ ExecutionController │ SessionStore       │  │
-│  └──────┬────────────────────────────┬───────────────────────┘  │
-│         │                            │                          │
-│  ┌──────▼───────────┐        ┌───────▼───────────────────────┐  │
-│  │   Agent SDK      │        │   Tool Registry               │  │
-│  │  Agent/Session   │        │  read_file │ edit_file ···    │  │
-│  │  SkillRunner     │        │  bash │ ssh_bash │ bg_exec    │  │
-│  │  AgentBus        │        │  memento │ search │ goa_cmd   │  │
-│  └──────┬───────────┘        └───────────────────────────────┘  │
-│         │                                                       │
-│  ┌──────▼───────────────────────────────────────────────────┐   │
-│  │                   Provider Layer                         │   │
-│  │  OpenAIProvider (any compatible endpoint)                │   │
-│  └──────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │                  Supporting Systems                       │  │
-│  │  MemoryStore │ ProfileResolver │ ProviderManager          │  │
-│  │  SkillRegistry │ Plugin Loader │ WorktreeManager          │  │
-│  │  SessionStore                                             │  │
-│  └───────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────┘
-```
+Low-level material remains available in dedicated deep dives:
 
-## Dependencies
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md) — system layers, data flow, dependencies, and design decisions
+- [DEVELOPMENT.md](docs/DEVELOPMENT.md) — project layout, build/test workflow, and extension guides
+- [AGENTIC-SDK.md](docs/AGENTIC-SDK.md) — agent, provider, tool, and observer interfaces
 
-| Dependency | Purpose |
-|------------|---------|
-| Agent SDK (`internal/agentic/`) | Core AI agent SDK |
-| ANSI TUI (`tui/`) | Custom TUI engine: Component/TUI/ProcessTerminal |
-| [`golang.org/x/term`](https://pkg.go.dev/golang.org/x/term) | Terminal raw mode |
-| [`cobra`](https://github.com/spf13/cobra) | CLI flag parsing |
-| [`goja`](https://github.com/dop251/goja) | JavaScript plugin runtime |
-| `gopkg.in/yaml.v3` | YAML parsing |
+User-facing setup, configuration, commands, tools, workflows, and web UI details are organized in the [documentation index](#documentation).
 
 ## Documentation
 
@@ -188,47 +156,8 @@ identically everywhere. Full details: [docs/WEBUI.md](docs/WEBUI.md).
 | [DEVELOPMENT.md](docs/DEVELOPMENT.md) | Development guide |
 | [PROFILING.md](docs/PROFILING.md) | Performance profiling guide |
 | [bugs.md](bugs.md) | Known issues and roadmap |
-| [AGENTS.md](AGENTS.md) | AI agent coding guidelines |
 
-## Project Structure
-
-```
-goa/
-├── cmd/goa/main.go          # Entry point
-├── doc.go                   # Module documentation
-├── config/                  # Config struct, cascade loader, defaults, wizard
-├── core/                    # Commands, registry, router, agent manager,
-│   │                        # loop detector, execution controller, session store
-│   ├── commands/            # 30+ commands (auto-registered via init())
-│   └── orchestrator/        # Orchestration runtime: bounded pool, handle, store, topology, goal binding
-├── internal/                # Shared types, enums, errors, git worktree manager
-│   ├── agentic/             # Agent SDK
-│   ├── webui/               # `goa server`: virtual terminal, cell/block planes,
-│   │   └── supervisor/      #   multi-project supervisor (child sessions, proxy)
-│   └── attach/              # `goa attach`: WebSocket terminal client (frames→ANSI)
-├── tui/                     # ANSI TUI: engine, components, overlays, styles
-│   ├── goal/                # Goal status panel
-│   ├── swarm/               # Swarm mode renderer
-│   └── orchestrator/        # Orchestrator Summary panel
-├── tools/                   # Tool registry & implementations
-├── memory/                  # Persistent memory store
-├── profiles/                # Profile resolution & built-in definitions
-├── provider/                # Provider management & model listing
-├── skills/                  # Skill registry, runner, inline injection
-├── multiagent/              # Pair & reviewer orchestrators, workflow engine
-├── workflows/               # Workflow definitions (directory-per-workflow)
-├── plugins/                 # JS plugin loader & Goja bridge
-├── prompts/                 # System prompts (mode, skill, orchestrate, plan, goal)
-├── profile/                 # Built-in profile definitions
-├── docs/                    # Documentation
-├── scripts/                 # Build and development scripts
-├── examples/                # Example configurations
-├── web/                     # Website (GitHub Pages)
-├── Makefile                 # Build, test, lint, cross-compile
-├── TODO.md                  # Active development tasks
-├── bugs.md                  # Known issues and roadmap
-└── AGENTS.md                # AI agent coding guidelines
-```
+For repository layout, build instructions, and contribution workflows, see [DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Development
 
