@@ -51,6 +51,31 @@ type Animating interface {
 	Animating() bool
 }
 
+// TaskListNav is an optional interface for a component that presents a live list
+// of running work (the background task panel) and can be driven from the
+// keyboard WITHOUT taking focus: the editor keeps receiving typing while
+// navigation keys move the list's selection and collapse it.
+//
+// Each method reports whether it claimed the key. A component with nothing to
+// navigate returns false, and the engine then leaves the key to its normal
+// meaning — an unclaimed shortcut must never swallow a keystroke.
+//
+// Methods are called from the commandLoop (key routing), the same single-owner
+// context as HandleInput, while Render reads the same state from the render
+// path; implementations must therefore guard their own state.
+type TaskListNav interface {
+	Component
+	// SelectNext moves the selection to the next task; false when the list is
+	// empty.
+	SelectNext() bool
+	// SelectPrevious moves the selection to the previous task; false when the
+	// list is empty.
+	SelectPrevious() bool
+	// ToggleCollapsed flips between the row view and the count-only view; false
+	// when there is nothing to show.
+	ToggleCollapsed() bool
+}
+
 // HeightAllocated is implemented by the layout's fill region (the conversation
 // viewport). The TUI layout pass (buildScene) measures the fixed chrome,
 // computes the remaining vertical slack (terminal height minus chrome), and

@@ -5,6 +5,7 @@
 package background
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -360,5 +361,221 @@ func TestPanel_AnimatingOnlyWhileACommandOverflows(t *testing.T) {
 	exited.Render(100)
 	if exited.Animating() {
 		t.Fatal("exited tasks must not keep the ticker running")
+	}
+}
+
+// tasks builds n running tasks with ordered start times, so row order is
+// deterministic without the caller repeating the boilerplate.
+func tasks(n int) []Task {
+	out := make([]Task, n)
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for i := range out {
+		out[i] = Task{
+			ID:        "proc-" + strconv.Itoa(i+1),
+			Command:   "sleep " + strconv.Itoa(100+i),
+			Status:    statusRunning,
+			PID:       1000 + i,
+			StartTime: base.Add(time.Duration(i) * time.Second),
+		}
+	}
+	return out
+}
+
+// TestPanel_CollapsedShowsOnlyTheCount: collapsing leaves a closed two-line box
+// whose title still carries the active count (and the key that brings the rows
+// back) and no task rows at all, at every width.
+func TestPanel_CollapsedShowsOnlyTheCount(t *testing.T) {
+	panel := NewPanel(func() []Task { return tasks(4) })
+	if !panel.ToggleCollapsed() || !panel.Collapsed() {
+		t.Fatal("toggle must collapse while tasks are running")
+	}
+	for width := 10; width <= 160; width++ {
+		assertCollapsedBox(t, panel.Render(width), width)
+	}
+}
+
+// assertCollapsedBox pins the collapsed layout at one width: a closed two-line
+// box that never shows a row and never loses the count.
+func assertCollapsedBox(t *testing.T, lines []string, width int) {
+	t.Helper()
+	if len(lines) != 2 {
+		t.Fatalf("width %d: collapsed box has %d lines, want 2 (title + border)", width, len(lines))
+	}
+	assertLinesAreWidth(t, lines, width)
+	visible := ansi.Strip(strings.Join(lines, "\n"))
+	// The count is the entire message of a collapsed box: it must survive every
+	// width, even when the label and the hotkey hint have to go.
+	if !strings.Contains(visible, "(4)") {
+		t.Errorf("width %d: collapsed title lost the count: %q", width, visible)
+	}
+	if width >= 24 && !strings.Contains(visible, "Background (4)") {
+		t.Errorf("width %d: collapsed title lost its label: %q", width, visible)
+	}
+	if width >= 34 && !strings.Contains(visible, collapseHint) {
+		t.Errorf("width %d: collapsed title must name the key that expands it: %q", width, visible)
+	}
+	if strings.Contains(visible, "proc-") || strings.Contains(visible, "sleep") {
+		t.Errorf("width %d: collapsed box still shows rows: %q", width, visible)
+	}
+}
+
+// assertLinesAreWidth enforces the layout contract on every emitted line.
+func assertLinesAreWidth(t *testing.T, lines []string, width int) {
+	t.Helper()
+	for i, line := range lines {
+		if got := ansi.Width(line); got != width {
+			t.Errorf("line %d = %d columns, want %d: %q", i, got, width, ansi.Strip(line))
+		}
+	}
+}
+
+// TestPanel_CollapseIsReversible: the same key restores the rows.
+func TestPanel_CollapseIsReversible(t *testing.T) {
+	panel := NewPanel(func() []Task { return tasks(2) })
+	expanded := len(panel.Render(80))
+	if !panel.ToggleCollapsed() {
+		t.Fatal("toggle must be claimed while tasks run")
+	}
+	if lines := panel.Render(80); len(lines) != 2 {
+		t.Fatalf("collapsed lines = %d, want 2", len(lines))
+	}
+	if !panel.ToggleCollapsed() {
+		t.Fatal("second toggle must be claimed")
+	}
+	if got := len(panel.Render(80)); got != expanded {
+		t.Fatalf("expanded lines = %d, want the original %d", got, expanded)
+	}
+}
+
+// TestPanel_NoActiveTasksHidesTheBoxInBothStates: the counter counts ACTIVE
+// tasks only, so with nothing running the panel renders nothing — a collapsed
+// box must not linger as "Background (0)".
+func TestPanel_NoActiveTasksHidesTheBoxInBothStates(t *testing.T) {
+	live := []Task{{ID: "proc-1", Command: "sleep 9", Status: statusRunning, PID: 7}}
+	panel := NewPanel(func() []Task { return live })
+	if panel.Render(80) == nil {
+		t.Fatal("running task must render")
+	}
+	if !panel.ToggleCollapsed() {
+		t.Fatal("toggle must be claimed while the task runs")
+	}
+	// The task exits while the panel is collapsed.
+	live[0].Status = "completed"
+	if lines := panel.Render(80); lines != nil {
+		t.Fatalf("collapsed panel must vanish with no active task, got %v", ansi.Strip(strings.Join(lines, "\n")))
+	}
+	// ...and the keys must not be claimed any more, so they fall through.
+	if panel.SelectNext() || panel.SelectPrevious() || panel.ToggleCollapsed() {
+		t.Fatal("keys must not be claimed with no active task")
+	}
+	// Expanding again must not resurrect the box either.
+	if lines := panel.Render(80); lines != nil {
+		t.Fatalf("expanded panel must also be nil with no active task, got %v", ansi.Strip(strings.Join(lines, "\n")))
+	}
+}
+
+// TestPanel_NavigationScrollsTheWindowToTheSelection: rows past the third are
+// reachable — the window follows the selection and reports what it hides.
+func TestPanel_NavigationScrollsTheWindowToTheSelection(t *testing.T) {
+	panel := NewPanel(func() []Task { return tasks(5) })
+	first := ansi.Strip(strings.Join(panel.Render(80), "\n"))
+	if !strings.Contains(first, "proc-1") || strings.Contains(first, "proc-4") {
+		t.Fatalf("initial window must show the first rows only: %q", first)
+	}
+	if !strings.Contains(first, "and 2 more") {
+		t.Fatalf("initial window must report the hidden rows: %q", first)
+	}
+	if !strings.Contains(first, navHint) {
+		t.Fatalf("overflow notice must name the navigation key: %q", first)
+	}
+
+	for i := 0; i < 3; i++ {
+		if !panel.SelectNext() {
+			t.Fatal("next must be claimed while tasks run")
+		}
+	}
+	frame := panel.Render(80)
+	visible := ansi.Strip(strings.Join(frame, "\n"))
+	if !strings.Contains(visible, "proc-4") {
+		t.Fatalf("selection did not scroll the window to proc-4: %q", visible)
+	}
+	if strings.Contains(visible, "proc-1") {
+		t.Fatalf("window should have scrolled past proc-1: %q", visible)
+	}
+	if !strings.Contains(visible, "and 1 above") {
+		t.Fatalf("window must report the rows hidden above: %q", visible)
+	}
+	assertSingleMarkedRow(t, frame)
+	assertLinesAreWidth(t, frame, 80)
+}
+
+// assertSingleMarkedRow pins that the selection mark is applied to exactly one
+// row: two marks would mean the cursor state leaked, none would mean the reader
+// cannot tell which task is selected.
+func assertSingleMarkedRow(t *testing.T, frame []string) {
+	t.Helper()
+	marked := 0
+	for _, line := range frame {
+		if strings.Contains(line, ansi.Reverse) {
+			marked++
+		}
+	}
+	if marked != 1 {
+		t.Fatalf("marked rows = %d, want exactly 1", marked)
+	}
+}
+
+// TestPanel_SelectionClampsWhenATaskExits: the cursor follows the list down when
+// the selected task is the one that exits.
+func TestPanel_SelectionClampsWhenATaskExits(t *testing.T) {
+	live := tasks(3)
+	panel := NewPanel(func() []Task { return live })
+	panel.SelectNext()
+	panel.SelectNext()
+	// The selected (third) task exits; the list shrinks under the cursor.
+	live = live[:2]
+	if !panel.ToggleCollapsed() { // force a state read: no panic, still claimable
+		t.Fatal("toggle must be claimed with two running tasks")
+	}
+	if !panel.ToggleCollapsed() {
+		t.Fatal("toggle back must be claimed")
+	}
+	if !panel.SelectNext() {
+		t.Fatal("next must still be claimed")
+	}
+	visible := ansi.Strip(strings.Join(panel.Render(80), "\n"))
+	if !strings.Contains(visible, "proc-2") {
+		t.Fatalf("selection must clamp inside the remaining tasks: %q", visible)
+	}
+}
+
+// TestPanel_AnimatingOnlyForVisibleRows: a collapsed panel or an overflow row
+// outside the window must not keep the live ticker running.
+func TestPanel_AnimatingOnlyForVisibleRows(t *testing.T) {
+	long := strings.Repeat("x", 200)
+	live := []Task{
+		{ID: "proc-1", Command: "short", Status: statusRunning, PID: 1},
+		{ID: "proc-2", Command: "short", Status: statusRunning, PID: 2},
+		{ID: "proc-3", Command: "short", Status: statusRunning, PID: 3},
+		{ID: "proc-4", Command: long, Status: statusRunning, PID: 4},
+	}
+	panel := NewPanel(func() []Task { return live })
+	panel.Render(80)
+	if panel.Animating() {
+		t.Fatal("the overflowing row is outside the window: nothing to animate")
+	}
+	for i := 0; i < 3; i++ {
+		panel.SelectNext()
+	}
+	panel.Render(80)
+	if !panel.Animating() {
+		t.Fatal("the overflowing row is now visible: it must animate")
+	}
+	if !panel.ToggleCollapsed() {
+		t.Fatal("toggle must be claimed")
+	}
+	panel.Render(80)
+	if panel.Animating() {
+		t.Fatal("a collapsed panel must not animate")
 	}
 }

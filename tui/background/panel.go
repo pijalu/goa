@@ -14,7 +14,14 @@
 // snapshot's order, and a command too long for its row scrolls after the proc
 // name instead of being clipped away. The fixed metadata (pid, status) always
 // stays visible, and the panel reports itself as tui.Animating only while some
-// command is actually scrolling.
+// VISIBLE command is actually scrolling.
+//
+// Interaction contract: the panel can be driven from the keyboard without
+// taking focus (tui.TaskListNav). A selection moves through the running tasks
+// and the three-row window follows it, so tasks past the third are reachable;
+// the panel also collapses to its title and border, leaving only the count.
+// Everything it counts is a RUNNING task: with none, both states render nothing,
+// so neither an empty nor a collapsed box can linger.
 package background
 
 import (
@@ -30,8 +37,12 @@ import (
 )
 
 // The panel is chrome that animates on its own clock (scrolling commands), so
-// it must satisfy tui.Animating or the render loop never ticks it.
-var _ tui.Animating = (*Panel)(nil)
+// it must satisfy tui.Animating or the render loop never ticks it. It is driven
+// by the key layer without owning focus, which is what tui.TaskListNav is for.
+var (
+	_ tui.Animating   = (*Panel)(nil)
+	_ tui.TaskListNav = (*Panel)(nil)
+)
 
 // Task is a UI-side snapshot of a background task.
 type Task struct {
@@ -58,6 +69,15 @@ const (
 	// marqueeGap separates the end of a scrolling command from its restart, so
 	// the join is visible instead of reading as one continuous word.
 	marqueeGap = "   "
+	// maxShownRows is the height of the row window. The selection moves inside
+	// it; it scrolls only when the selection leaves it.
+	maxShownRows = 3
+	// navHint and collapseHint name the keys the panel answers to. The box
+	// teaches them itself — a hidden hotkey is the same as no hotkey — next to
+	// the overflow notice and in the title, where they are also the only way
+	// back from a collapsed box.
+	navHint      = "shift+↑↓"
+	collapseHint = "alt+c"
 )
 
 // Snapshot returns the current set of background tasks. It is called on the
@@ -74,6 +94,11 @@ type Panel struct {
 	clock     func() time.Time
 	epoch     time.Time
 	lastWidth int
+	// collapsed hides the rows and leaves only the count; cursor is the index
+	// of the selected task in the RUNNING list (the only list the panel shows).
+	// Both are written from the key layer and read while rendering.
+	collapsed bool
+	cursor    int
 }
 
 // padToWidth pads a string with spaces so its visible width equals width.
@@ -124,8 +149,10 @@ func (p *Panel) SetSnapshot(snapshot Snapshot) {
 }
 
 // Render implements tui.Component. Returns nil when no task is running so the
-// panel takes no vertical space. Exited tasks (completed, error, killed) are
-// dropped here, which is what makes the box disappear the moment execution
+// panel takes no vertical space — in BOTH states: the counter is a count of
+// active tasks, so neither an empty box nor a collapsed "Background (0)" can
+// linger after the last process exits. Exited tasks (completed, error, killed)
+// are dropped here, which is what makes the box disappear the moment execution
 // ends.
 func (p *Panel) Render(width int) []string {
 	if width < 10 {
@@ -133,13 +160,27 @@ func (p *Panel) Render(width int) []string {
 	}
 	p.mu.Lock()
 	snapshot := p.snapshot
+	p.lastWidth = width
 	p.mu.Unlock()
-	if snapshot == nil {
+	active := activeSnapshots(snapshot)
+	if len(active) == 0 {
 		return nil
 	}
 	p.mu.Lock()
-	p.lastWidth = width
+	p.clampCursorLocked(len(active))
+	collapsed, cursor := p.collapsed, p.cursor
 	p.mu.Unlock()
+	return p.render(width, active, cursor, collapsed)
+}
+
+// activeSnapshots resolves the snapshot function into the tasks the panel is
+// allowed to show — running only — in the panel's total order. Navigation and
+// rendering both go through it, so the list the keys walk is exactly the list
+// the box draws.
+func activeSnapshots(snapshot Snapshot) []Task {
+	if snapshot == nil {
+		return nil
+	}
 	tasks := snapshot()
 	active := make([]Task, 0, len(tasks))
 	for _, task := range tasks {
@@ -147,11 +188,8 @@ func (p *Panel) Render(width int) []string {
 			active = append(active, task)
 		}
 	}
-	if len(active) == 0 {
-		return nil
-	}
 	sortTasks(active)
-	return p.render(width, active)
+	return active
 }
 
 // sortTasks puts rows in a total, provider-independent order: oldest start
@@ -167,25 +205,92 @@ func sortTasks(tasks []Task) {
 }
 
 // render draws the box around the given (already filtered) running tasks.
-func (p *Panel) render(width int, tasks []Task) []string {
-	title := "Background (" + strconv.Itoa(len(tasks)) + ")"
+// Collapsed, only the title and the closing border are emitted: the count is
+// the whole message, and the title carries the key that brings the rows back.
+func (p *Panel) render(width int, tasks []Task, cursor int, collapsed bool) []string {
+	title := titleFor(titleBudget(width), len(tasks), collapsed)
 	lines := []string{renderTitleLine(width, title)}
-
-	maxShown := 3
-	shown := tasks
-	if len(tasks) > maxShown {
-		shown = tasks[:maxShown]
+	if collapsed {
+		return append(lines, ansi.BoxBottomLeft+ansi.RepeatHorizontal(width-2)+ansi.BoxBottomRight)
 	}
-	for _, t := range shown {
-		lines = append(lines, p.renderTaskLine(width, t))
+	start, end := windowFor(len(tasks), cursor, maxShownRows)
+	above, below := start, len(tasks)-end
+	if above > 0 {
+		// The navigation hint rides the lowest notice line, so a list paged to
+		// its end still tells the reader how to move back up.
+		hint := ""
+		if below == 0 {
+			hint = navHint
+		}
+		lines = append(lines, noticeLine(width, "… and "+strconv.Itoa(above)+" above", hint))
 	}
-	if len(tasks) > maxShown {
-		more := ansi.BoxVertical + " … and " + strconv.Itoa(len(tasks)-maxShown) + " more"
-		more = ansi.Truncate(more, width-1)
-		lines = append(lines, padToWidth(more, width-1)+ansi.BoxVertical)
+	for i := start; i < end; i++ {
+		lines = append(lines, p.renderTaskLine(width, tasks[i], i == cursor))
+	}
+	if below > 0 {
+		lines = append(lines, noticeLine(width, "… and "+strconv.Itoa(below)+" more", navHint))
 	}
 	lines = append(lines, ansi.BoxBottomLeft+ansi.RepeatHorizontal(width-2)+ansi.BoxBottomRight)
 	return lines
+}
+
+// titleBudget is the number of columns renderTitleLine leaves for the title:
+// width minus both corners, the "─ " lead-in and the trailing space.
+func titleBudget(width int) int {
+	return width - 2 - ansi.Width(ansi.BoxHorizontal+" ") - ansi.Width(" ")
+}
+
+// titleFor picks the longest title that fits the budget. The count is the whole
+// message of a collapsed box, so it survives to the narrowest width by shedding
+// the label first and then the hotkey hint; a narrow terminal loses adjectives,
+// never the number.
+func titleFor(budget, n int, collapsed bool) string {
+	count := "Background (" + strconv.Itoa(n) + ")"
+	hint := " · " + collapseHint
+	candidates := []string{count + hint, count, "(" + strconv.Itoa(n) + ")"}
+	if !collapsed {
+		// An expanded box already shows its rows; the bare number only has to
+		// survive when even "Background (N)" does not fit.
+		candidates = candidates[:2]
+	}
+	for _, candidate := range candidates {
+		if ansi.Width(candidate) <= budget {
+			return candidate
+		}
+	}
+	return strconv.Itoa(n)
+}
+
+// windowFor returns the half-open range of rows the panel shows for n tasks with
+// the selection at cursor: the window holds the selection and only scrolls when
+// it would otherwise leave it, so the list does not move under the reader.
+func windowFor(n, cursor, shown int) (start, end int) {
+	if n <= shown {
+		return 0, n
+	}
+	start = cursor - shown + 1
+	if start < 0 {
+		start = 0
+	}
+	if start > n-shown {
+		start = n - shown
+	}
+	return start, start + shown
+}
+
+// noticeLine renders an overflow notice with an optional hotkey hint. The hint
+// is dropped when it does not fit: the notice is the information, the hint is
+// only an affordance, so a narrow box must never lose the count for it.
+func noticeLine(width int, text, hint string) string {
+	body := text
+	if hint != "" {
+		withHint := text + " · " + hint
+		if ansi.Width(ansi.BoxVertical+" "+withHint) < width {
+			body = withHint
+		}
+	}
+	line := ansi.Truncate(ansi.BoxVertical+" "+body, width-1)
+	return padToWidth(line, width-1) + ansi.BoxVertical
 }
 
 // renderTitleLine builds the top border. The title is truncated to whatever
@@ -217,21 +322,33 @@ func renderTitleLine(width int, title string) string {
 // process is alive, so it must not be clipped away; keeping it pinned and
 // moving the command also keeps the row's shape constant frame to frame, so the
 // box never appears to shift.
-func (p *Panel) renderTaskLine(width int, t Task) string {
+func (p *Panel) renderTaskLine(width int, t Task, selected bool) string {
 	left, tail := taskRowParts(t)
 	room := commandRoom(width, left, tail)
 	command := t.Command
+	var content string
 	if room <= 0 {
 		// Even the prefix and metadata do not fit: clip the whole row so the
 		// border still closes.
-		line := ansi.CloseSGR(ansi.Truncate(left+command+tail, width-1))
-		return padToWidth(line, width-1) + ansi.BoxVertical
+		content = ansi.Truncate(left+command+tail, width-1)
+	} else {
+		if ansi.Width(command) > room {
+			command = marqueeWindow(command, room, p.phase())
+		}
+		content = left + command + tail
 	}
-	if ansi.Width(command) > room {
-		command = marqueeWindow(command, room, p.phase())
+	return padToWidth(styleRow(content, selected), width-1) + ansi.BoxVertical
+}
+
+// styleRow closes the row's SGR state and marks the selected row. The mark is
+// applied to the STRIPPED text on purpose: a colour reset inside the row (the
+// status colour) would otherwise cancel the reverse video halfway across it, and
+// reverse video is zero-width, so marking can never change a row's column count.
+func styleRow(content string, selected bool) string {
+	if !selected {
+		return ansi.CloseSGR(content)
 	}
-	line := ansi.CloseSGR(left + command + tail)
-	return padToWidth(line, width-1) + ansi.BoxVertical
+	return ansi.Reverse + ansi.Strip(content) + ansi.Reset
 }
 
 // taskRowParts splits a row into the parts with fixed position: the prefix up to
@@ -284,28 +401,98 @@ func marqueeWindow(text string, width, phase int) string {
 }
 
 // Animating implements tui.Animating: the panel needs periodic frames only while
-// some visible command is too long for its row and is therefore scrolling.
+// some VISIBLE command is too long for its row and is therefore scrolling. A
+// collapsed box or a row scrolled out of the window must not keep the live
+// ticker alive.
 func (p *Panel) Animating() bool {
 	p.mu.Lock()
-	snapshot, width := p.snapshot, p.lastWidth
+	snapshot, width, collapsed, cursor := p.snapshot, p.lastWidth, p.collapsed, p.cursor
 	p.mu.Unlock()
-	if snapshot == nil || width < 10 {
+	if snapshot == nil || width < 10 || collapsed {
 		return false
 	}
-	for _, t := range snapshot() {
-		if t.Status != statusRunning {
-			continue
-		}
+	active := activeSnapshots(snapshot)
+	if len(active) == 0 {
+		return false
+	}
+	start, end := windowFor(len(active), cursor, maxShownRows)
+	for _, t := range active[start:end] {
 		left, tail := taskRowParts(t)
-		room := commandRoom(width, left, tail)
-		if room > 0 && ansi.Width(t.Command) > room {
+		if room := commandRoom(width, left, tail); room > 0 && ansi.Width(t.Command) > room {
 			return true
 		}
 	}
 	return false
 }
 
-// HandleInput is a no-op (the panel is display-only).
+// SelectNext moves the selection down one running task and reports whether the
+// panel claimed the key. The selection stops at the edges instead of wrapping,
+// and the key is still claimed there, so it never leaks into the editor.
+func (p *Panel) SelectNext() bool { return p.moveSelection(1) }
+
+// SelectPrevious moves the selection up one running task (see SelectNext).
+func (p *Panel) SelectPrevious() bool { return p.moveSelection(-1) }
+
+// moveSelection applies delta to the cursor, clamped to the running list.
+func (p *Panel) moveSelection(delta int) bool {
+	n := len(p.runningTasks())
+	if n == 0 {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.clampCursorLocked(n)
+	if next := p.cursor + delta; next >= 0 && next < n {
+		p.cursor = next
+	}
+	return true
+}
+
+// ToggleCollapsed flips between the row window and the count-only box. Nothing
+// running means nothing to collapse, so the key falls through instead.
+func (p *Panel) ToggleCollapsed() bool {
+	if len(p.runningTasks()) == 0 {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.collapsed = !p.collapsed
+	return true
+}
+
+// Collapsed reports the collapse state (read-only view for hosts and tests).
+func (p *Panel) Collapsed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.collapsed
+}
+
+// clampCursorLocked keeps the cursor inside a list of n tasks. An exited task
+// shrinks the list under the cursor, so the selection must follow it down.
+func (p *Panel) clampCursorLocked(n int) {
+	if n <= 0 {
+		p.cursor = 0
+		return
+	}
+	if p.cursor > n-1 {
+		p.cursor = n - 1
+	}
+	if p.cursor < 0 {
+		p.cursor = 0
+	}
+}
+
+// runningTasks is the active set in panel order: the same list Render draws, so
+// "is there anything to navigate" is answered by what the user can actually see.
+func (p *Panel) runningTasks() []Task {
+	p.mu.Lock()
+	snapshot := p.snapshot
+	p.mu.Unlock()
+	return activeSnapshots(snapshot)
+}
+
+// HandleInput is a no-op: the panel never takes focus, so the key layer drives
+// it through tui.TaskListNav instead of routed input.
 func (p *Panel) HandleInput(string) {}
 
 // Invalidate is a no-op (state is pull-based).

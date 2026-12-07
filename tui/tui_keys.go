@@ -135,11 +135,18 @@ func (t *TUI) handleCtrlC(key string, focused Component) bool {
 	return true
 }
 
-// handleAppShortcuts handles Ctrl+O expand/collapse, Ctrl+G goal-bubble toggle,
-// Alt+M mode change, Tab/Shift+Tab multi-agent tab cycling, Alt+T thinking-level
-// cycle, Ctrl+L model selector, Ctrl+T thinking-blocks toggle.
+// handleAppShortcuts handles Ctrl+O expand/collapse, background-list navigation,
+// Ctrl+G goal-bubble toggle, Alt+M mode change, Tab/Shift+Tab multi-agent tab
+// cycling, Alt+T thinking-level cycle, Ctrl+L model selector, Ctrl+T
+// thinking-blocks toggle.
 func (t *TUI) handleAppShortcuts(key string) bool {
 	if t.handleToggleExpand(key) {
+		return true
+	}
+	// Background-list navigation sits before the shortcut table: it is claimed
+	// only when a child actually owns a non-empty list, so an idle panel leaves
+	// Shift+arrows and Alt+C with their previous meaning.
+	if t.handleTaskListNav(key) {
 		return true
 	}
 	// Tab is shared between agent-tab cycling and editor completion (the
@@ -161,6 +168,53 @@ func (t *TUI) handleAppShortcuts(key string) bool {
 func (t *TUI) editorCompletionOwnsTab() bool {
 	ed, ok := t.Focused().(*Editor)
 	return ok && ed.AutoCompActive()
+}
+
+// taskListNavActions maps the navigation keys to the capability method they
+// invoke. Shift+arrows are used because every terminal forwards them as
+// CSI 1;2A/B — no Option-key translation, no macOS ESC-prefix surprises — and
+// nothing else binds them.
+var taskListNavActions = []struct {
+	keys []string
+	call func(TaskListNav) bool
+}{
+	{keys: []string{KeyShiftDown}, call: TaskListNav.SelectNext},
+	{keys: []string{KeyShiftUp}, call: TaskListNav.SelectPrevious},
+	// Alt+C collapses/un-collapses; Option+C arrives as "ç" on a default macOS
+	// keyboard, so both spellings are accepted.
+	{keys: []string{"alt+c", "alt+C", "ç"}, call: TaskListNav.ToggleCollapsed},
+}
+
+// handleTaskListNav routes background-list navigation to the first child that
+// implements TaskListNav and claims the key. Returns false when no child took it,
+// leaving the key to its normal routing.
+func (t *TUI) handleTaskListNav(key string) bool {
+	for _, nav := range taskListNavActions {
+		if !containsKey(nav.keys, key) {
+			continue
+		}
+		for _, child := range t.children {
+			list, ok := child.(TaskListNav)
+			if !ok {
+				continue
+			}
+			if nav.call(list) {
+				t.RequestRender()
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// containsKey reports whether key is one of keys.
+func containsKey(keys []string, key string) bool {
+	for _, k := range keys {
+		if k == key {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveAppShortcut maps a decoded key to its application-level callback.

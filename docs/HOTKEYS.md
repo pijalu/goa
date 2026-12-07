@@ -72,6 +72,8 @@ terminal that never forwards the chord still pastes images with `Ctrl+V`.
 | `Ctrl+X` | Switch orchestrator tab (Conversation ↔ Stats) |
 | `Ctrl+T` | Toggle thinking block visibility |
 | `Ctrl+O` | Toggle all tool output (Summary/Full) |
+| `Shift+↓` / `Shift+↑` | Select the next / previous background task |
+| `Alt+C` | Collapse / expand the background task panel |
 | `Ctrl+Shift+Z` | Delete the last chat message |
 | `Ctrl+C` | Cancel input request / quit when empty |
 | `Esc` | Cancel completion / close selection |

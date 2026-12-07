@@ -397,6 +397,19 @@ the build, keep working, act on the notification. No notification is sent
 when the process is stopped (`stop`, goa shutdown) or when it outlives a goa
 restart.
 
+**Panel.** While at least one background process runs, the chat shows a
+`Background (N)` box under the transcript. `N` counts *running* processes only,
+so the box disappears the moment the last one exits. It shows three rows at a
+time and names the keys that drive it in the box itself:
+
+| Key | Action |
+|-----|--------|
+| `Shift+↓` / `Shift+↑` | Select the next / previous running task; the row window follows the selection and the selected row is reverse-video marked |
+| `Alt+C` | Collapse the box to its title and border (count only), or expand it again |
+
+Navigation needs no focus: the editor keeps receiving everything you type, and
+the keys are only claimed while a task is actually running.
+
 **Example:**
 ```json
 {

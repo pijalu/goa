@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Copyright (C) 2026 Pierre Poissinger
+
+package tui
+
+import "testing"
+
+// navChild is a component that opts into TaskListNav. It records the calls the
+// key layer makes and can refuse them (nothing to navigate), which is what the
+// fall-through contract depends on.
+type navChild struct {
+	hidden  bool // simulates an empty task list
+	next    int
+	prev    int
+	toggles int
+	bare    []string // keys that reached Render-through HandleInput instead
+}
+
+func (c *navChild) Render(int) []string { return nil }
+func (c *navChild) Invalidate()         {}
+func (c *navChild) HandleInput(key string) {
+	c.bare = append(c.bare, key)
+}
+
+func (c *navChild) SelectNext() bool {
+	if c.hidden {
+		return false
+	}
+	c.next++
+	return true
+}
+
+func (c *navChild) SelectPrevious() bool {
+	if c.hidden {
+		return false
+	}
+	c.prev++
+	return true
+}
+
+func (c *navChild) ToggleCollapsed() bool {
+	if c.hidden {
+		return false
+	}
+	c.toggles++
+	return true
+}
+
+// TestTaskListNavKeysReachTheOwningChild pins the routing contract the
+// background panel depends on: Shift+arrows and Alt+C drive the list without
+// focus, and the panel never has to be the focused component.
+func TestTaskListNavKeysReachTheOwningChild(t *testing.T) {
+	engine := NewTUI(&fakeTerminal{w: 80, h: 24})
+	nav := &navChild{}
+	editor := NewEditor()
+	engine.AddChild(nav)
+	engine.AddChild(editor)
+	engine.SetFocus(editor)
+
+	for _, key := range []string{KeyShiftDown, KeyShiftDown, KeyShiftUp, "alt+c", "ç"} {
+		engine.handleKey(key)
+	}
+	if nav.next != 2 {
+		t.Errorf("shift+down count = %d, want 2", nav.next)
+	}
+	if nav.prev != 1 {
+		t.Errorf("shift+up count = %d, want 1", nav.prev)
+	}
+	// Both the ASCII-ish chord and the macOS Option+C character collapse.
+	if nav.toggles != 2 {
+		t.Errorf("alt+c count = %d, want 2 (chord + Option-char alias)", nav.toggles)
+	}
+	if len(editor.Text()) != 0 {
+		t.Errorf("navigation keys must not reach the editor, got %q", editor.Text())
+	}
+}
+
+// TestTaskListNavKeysFallThroughWhenNothingClaimsThem: with no list (or an empty
+// one) the same keys keep their old meaning instead of being swallowed.
+func TestTaskListNavKeysFallThroughWhenNothingClaimsThem(t *testing.T) {
+	engine := NewTUI(&fakeTerminal{w: 80, h: 24})
+	nav := &navChild{hidden: true}
+	editor := NewEditor()
+	engine.AddChild(nav)
+	engine.AddChild(editor)
+	engine.SetFocus(editor)
+
+	for _, key := range []string{KeyShiftDown, KeyShiftUp, "alt+c"} {
+		engine.handleKey(key)
+	}
+	if nav.next+nav.prev+nav.toggles != 0 {
+		t.Fatal("a hidden list must not claim keys")
+	}
+	// Plain navigation keys still reach the editor when nothing navigates.
+	engine.handleKey(KeyShiftDown)
+	if len(editor.Text()) != 0 {
+		t.Fatalf("editor must not receive shift+down as text: %q", editor.Text())
+	}
+}
+
+// TestTaskListNavIgnoresUnboundKeys: unrelated keys are never routed.
+func TestTaskListNavIgnoresUnboundKeys(t *testing.T) {
+	engine := NewTUI(&fakeTerminal{w: 80, h: 24})
+	nav := &navChild{}
+	engine.AddChild(nav)
+	for _, key := range []string{KeyUp, KeyDown, "alt+b", "x"} {
+		if engine.handleTaskListNav(key) {
+			t.Fatalf("key %q must not be claimed by the task list", key)
+		}
+	}
+	if nav.next+nav.prev+nav.toggles != 0 {
+		t.Fatal("unrelated keys must not move the selection")
+	}
+}

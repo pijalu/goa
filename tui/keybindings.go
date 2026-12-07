@@ -69,6 +69,11 @@ const (
 	// KbEditSteering recalls a pending steering message into the input line for
 	// editing (the steering queue is flushed until resubmitted).
 	KbEditSteering = "app.steering.edit"
+	// Background task panel: navigation and collapse work WITHOUT focus, so the
+	// editor keeps receiving typing while the list moves.
+	KbBgTaskNext   = "app.background.next"
+	KbBgTaskPrev   = "app.background.prev"
+	KbBgTaskToggle = "app.background.toggle"
 	// Multi-agent tab strip navigation (T5).
 	KbAgentTabNext = "app.agentTabs.next"
 	KbAgentTabPrev = "app.agentTabs.prev"
@@ -121,6 +126,11 @@ func DefaultKeybindings() map[string]KeybindingDef {
 		KbHistorySearch:     {[]string{"ctrl+r"}, "Reverse history search"},
 		KbHistorySearchPrev: {[]string{"ctrl+s"}, "Cycle previous history match"},
 		KbEditSteering:      {[]string{"alt+e"}, "Edit pending steering message"},
+		// Shift+arrows are forwarded by every terminal (CSI 1;2A/B) and are
+		// otherwise unbound; Alt+C carries the macOS Option-char alias.
+		KbBgTaskNext:   {[]string{KeyShiftDown}, "Next background task"},
+		KbBgTaskPrev:   {[]string{KeyShiftUp}, "Previous background task"},
+		KbBgTaskToggle: {[]string{"alt+c"}, "Collapse/expand the background task panel"},
 	}
 }
 

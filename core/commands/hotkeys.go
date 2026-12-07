@@ -96,6 +96,10 @@ func hotkeysGroups() []hotkeysGroup {
 				{name: tui.KbToggleThinkingBlocks, desc: "Toggle thinking block visibility"},
 				{name: tui.KbToggleExpand, desc: "Toggle tool/output expand"},
 				{name: tui.KbEditSteering, desc: "Edit pending steering message"},
+				// Background task panel (works without focus).
+				{name: tui.KbBgTaskNext, desc: "Select the next background task"},
+				{name: tui.KbBgTaskPrev, desc: "Select the previous background task"},
+				{name: tui.KbBgTaskToggle, desc: "Collapse/expand the background task panel"},
 				{name: tui.KbDeleteLastMsg, desc: "Delete the last chat message"},
 				{key: "ctrl+c", desc: "Cancel input request / quit when empty"},
 				{key: "esc", desc: "Cancel completion / selection"},
