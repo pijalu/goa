@@ -416,10 +416,11 @@ func taskSnapshotsFromManager(mgr *background.Manager) []bgpanel.Task {
 	out := make([]bgpanel.Task, len(tasks))
 	for i, t := range tasks {
 		out[i] = bgpanel.Task{
-			ID:      t.ID,
-			Command: t.Command,
-			Status:  string(t.Status),
-			PID:     t.PID,
+			ID:        t.ID,
+			Command:   t.Command,
+			Status:    string(t.Status),
+			PID:       t.PID,
+			StartTime: t.StartTime,
 		}
 	}
 	return out

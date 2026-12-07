@@ -125,3 +125,43 @@ func TestSGRStateAt(t *testing.T) {
 		})
 	}
 }
+
+func TestCloseSGR(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "empty", in: "", want: ""},
+		{name: "plain text untouched", in: "plain text", want: "plain text"},
+		{
+			name: "closed colour untouched",
+			in:   "\x1b[38;2;88;166;255mrunning" + Reset,
+			want: "\x1b[38;2;88;166;255mrunning" + Reset,
+		},
+		{
+			name: "open colour is reset",
+			in:   "\x1b[38;2;88;166;255mrun",
+			want: "\x1b[38;2;88;166;255mrun" + Reset,
+		},
+		{name: "open bold is reset", in: Bold + "title", want: Bold + "title" + Reset},
+		{name: "reopened then closed", in: Fg("#ff0000") + "a" + Reset + Fg("#00ff00") + "b", want: Fg("#ff0000") + "a" + Reset + Fg("#00ff00") + "b" + Reset},
+		{
+			name: "unmodellable escape left alone",
+			in:   "\x1b]8;;https://example.com\x1b\\link",
+			want: "\x1b]8;;https://example.com\x1b\\link",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := CloseSGR(tt.in); got != tt.want {
+				t.Fatalf("CloseSGR(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+			// The result must always end in the default SGR state when the
+			// input was modellable, and must never grow a second reset.
+			if got := CloseSGR(tt.want); got != tt.want {
+				t.Fatalf("CloseSGR not idempotent: %q -> %q", tt.want, got)
+			}
+		})
+	}
+}

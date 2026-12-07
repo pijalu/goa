@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -229,7 +230,13 @@ func (m *Manager) Stop(id string, grace time.Duration) (*Task, error) {
 	return t, nil
 }
 
-// List returns a snapshot of all registered tasks.
+// List returns a snapshot of all registered tasks, oldest first.
+//
+// The order is part of the contract: tasks live in a map, so an unsorted walk
+// yields a different order on every call. Callers render the result on each
+// frame (the TUI background panel polls this every render), and an unstable
+// order makes the visible list jump between frames. Ties are broken by ID so
+// the order is total, not merely stable for a given map state.
 func (m *Manager) List() []*Task {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -237,6 +244,12 @@ func (m *Manager) List() []*Task {
 	for _, t := range m.tasks {
 		out = append(out, cloneTask(t))
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].StartTime.Equal(out[j].StartTime) {
+			return out[i].StartTime.Before(out[j].StartTime)
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 

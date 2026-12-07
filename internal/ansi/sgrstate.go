@@ -71,3 +71,33 @@ func sgrSequenceAt(row string, i, cut int) (seq string, next int, ok bool) {
 	next++
 	return row[i:next], next, true
 }
+
+// CloseSGR appends Reset to s when its SGR state is still open at the end, so a
+// truncated styled fragment cannot bleed its attributes past the point where
+// the caller stopped writing (the trailing border or padding of a boxed line,
+// and every following line, would otherwise inherit them).
+//
+// s is returned unchanged when it carries no SGR at all or when it holds an
+// escape form the tracker cannot model; in the latter case the caller owns the
+// sequence and guessing a reset would be worse than leaving it alone.
+func CloseSGR(s string) string {
+	var st AnsiState
+	modellable := true
+	for i := 0; i < len(s); {
+		if s[i] != escByte {
+			i++
+			continue
+		}
+		seq, next, ok := sgrSequenceAt(s, i, len(s))
+		if !ok {
+			modellable = false
+			break
+		}
+		st.Process(seq)
+		i = next
+	}
+	if !modellable || st.isDefaultSGR() {
+		return s
+	}
+	return s + Reset
+}

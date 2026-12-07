@@ -36,6 +36,21 @@ type KeyReleaseAware interface {
 	WantsKeyRelease() bool
 }
 
+// Animating is an optional interface for components whose appearance changes
+// with time alone (marquee text, elapsed timers, spinners owned by the
+// component). The render loop's 100ms live ticker stays running while any child
+// reports true and invalidates that child before each frame, so an otherwise
+// idle UI keeps animating. Without it a component that never marks the scene
+// dirty would freeze between unrelated events.
+//
+// Animating and Invalidate are called from the render loop, not the
+// commandLoop, so implementations must be safe for concurrent use.
+type Animating interface {
+	Component
+	// Animating reports whether the component currently needs periodic frames.
+	Animating() bool
+}
+
 // HeightAllocated is implemented by the layout's fill region (the conversation
 // viewport). The TUI layout pass (buildScene) measures the fixed chrome,
 // computes the remaining vertical slack (terminal height minus chrome), and

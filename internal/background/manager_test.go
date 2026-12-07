@@ -450,3 +450,47 @@ func waitStatus(mgr *Manager, id string, timeout time.Duration) bool {
 	}
 	return false
 }
+
+// TestManager_ListIsOrdered pins the ordering contract: tasks live in a map, so
+// an unsorted List returns a different order on every call, and the TUI panel
+// (which polls List on every render) then shows the list jumping between
+// frames. Rows must come back oldest-first, with ID as a total tie-break.
+func TestManager_ListIsOrdered(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewManager(filepath.Join(dir, "tasks.json"))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	mgr.mu.Lock()
+	for _, spec := range []struct {
+		id    string
+		start time.Time
+	}{
+		{"proc-3", base.Add(2 * time.Second)},
+		{"proc-1", base},
+		{"proc-10", base},
+		{"proc-2", base.Add(time.Second)},
+	} {
+		mgr.tasks[spec.id] = &Task{ID: spec.id, StartTime: spec.start, Status: StatusRunning}
+	}
+	mgr.mu.Unlock()
+
+	want := []string{"proc-1", "proc-10", "proc-2", "proc-3"}
+	for i := 0; i < 20; i++ {
+		got := mgr.List()
+		for j, task := range got {
+			if task.ID != want[j] {
+				t.Fatalf("call %d: order = %v, want %v", i, ids(got), want)
+			}
+		}
+	}
+}
+
+func ids(tasks []*Task) []string {
+	out := make([]string, len(tasks))
+	for i, task := range tasks {
+		out[i] = task.ID
+	}
+	return out
+}

@@ -519,7 +519,7 @@ func (t *TUI) renderLoop() {
 			}
 			if t.renderDirty.Swap(false) {
 				t.renderOneFrame()
-				live.sync(t.findChatViewport())
+				live.sync(t.needsLiveTicks())
 			}
 		case <-live.tick:
 			if t.handleLiveTick(live) {
@@ -538,14 +538,41 @@ func (t *TUI) handleLiveTick(live *liveRenderTicker) bool {
 	if t.stopped.Load() {
 		return true
 	}
-	cv := t.findChatViewport()
-	if cv == nil || !cv.HasRunningToolWidgets() {
+	if !t.needsLiveTicks() {
 		live.stop()
 		return false
 	}
-	cv.InvalidateRunningToolWidgets()
+	t.invalidateLiveComponents()
 	t.renderOneFrame()
 	return false
+}
+
+// needsLiveTicks reports whether any consumer of the 100ms ticker is active:
+// the chat viewport's running tool widgets, or a chrome child that animates on
+// its own clock (see Animating).
+func (t *TUI) needsLiveTicks() bool {
+	if cv := t.findChatViewport(); cv != nil && cv.HasRunningToolWidgets() {
+		return true
+	}
+	for _, c := range t.children {
+		if a, ok := c.(Animating); ok && a.Animating() {
+			return true
+		}
+	}
+	return false
+}
+
+// invalidateLiveComponents drops the cached state of every live consumer before
+// the frame, so their Render recomputes against the current time.
+func (t *TUI) invalidateLiveComponents() {
+	if cv := t.findChatViewport(); cv != nil {
+		cv.InvalidateRunningToolWidgets()
+	}
+	for _, c := range t.children {
+		if a, ok := c.(Animating); ok && a.Animating() {
+			c.Invalidate()
+		}
+	}
 }
 
 // renderOneFrame requests a snapshot from the commandLoop and hands it to
@@ -584,9 +611,10 @@ type liveRenderTicker struct {
 
 func newLiveRenderTicker() *liveRenderTicker { return &liveRenderTicker{} }
 
-// sync starts the ticker if the viewport has running tools, stops it otherwise.
-func (l *liveRenderTicker) sync(cv *ChatViewport) {
-	if cv != nil && cv.HasRunningToolWidgets() {
+// sync starts the ticker while any live consumer needs periodic frames, stops
+// it otherwise.
+func (l *liveRenderTicker) sync(needed bool) {
+	if needed {
 		l.start()
 	} else {
 		l.stop()

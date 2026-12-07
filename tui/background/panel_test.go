@@ -7,6 +7,7 @@ package background
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pijalu/goa/internal/ansi"
 )
@@ -28,7 +29,7 @@ func TestPanel_Render_SingleTask(t *testing.T) {
 		t.Fatal("expected lines")
 	}
 	visible := ansi.Strip(strings.Join(lines, "\n"))
-	if !strings.Contains(visible, "Background (1/1)") {
+	if !strings.Contains(visible, "Background (1)") {
 		t.Errorf("expected title, got:\n%s", visible)
 	}
 	if !strings.Contains(visible, "p1") || !strings.Contains(visible, "npm run dev") {
@@ -69,8 +70,295 @@ func TestPanel_SetSnapshot(t *testing.T) {
 	p.SetSnapshot(func() []Task {
 		return []Task{{ID: "p1", Command: "true", Status: "completed"}}
 	})
-	lines := p.Render(80)
-	if len(lines) == 0 {
-		t.Fatal("expected lines after snapshot update")
+	if lines := p.Render(80); lines != nil {
+		t.Fatal("completed task should not remain visible")
+	}
+}
+
+func TestPanel_HidesExitedTasksButKeepsRunningTasks(t *testing.T) {
+	p := NewPanel(func() []Task {
+		return []Task{
+			{ID: "done", Command: "exit 0", Status: "completed"},
+			{ID: "stopped", Command: "sleep 30", Status: "killed"},
+			{ID: "live", Command: "sleep 30", Status: "running"},
+		}
+	})
+	visible := ansi.Strip(strings.Join(p.Render(80), "\n"))
+	if strings.Contains(visible, "done") || strings.Contains(visible, "stopped") {
+		t.Fatalf("exited tasks rendered: %s", visible)
+	}
+	if !strings.Contains(visible, "live") {
+		t.Fatalf("running task missing: %s", visible)
+	}
+}
+
+func TestPanel_LongTaskLineKeepsClosedBorders(t *testing.T) {
+	command := "python3 -m http.server 18080 --bind 127.0.0.1 --directory dist/site"
+	panel := NewPanel(func() []Task {
+		return []Task{{ID: "proc-1", Command: command, Status: "running", PID: 3314}}
+	})
+	const width = 109
+	lines := panel.Render(width)
+	if len(lines) != 3 {
+		t.Fatalf("line count = %d, want 3", len(lines))
+	}
+	wantCorners := [][2]string{{"┌", "┐"}, {"│", "│"}, {"└", "┘"}}
+	for i, line := range lines {
+		visible := ansi.Strip(line)
+		if got := ansi.Width(line); got != width {
+			t.Errorf("line %d width = %d, want %d: %q", i, got, width, visible)
+		}
+		if !strings.HasPrefix(visible, wantCorners[i][0]) || !strings.HasSuffix(visible, wantCorners[i][1]) {
+			t.Errorf("line %d borders = %q, want %q...%q", i, visible, wantCorners[i][0], wantCorners[i][1])
+		}
+	}
+}
+
+// TestPanel_BoxClosedAndAlignedAtEveryWidth pins the box invariant that made
+// the panel look broken: every rendered line must be exactly `width` columns
+// wide and end on its own border glyph, for any command shape. A short box (an
+// unpadded line) and an over-wide one (an untruncated title) both break the
+// vertical borders of the lines below it, so both are covered here.
+func TestPanel_BoxClosedAndAlignedAtEveryWidth(t *testing.T) {
+	commands := []string{
+		"yes",
+		"npm run dev",
+		"python3 -m http.server 18080 --bind 127.0.0.1 --directory dist/site",
+		"日本語のコマンド --flag 値",
+		"echo 你好世界 🚀🚀🚀 with a long tail that has to be truncated",
+	}
+	for _, command := range commands {
+		for width := 10; width <= 160; width++ {
+			panel := NewPanel(func() []Task {
+				return []Task{{ID: "proc-1", Command: command, Status: "running", PID: 3314}}
+			})
+			lines := panel.Render(width)
+			if len(lines) != 3 {
+				t.Fatalf("width %d, command %q: line count = %d, want 3", width, command, len(lines))
+			}
+			corners := [][2]string{{"┌", "┐"}, {"│", "│"}, {"└", "┘"}}
+			for i, line := range lines {
+				visible := ansi.Strip(line)
+				if got := ansi.Width(line); got != width {
+					t.Errorf("width %d, command %q: line %d width = %d: %q", width, command, i, got, visible)
+				}
+				if !strings.HasPrefix(visible, corners[i][0]) || !strings.HasSuffix(visible, corners[i][1]) {
+					t.Errorf("width %d, command %q: line %d borders = %q, want %q…%q",
+						width, command, i, visible, corners[i][0], corners[i][1])
+				}
+			}
+		}
+	}
+}
+
+// TestPanel_OverflowLineKeepsClosedBorders covers the collapsed "+N more" row,
+// which is built from a different string than the task rows.
+func TestPanel_OverflowLineKeepsClosedBorders(t *testing.T) {
+	tasks := []Task{
+		{ID: "p1", Command: "sleep 1", Status: "running"},
+		{ID: "p2", Command: "sleep 2", Status: "running"},
+		{ID: "p3", Command: "sleep 3", Status: "running"},
+		{ID: "p4", Command: "sleep 4", Status: "running"},
+	}
+	for width := 10; width <= 60; width++ {
+		panel := NewPanel(func() []Task { return tasks })
+		lines := panel.Render(width)
+		if len(lines) != 6 {
+			t.Fatalf("width %d: line count = %d, want 6 (top + 3 rows + more + bottom)", width, len(lines))
+		}
+		for i, line := range lines {
+			visible := ansi.Strip(line)
+			if got := ansi.Width(line); got != width {
+				t.Errorf("width %d: line %d width = %d: %q", width, i, got, visible)
+			}
+			if !strings.HasPrefix(visible, ansi.BoxVertical) && i > 0 && i < len(lines)-1 {
+				t.Errorf("width %d: line %d missing left border: %q", width, i, visible)
+			}
+			if i > 0 && i < len(lines)-1 && !strings.HasSuffix(visible, ansi.BoxVertical) {
+				t.Errorf("width %d: line %d missing right border: %q", width, i, visible)
+			}
+		}
+	}
+}
+
+// TestPanel_TruncatedStatusClosesSGR guards the colour leak: truncation can cut
+// the line after the status colour was opened but before its Reset, which would
+// tint the border and run into the following rows. Every emitted line must end
+// in the default SGR state.
+func TestPanel_TruncatedStatusClosesSGR(t *testing.T) {
+	// Printable prefix of 20 columns puts the cut inside the 7-column status
+	// for middle widths, so the Reset would be the sequence that gets dropped.
+	panel := NewPanel(func() []Task {
+		return []Task{{ID: "proc-1", Command: strings.Repeat("x", 20), Status: "running"}}
+	})
+	for width := 10; width <= 45; width++ {
+		for i, line := range panel.Render(width) {
+			if state, ok := ansi.SGRStateAt(line, len(line)); !ok || state != "" {
+				t.Errorf("width %d: line %d leaves SGR open (state %q, ok %v): %q",
+					width, i, state, ok, ansi.Strip(line))
+			}
+		}
+	}
+}
+
+// TestPanel_RowOrderIsStableAcrossFrames pins the fix for the "list is moving
+// all the time" symptom: the snapshot provider is a map walk in production, so
+// it may hand back a different order on every render. The panel must order rows
+// itself (oldest start first, ID as tie-break) or the box reshuffles per frame.
+func TestPanel_RowOrderIsStableAcrossFrames(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	tasks := []Task{
+		{ID: "proc-1", Command: "sleep 1", Status: "running", StartTime: base},
+		{ID: "proc-2", Command: "sleep 2", Status: "running", StartTime: base.Add(time.Second)},
+		{ID: "proc-3", Command: "sleep 3", Status: "running", StartTime: base.Add(2 * time.Second)},
+	}
+	// Every call rotates the slice, mimicking map iteration order.
+	rotations := 0
+	panel := NewPanel(func() []Task {
+		rotations++
+		shift := rotations % len(tasks)
+		out := make([]Task, 0, len(tasks))
+		out = append(out, tasks[shift:]...)
+		out = append(out, tasks[:shift]...)
+		return out
+	})
+
+	first := ansi.Strip(strings.Join(panel.Render(80), "\n"))
+	for i := 0; i < 6; i++ {
+		if got := ansi.Strip(strings.Join(panel.Render(80), "\n")); got != first {
+			t.Fatalf("frame %d differs from the first frame:\n%s\n---\n%s", i, first, got)
+		}
+	}
+	if strings.Index(first, "proc-1") > strings.Index(first, "proc-2") ||
+		strings.Index(first, "proc-2") > strings.Index(first, "proc-3") {
+		t.Fatalf("rows not in start order:\n%s", first)
+	}
+}
+
+// TestPanel_ExitedRowDoesNotReorderLiveRows: a task leaving the panel must not
+// renumber or reorder the rows that stay.
+func TestPanel_ExitedRowDoesNotReorderLiveRows(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	live := []Task{
+		{ID: "proc-2", Command: "sleep 2", Status: "running", StartTime: base.Add(time.Second)},
+		{ID: "proc-3", Command: "sleep 3", Status: "running", StartTime: base.Add(2 * time.Second)},
+	}
+	withExited := append([]Task{{ID: "proc-1", Command: "sleep 1", Status: "completed", StartTime: base}}, live...)
+	exitedPanel := NewPanel(func() []Task { return withExited })
+	livePanel := NewPanel(func() []Task { return live })
+
+	exitedView := ansi.Strip(strings.Join(exitedPanel.Render(80), "\n"))
+	liveView := ansi.Strip(strings.Join(livePanel.Render(80), "\n"))
+	if strings.Contains(exitedView, "proc-1") {
+		t.Fatalf("completed task rendered: %s", exitedView)
+	}
+	if strings.Index(exitedView, "proc-2") > strings.Index(exitedView, "proc-3") {
+		t.Fatalf("live rows reordered:\n%s", exitedView)
+	}
+	if strings.Count(liveView, "│") != strings.Count(exitedView, "│") {
+		t.Fatalf("row count changed with the exited task:\nw/ exited:\n%s\nlive only:\n%s", exitedView, liveView)
+	}
+}
+
+// fakeClock is a manually advanced time source for the marquee.
+type fakeClock struct{ now time.Time }
+
+func (c *fakeClock) Now() time.Time { return c.now }
+
+func (c *fakeClock) Advance(d time.Duration) { c.now = c.now.Add(d) }
+
+// TestPanel_LongCommandScrollsInsteadOfClipping: a command that does not fit is
+// not lost behind a static ellipsis — it scrolls one column per tick after the
+// fixed proc-name prefix, while pid and status stay pinned and readable.
+func TestPanel_LongCommandScrollsInsteadOfClipping(t *testing.T) {
+	command := "gh run watch 47860366804 --exit-status --interval 10 && gh run watch 47860366956 --exit-status --interval 10"
+	panel := NewPanel(func() []Task {
+		return []Task{{ID: "proc-3", Command: command, Status: "running", PID: 57289}}
+	})
+	clock := &fakeClock{now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+	panel.SetClock(clock.Now)
+
+	first := ansi.Strip(panel.Render(80)[1])
+	if !strings.Contains(first, "proc-3 ") || !strings.Contains(first, "— running") {
+		t.Fatalf("row lost its proc name or status: %q", first)
+	}
+	if !strings.HasPrefix(first, "│ proc-3 ") {
+		t.Fatalf("command must start after the proc name: %q", first)
+	}
+	if !strings.Contains(first, "gh run watch 47860366804") {
+		t.Fatalf("row should show the head of the command first: %q", first)
+	}
+
+	// One tick shifts the window by exactly one column.
+	clock.Advance(marqueeInterval)
+	second := ansi.Strip(panel.Render(80)[1])
+	if strings.Index(second, "gh run watch") == strings.Index(first, "gh run watch") {
+		t.Fatalf("window did not advance:\nfirst:  %q\nsecond: %q", first, second)
+	}
+	if !strings.HasPrefix(second, "│ proc-3 ") || !strings.Contains(second, "— running") {
+		t.Fatalf("scrolled row lost prefix/status: %q", second)
+	}
+
+	// Over a full cycle every phase stays a closed, aligned box and the row text
+	// only ever changes inside the command region.
+	for i := 0; i < 60; i++ {
+		lines := panel.Render(80)
+		for j, line := range lines {
+			if got := ansi.Width(line); got != 80 {
+				t.Fatalf("phase %d line %d width = %d, want 80: %q", i, j, got, ansi.Strip(line))
+			}
+		}
+		row := ansi.Strip(lines[1])
+		if !strings.HasPrefix(row, "│ proc-3 ") || !strings.Contains(row, "— running") || !strings.HasSuffix(row, "│") {
+			t.Fatalf("phase %d row malformed: %q", i, row)
+		}
+		clock.Advance(marqueeInterval)
+	}
+}
+
+// TestPanel_ShortCommandDoesNotScroll: only over-long commands animate; a row
+// that fits is byte-identical on every frame.
+func TestPanel_ShortCommandDoesNotScroll(t *testing.T) {
+	panel := NewPanel(func() []Task {
+		return []Task{{ID: "proc-1", Command: "npm run dev", Status: "running", PID: 3314}}
+	})
+	clock := &fakeClock{now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+	panel.SetClock(clock.Now)
+
+	first := ansi.Strip(strings.Join(panel.Render(100), "\n"))
+	for i := 0; i < 10; i++ {
+		clock.Advance(marqueeInterval)
+		if got := ansi.Strip(strings.Join(panel.Render(100), "\n")); got != first {
+			t.Fatalf("short row changed at phase %d:\n%s\n---\n%s", i, first, got)
+		}
+	}
+}
+
+// TestPanel_AnimatingOnlyWhileACommandOverflows keeps the render loop's 100ms
+// ticker hopping only when it has something to animate; otherwise an idle panel
+// would repaint forever.
+func TestPanel_AnimatingOnlyWhileACommandOverflows(t *testing.T) {
+	fits := NewPanel(func() []Task {
+		return []Task{{ID: "p1", Command: "npm run dev", Status: "running", PID: 1}}
+	})
+	fits.Render(100)
+	if fits.Animating() {
+		t.Fatal("panel animating although every command fits")
+	}
+
+	overflows := NewPanel(func() []Task {
+		return []Task{{ID: "p1", Command: strings.Repeat("x", 200), Status: "running", PID: 1}}
+	})
+	overflows.Render(100)
+	if !overflows.Animating() {
+		t.Fatal("panel must animate while a command is scrolling")
+	}
+
+	exited := NewPanel(func() []Task {
+		return []Task{{ID: "p1", Command: strings.Repeat("x", 200), Status: "completed", PID: 1}}
+	})
+	exited.Render(100)
+	if exited.Animating() {
+		t.Fatal("exited tasks must not keep the ticker running")
 	}
 }
