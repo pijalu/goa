@@ -12,12 +12,13 @@ import (
 	"github.com/pijalu/goa/internal/agentic/provider"
 )
 
-// keyCapturingProvider records the PromptCacheKey each stream was opened
-// with, so tests can assert which cache identity actually reached the wire.
+// keyCapturingProvider records the cache identities each stream was opened
+// with, so tests can assert which identity actually reached the wire.
 type keyCapturingProvider struct {
 	api   provider.Api
 	mu    sync.Mutex
 	keys  []string
+	seqs  []string
 	model provider.Model
 }
 
@@ -26,6 +27,7 @@ func (p *keyCapturingProvider) API() provider.Api { return p.api }
 func (p *keyCapturingProvider) Stream(model provider.Model, ctx provider.Context, opts provider.StreamOptions) (*provider.AssistantMessageEventStream, error) {
 	p.mu.Lock()
 	p.keys = append(p.keys, opts.PromptCacheKey)
+	p.seqs = append(p.seqs, opts.CacheSeqID)
 	p.model = model
 	p.mu.Unlock()
 	stream := provider.NewAssistantMessageEventStream(4)
@@ -43,6 +45,12 @@ func (p *keyCapturingProvider) recorded() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.keys...)
+}
+
+func (p *keyCapturingProvider) recordedSeqIDs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.seqs...)
 }
 
 // TestAgentStreamStampsLiveCacheIdentity pins the Hard Rule 7 invariant the
@@ -84,12 +92,20 @@ func TestAgentStreamStampsLiveCacheIdentity(t *testing.T) {
 		t.Fatal("stream opened after a history replacement reused the stale cache key")
 	}
 	// The active key must track the LAST opened stream so notice draining is
-	// attributed to the sequence that actually just ran.
+	// attributed to the sequence that actually just ran. It is the conversation
+	// sequence id (tool-hash-free), which is what the forensics journal keys on.
+	seqs := p.recordedSeqIDs()
+	if len(seqs) != 2 || seqs[0] == "" || seqs[1] == "" {
+		t.Fatalf("recorded sequence ids = %v, want two non-empty ids", seqs)
+	}
 	a.mu.Lock()
 	active := a.activeCacheKey
 	a.mu.Unlock()
-	if active != keys[1] {
-		t.Fatalf("activeCacheKey = %q, want the key of the last opened stream %q", active, keys[1])
+	if active != seqs[1] {
+		t.Fatalf("activeCacheKey = %q, want the sequence id of the last opened stream %q", active, seqs[1])
+	}
+	if seqs[0] == seqs[1] {
+		t.Fatal("sequence id did not rotate with the conversation generation")
 	}
 }
 

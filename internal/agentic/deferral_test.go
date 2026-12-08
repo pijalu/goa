@@ -278,6 +278,37 @@ func TestDeferralLoadKeepsPromptCacheKey(t *testing.T) {
 		t.Errorf("prompt_cache_key rotated after load: %s -> %s", beforeKey, afterKey)
 	}
 }
+// The forensics sequence identity must NOT follow the wire key. prompt_cache_key
+// legitimately rotates when the tool set changes (a real toggle, MCP connect);
+// if the journal keyed on it, that rotation would start a new sequence and the
+// resulting cold request would look like a legitimate first call — exactly the
+// blindness in export goa-export-20261208-204715, where 4 unexpected misses left
+// cache_miss_requests.json empty. The sequence id follows the conversation
+// instead: stable across tool-surface changes, rotated by a context/generation
+// change (Hard Rule 7).
+func TestAgentCacheSeqIgnoresToolSurface(t *testing.T) {
+	agent := newDeferralProbeAgent(deferralProbeTools())
+	model := agent.cfg.Model
+	key0, seq0 := agent.cacheKey(model), agent.cacheSeqID(model)
+	if key0 == seq0 {
+		t.Fatalf("cacheKey and cacheSeqID are indistinguishable (%q); the key must include the tool hash", key0)
+	}
+
+	// A genuine tool-surface change (runtime toggle, MCP connect, plugin load).
+	agent.SetTools(append(deferralProbeTools(), &probeEagerTool{name: "extra"}))
+	if agent.cacheKey(model) == key0 {
+		t.Fatal("precondition: a tool-surface change must rotate prompt_cache_key")
+	}
+	if got := agent.cacheSeqID(model); got != seq0 {
+		t.Errorf("cache sequence id rotated with the tool surface: %s -> %s; forensics would go blind", seq0, got)
+	}
+
+	// A conversation change rotates both: the prefix is no longer an append.
+	agent.SetHistory([]Message{{Role: User, Content: "fresh context"}})
+	if got := agent.cacheSeqID(model); got == seq0 {
+		t.Error("cache sequence id did not rotate after the conversation changed")
+	}
+}
 
 // Loading the same tool twice is idempotent: no duplicate tail entry.
 func TestDeferralLoadIdempotent(t *testing.T) {

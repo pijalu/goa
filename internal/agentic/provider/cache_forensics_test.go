@@ -329,3 +329,64 @@ func TestTakeCacheMissNoticesForScopedToSessionKey(t *testing.T) {
 	assert.Empty(t, TakeCacheMissNotices(), "both sequences drained; drain-all must be empty")
 	assert.Empty(t, TakeCacheMissNoticesFor("unknown-key"), "unknown key drains nothing")
 }
+
+// TestCacheForensicsSeqSurvivesPromptKeyRotation pins the journal's independence
+// from the wire cache key. prompt_cache_key hashes the tool array, so a
+// tool-surface change rotates it; when the journal keyed its sequences on that
+// key, the rotation started a fresh sequence and the following cold request
+// looked like a legitimate first call — the reason the export
+// goa-export-20261208-204715 reported CM:4 in the footer yet carried an empty
+// logs/cache_miss_requests.json. The sequence identity is
+// StreamOptions.CacheSeqID: same conversation, different wire key, one sequence.
+func TestCacheForensicsSeqSurvivesPromptKeyRotation(t *testing.T) {
+	ResetCacheForensics()
+	defer ResetCacheForensics()
+	old := transport.Default()
+	defer transport.SetDefault(old)
+
+	sse := func(cachedTokens int) string {
+		return `data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}` + "\n\n" +
+			fmt.Sprintf(`data: {"choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":200,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":%d}}}`, cachedTokens) + "\n\n" +
+			`data: [DONE]` + "\n\n"
+	}
+	model := schema.Model{
+		ID:       "glm-5.4",
+		Api:      schema.ApiOpenAICompletions,
+		Provider: schema.ProviderCustom,
+		BaseURL:  "http://example.com/v1/chat/completions",
+	}
+	call := func(promptKey string, cachedTokens int) {
+		transport.SetDefault(&mockTransport{
+			status: 200,
+			header: map[string]string{"Content-Type": "text/event-stream"},
+			body:   sse(cachedTokens),
+		})
+		stream, err := GenericStream(model,
+			schema.Context{SystemPrompt: "sys", Messages: []schema.Message{schema.NewUserMessage("hi")}},
+			schema.StreamOptions{PromptCacheKey: promptKey, CacheSeqID: "conv-1"})
+		require.NoError(t, err)
+		require.NoError(t, stream.Err())
+		require.NotNil(t, stream.Result())
+	}
+
+	call("key-before-tool-load", 100) // establishes the cache
+	call("key-after-tool-load", 0)    // tool surface changed: wire key rotated AND cache went cold
+
+	require.Eventually(t, func() bool {
+		return len(CacheForensicsReports()) == 1
+	}, 2*time.Second, 5*time.Millisecond,
+		"a prompt_cache_key rotation must not hide the miss")
+
+	rep := CacheForensicsReports()[0]
+	assert.Equal(t, 100, rep.PrevCacheRead)
+	assert.Equal(t, 0, rep.CacheRead)
+	require.Len(t, rep.Requests, 2, "the miss and the request before it, across the key rotation")
+	for _, req := range rep.Requests {
+		assert.Equal(t, "conv-1", req.SessionID,
+			"the sequence is attributed to the conversation, not the rotating wire key")
+	}
+
+	notices := TakeCacheMissNoticesFor("conv-1")
+	require.Len(t, notices, 1, "the agent drains its notices by the conversation sequence id")
+	assert.Empty(t, TakeCacheMissNotices(), "nothing left queued")
+}
