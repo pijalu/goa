@@ -98,7 +98,10 @@ func (t *ToolSearchTool) Execute(input string) (string, error) {
 
 // ExecuteWithResult resolves the query and returns the matched tool schemas
 // as JSON. For select: queries it also sets Meta[MetaLoadTools] to the
-// comma-separated loaded names so the agent loop exposes them next round.
+// comma-separated loaded names so the agent loop marks them callable for the
+// next round. The schemas in the reply ARE the delivery mechanism: the wire
+// tool array is never extended, so the prompt prefix (and prompt_cache_key)
+// stay byte-identical across a load.
 func (t *ToolSearchTool) ExecuteWithResult(input string) (agentic.ToolResult, error) {
 	var params struct {
 		Query string `json:"query"`

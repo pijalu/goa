@@ -333,7 +333,7 @@ func TestScheduleToolsAreDeferred(t *testing.T) {
 		t.Fatal("webfetch should be deferred (deferral active) but is not")
 	}
 	assertScheduleToolsWithheld(t, reg, areg)
-	assertScheduleToolsLoadable(t, areg)
+	assertScheduleToolsLoadable(t, reg, areg)
 }
 
 // TestPythonToolIsDeferred pins the move of the python tool out of the eager
@@ -370,19 +370,25 @@ func TestPythonToolIsDeferred(t *testing.T) {
 		t.Error("python missing from tool_search deferred catalog")
 	}
 
-	// select:python loads it: status cleared, schema served.
+	// select:python loads it: status cleared, callable, wire surface unchanged.
 	if loaded := areg.LoadDeferred([]string{"python"}); len(loaded) != 1 || loaded[0] != "python" {
 		t.Fatalf("LoadDeferred([python]) = %v, want [python]", loaded)
 	}
 	if _, unloaded := areg.DeferredStatus("python"); unloaded {
 		t.Error("python still deferred after LoadDeferred")
 	}
-	served := map[string]bool{}
-	for _, s := range areg.Schemas() {
-		served[s.Name] = true
+	callable, declared := map[string]bool{}, map[string]bool{}
+	for _, s := range areg.CallableSchemas() {
+		callable[s.Name] = true
 	}
-	if !served["python"] {
-		t.Error("python schema not served after LoadDeferred")
+	for _, s := range areg.Schemas() {
+		declared[s.Name] = true
+	}
+	if !callable["python"] {
+		t.Error("python not callable after LoadDeferred")
+	}
+	if declared["python"] {
+		t.Error("python leaked into the wire tool surface after LoadDeferred")
 	}
 }
 
@@ -428,16 +434,23 @@ func assertScheduleToolsWithheld(t *testing.T, reg *tools.ToolRegistry, areg *ag
 }
 
 // assertScheduleToolsLoadable loads the schedule tools via the select: path
-// and asserts they become callable (status cleared + schema served).
-func assertScheduleToolsLoadable(t *testing.T, areg *agentic.ToolRegistry) {
+// and asserts they become callable. The wire tool surface must stay untouched
+// (schemas are delivered inside the tool_search reply, which is an append to
+// the message history — appending to the tool array instead would invalidate
+// the provider prefix cache for the whole conversation).
+func assertScheduleToolsLoadable(t *testing.T, reg *tools.ToolRegistry, areg *agentic.ToolRegistry) {
 	t.Helper()
 	loaded := areg.LoadDeferred(scheduleToolNames)
 	if len(loaded) != len(scheduleToolNames) {
 		t.Fatalf("LoadDeferred loaded %v, want all %d schedule tools", loaded, len(scheduleToolNames))
 	}
-	served := map[string]bool{}
+	callable := map[string]bool{}
+	for _, s := range areg.CallableSchemas() {
+		callable[s.Name] = true
+	}
+	declared := map[string]bool{}
 	for _, s := range areg.Schemas() {
-		served[s.Name] = true
+		declared[s.Name] = true
 	}
 	for _, name := range scheduleToolNames {
 		if _, unloaded := areg.DeferredStatus(name); unloaded {
@@ -446,8 +459,26 @@ func assertScheduleToolsLoadable(t *testing.T, areg *agentic.ToolRegistry) {
 		if _, ok := areg.Get(name); !ok {
 			t.Errorf("%s not in registry after LoadDeferred", name)
 		}
-		if !served[name] {
-			t.Errorf("%s schema not served after LoadDeferred", name)
+		if !callable[name] {
+			t.Errorf("%s not callable after LoadDeferred", name)
+		}
+		if declared[name] {
+			t.Errorf("%s leaked into the wire tool surface after LoadDeferred", name)
+		}
+	}
+
+	// The schema the model acts on comes from the select: reply.
+	loader, ok := reg.Get("tool_search")
+	if !ok {
+		t.Fatal("tool_search loader missing from the tools registry")
+	}
+	out, err := loader.Execute(fmt.Sprintf(`{"query":"select:%s"}`, strings.Join(scheduleToolNames, ",")))
+	if err != nil {
+		t.Fatalf("tool_search select: failed: %v", err)
+	}
+	for _, name := range scheduleToolNames {
+		if !strings.Contains(out, `"Name":"`+name+`"`) {
+			t.Errorf("select: reply does not carry the %s schema: %.120s", name, out)
 		}
 	}
 }
