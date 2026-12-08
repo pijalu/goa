@@ -343,23 +343,10 @@ func TestScheduleToolsAreDeferred(t *testing.T) {
 // <deferred_tools> prompt block and loads it with select:python. Guards
 // against someone removing the Deferred marker in tools/deferred.go.
 func TestPythonToolIsDeferred(t *testing.T) {
-	reg := tools.NewToolRegistry()
-	for _, d := range []agentic.Tool{
-		&tools.TerminalsTool{}, &tools.WebFetchTool{}, &tools.BGExecTool{},
-		&tools.MementoTool{}, &tools.SmartSearchTool{}, &tools.SSHBashTool{},
-		&tools.SessionSearchTool{}, &tools.SessionEventReadTool{},
-	} {
-		reg.Register(d)
-	}
-	reg.Register(&tools.PythonTool{})
-	reg.Register(tools.NewToolSearchTool(reg)) // loader, last (bootstrap order)
-	areg := agentic.NewToolRegistry(reg.All())
+	reg, areg := newPythonDeferralRegistry()
 
 	// Deferral active + python withheld from the eager schema block.
-	eager := map[string]bool{}
-	for _, s := range areg.Schemas() {
-		eager[s.Name] = true
-	}
+	eager := schemaNames(areg.Schemas())
 	if _, unloaded := areg.DeferredStatus("python"); !unloaded {
 		t.Fatal("python is EAGER, want deferred (loadable via tool_search)")
 	}
@@ -377,19 +364,29 @@ func TestPythonToolIsDeferred(t *testing.T) {
 	if _, unloaded := areg.DeferredStatus("python"); unloaded {
 		t.Error("python still deferred after LoadDeferred")
 	}
-	callable, declared := map[string]bool{}, map[string]bool{}
-	for _, s := range areg.CallableSchemas() {
-		callable[s.Name] = true
-	}
-	for _, s := range areg.Schemas() {
-		declared[s.Name] = true
-	}
-	if !callable["python"] {
+	if !schemaNames(areg.CallableSchemas())["python"] {
 		t.Error("python not callable after LoadDeferred")
 	}
-	if declared["python"] {
+	if schemaNames(areg.Schemas())["python"] {
 		t.Error("python leaked into the wire tool surface after LoadDeferred")
 	}
+}
+
+// newPythonDeferralRegistry builds the registry used by the python deferral
+// tests: the eager built-ins plus python (deferred) and the tool_search loader
+// last, in bootstrap order.
+func newPythonDeferralRegistry() (*tools.ToolRegistry, *agentic.ToolRegistry) {
+	reg := tools.NewToolRegistry()
+	for _, d := range []agentic.Tool{
+		&tools.TerminalsTool{}, &tools.WebFetchTool{}, &tools.BGExecTool{},
+		&tools.MementoTool{}, &tools.SmartSearchTool{}, &tools.SSHBashTool{},
+		&tools.SessionSearchTool{}, &tools.SessionEventReadTool{},
+	} {
+		reg.Register(d)
+	}
+	reg.Register(&tools.PythonTool{})
+	reg.Register(tools.NewToolSearchTool(reg)) // loader, last (bootstrap order)
+	return reg, agentic.NewToolRegistry(reg.All())
 }
 
 // newScheduleTestRegistry builds a registry with the full deferred family (so
@@ -444,14 +441,16 @@ func assertScheduleToolsLoadable(t *testing.T, reg *tools.ToolRegistry, areg *ag
 	if len(loaded) != len(scheduleToolNames) {
 		t.Fatalf("LoadDeferred loaded %v, want all %d schedule tools", loaded, len(scheduleToolNames))
 	}
-	callable := map[string]bool{}
-	for _, s := range areg.CallableSchemas() {
-		callable[s.Name] = true
-	}
-	declared := map[string]bool{}
-	for _, s := range areg.Schemas() {
-		declared[s.Name] = true
-	}
+	assertScheduleToolsBecomeCallable(t, areg)
+	assertScheduleToolSchemasInReply(t, reg)
+}
+
+// assertScheduleToolsBecomeCallable checks each schedule tool left the deferred
+// set, is registered and callable, and never entered the wire tool surface.
+func assertScheduleToolsBecomeCallable(t *testing.T, areg *agentic.ToolRegistry) {
+	t.Helper()
+	callable := schemaNames(areg.CallableSchemas())
+	declared := schemaNames(areg.Schemas())
 	for _, name := range scheduleToolNames {
 		if _, unloaded := areg.DeferredStatus(name); unloaded {
 			t.Errorf("%s still deferred after LoadDeferred", name)
@@ -466,8 +465,12 @@ func assertScheduleToolsLoadable(t *testing.T, reg *tools.ToolRegistry, areg *ag
 			t.Errorf("%s leaked into the wire tool surface after LoadDeferred", name)
 		}
 	}
+}
 
-	// The schema the model acts on comes from the select: reply.
+// assertScheduleToolSchemasInReply checks that the schema the model acts on
+// comes from the select: reply, not from the tool array.
+func assertScheduleToolSchemasInReply(t *testing.T, reg *tools.ToolRegistry) {
+	t.Helper()
 	loader, ok := reg.Get("tool_search")
 	if !ok {
 		t.Fatal("tool_search loader missing from the tools registry")
@@ -481,6 +484,15 @@ func assertScheduleToolsLoadable(t *testing.T, reg *tools.ToolRegistry, areg *ag
 			t.Errorf("select: reply does not carry the %s schema: %.120s", name, out)
 		}
 	}
+}
+
+// schemaNames collects the names of every schema in the slice.
+func schemaNames(schemas []agentic.ToolSchema) map[string]bool {
+	names := make(map[string]bool, len(schemas))
+	for _, s := range schemas {
+		names[s.Name] = true
+	}
+	return names
 }
 
 // catalogText returns the loader's catalog description for assertions.
