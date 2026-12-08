@@ -78,6 +78,15 @@ rationale is real, but the chosen alternative — text-only delivery — cannot 
 schema-constrained (native function-calling) providers, because the model's output vocabulary
 *is* the declared tool array. Cache safety was bought by disabling the feature.
 
+### Why this is a regression, not a never-worked feature (`0c6bc364`)
+
+`0c6bc364` ("fix(deferral): a tool_search load must not touch the wire tool surface", 2026-12-08)
+moved the loaded schema out of the request tool array to stop the measured cache bust. Before it,
+the schema *was* declared, so `select:` worked end to end. The commit's own rationale — "the schema
+the model acts on travels in the tool_search reply, which is a cache-safe append to the message
+history" — holds for the cache and fails for callability: a reply is not a declaration, and the wire
+tool array is the model's entire function-name vocabulary.
+
 ### Existing behavior is pinned by tests — the fix must move them
 
 Four green assertions encode exactly the broken behavior and will fail (correctly) once the fix
@@ -100,54 +109,103 @@ The comment at `internal/agentic/deferral_test.go:180-186` cites a measured regr
 prefix. So "just use `CallableSchemas()` on the wire" is not free — it trades a measured cache
 cost for correctness. The fix must make that trade explicit and bounded, not silent.
 
-### Fix plan
+### Fix: a core `tool` primitive — name in the arguments channel, not the function-name channel
 
-Two variants, chosen per provider capability. Both keep the tool executable as today; they differ
-in how the schema reaches the model's call vocabulary.
+Replace `tool_search` with one always-eager `tool` tool taking an `operation`:
 
-**A. Providers with native deferred-tool loading** (Anthropic `defer_loading`/`tool_reference`,
-OpenAI Responses tool search): declare the deferred tools with the provider's own deferral marker
-in round 1 and let the `tool_search` call return a provider-native tool reference. No prefix
-churn, no text round-trip. Correct end state where supported.
+- `tool{operation:"search", query:...}` — catalog / `select:` / keyword resolution, reusing today's
+  resolver (`tools/tool_search.go`) verbatim.
+- `tool{operation:"exec", name:"python", args:{...}}` — execute any registered tool by name,
+  args validated against that tool's own schema.
 
-**B. Providers without it** (OpenAI-compatible function calling — the common local-model case):
-`buildProviderContext` (`agent_turn_lifecycle.go:422`) must declare the callable surface —
-`migrateSchemas(a.reg.CallableSchemas(), ...)` — because the declared array *is* the model's
-output vocabulary.
+The inner tool name becomes a plain string property, so the outer function is always `tool`, always
+declared, always callable. The wire array is byte-identical forever — "the schema must not change"
+holds permanently instead of per-load.
 
-1. Ordering stays deterministic: eager block (alpha) + `tool_search` loader + loaded tail in load
-   order — byte-identical between loads and across every request within a round.
-2. Rotate the cache identity on the round the tail grows (`CacheSeqID` / `prompt_cache_key`,
-   `agent_turn_lifecycle.go:402-411`, `provider/cache_forensics.go`), so the single per-load miss
-   is *attributed* instead of surfacing as an unexplained miss — root AGENTS.md Hard Rule 7: a
-   grown tool array is a divergence, not a byte-exact append.
-3. Rewrite the four pinned tests to the new contract: declared on the wire after load, stable
-   afterwards, exactly one cache rotation per load.
+A small **core set** stays declared by default (`read`, `write`, `edit`, `search`, `bash`, `tool`,
+…), because those are the hot path and direct calls are cheaper than a proxy hop. Everything else —
+deferred tools, MCP servers, plugin tools, anything registered at runtime — is reachable through
+`tool`, and `search` is the discovery surface for it.
 
-**C. Immediate low-risk step** (works on today's frozen surface, zero cache cost): the `select:`
-result (`tools/tool_search.go:145-148`) returns a bare schema JSON array with no call protocol.
-Prepend a one-line instruction naming the tool and stating it may now be invoked, and mirror the
-rule in the `<deferred_tools>` prompt block (`internal/app/prompt.go:168`). This does not make
-native calls legal; it makes the markup path the model's obvious choice instead of an accident,
-which is precisely what the observed session failed to convey.
+Two consequences beyond callability:
 
-Recommendation: land **C** first (testable without touching the cache contract), then **A + B**.
+1. **Runtime extension no longer costs a cache.** Connecting an MCP server or registering plugin
+   tools mid-session changes the tool array and kills the prefix (the same shape as the round-17
+   anomaly that `toolListHashLocked`'s comment describes: "a tool-set re-registration busts the
+   prefix cache"). Through the proxy, dynamically registered tools never enter the wire array at
+   all — they surface in `search` and run through `exec`. The wire surface then changes only when
+   the *core* set changes, which is a startup decision.
+2. **The catalog stops needing to be live.** `tools/tool_search.go:32-36` recomputes the name list
+   on every `Schema()` call because hot toggles went stale. `tool`'s schema is now constant and
+   freshness moves into the `search` result, where it is free.
+
+It reuses existing machinery, not new plumbing:
+
+- `agentic.ToolDispatcher` (`internal/agentic/tool_dispatch.go:15`) re-enters
+  `executeToolWithResult → runTool`, so `exec` inherits guard policy, solo policy, confirmation,
+  jail, hooks, registry lookup, and execution.
+- `tools/run_code.go:286` already dispatches by name+args for sub-calls (with `runID:sub:N` call
+  IDs and a durable dispatch log) — the model to copy.
+- Self-recursion is already refused at the agent boundary (`agent_tools.go:531-537`).
+- Arg validation exists: `agentic.Validate` + structured `ValidationError` field paths
+  (`internal/agentic/schema.go`).
+
+### What collapses (net deletion)
+
+`DeferredStatus`, `LoadDeferred`, `LoadedDeferred`, `loadedSet`/`loadedOrder`/`loadedSchemas`,
+`MetaLoadTools`, `applyToolLoadRequests` (`agent_budget.go:537`), `CallableSchemas` and the
+heal-path gating (`registeredToolName`), the deferred redirect in `runTool:494`, the frozen-surface
+contract comments, the four tests pinning them, and `tool_search` itself. Provider-native deferral
+(Anthropic `tool_reference` etc.) also becomes unnecessary: one static schema serves every provider.
+
+### Costs the refactor must pay
+
+1. **Observability.** Per-tool renderers (`tools/*_renderer.go`, `tui/register_renderers.go`),
+   approvals, and `EventToolCall` are keyed by tool name; every call would render as `tool{...}`.
+   Project the inner name for display (pattern already exists: `ToolCallDecision.ToolName` in
+   `dispatchHealedCall`). History keeps the call as emitted — the result must match its
+   `tool_call_id` (append-only, Hard Rule 7); projection is display-only.
+2. **Double-firing.** `tool` and the inner tool both traverse `executeToolWithResult`, so
+   `tool-call:pre/post` hooks and `confirmToolIfNeeded` fire twice. Mark the proxy call transparent:
+   suppress its own hook/confirm/render layer, keep the inner one.
+3. **Loop hints key on the outer name.** `hintFor(name)` (`toolloopcontroller.go:98`) would read
+   hints for `tool`, so `OneShot` tools reached via `exec` lose one-shot semantics. Resolve hints on
+   the inner name.
+4. **Depth limit.** `tool exec run_code` → sub-call → `tool exec …`; the self-name guard only blocks
+   direct recursion. Add an explicit chain-depth cap.
+5. **Duplicate/loop detection.** `canonicalToolCallKey(name, args)` includes full args, so distinct
+   inner calls stay distinct; verify `duplicateNoopLimit` does not force a final answer early on
+   repeated identical inner calls.
+6. **Description budget.** `tool`'s description carries the compact catalog under the caps enforced
+   by `tools/schema_size_test.go` (`maxToolSearchDescriptionChars`, `catalogBudget = 512`). The name
+   `tool` is free (no registered tool; `run_code.go:254` "tools" is a Python binding).
+7. **Model reliability.** Accept `args` as object or JSON string; return `ValidationError` with field
+   paths so one repair step suffices.
+8. **Precedent.** MCP `tools/call` and OpenAI Responses tool search ship the same shape, so model
+   compliance is a known quantity.
 
 ### Test approach (RED first)
 
-1. `internal/agentic/deferral_test.go` — capture the request context handed to an in-process
-   provider: round 1 tool array has no `python`; after a scripted `tool_search select:python`
-   result plus `applyToolLoadRequests`, round 2's tool array **contains** `python`. Fails today.
-2. Stability: rounds 3..n byte-identical to round 2 (no re-append, no reorder).
-3. Cache: exactly one key/seq rotation across the load; the miss is attributed in
-   `cache_forensics` output (guards the `goa-export-20261208-204715` regression class).
-4. Execution: fake provider emits a native `python` call in round 2 → it executes; assert no
-   `unknown tool` / `deferred and not yet loaded` error text.
-5. Regression guard: `select:` on an unknown name must not grow the tool array or rotate the key.
-6. Variant C: `select:` output carries the load notice; `TestPythonToolIsDeferred`
-   (`tools/tool_search_test.go:345`) stays green unchanged.
-7. Rewrite (never delete) the four pinned tests as part of the fix — a deleted test is a lost
-   regression guard.
+1. Wire tool array and `prompt_cache_key` byte-identical across `search` and `exec` (pins "the schema
+   must not change").
+2. Registering a tool at runtime (MCP connect / plugin / `/tools` toggle) leaves the wire array and
+   the cache key unchanged, and the tool is reachable via `search` → `exec`.
+3. `exec` with an unknown name → error listing the catalog, nothing executed.
+4. `exec` with args violating the inner tool's schema → `ValidationError` with the failing field
+   path, tool not executed.
+5. `exec` traverses the whole pipeline: guard denial, jail denial, confirmation, and hooks fire
+   exactly **once**, on the inner name.
+6. `exec` cannot recurse into `tool`; the chain-depth cap is enforced (direct and via `run_code`).
+7. Event/renderer projection: the TUI row shows the inner tool name and args.
+8. History records the outer `tool` call and the result matches its `tool_call_id`.
+9. Several `exec` calls in one round; repeated identical inner calls behave sanely.
+10. Core tools (`read`/`write`/`edit`/`bash`/`search`) remain directly callable (no regression).
+
+### Migration surface
+
+`internal/app/prompt.go:168` (`<deferred_tools>` block), `core/commands/docs.go` ("🔍 via
+tool_search"), `docs/TOOLS.md`, `e2e/t5_imagegen.sh`, `tools/deferred.go` comments, and skill
+sub-agents (must register `tool`, or skills lose access to deferred tools).
 
 ### Validation steps
 
