@@ -36,7 +36,19 @@ per item with a short title, the observed behavior, and the expected behavior.
 /goal:next:last Investigate possible crash on bg_exec end of execution that could crash goa - possible race ?
 ```
 
-does not create a new goal carrying that objective.
+does not create a new goal carrying that objective. The terminal shows the input
+echoed in the input box, then the panel
+
+```
+╭───────────────────────────────────────────────╮
+│ Manage autonomous goals                       │
+╰───────────────────────────────────────────────╯
+```
+
+i.e. the interactive goal manager — the same UI an objective-less
+`/goal:next:last` opens. Strong indication that the objective text is dropped
+before parsing, leaving `rest == ""` (`splitGoalNextArgs` returns placement
+`last` + empty text → interactive path).
 
 **Expected**: the command parses exactly like `/goal:next last Investigate …` —
 placement `last`, context mode default, objective `Investigate possible crash on
@@ -54,15 +66,19 @@ active slot; the confirmation must still say a goal was created).
    command as `args = ["last", "Investigate", …]` or with the colon form folded
    into a single argument (split on the first `:` only).
 
-**Hypotheses to test, in order** (none confirmed):
-- The colon form's trailing text is not forwarded as separate args, so the
-  objective arrives as `"last Investigate …"` (would still parse) or is dropped.
+**Hypotheses to test, in order**:
+- **Leading (corroborated by the panel above):** the colon form's trailing free
+  text is not forwarded as args, so `splitGoalNextArgs` sees only `"last"`, the
+  objective is empty, and the command opens the interactive manager. Trace the
+  TUI slash dispatcher: does it split the whole line on `:` (so
+  `/goal:next:last Investigate …` yields `["goal","next","last Investigate"]`
+  or drops the tail) or cut the command at the first space?
 - `splitGoalNextArgs` / `splitLeadingToken` (`core/commands/goal.go:300-350`)
-  consumes a token from inside the objective, or the `?`/`-` in the text trips
+  consuming a token from inside the objective, or the `?`/`-` in the text tripping
   an argument guard.
-- The create path answers with the interactive picker
-  (`goal_command_create.go:53`) instead of creating, and the queued goal is
-  never persisted.
+- The create path answering with the interactive picker
+  (`goal_command_create.go:53`) even when the objective is present, so nothing is
+  persisted.
 
 **Fix plan**: smallest correct fix at the parse/dispatch seam found above; no
 behavior change for the space-separated form.
