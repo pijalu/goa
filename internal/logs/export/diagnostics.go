@@ -5,6 +5,7 @@
 package export
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/pijalu/goa/internal/agentic/provider/transport"
@@ -34,6 +35,74 @@ type llmTraceRequest struct {
 	Roles            []string `json:"roles,omitempty"`
 	FinishReason     string   `json:"finishReason,omitempty"`
 	Error            string   `json:"error,omitempty"`
+	// Usage is the provider's token accounting for this request, parsed from
+	// the retained response tail. Prompt caching dominates the cost of a long
+	// session, and a request that recomputed a warm prefix is only visible
+	// here: the footer counters aggregate a whole session, so an export can
+	// show "CM:4" with no per-request numbers to point at.
+	Usage *llmUsage `json:"usage,omitempty"`
+}
+
+// llmUsage is one request's token accounting, normalised across providers.
+type llmUsage struct {
+	PromptTokens     int `json:"promptTokens,omitempty"`
+	CachedTokens     int `json:"cachedTokens,omitempty"`
+	CompletionTokens int `json:"completionTokens,omitempty"`
+}
+
+// usageWire is the union of the usage shapes providers put on the wire:
+// OpenAI chat-completions (prompt_tokens/completion_tokens, cached count nested
+// in prompt_tokens_details) and Anthropic-style
+// (input_tokens/output_tokens/cache_read_input_tokens).
+type usageWire struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	InputTokens      int `json:"input_tokens"`
+	OutputTokens     int `json:"output_tokens"`
+	CacheReadInput   int `json:"cache_read_input_tokens"`
+	PromptDetails    *struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
+// parseLLMUsage extracts the last "usage" object of a response tail. Tails are
+// SSE text (a run of `data: {...}` lines), so the object is located textually
+// and decoded as one JSON value; anything unparseable yields nil rather than a
+// zero usage, which would read as a full cache miss.
+func parseLLMUsage(tail string) *llmUsage {
+	idx := strings.LastIndex(tail, `"usage"`)
+	if idx < 0 {
+		return nil
+	}
+	open := strings.IndexByte(tail[idx:], '{')
+	if open < 0 {
+		return nil
+	}
+	var w usageWire
+	if err := json.NewDecoder(strings.NewReader(tail[idx+open:])).Decode(&w); err != nil {
+		return nil
+	}
+	u := llmUsage{
+		PromptTokens:     firstNonZero(w.PromptTokens, w.InputTokens),
+		CompletionTokens: firstNonZero(w.CompletionTokens, w.OutputTokens),
+		CachedTokens:     w.CacheReadInput,
+	}
+	if w.PromptDetails != nil {
+		u.CachedTokens = firstNonZero(w.PromptDetails.CachedTokens, w.CacheReadInput)
+	}
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 && u.CachedTokens == 0 {
+		return nil
+	}
+	return &u
+}
+
+func firstNonZero(values ...int) int {
+	for _, v := range values {
+		if v != 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 // buildLLMTrace derives a compact diagnostic timeline from the HTTP log
@@ -63,6 +132,7 @@ func buildLLMTrace(entries []transport.HTTPLogEntry) llmTrace {
 			req.ToolResultBlocks = e.RequestSummary.ToolResultBlocks
 			req.Roles = e.RequestSummary.Roles
 		}
+		req.Usage = parseLLMUsage(e.ResponseTail)
 		trace.Requests = append(trace.Requests, req)
 	}
 
@@ -82,6 +152,35 @@ func detectLLMAnomalies(reqs []llmTraceRequest) []string {
 	flags = append(flags, pendingRequestAnomaly(reqs)...)    // returns at most one
 	flags = append(flags, toolResultForwardAnomaly(reqs)...) // returns at most one
 	flags = append(flags, perRequestAnomalies(reqs)...)
+	flags = append(flags, cacheDropAnomalies(reqs)...)
+	return flags
+}
+
+// cacheDropAnomalies flags requests whose prompt cache collapsed: a warm
+// predecessor followed by a request that recomputed the prefix from zero. This
+// is the per-request view the session footer cannot give — it only counts
+// misses — and it is what identifies a cache bust after the fact (export
+// goa-export-20261208-204715: round 17 went 57,728 → 0 cached tokens after a
+// tool_search load changed the tool array).
+func cacheDropAnomalies(reqs []llmTraceRequest) []string {
+	var flags []string
+	warmIdx := -1
+	for i := range reqs {
+		u := reqs[i].Usage
+		if u == nil {
+			continue
+		}
+		if warmIdx >= 0 && u.CachedTokens == 0 && u.PromptTokens > 0 {
+			warm := reqs[warmIdx].Usage
+			flags = append(flags, "request "+itoa(reqs[i].Seq)+" recomputed all "+itoa(u.PromptTokens)+
+				" prompt tokens although request "+itoa(reqs[warmIdx].Seq)+" had "+itoa(warm.CachedTokens)+
+				" cached: the provider prefix cache went cold (look for a request-prefix change — "+
+				"tool array, system prompt, or cache identity — or a server-side eviction/TTL expiry)")
+		}
+		if u.CachedTokens > 0 {
+			warmIdx = i
+		}
+	}
 	return flags
 }
 

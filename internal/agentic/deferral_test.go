@@ -177,14 +177,18 @@ func TestDeferralInactiveWithoutLoader(t *testing.T) {
 
 // --- load + cache stability ------------------------------------------------
 
-// Loading a deferred tool appends it to the tail; the eager prefix (eager
-// block + loader) stays byte-identical.
-func TestDeferralLoadAppendsTail(t *testing.T) {
+// Loading a deferred tool must NOT change the wire tool surface. The rendered
+// prompt is [system][tools…][messages…]: appending a schema lands before every
+// message, so the provider invalidates the whole prefix and (because the tool
+// hash feeds prompt_cache_key) the request lands on a cold cache — the export
+// goa-export-20261208-204715 regression (4 unexpected misses, the R17 bust being
+// a `tool_search select:bg_exec` load). The load is a reply-only operation: it
+// flips the tool to callable and leaves the payload byte-identical.
+func TestDeferralLoadLeavesWireSurfaceIntact(t *testing.T) {
 	reg := deferralProbeRegistry()
 	before := marshalSchemas(reg.Schemas())
+	beforeNames := schemaNames(reg.Schemas())
 
-	// Load two deferred tools out of registry order; both exist regardless of
-	// the threshold value.
 	names := deferredProbeNames()
 	firstLoad, secondLoad := names[len(names)-1], names[0]
 	loaded := reg.LoadDeferred([]string{firstLoad, secondLoad})
@@ -193,24 +197,116 @@ func TestDeferralLoadAppendsTail(t *testing.T) {
 	}
 
 	after := reg.Schemas()
-	if len(after) != len(before)+2 {
-		t.Fatalf("after load: %d schemas, want %d", len(after), len(before)+2)
+	if !equalBytes(before, marshalSchemas(after)) {
+		t.Errorf("wire tool surface changed after load:\n before=%v\n after=%v",
+			beforeNames, schemaNames(after))
 	}
-	// Prefix byte-identical (prompt-cache stability).
-	afterBytes := marshalSchemas(after)
-	if !equalBytes(before, afterBytes[:len(before)]) {
-		t.Error("eager prefix changed after load — prompt cache would bust")
+
+	// The execution-side view does grow, in load order.
+	callable := schemaNames(reg.CallableSchemas())
+	wantCallable := append(append([]string{}, beforeNames...), firstLoad, secondLoad)
+	if !reflect.DeepEqual(callable, wantCallable) {
+		t.Errorf("CallableSchemas names = %v, want %v", callable, wantCallable)
 	}
-	// Tail is load-order append-only.
-	var tailNames []string
-	for i := len(before); i < len(after); i++ {
-		if !strings.HasPrefix(string(afterBytes[i]), "{") {
-			t.Fatalf("tail element %d is not a JSON object: %.40s", i, afterBytes[i])
+}
+
+// Loaded tools stay out of the request payload but are immediately executable:
+// the wire surface is frozen, yet runTool reaches the tool instead of answering
+// with the deferred redirect.
+func TestDeferralLoadedToolExecutableButUndeclared(t *testing.T) {
+	agent := newDeferralProbeAgent(deferralProbeTools())
+	name := deferredProbeNames()[0]
+	agent.reg.LoadDeferred([]string{name})
+
+	for _, s := range agent.reg.Schemas() {
+		if s.Name == name {
+			t.Fatalf("%s is declared on the wire after a reply-only load", name)
 		}
-		tailNames = append(tailNames, after[i].Name)
 	}
-	if tailNames[0] != firstLoad || tailNames[1] != secondLoad {
-		t.Errorf("tail order = %v, want [%s %s] (load order)", tailNames, firstLoad, secondLoad)
+	if _, err := agent.runTool(context.Background(), name, `{}`); err != nil {
+		t.Errorf("runTool(%s) after load: %v", name, err)
+	}
+}
+
+// The text-heal path (XML/DSML tool calls recovered from content) gates calls
+// through the tool-loop controller. It must see loaded deferred tools too,
+// otherwise a model that emits markup for a tool it just loaded is told the
+// tool is not enabled.
+func TestDeferralHealPathAllowsLoadedTool(t *testing.T) {
+	agent := newDeferralProbeAgent(deferralProbeTools())
+	name := deferredProbeNames()[1]
+
+	controller := NewToolLoopController(agent.reg.CallableSchemas(), agent.reg.LoopHints(), true)
+	if got := controller.PrepareCall(name, `{}`, "call-1"); got.Action != ActionDisabled {
+		t.Fatalf("precondition: unloaded %s PrepareCall = %v, want ActionDisabled", name, got.Action)
+	}
+
+	agent.reg.LoadDeferred([]string{name})
+	controller = NewToolLoopController(agent.reg.CallableSchemas(), agent.reg.LoopHints(), true)
+	if got := controller.PrepareCall(name, `{}`, "call-2"); got.Action != ActionExecute {
+		t.Errorf("loaded %s PrepareCall = %v, want ActionExecute", name, got.Action)
+	}
+	if !agent.registeredToolName(name) {
+		t.Errorf("registeredToolName(%s) = false after load", name)
+	}
+}
+
+// The request identity (prompt_cache_key, which hashes the tool surface) must
+// survive a load: equal tools array ⇒ equal key ⇒ same provider cache.
+func TestDeferralLoadKeepsPromptCacheKey(t *testing.T) {
+	agent := newDeferralProbeAgent(deferralProbeTools())
+	model := agent.cfg.Model
+
+	beforeTools, err := json.Marshal(migrateSchemas(agent.reg.Schemas(), model))
+	if err != nil {
+		t.Fatalf("marshal tools: %v", err)
+	}
+	beforeKey := agent.cacheKey(model)
+
+	agent.reg.LoadDeferred(deferredProbeNames())
+
+	afterTools, err := json.Marshal(migrateSchemas(agent.reg.Schemas(), model))
+	if err != nil {
+		t.Fatalf("marshal tools: %v", err)
+	}
+	afterKey := agent.cacheKey(model)
+
+	if !bytes.Equal(beforeTools, afterTools) {
+		t.Errorf("request tools changed after load:\n before=%s\n after=%s", beforeTools, afterTools)
+	}
+	if beforeKey != afterKey {
+		t.Errorf("prompt_cache_key rotated after load: %s -> %s", beforeKey, afterKey)
+	}
+}
+// The forensics sequence identity must NOT follow the wire key. prompt_cache_key
+// legitimately rotates when the tool set changes (a real toggle, MCP connect);
+// if the journal keyed on it, that rotation would start a new sequence and the
+// resulting cold request would look like a legitimate first call — exactly the
+// blindness in export goa-export-20261208-204715, where 4 unexpected misses left
+// cache_miss_requests.json empty. The sequence id follows the conversation
+// instead: stable across tool-surface changes, rotated by a context/generation
+// change (Hard Rule 7).
+func TestAgentCacheSeqIgnoresToolSurface(t *testing.T) {
+	agent := newDeferralProbeAgent(deferralProbeTools())
+	model := agent.cfg.Model
+	key0, seq0 := agent.cacheKey(model), agent.cacheSeqID(model)
+	if key0 == seq0 {
+		t.Fatalf("cacheKey and cacheSeqID are indistinguishable (%q); the key must include the tool hash", key0)
+	}
+
+	// A genuine tool-surface change (runtime toggle, MCP connect, plugin load).
+	agent.SetTools(append(deferralProbeTools(), &probeEagerTool{name: "extra"}))
+	if agent.cacheKey(model) == key0 {
+		t.Fatal("precondition: a tool-surface change must rotate prompt_cache_key")
+	}
+	if got := agent.cacheSeqID(model); got != seq0 {
+		t.Errorf("cache sequence id rotated with the tool surface: %s -> %s; forensics would go blind", seq0, got)
+	}
+
+	// A conversation change rotates both: the prefix is no longer an append.
+	agent.SetHistory([]Message{{Role: User, Content: "fresh context"}})
+	if got := agent.cacheSeqID(model); got == seq0 {
+		t.Error("cache sequence id did not rotate after the conversation changed")
 	}
 }
 
@@ -223,8 +319,11 @@ func TestDeferralLoadIdempotent(t *testing.T) {
 	if len(second) != 0 {
 		t.Errorf("second load of %s returned %v, want none", name, second)
 	}
-	if len(reg.Schemas()) != 4 { // 2 eager + loader + one deferred
-		t.Errorf("after idempotent load: %d schemas, want 4", len(reg.Schemas()))
+	if len(reg.Schemas()) != 3 { // 2 eager + loader; the load does not expand it
+		t.Errorf("after idempotent load: %d wire schemas, want 3", len(reg.Schemas()))
+	}
+	if len(reg.CallableSchemas()) != 4 {
+		t.Errorf("after idempotent load: %d callable schemas, want 4", len(reg.CallableSchemas()))
 	}
 }
 
@@ -455,8 +554,11 @@ func TestApplyToolLoadRequests(t *testing.T) {
 	if _, unloaded := reg.DeferredStatus("d1"); unloaded {
 		t.Error("d1 not loaded after Meta load_tools request")
 	}
-	if len(reg.Schemas()) != 5 { // 2 eager + loader + d0 + d1
-		t.Errorf("schema count = %d, want 5", len(reg.Schemas()))
+	if len(reg.Schemas()) != 3 { // 2 eager + loader; the load does not expand it
+		t.Errorf("wire schema count = %d, want 3", len(reg.Schemas()))
+	}
+	if len(reg.CallableSchemas()) != 5 { // …plus the two loaded tools
+		t.Errorf("callable schema count = %d, want 5", len(reg.CallableSchemas()))
 	}
 }
 

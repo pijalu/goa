@@ -183,7 +183,7 @@ func renderDeferredToolsSection(toolsList []agentic.Tool) string {
 	var b strings.Builder
 	b.WriteString("<deferred_tools>\n")
 	b.WriteString("These tools exist but their schemas are withheld to save context. " +
-		"When a task matches one, first run tool_search with query \"select:<name>\" to load it, then call it normally; " +
+		"When a task matches one, first run tool_search with query \"select:<name>\": the reply carries the full schema and makes the tool callable from then on; " +
 		"calls to unloaded deferred tools are rejected.")
 	for _, name := range deferred {
 		fmt.Fprintf(&b, "\n- %s: %s", name, desc[name])

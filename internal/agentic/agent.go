@@ -67,9 +67,12 @@ type Agent struct {
 	// unchanged head, and the residual miss is exactly what the forensics
 	// journal reports.
 	cacheGeneration uint64
-	// activeCacheKey is the cache identity stamped on the most recently opened
-	// provider stream (see Agent.stream); cache-miss notices are drained for
-	// this key so concurrent agents never steal each other's notices.
+	// activeCacheKey is the cache-sequence identity stamped on the most
+	// recently opened provider stream (see Agent.stream); cache-miss notices
+	// are drained for this key so concurrent agents never steal each other's
+	// notices. It is the tool-hash-free sequence id (opts.CacheSeqID), not the
+	// wire prompt_cache_key: the wire key rotates on tool-surface changes, and
+	// a rotating drain key would orphan this agent's own notices.
 	activeCacheKey string
 	// remoteCompactAvailableFn memoizes the remote-compaction availability
 	// resolution (Codex Phase 2b.1): the gate and model are fixed at

@@ -401,9 +401,11 @@ func (a *Agent) prepareTurn(ctx context.Context) (provider.Model, provider.Strea
 // Returns true if the failure was fully handled (caller should return retErr).
 func (a *Agent) stream(model provider.Model, ctx provider.Context, opts provider.StreamOptions) (*provider.AssistantMessageEventStream, error) {
 	key := a.cacheKey(model)
+	seq := a.cacheSeqID(model)
 	opts.PromptCacheKey = key
+	opts.CacheSeqID = seq
 	a.mu.Lock()
-	a.activeCacheKey = key
+	a.activeCacheKey = seq
 	a.mu.Unlock()
 	return provider.Stream(model, ctx, opts)
 }

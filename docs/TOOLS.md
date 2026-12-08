@@ -63,7 +63,8 @@ func (r *ToolRegistry) AllDocumented() []DocumentedTool
 Some tools are **deferred**: they stay registered and executable, but their
 call schemas are withheld from every request to save context. Deferral
 activates when the session's tool set contains the `tool_search` loader and
-at least 8 deferred-eligible tools; otherwise all schemas ship eagerly.
+at least 2 deferred-eligible tools (`agentic.DeferralThreshold`); otherwise
+all schemas ship eagerly.
 
 The model discovers deferred tools from two surfaces:
 
@@ -79,8 +80,13 @@ tool_search {"query": "select:lsp,verify"}   // load exact tools
 tool_search {"query": "language server"}     // discovery only (no load)
 ```
 
-`select:` returns the full schemas and exposes the tools on the next round;
-calling an unloaded deferred tool is rejected with an error naming the exact
+`select:` returns the full schemas in the tool reply and marks the tools
+callable from the next round on. The request's tool array is **never**
+mutated by a load: the rendered prompt is `[system][tools…][messages…]`, so
+appending a schema would land before the whole conversation and invalidate
+the provider prefix cache (re-billing every token) — the schema therefore
+travels in the tool result, which is a cache-safe append to the history.
+Calling an unloaded deferred tool is rejected with an error naming the exact
 `select:` remedy. Runtime toggles (`/tools:*`, `/config`, MCP connect /
 disconnect, plugin load/unload) are announced to the model as one batched
 `[goa-tools]` user message listing what was enabled/disabled.
@@ -829,9 +835,11 @@ pull their full schemas into context before the first call.
 |-------|------|-------------|
 | `query` | string | Tool name or keyword. `select:webfetch,memento` loads exact tools; plain keywords match names/descriptions (discovery only) (required) |
 
-Loaded schemas stay available for the rest of the session. A call to a
-deferred tool that has not been loaded yet returns a redirect to
-`tool_search select:<name>` rather than failing.
+Loaded schemas stay callable for the rest of the session without changing
+the request payload: the agent's execution view (`CallableSchemas`) grows,
+the wire view (`Schemas`) does not. A call to a deferred tool that has not
+been loaded yet returns a redirect to `tool_search select:<name>` rather
+than failing.
 
 ### `run_skill` — Execute a skill
 

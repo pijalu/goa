@@ -578,10 +578,10 @@ func (j *cacheForensicsJournal) reset() {
 }
 
 // cacheSeqKey identifies one conversation's provider-cache sequence. The
-// SessionID drives the provider cache key (prompt_cache_key / session
-// affinity) and rotates on fresh-context begins; provider, model, and the
-// system-prompt hash keep interleaved agents (main / companion / subagents)
-// from sharing a baseline when they coincide on an empty SessionID.
+// sequence identity (StreamOptions.CacheSeqID when set; PromptCacheKey and then
+// SessionID as fallbacks) rotates on fresh-context begins; provider, model, and
+// the system-prompt hash keep interleaved agents (main / companion / subagents)
+// from sharing a baseline when they coincide on an empty identity.
 func cacheSeqKey(model schema.Model, sessionID, systemPrompt string) string {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(systemPrompt))
@@ -643,9 +643,9 @@ func TakeCacheMissNotices() []CacheMissNotice {
 }
 
 // TakeCacheMissNoticesFor drains only the notices recorded under the given
-// cache session key — the PromptCacheKey the requests carried (falling back
-// to the transport SessionID when none was set). Notices of other sequences
-// stay queued for their owners.
+// cache sequence key — the StreamOptions.CacheSeqID the requests carried
+// (falling back to the wire PromptCacheKey, then the transport SessionID, when
+// none was set). Notices of other sequences stay queued for their owners.
 func TakeCacheMissNoticesFor(sessionKey string) []CacheMissNotice {
 	return cacheForensics.takeNoticesFor(sessionKey)
 }
@@ -676,7 +676,10 @@ func CacheForensicsInterceptor(next StreamHandler) StreamHandler {
 		if req.URL == "" {
 			return next(ctx, req)
 		}
-		sessionKey := req.Options.PromptCacheKey
+		sessionKey := req.Options.CacheSeqID
+		if sessionKey == "" {
+			sessionKey = req.Options.PromptCacheKey
+		}
 		if sessionKey == "" {
 			sessionKey = req.Options.SessionID
 		}

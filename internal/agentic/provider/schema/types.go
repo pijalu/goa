@@ -278,6 +278,17 @@ type StreamOptions struct {
 	// continuation identifier (and must not be replaced for plain Responses).
 	PromptCacheKey string `json:"prompt_cache_key,omitempty"`
 
+	// CacheSeqID is the conversation cache-sequence identity used by cache
+	// forensics and miss attribution. It must rotate exactly when the prompt
+	// prefix stops being an append of the previous request (new context,
+	// compaction, history replacement), and must NOT incorporate state a
+	// cache-safe operation can change — the tool array above all, which
+	// PromptCacheKey hashes. Without it a tool-surface change both rotates the
+	// wire key and blinds the journal: the rotated key starts a new sequence,
+	// so the cold start looks like a legitimate first request. Derived state,
+	// never serialized.
+	CacheSeqID string `json:"-"`
+
 	// Purpose classifies this request for transport-level attribution and
 	// per-purpose option locks (P13, CA2/CA3; dsh GenerateOptions.purpose).
 	// Empty means PurposeConversation.

@@ -55,18 +55,28 @@ func PartitionDeferred(tools []Tool) (loader string, deferred []string) {
 type ToolLookup interface {
 	// Get retrieves a tool by name.
 	Get(name string) (Tool, bool)
-	// Schemas returns the schemas of all tools in a stable, alphabetical
-	// order suitable for prompt-cache hits. When deferred loading is active
-	// the result is partitioned into a stable eager block + the tool_search
-	// loader + an append-only loaded-tail (deferred tools the model has
-	// pulled this session).
+	// Schemas returns the WIRE tool surface: the schemas shipped in the
+	// provider request. When deferred loading is active that is the eager
+	// block + the tool_search loader, and it never changes for the life of
+	// the registry — loading a deferred tool must not append to it (the tool
+	// array precedes the conversation in the rendered prompt, so any append
+	// invalidates the whole prefix cache and rotates prompt_cache_key).
+	// Alphabetical order keeps repeated requests byte-identical.
 	Schemas() []ToolSchema
+	// CallableSchemas returns the schemas of every tool the agent may execute
+	// right now: the wire surface (Schemas) plus the deferred tools loaded
+	// this session, in load order. Execution-side consumers (tool-loop
+	// gating, healed-call name resolution) use this view; only Schemas is
+	// allowed near the request payload.
+	CallableSchemas() []ToolSchema
 	// LoopHints returns LoopAnnotated metadata for tools that supply it.
 	LoopHints() map[string]ToolLoopHints
-	// LoadDeferred exposes deferred tools by name, appending their schemas to
-	// the loaded-tail in load order (cache-stable: the eager block never
-	// reorders, only the tail grows). Unknown, non-deferred, and already
-	// loaded names are skipped. Returns the names actually loaded.
+	// LoadDeferred marks deferred tools as callable by name, in load order.
+	// It deliberately does NOT alter the wire tool surface (see Schemas): the
+	// model learns the schema from the tool_search result that is appended to
+	// the conversation, so the prompt prefix stays byte-identical. Unknown,
+	// non-deferred, and already loaded names are skipped. Returns the names
+	// actually loaded.
 	LoadDeferred(names []string) []string
 	// DeferredStatus reports whether name names a deferred tool that has not
 	// yet been loaded, and the loader tool name for the redirect hint.
@@ -83,8 +93,9 @@ type ToolLookup interface {
 // ToolRegistry manages the collection of tools available to an Agent.
 // It provides lookup by name and schema aggregation for LLM requests.
 // A ToolRegistry is immutable after construction (SetTools builds a fresh one)
-// except for the deferred-loading loaded-tail, which is append-only and
-// mutex-protected.
+// except for the deferred-loading loaded set, which is append-only and
+// mutex-protected. The loaded set affects execution only: the wire tool
+// surface (Schemas) is fixed at construction.
 type ToolRegistry struct {
 	tools       map[string]Tool
 	once        sync.Once
@@ -98,7 +109,8 @@ type ToolRegistry struct {
 	deferred       []string        // deferred tool names, alpha-sorted
 	deferredSet    map[string]bool // deferred name → true
 
-	// Loaded-tail state: append-only, mutated by LoadDeferred.
+	// Loaded-tool state: append-only, mutated by LoadDeferred. Feeds the
+	// execution-side view (CallableSchemas), never the wire surface.
 	mu            sync.Mutex
 	loadedSet     map[string]bool
 	loadedOrder   []string
@@ -154,28 +166,39 @@ func (r *ToolRegistry) Get(name string) (Tool, bool) {
 	return t, ok
 }
 
-// Schemas returns the ToolSchema for all registered tools in a stable,
-// alphabetical order. This ensures repeated requests with the same tools
-// produce identical payloads, which is required for prompt-cache hits.
+// Schemas returns the wire tool surface: the ToolSchema for every tool the
+// request declares, in a stable, alphabetical order. This ensures repeated
+// requests produce identical payloads, which is required for prompt-cache hits.
 //
-// When deferred loading is active the result is partitioned into three
-// regions, cache-stable across loads:
+// When deferred loading is active the surface is:
 //
 //  1. eager block: every non-deferred tool (core tools), alpha-sorted;
-//  2. the tool_search loader (always present, compact catalog);
-//  3. loaded-tail: deferred tools the model has pulled this session, in load
-//     order (append-only).
+//  2. the tool_search loader (always present, compact catalog).
 //
-// Two requests before/after a load differ only in the appended tail, so the
-// provider prefix cache stays warm.
+// Deferred tools loaded this session are NOT appended here, not even to a
+// tail. The rendered prompt is [system][tools…][messages…]: the tool array
+// sits before every message, so appending a schema invalidates the prefix for
+// the entire conversation — the model re-reads (and re-bills) all of it. The
+// loaded tool's schema reaches the model through the tool_search result, which
+// is an append to the message history and therefore cache-safe. Use
+// CallableSchemas for execution-side authorization.
 //
-// The eager prefix is computed once and cached; the loaded-tail is appended
-// per call. Callers must treat the returned slice as read-only.
+// The result is computed once and cached forever. Callers must treat the
+// returned slice as read-only.
 func (r *ToolRegistry) Schemas() []ToolSchema {
+	r.once.Do(func() { r.buildSchemas() })
+	return r.cached
+}
+
+// CallableSchemas returns the schemas of every tool the agent may execute: the
+// wire surface plus the deferred tools loaded this session, in load order. It
+// is the execution-side view (tool-loop gating, healed-call resolution) and is
+// never used for the request payload.
+func (r *ToolRegistry) CallableSchemas() []ToolSchema {
 	r.once.Do(func() { r.buildSchemas() })
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.loadedOrder) == 0 {
+	if len(r.loadedSchemas) == 0 {
 		return r.cached
 	}
 	out := make([]ToolSchema, 0, len(r.cached)+len(r.loadedSchemas))
@@ -234,9 +257,10 @@ func (r *ToolRegistry) AllSchemas() []ToolSchema {
 	return out
 }
 
-// LoadDeferred exposes deferred tools by name, appending their schemas to the
-// loaded-tail in the given order. Names that are unknown, not deferred, or
-// already loaded are skipped. Returns the names actually loaded.
+// LoadDeferred marks deferred tools callable by name, in the given order. The
+// wire tool surface is untouched (see Schemas); the schemas recorded here only
+// feed CallableSchemas. Names that are unknown, not deferred, or already loaded
+// are skipped. Returns the names actually loaded.
 func (r *ToolRegistry) LoadDeferred(names []string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

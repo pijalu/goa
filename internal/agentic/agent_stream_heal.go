@@ -49,7 +49,7 @@ func (a *Agent) tryAutoHealToolCalls() bool {
 	}
 
 	a.stripHealedMarkup(content, thinking)
-	controller := NewToolLoopController(a.reg.Schemas(), a.reg.LoopHints(), true)
+	controller := NewToolLoopController(a.reg.CallableSchemas(), a.reg.LoopHints(), true)
 	for _, pc := range calls {
 		a.dispatchHealedCall(controller, pc)
 	}
@@ -175,11 +175,12 @@ func closedInvokeCallNames(text string, accept func(string) bool) []string {
 	return names
 }
 
-// registeredToolName reports whether name matches a tool in the agent's
-// current registry. Callers run in the same context as the other registry
-// reads in the stream-completion path (see toolListHashLocked).
+// registeredToolName reports whether name matches a tool the agent can execute
+// right now — the wire surface plus the deferred tools loaded this session.
+// Callers run in the same context as the other registry reads in the
+// stream-completion path (see toolListHashLocked).
 func (a *Agent) registeredToolName(name string) bool {
-	for _, s := range a.reg.Schemas() {
+	for _, s := range a.reg.CallableSchemas() {
 		if s.Name == name {
 			return true
 		}

@@ -372,6 +372,23 @@ func (a *Agent) cacheKey(model provider.Model) string {
 	})
 }
 
+// cacheSeqID is the conversation-only cache sequence identity: the same
+// components as cacheKey minus the tool-schema hash. prompt_cache_key is a wire
+// affinity hint and may legitimately rotate when the tool array changes; the
+// forensics sequence must not, or a tool-surface change starts a fresh journal
+// sequence and its cold start becomes indistinguishable from a legitimate first
+// request (export goa-export-20261208-204715: 4 unexpected misses, yet
+// cache_miss_requests.json empty). It still rotates with the conversation
+// (context, generation), as Hard Rule 7 requires.
+func (a *Agent) cacheSeqID(model provider.Model) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return provider.NewCacheKey(provider.CacheIdentity{
+		ContextID: a.cacheContextID, Generation: a.cacheGeneration,
+		Provider: string(model.Provider), Model: model.ID,
+	})
+}
+
 // stream opens a provider stream with the agent's CURRENT conversation cache
 // identity stamped on the options, and records that identity so cache-miss
 // notices drained at stream completion are attributed to this agent. Every

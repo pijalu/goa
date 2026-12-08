@@ -3,6 +3,7 @@
 package export
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/pijalu/goa/internal/agentic/provider/transport"
@@ -171,4 +172,101 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+// TestParseLLMUsage covers the usage shapes the export has to read back from a
+// retained SSE tail. A tail can hold several usage objects (streamed deltas);
+// the last one wins because it is the final accounting.
+func TestParseLLMUsage(t *testing.T) {
+	tests := []struct {
+		name string
+		tail string
+		want *llmUsage
+	}{
+		{
+			name: "openai completions with nested cached tokens",
+			tail: `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}` + "\n\n" +
+				`data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":69735,"completion_tokens":120,"prompt_tokens_details":{"cached_tokens":0}}}`,
+			want: &llmUsage{PromptTokens: 69735, CompletionTokens: 120},
+		},
+		{
+			name: "warm prefix keeps its cached count",
+			tail: `data: {"usage":{"prompt_tokens":57728,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":53056}}}`,
+			want: &llmUsage{PromptTokens: 57728, CachedTokens: 53056, CompletionTokens: 9},
+		},
+		{
+			name: "anthropic style",
+			tail: `event: message_delta` + "\n" + `data: {"usage":{"input_tokens":1200,"output_tokens":80,"cache_read_input_tokens":900}}`,
+			want: &llmUsage{PromptTokens: 1200, CachedTokens: 900, CompletionTokens: 80},
+		},
+		{
+			name: "last usage object of a stream wins",
+			tail: `data: {"usage":{"prompt_tokens":10,"completion_tokens":1}}` + "\n\n" +
+				`data: {"usage":{"prompt_tokens":20,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":15}}}`,
+			want: &llmUsage{PromptTokens: 20, CachedTokens: 15, CompletionTokens: 2},
+		},
+		{name: "no usage present", tail: `data: {"choices":[{"delta":{"content":"hi"}}]}`},
+		{name: "truncated usage object", tail: `data: {"usage":{"prompt_tokens":`},
+		{name: "all-zero usage is not accounting", tail: `data: {"usage":{"prompt_tokens":0,"completion_tokens":0}}`},
+		{name: "empty tail", tail: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := parseLLMUsage(tt.tail)
+			if tt.want == nil {
+				if got != nil {
+					t.Fatalf("parseLLMUsage = %+v, want nil", *got)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatalf("parseLLMUsage = nil, want %+v", *tt.want)
+			}
+			if *got != *tt.want {
+				t.Errorf("parseLLMUsage = %+v, want %+v", *got, *tt.want)
+			}
+		})
+	}
+}
+
+// TestBuildLLMTrace_CacheDropAnomaly pins the per-request cache accounting the
+// export was missing: the footer counted CM:4 while diagnostics/trace.json held
+// no token numbers at all, so a reader could not tell WHICH request recomputed
+// the prefix (export goa-export-20261208-204715, round 17: 57,728 -> 0 cached
+// after a tool_search load grew the tool array).
+func TestBuildLLMTrace_CacheDropAnomaly(t *testing.T) {
+	warm := `data: {"usage":{"prompt_tokens":57728,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":53056}}}`
+	cold := `data: {"usage":{"prompt_tokens":69735,"completion_tokens":41,"prompt_tokens_details":{"cached_tokens":0}}}`
+	entries := []transport.HTTPLogEntry{
+		{Timestamp: "t1", StatusCode: 200, ResponseTail: warm, FinishReason: "tool_calls"},
+		{Timestamp: "t2", StatusCode: 200, ResponseTail: cold, FinishReason: "stop"},
+	}
+
+	trace := buildLLMTrace(entries)
+	require.Len(t, trace.Requests, 2)
+	require.NotNil(t, trace.Requests[0].Usage)
+	assert.Equal(t, 53056, trace.Requests[0].Usage.CachedTokens)
+	require.NotNil(t, trace.Requests[1].Usage)
+	assert.Equal(t, 69735, trace.Requests[1].Usage.PromptTokens)
+	assert.Equal(t, 0, trace.Requests[1].Usage.CachedTokens)
+
+	joined := strings.Join(trace.Anomalies, "\n")
+	assert.Contains(t, joined, "request 2 recomputed all 69735 prompt tokens",
+		"the cache drop must be flagged with both request numbers and token counts")
+	assert.Contains(t, joined, "although request 1 had 53056 cached")
+}
+
+// TestBuildLLMTrace_NoCacheDropAnomaly keeps the detector quiet for a healthy
+// session that keeps growing its cached prefix.
+func TestBuildLLMTrace_NoCacheDropAnomaly(t *testing.T) {
+	entries := []transport.HTTPLogEntry{
+		{Timestamp: "t1", StatusCode: 200, ResponseTail: `data: {"usage":{"prompt_tokens":1000,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":900}}}`},
+		{Timestamp: "t2", StatusCode: 200, ResponseTail: `data: {"usage":{"prompt_tokens":2000,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":1800}}}`},
+	}
+	trace := buildLLMTrace(entries)
+	for _, a := range trace.Anomalies {
+		if strings.Contains(a, "recomputed all") {
+			t.Fatalf("false cache-drop anomaly: %s", a)
+		}
+	}
 }
