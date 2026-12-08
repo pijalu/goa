@@ -138,54 +138,80 @@ func (tc *ToolExecutionComponent) updatePartialArgs(raw string) {
 // scan — not a regexp over the tail — so per-delta work is proportional to the
 // newly arrived bytes rather than the accumulated document size.
 func (tc *ToolExecutionComponent) consumePartialField(raw string) (next int, done bool) {
-	// An open field is the common streaming path. Resume quote scanning at the
-	// unread suffix instead of rescanning its accumulated value on every delta.
-	if tc.partialKey != "" && tc.partialVFrom > tc.partialPos && tc.partialVFrom <= len(raw) {
-		searchFrom := tc.partialVFrom + tc.partialVDone
-		if searchFrom > tc.partialVFrom {
-			searchFrom--
-		}
-		if close := nextUnescapedQuote(raw, searchFrom); close >= 0 {
-			value := raw[tc.partialVFrom:close]
-			if u, err := strconv.Unquote(`"` + value + `"`); err == nil {
-				value = u
-			}
-			tc.args[tc.partialKey] = value
-			return close + 1, true
-		}
-		tc.appendOpenValue(raw[tc.partialVFrom:])
-		tc.args[tc.partialKey] = tc.partialValue
-		return tc.partialPos, false
+	if next, done, handled := tc.consumeOpenField(raw); handled {
+		return next, done
 	}
-	for tc.partialPos < len(raw) {
-		key, vStart, vEnd, closed, ok := scanPartialField(raw, tc.partialPos)
-		if !ok {
-			return tc.partialPos, false // no complete field boundary yet
-		}
-		if key != tc.partialKey {
-			// Moved to a new field: restart its append-only decode.
-			tc.partialKey, tc.partialVFrom = key, vStart
-			tc.partialVDone, tc.partialValue = 0, ""
-		}
-		if !closed {
-			// Open (still-growing) field: decode only the newly arrived raw
-			// suffix and append it, keeping per-delta work O(new bytes) instead
-			// of re-decoding the whole value each delta. partialPos stays at
-			// the field start so the (now larger) raw range is re-read next
-			// delta — but only the unread suffix is decoded.
-			tc.appendOpenValue(raw[vStart:vEnd])
-			tc.args[key] = tc.partialValue
-			return tc.partialPos, false
-		}
-		// Completed field: decode the full raw value once.
-		value := raw[vStart:vEnd]
+	return tc.consumeClosedFields(raw)
+}
+
+// consumeOpenField resumes the single still-open trailing field: it scans only
+// the unread suffix for the closing quote, appending decoded bytes as they
+// arrive. handled is false when there is no open field to resume.
+func (tc *ToolExecutionComponent) consumeOpenField(raw string) (next int, done, handled bool) {
+	if tc.partialKey == "" || tc.partialVFrom <= tc.partialPos || tc.partialVFrom > len(raw) {
+		return 0, false, false
+	}
+	// Resume quote scanning at the unread suffix instead of rescanning the
+	// accumulated value on every delta.
+	searchFrom := tc.partialVFrom + tc.partialVDone
+	if searchFrom > tc.partialVFrom {
+		searchFrom--
+	}
+	if close := nextUnescapedQuote(raw, searchFrom); close >= 0 {
+		value := raw[tc.partialVFrom:close]
 		if u, err := strconv.Unquote(`"` + value + `"`); err == nil {
 			value = u
 		}
-		tc.args[key] = value
-		tc.partialPos = vEnd + 1 // past the closing quote
+		tc.args[tc.partialKey] = value
+		return close + 1, true, true
+	}
+	tc.appendOpenValue(raw[tc.partialVFrom:])
+	tc.args[tc.partialKey] = tc.partialValue
+	return tc.partialPos, false, true
+}
+
+// consumeClosedFields consumes completed fields from partialPos until the tail
+// holds an incomplete field (done=false) or the input is exhausted (done=true).
+func (tc *ToolExecutionComponent) consumeClosedFields(raw string) (next int, done bool) {
+	for tc.partialPos < len(raw) {
+		next, done := tc.consumeNextField(raw)
+		if !done {
+			return next, false
+		}
+		tc.partialPos = next
 	}
 	return tc.partialPos, true
+}
+
+// consumeNextField processes the single field starting at partialPos. It
+// returns done=false while that field's value is still open.
+func (tc *ToolExecutionComponent) consumeNextField(raw string) (next int, done bool) {
+	key, vStart, vEnd, closed, ok := scanPartialField(raw, tc.partialPos)
+	if !ok {
+		return tc.partialPos, false // no complete field boundary yet
+	}
+	if key != tc.partialKey {
+		// Moved to a new field: restart its append-only decode.
+		tc.partialKey, tc.partialVFrom = key, vStart
+		tc.partialVDone, tc.partialValue = 0, ""
+	}
+	if !closed {
+		// Open (still-growing) field: decode only the newly arrived raw
+		// suffix and append it, keeping per-delta work O(new bytes) instead
+		// of re-decoding the whole value each delta. partialPos stays at the
+		// field start so the (now larger) raw range is re-read next delta —
+		// but only the unread suffix is decoded.
+		tc.appendOpenValue(raw[vStart:vEnd])
+		tc.args[key] = tc.partialValue
+		return tc.partialPos, false
+	}
+	// Completed field: decode the full raw value once.
+	value := raw[vStart:vEnd]
+	if u, err := strconv.Unquote(`"` + value + `"`); err == nil {
+		value = u
+	}
+	tc.args[key] = value
+	return vEnd + 1, true // past the closing quote
 }
 
 // appendOpenValue decodes the not-yet-consumed raw suffix of the open field's

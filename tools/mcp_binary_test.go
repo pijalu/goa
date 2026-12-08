@@ -189,63 +189,70 @@ func TestAgentMCPExecuteFallbackStillWorks(t *testing.T) {
 // TestAgentMCPCloseRemovesExtractedArtifacts pins the cleanup contract: an
 // injected dir loses its extracted files; an owned dir disappears entirely.
 func TestAgentMCPCloseRemovesExtractedArtifacts(t *testing.T) {
-	t.Run("injected dir keeps dir, drops files", func(t *testing.T) {
-		dir := t.TempDir()
-		keep := filepath.Join(dir, "keep.txt")
-		if err := os.WriteFile(keep, []byte("stay"), 0o600); err != nil {
-			t.Fatalf("seed file: %v", err)
+	t.Run("injected dir keeps dir, drops files", testAgentMCPCloseInjectedDir)
+	t.Run("owned dir removed entirely", testAgentMCPCloseOwnedDir)
+}
+
+// testAgentMCPCloseInjectedDir seeds an unrelated file in an injected extract
+// dir, extracts one image, then verifies Close dropped only extracted files.
+func testAgentMCPCloseInjectedDir(t *testing.T) {
+	dir := t.TempDir()
+	keep := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(keep, []byte("stay"), 0o600); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+	tool := newAgentMCPTestTool(&fakeBackend{do: func(r client.Request) (any, error) {
+		var value any
+		if err := json.Unmarshal([]byte(imagePayload), &value); err != nil {
+			t.Fatalf("payload: %v", err)
 		}
-		payload := `{"content":[{"type":"image","data":"` +
-			base64.StdEncoding.EncodeToString([]byte("px")) + `","mimeType":"image/png"}]}`
-		tool := newAgentMCPTestTool(&fakeBackend{do: func(r client.Request) (any, error) {
-			var value any
-			if err := json.Unmarshal([]byte(payload), &value); err != nil {
-				t.Fatalf("payload: %v", err)
-			}
-			return client.Shape(value, client.Request{Op: client.OpCallTool})
-		}})
-		tool.ExtractDir = dir
-		res, err := tool.ExecuteContextWithResult(context.Background(),
-			`{"action":"call_tool","server":"chrome","tool":"take_screenshot"}`)
-		if err != nil {
-			t.Fatalf("call: %v", err)
-		}
-		if len(res.Images) != 1 {
-			t.Fatalf("images = %v, want 1", res.Images)
-		}
-		if err := tool.Close(); err != nil {
-			t.Fatalf("Close: %v", err)
-		}
-		if _, err := os.Stat(keep); err != nil {
-			t.Fatalf("unrelated file removed: %v", err)
-		}
-		if _, err := os.Stat(res.Images[0]); !os.IsNotExist(err) {
-			t.Fatalf("extracted file survived Close: %v", err)
-		}
-	})
-	t.Run("owned dir removed entirely", func(t *testing.T) {
-		payload := `{"content":[{"type":"image","data":"` +
-			base64.StdEncoding.EncodeToString([]byte("px")) + `","mimeType":"image/png"}]}`
-		raw := json.RawMessage(payload)
-		be := &fakeBackend{do: func(r client.Request) (any, error) {
-			return client.Shape(raw, client.Request{Op: client.OpCallTool})
-		}}
-		tool := newAgentMCPTestTool(be)
-		res, err := tool.ExecuteContextWithResult(context.Background(),
-			`{"action":"call_tool","server":"chrome","tool":"take_screenshot"}`)
-		if err != nil {
-			t.Fatalf("call: %v", err)
-		}
-		if len(res.Images) != 1 {
-			t.Fatalf("images = %v, want 1", res.Images)
-		}
-		if err := tool.Close(); err != nil {
-			t.Fatalf("Close: %v", err)
-		}
-		if _, err := os.Stat(res.Images[0]); !os.IsNotExist(err) {
-			t.Fatalf("owned dir survived Close: %v", err)
-		}
-	})
+		return client.Shape(value, client.Request{Op: client.OpCallTool})
+	}})
+	tool.ExtractDir = dir
+	images := agentMCPExtractImage(t, tool)
+	if err := tool.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("unrelated file removed: %v", err)
+	}
+	if _, err := os.Stat(images[0]); !os.IsNotExist(err) {
+		t.Fatalf("extracted file survived Close: %v", err)
+	}
+}
+
+// testAgentMCPCloseOwnedDir verifies a tool-owned extract dir is deleted with
+// the files it holds.
+func testAgentMCPCloseOwnedDir(t *testing.T) {
+	tool := newAgentMCPTestTool(&fakeBackend{do: func(r client.Request) (any, error) {
+		return client.Shape(json.RawMessage(imagePayload), client.Request{Op: client.OpCallTool})
+	}})
+	images := agentMCPExtractImage(t, tool)
+	if err := tool.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Stat(images[0]); !os.IsNotExist(err) {
+		t.Fatalf("owned dir survived Close: %v", err)
+	}
+}
+
+// imagePayload is a screenshot-shaped response carrying one PNG image.
+var imagePayload = `{"content":[{"type":"image","data":"` +
+	base64.StdEncoding.EncodeToString([]byte("px")) + `","mimeType":"image/png"}]}`
+
+// agentMCPExtractImage runs a call_tool screenshot request and requires exactly
+// one extracted image, returning the extracted paths.
+func agentMCPExtractImage(t *testing.T, tool *AgentMCPTool) []string {
+	t.Helper()
+	res, err := tool.ExecuteContextWithResult(context.Background(),
+		`{"action":"call_tool","server":"chrome","tool":"take_screenshot"}`)
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if len(res.Images) != 1 {
+		t.Fatalf("images = %v, want 1", res.Images)
+	}
+	return res.Images
 }
 
 // TestHumanSize covered the marker size rendering; that function now lives

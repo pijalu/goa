@@ -108,22 +108,9 @@ func projectToolSchemaObject(m map[string]any) map[string]any {
 // strip null union arms and flatten a single remaining variant into the
 // parent. The source's other keys were already copied by the caller.
 func projectAnyOf(src, out map[string]any) map[string]any {
-	rawVariants, ok := src["anyOf"]
+	kept, ok := projectedAnyOfVariants(src)
 	if !ok {
 		return out
-	}
-	variants, ok := rawVariants.([]any)
-	if !ok {
-		return out
-	}
-	kept := make([]any, 0, len(variants))
-	for _, variant := range variants {
-		if vm, ok := variant.(map[string]any); ok {
-			if t, _ := vm["type"].(string); t == "null" {
-				continue // strip null union arms
-			}
-		}
-		kept = append(kept, projectToolSchemaNode(variant))
 	}
 	if len(kept) == 1 {
 		// Flatten a single remaining variant into the parent.
@@ -138,4 +125,31 @@ func projectAnyOf(src, out map[string]any) map[string]any {
 		out["anyOf"] = kept
 	}
 	return out
+}
+
+// projectedAnyOfVariants returns the projected non-null arms of src's anyOf
+// combiner. ok is false when src has no usable anyOf list.
+func projectedAnyOfVariants(src map[string]any) (kept []any, ok bool) {
+	variants, ok := src["anyOf"].([]any)
+	if !ok {
+		return nil, false
+	}
+	kept = make([]any, 0, len(variants))
+	for _, variant := range variants {
+		if isNullSchemaVariant(variant) {
+			continue // strip null union arms
+		}
+		kept = append(kept, projectToolSchemaNode(variant))
+	}
+	return kept, true
+}
+
+// isNullSchemaVariant reports whether a union arm declares type "null".
+func isNullSchemaVariant(variant any) bool {
+	vm, ok := variant.(map[string]any)
+	if !ok {
+		return false
+	}
+	t, _ := vm["type"].(string)
+	return t == "null"
 }
