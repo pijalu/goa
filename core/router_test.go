@@ -5,6 +5,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -69,6 +70,87 @@ func TestRouterParseLongDoc(t *testing.T) {
 	}
 	if result.DocLevel != DocSuffixLong {
 		t.Errorf("DocLevel = %d, want DocSuffixLong", result.DocLevel)
+	}
+}
+
+// TestRouterParseDocSuffixRequiresBareCommandLine is the bugs.md B1
+// regression: the doc suffix ('?' / '??') is a suffix of the COMMAND, not of
+// whatever free text the line carries after a space. Before the fix the
+// router stripped a trailing '?' from the whole input, so
+// "/goal:next:last Investigate a race ?" was parsed as a SHORT-HELP request:
+// the objective never reached GoalCommand.Run and the TUI rendered the
+// command's ShortHelp ("Manage autonomous goals") instead of creating the goal.
+func TestRouterParseDocSuffixRequiresBareCommandLine(t *testing.T) {
+	router := setupTestRouter(t)
+	if err := router.Registry().Register(&testCommand{name: "goal"}); err != nil {
+		t.Fatalf("register goal: %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		input    string
+		wantDoc  DocSuffix
+		wantArgs []string
+	}{
+		{
+			name:     "short doc on bare command",
+			input:    "/help?",
+			wantDoc:  DocSuffixShort,
+			wantArgs: nil,
+		},
+		{
+			name:     "long doc on bare command",
+			input:    "/mode??",
+			wantDoc:  DocSuffixLong,
+			wantArgs: nil,
+		},
+		{
+			// A colon arg is still one token: the suffix terminates the command.
+			name:     "short doc on colon form",
+			input:    "/goal:next:last?",
+			wantDoc:  DocSuffixShort,
+			wantArgs: []string{"next", "last"},
+		},
+		{
+			// Free text after a space: the '?' belongs to the objective.
+			name:    "trailing question mark in objective",
+			input:   "/goal:next:last Investigate possible crash on bg_exec end of execution that could crash goa - possible race ?",
+			wantDoc: DocSuffixNone,
+			wantArgs: []string{
+				"next",
+				"last Investigate possible crash on bg_exec end of execution that could crash goa - possible race ?",
+			},
+		},
+		{
+			name:     "glued question mark in objective",
+			input:    "/goal:next:last Investigate possible race?",
+			wantDoc:  DocSuffixNone,
+			wantArgs: []string{"next", "last Investigate possible race?"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assertRoute(t, router, tc.input, tc.wantDoc, tc.wantArgs)
+		})
+	}
+}
+
+// assertRoute checks one parsed route against its expected doc level and args.
+func assertRoute(t *testing.T, router *CommandRouter, input string, wantDoc DocSuffix, wantArgs []string) {
+	t.Helper()
+	result := router.Parse(input)
+	if result == nil {
+		t.Fatalf("Parse(%q) returned nil", input)
+	}
+	if result.DocLevel != wantDoc {
+		t.Errorf("DocLevel = %d, want %d (args %v)", result.DocLevel, wantDoc, result.Args)
+	}
+	if result.IsHelp != (wantDoc != DocSuffixNone) {
+		t.Errorf("IsHelp = %v, want %v", result.IsHelp, wantDoc != DocSuffixNone)
+	}
+	if got, want := strings.Join(result.Args, "|"), strings.Join(wantArgs, "|"); got != want {
+		t.Errorf("Args = %q, want %q", got, want)
 	}
 }
 

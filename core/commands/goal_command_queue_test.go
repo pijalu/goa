@@ -823,3 +823,51 @@ func TestGoalCommand_QueueGoalsGetUniqueFriendlyNames(t *testing.T) {
 		seen[g.Name] = true
 	}
 }
+
+// TestGoalCommand_B1_TrailingQuestionMarkIsObjective is the end-to-end
+// regression for bugs.md B1. Typing
+//
+//	/goal:next:last Investigate possible crash on bg_exec ... - possible race ?
+//
+// must queue a goal carrying the WHOLE objective (trailing '?' included).
+// Before the fix the router treated the trailing '?' as a doc suffix for the
+// entire line, so Run was never called: the TUI rendered the command's
+// ShortHelp ("Manage autonomous goals") — the panel in the report — and no
+// goal was created.
+func TestGoalCommand_B1_TrailingQuestionMarkIsObjective(t *testing.T) {
+	const line = "/goal:next:last Investigate possible crash on bg_exec end of execution that could crash goa - possible race ?"
+	const objective = "Investigate possible crash on bg_exec end of execution that could crash goa - possible race ?"
+
+	mode := goal.NewGoalMode(nil, nil, nil, nil)
+	queue := core.NewGoalQueueStore(filepath.Join(t.TempDir(), "q.json"))
+	cmd := &GoalCommand{Mode: mode, Queue: queue}
+	ctx := testContext()
+
+	reg := core.NewCommandRegistry()
+	if err := reg.Register(cmd); err != nil {
+		t.Fatalf("register goal command: %v", err)
+	}
+	router := core.NewCommandRouter(reg, core.NewDocEngine(reg))
+
+	result := router.Parse(line)
+	if result == nil || result.Command == nil {
+		t.Fatalf("Parse(%q) did not route to the goal command", line)
+	}
+	if result.DocLevel != core.DocSuffixNone {
+		t.Fatalf("DocLevel = %d: the '?' was taken as a doc suffix, so the objective is dropped", result.DocLevel)
+	}
+	if _, err := router.Execute(ctx, result); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+
+	queued, err := queue.Read()
+	if err != nil {
+		t.Fatalf("read queue: %v", err)
+	}
+	if len(queued) != 1 {
+		t.Fatalf("queue = %+v, want exactly 1 goal", queued)
+	}
+	if queued[0].Objective != objective {
+		t.Errorf("objective = %q, want %q", queued[0].Objective, objective)
+	}
+}

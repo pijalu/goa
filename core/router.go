@@ -77,14 +77,7 @@ func (r *CommandRouter) Parse(input string) *RouteResult {
 
 	// Check for doc suffixes (must remove before colon split,
 	// since args like "cmd:test" end in actual content, not ?/??)
-	docLevel := DocSuffixNone
-	if strings.HasSuffix(rest, "??") {
-		docLevel = DocSuffixLong
-		rest = strings.TrimSuffix(rest, "??")
-	} else if strings.HasSuffix(rest, "?") {
-		docLevel = DocSuffixShort
-		rest = strings.TrimSuffix(rest, "?")
-	}
+	rest, docLevel := splitDocSuffix(rest)
 
 	// Split by colon only. First element is the command name.
 	parts := strings.Split(rest, ":")
@@ -123,6 +116,32 @@ func (r *CommandRouter) Parse(input string) *RouteResult {
 		IsHelp:   docLevel != DocSuffixNone,
 		CmdName:  cmdName,
 	}
+}
+
+// splitDocSuffix separates the trailing documentation suffix ('??' = long,
+// '?' = short) from the command line and returns the remaining body.
+//
+// The suffix belongs to the COMMAND token, not to the line: it is recognized
+// only when it terminates a whitespace-free line ("/help?", "/mode??",
+// "/goal:next:last?", "/skill:run:refactor?"). As soon as the line carries
+// free text after a space, a trailing '?' is part of that text — an objective
+// like "/goal:next:last Investigate a possible race ?" — and must be preserved
+// verbatim. Stripping it made the whole line a short-help request, so the
+// objective never reached the command and the TUI rendered ShortHelp instead
+// of creating the goal (bugs.md B1).
+func splitDocSuffix(rest string) (body string, level DocSuffix) {
+	// TrimSpace already ran in Parse, so any space here is an internal
+	// separator between the command and its free-text argument.
+	if strings.ContainsAny(rest, " \t\n") {
+		return rest, DocSuffixNone
+	}
+	if strings.HasSuffix(rest, "??") {
+		return strings.TrimSuffix(rest, "??"), DocSuffixLong
+	}
+	if strings.HasSuffix(rest, "?") {
+		return strings.TrimSuffix(rest, "?"), DocSuffixShort
+	}
+	return rest, DocSuffixNone
 }
 
 // resolveShortStatus returns the output for the "/<cmd>?" suffix. Commands
