@@ -135,17 +135,14 @@ func (t *TUI) handleCtrlC(key string, focused Component) bool {
 	return true
 }
 
-// handleAppShortcuts handles Ctrl+O expand/collapse, background-list navigation,
-// Ctrl+G goal-bubble toggle, Alt+M mode change, Tab/Shift+Tab multi-agent tab
-// cycling, Alt+T thinking-level cycle, Ctrl+L model selector, Ctrl+T
-// thinking-blocks toggle.
+// handleAppShortcuts handles shared collapse/expand, background-list navigation,
+// mode changes, multi-agent tabs, thinking controls, and model selection.
 func (t *TUI) handleAppShortcuts(key string) bool {
-	if t.handleToggleExpand(key) {
+	if t.handleCollapseExpand(key) {
 		return true
 	}
-	// Background-list navigation sits before the shortcut table: it is claimed
-	// only when a child actually owns a non-empty list, so an idle panel leaves
-	// Shift+arrows and Alt+C with their previous meaning.
+	// Background-list navigation is claimed only when a child owns a non-empty
+	// list, so an idle panel leaves Shift+Up/Down with their previous meaning.
 	if t.handleTaskListNav(key) {
 		return true
 	}
@@ -170,19 +167,15 @@ func (t *TUI) editorCompletionOwnsTab() bool {
 	return ok && ed.AutoCompActive()
 }
 
-// taskListNavActions maps the navigation keys to the capability method they
-// invoke. Shift+arrows are used because every terminal forwards them as
-// CSI 1;2A/B — no Option-key translation, no macOS ESC-prefix surprises — and
-// nothing else binds them.
+// taskListNavActions maps navigation keys to the capability methods they
+// invoke. Shift+arrows avoid Option-key translation and macOS ESC-prefix issues.
+// Shift+Left collapse/expand is dispatched centrally by handleCollapseExpand.
 var taskListNavActions = []struct {
 	keys []string
 	call func(TaskListNav) bool
 }{
 	{keys: []string{KeyShiftDown}, call: TaskListNav.SelectNext},
 	{keys: []string{KeyShiftUp}, call: TaskListNav.SelectPrevious},
-	// Alt+C collapses/un-collapses; Option+C arrives as "ç" on a default macOS
-	// keyboard, so both spellings are accepted.
-	{keys: []string{"alt+c", "alt+C", "ç"}, call: TaskListNav.ToggleCollapsed},
 }
 
 // handleTaskListNav routes background-list navigation to the first child that
@@ -345,7 +338,6 @@ func (s appShortcut) matches(key, altKey string) bool {
 
 // appShortcuts is the ordered table consumed by resolveAppShortcut.
 var appShortcuts = []appShortcut{
-	{keys: []string{"ctrl+g"}, callback: func(t *TUI) func() { return t.OnToggleGoalBubble }},
 	{keys: []string{"alt+e", "alt+E"}, altAlias: "alt+e", callback: func(t *TUI) func() { return t.OnEditSteering }},
 	{keys: []string{"alt+m", "alt+M"}, altAlias: "alt+m", callback: func(t *TUI) func() { return t.OnChangeMode }},
 	{keys: []string{"alt+o", "alt+O"}, altAlias: "alt+o", callback: func(t *TUI) func() { return t.OnOpenModeSelector }},

@@ -523,9 +523,8 @@ func expandHint(hiddenCount int, key string) string {
 	return rMuted(fmt.Sprintf("… %d more lines (%s to expand)", hiddenCount, key))
 }
 
-// KeyExpandLabel is the user-facing label for the expand/collapse hotkey.
-// Hotkeys are displayed lowercase per ("ctrl-O should be ctrl-o").
-const KeyExpandLabel = "ctrl+o"
+// KeyExpandLabel is the user-facing label for the shared collapse/expand key.
+const KeyExpandLabel = "shift+←"
 
 // trimTrailingEmptyLines removes empty lines from the end of a slice.
 func trimTrailingEmptyLines(lines []string) []string {

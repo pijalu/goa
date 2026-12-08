@@ -98,7 +98,7 @@ Excluded from the 2026-07-04 fix session. Execute in a dedicated later session. 
     - Agent tab → `agentHandle.Steer(text)`.
     Show pending steering pinned above the input (reuse `footer_data.SteeringPending` from B5, generalized to per-target).
 27. Event subscription: the View subscribes to the orchestrator eventBus. ALL events are posted onto the TUI `commandLoop` as messages (do NOT touch component state from goroutines — preserve the single-owner invariant; see R1 findings). Each event updates the relevant tab's viewport + the summary table + stats.
-28. Open/close: a keybinding (e.g. `Ctrl+O`) or `/orchestrate` slash command toggles orchestrator mode. On open, show run picker (existing runs from `ListRuns()`) + "New run" + topology selector + optional goal bind. Register the command in `core/commands/` (`init()` self-register per AGENTS.md).
+28. Open/close: a keybinding (e.g. `Shift+←`) or `/orchestrate` slash command toggles orchestrator mode. On open, show run picker (existing runs from `ListRuns()`) + "New run" + topology selector + optional goal bind. Register the command in `core/commands/` (`init()` self-register per AGENTS.md).
 29. Cursor/focus: the orchestrator view's steering Editor owns the cursor (apply the B6 compositor fix — `CURSOR_MARKER` honored for the topmost component). Tab switching via `←/→`.
 30. Tests `tui/orchestrator/*_test.go`: tab switching; summary table renders N agents; steering submit routes to the correct target based on active tab; events from a fake orchestrator update the view; all state mutations happen on a single goroutine (assert via a commandLoop stub).
 

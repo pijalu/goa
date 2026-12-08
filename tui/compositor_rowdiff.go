@@ -65,13 +65,13 @@ func (c *Compositor) prevRowChrome(i, screenRow, windowH int) (string, bool) {
 	if c.prevLines == nil {
 		return "", false
 	}
-	prevChromeH := c.prevChromeH
-	prevWindowH := c.prevH - prevChromeH
-	if prevWindowH < 1 {
-		prevWindowH = 1
-	}
-	prevContentEnd := len(c.prevLines) - prevChromeH
-	prevIdx := prevContentEnd + (screenRow - prevWindowH - 1)
+	// The previous physical screen clipped overfull chrome to its visible
+	// band, which is separated from the raw transcript end by hidden rows.
+	prevVisibleChrome := visibleChromeHeight(c.prevChromeH, c.prevH)
+	prevWindowH := max(1, c.prevH-prevVisibleChrome)
+	prevContentEnd := max(0, len(c.prevLines)-c.prevChromeH)
+	prevChromeStart := max(prevContentEnd, len(c.prevLines)-prevVisibleChrome)
+	prevIdx := prevChromeStart + (screenRow - prevWindowH - 1)
 	if prevIdx < 0 || prevIdx >= len(c.prevLines) {
 		return "", false
 	}
@@ -387,10 +387,12 @@ func (c *Compositor) appendCursorSeq(buf *strings.Builder, cp *CursorPos, totalL
 // two-phase layout: chrome-band rows (at/above the transcript end) are pinned
 // to the screen bottom, transcript rows scroll linearly with the viewport top.
 func (c *Compositor) cursorScreenRow(targetRow, totalLines, vtop, height int) int {
+	visibleChrome := visibleChromeHeight(c.chromeH, height)
 	contentEnd := max(0, totalLines-c.chromeH)
-	if targetRow >= contentEnd && c.chromeH > 0 {
-		windowH := max(1, height-c.chromeH)
-		return windowH + (targetRow - contentEnd) + 1
+	chromeStart := max(contentEnd, totalLines-visibleChrome)
+	if targetRow >= chromeStart && visibleChrome > 0 {
+		windowH := max(1, height-visibleChrome)
+		return windowH + (targetRow - chromeStart) + 1
 	}
 	return targetRow - vtop + 1
 }

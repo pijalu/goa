@@ -24,6 +24,9 @@ func (c *Compositor) classifyFrame(scene *Scene, width, height int) frameKind {
 	// prevChromeH to map the PREVIOUS canvas's content end ("Slow
 	// performance on very large conversations").
 	c.prevChromeH = c.chromeH
+	// Keep the RAW chrome height for transcript boundaries. Physical painting
+	// clamps it separately through newWindowMapping; conflating the two turns
+	// chrome growth alone into apparent transcript growth.
 	c.chromeH = max(scene.ChromeHeight, 0)
 
 	widthChanged := c.prevW != 0 && c.prevW != width
@@ -79,7 +82,7 @@ func (c *Compositor) hasOverlay(scene *Scene) bool {
 // already-open sync so the scroll and the subsequent window repaint commit
 // atomically (no intermediate footer-less frame).
 func (c *Compositor) appendOverflow(buf *strings.Builder, canvas []string, width, height int) {
-	vt := max(0, len(canvas)-height)
+	vt := c.windowTop(len(canvas), height)
 	contentEnd := len(canvas) - c.chromeH
 	if contentEnd < 0 {
 		contentEnd = 0
@@ -93,10 +96,7 @@ func (c *Compositor) appendOverflow(buf *strings.Builder, canvas []string, width
 	}
 	// Advance from the row currently at the top of the screen (c.vt) to the new
 	// top. Rows before c.vt are already in scrollback (watermark c.scrollTop).
-	from := c.vt
-	if from < c.scrollTop {
-		from = c.scrollTop
-	}
+	from := max(c.vt, c.scrollTop)
 	c.emitScrollbackAdvance(buf, canvas, from, target, width, height)
 	c.scrollTop = target
 }
@@ -400,11 +400,7 @@ func (c *Compositor) renderDiff(canvas []string, cursor *CursorPos, width, heigh
 // to zero the watermark; otherwise a from-scratch canvas would be anchored at
 // a stale watermark instead of rendering fully.
 func (c *Compositor) windowTop(canvasLen, height int) int {
-	vt := max(0, canvasLen-height)
-	if vt < c.scrollTop {
-		vt = c.scrollTop
-	}
-	return vt
+	return newWindowMapping(canvasLen, height, c.chromeH, c.scrollTop).top
 }
 
 // scrollTarget computes the new scrollback watermark: the viewport top clamped

@@ -213,7 +213,7 @@ continue the work rather than re-read or restart it.
 
 | Key | Default | Description |
 |---|---|---|
-| `tui.tools.preview_lines` | `10` | Lines shown per tool block in summary view (Ctrl+O toggles full view). |
+| `tui.tools.preview_lines` | `10` | Lines shown per tool block in summary view (Shift+← toggles full view). |
 | `tui.history.max_loaded` | `100` | Input-history entries loaded from session files (`0` = disabled). |
 | `completion.min_usage_threshold` / `max_most_used` | `10` / `3` | Prompt-completion learning thresholds. |
 

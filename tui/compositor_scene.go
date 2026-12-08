@@ -120,7 +120,7 @@ func (s *Scene) padToScreen(canvas []string) []string {
 	}
 	termH := s.TerminalH
 	chromeH := max(0, s.ChromeHeight)
-	chromeH = min(chromeH, termH)
+	chromeH = visibleChromeHeight(chromeH, termH)
 	contentEnd := max(0, len(canvas)-chromeH)
 	pad := paddedHeight - len(canvas)
 	padded := make([]string, 0, termH)
@@ -223,8 +223,8 @@ func (s *Scene) compose(cullFloor int) (canvas []string, hasOverlay bool) {
 //     scrollback watermark (rows below the watermark are already committed and
 //     must never be repainted).
 //   - the CHROME band (status line, goal bubble, editor, footer) is PINNED to
-//     the bottom: its first canvas row (contentEnd) is always painted at screen
-//     row windowH+1. A watermark clamp that shortens the transcript phase
+//     the bottom: its first visible canvas row (chromeStart) is always painted
+//     at screen row windowH+1. A watermark clamp that shortens the transcript phase
 //     therefore leaves blank filler rows between the two phases instead of
 //     sliding the chrome up.
 //
@@ -235,7 +235,8 @@ func (s *Scene) compose(cullFloor int) (canvas []string, hasOverlay bool) {
 type windowMapping struct {
 	top           int // canvas row painted on screen row 1 (watermark-clamped)
 	transcriptEnd int // canvas row where the transcript phase stops (exclusive)
-	contentEnd    int // first canvas row of the pinned chrome band
+	contentEnd    int // raw transcript end (exclusive)
+	chromeStart   int // first VISIBLE chrome row; hidden chrome precedes it
 	windowH       int // transcript region height in screen rows
 	canvasLen     int
 }
@@ -250,18 +251,17 @@ func newWindowMapping(canvasLen, termH, chromeH, scrollTop int) windowMapping {
 	if chromeH < 0 {
 		chromeH = 0
 	}
-	if chromeH > termH {
-		chromeH = termH
-	}
-	windowH := termH - chromeH
-	if windowH < 1 {
-		windowH = 1
-	}
-	contentEnd := canvasLen - chromeH
-	if contentEnd < 0 {
-		contentEnd = 0
-	}
+	// Keep the raw transcript boundary separate from the visible chrome start.
+	// Overfull chrome creates a hidden gap between them. Reserve one REAL
+	// transcript row; merely forcing windowH=1 after clamping chrome to termH
+	// paints blank filler and commits the mutable transcript tail prematurely.
+	rawChromeH := chromeH
+	visibleChromeH := visibleChromeHeight(rawChromeH, termH)
+	windowH := max(1, termH-visibleChromeH)
+	contentEnd := max(0, canvasLen-rawChromeH)
+	chromeStart := max(contentEnd, canvasLen-visibleChromeH)
 	top := max(0, canvasLen-termH)
+	top = min(top, max(0, contentEnd-windowH))
 	if top < scrollTop {
 		top = scrollTop
 	}
@@ -270,6 +270,7 @@ func newWindowMapping(canvasLen, termH, chromeH, scrollTop int) windowMapping {
 		top:           top,
 		transcriptEnd: transcriptEnd,
 		contentEnd:    contentEnd,
+		chromeStart:   chromeStart,
 		windowH:       windowH,
 		canvasLen:     canvasLen,
 	}
@@ -278,6 +279,13 @@ func newWindowMapping(canvasLen, termH, chromeH, scrollTop int) windowMapping {
 // mapping returns this scene's frame geometry for a canvas of canvasLen rows.
 func (s *Scene) mapping(canvasLen int) windowMapping {
 	return newWindowMapping(canvasLen, s.TerminalH, s.ChromeHeight, s.ScrollTop)
+}
+
+// visibleChromeHeight clamps the physical chrome band while preserving one
+// transcript row. Transcript/scrollback boundaries still use the raw chrome
+// height; this helper is ONLY for terminal-row geometry.
+func visibleChromeHeight(chromeH, termH int) int {
+	return min(chromeH, max(0, termH-1))
 }
 
 // canvasRow maps a 0-based screen row to the canvas row painted there. ok is
@@ -294,7 +302,7 @@ func (m windowMapping) canvasRow(screenRow int) (int, bool) {
 		}
 		return 0, false
 	}
-	c := m.contentEnd + (screenRow - m.windowH)
+	c := m.chromeStart + (screenRow - m.windowH)
 	if c < m.canvasLen {
 		return c, true
 	}

@@ -118,7 +118,7 @@ type ChatViewport struct {
 
 	// Tool view policy (Summary/Full + preview line count). toolsDefaultExpanded
 	// comes from config (tui.tools.view == "full"); toolsExpandOverride is set
-	// by Ctrl+O to flip all blocks for the running session (nil = follow config).
+	// by Shift+Left to flip all blocks for the running session (nil = follow config).
 	// toolsPreviewLines is the configured Summary line count (default 10).
 	// showRead controls read tool output visibility (default false = silent).
 	toolsDefaultExpanded bool
@@ -204,7 +204,7 @@ func (cv *ChatViewport) SetToolsConfig(expanded bool, previewLines int, showRead
 }
 
 // ToggleAllToolsView flips every tool block between Summary and Full for the
-// running session (Ctrl+O). Subsequent widgets inherit the override too.
+// running session (Shift+Left). Subsequent widgets inherit the override too.
 func (cv *ChatViewport) ToggleAllToolsView() {
 	nowExpanded := !cv.EffectiveToolsExpanded()
 	cv.toolsExpandOverride = &nowExpanded
@@ -212,7 +212,7 @@ func (cv *ChatViewport) ToggleAllToolsView() {
 }
 
 // EffectiveToolsExpanded reports whether tool blocks render fully expanded,
-// honouring a Ctrl+O override over the config default.
+// honouring a Shift+Left override over the config default.
 func (cv *ChatViewport) EffectiveToolsExpanded() bool {
 	if cv.toolsExpandOverride != nil {
 		return *cv.toolsExpandOverride
@@ -236,7 +236,7 @@ func (cv *ChatViewport) ShowReadContent() bool {
 }
 
 // invalidateAllToolWidgets forces every tool widget to rebuild on the next
-// render so a global view-mode change (config load or Ctrl+O) takes effect
+// render so a global view-mode change (config load or Shift+Left) takes effect
 // immediately.
 //
 // Widgets whose rows are committed to terminal scrollback are SKIPPED: they

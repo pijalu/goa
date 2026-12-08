@@ -80,15 +80,15 @@ func TestBackgroundPanelScreen_NavigateCollapseAndVanish(t *testing.T) {
 	sc.engine.SendKey("shift+down")
 	screenFollowsSelectionToLastTask(t, screenText(sc))
 
-	sc.engine.SendKey("alt+c")
+	sc.engine.SendKey("shift+left")
 	if !panel.Collapsed() {
-		t.Fatal("alt+c did not collapse the panel")
+		t.Fatal("Shift+Left did not collapse the panel")
 	}
 	screenShowsCountOnly(t, screenText(sc))
 
-	sc.engine.SendKey("alt+c")
+	sc.engine.SendKey("shift+left")
 	if panel.Collapsed() {
-		t.Fatal("alt+c did not expand the panel again")
+		t.Fatal("Shift+Left did not expand the panel again")
 	}
 	screenFollowsSelectionToLastTask(t, screenText(sc))
 
@@ -135,12 +135,15 @@ func screenFollowsSelectionToLastTask(t *testing.T, text string) {
 	}
 }
 
-// screenShowsCountOnly: collapsing leaves the count and the hint that brings the
-// rows back, and no row at all.
+// screenShowsCountOnly: collapsing leaves the count without a shortcut hint or
+// any task rows.
 func screenShowsCountOnly(t *testing.T, text string) {
 	t.Helper()
-	if !strings.Contains(text, "Background (4)") || !strings.Contains(text, "alt+c") {
-		t.Fatalf("collapsed box must keep count and hint:\n%s", text)
+	if !strings.Contains(text, "Background (4)") {
+		t.Fatalf("collapsed box must keep its count:\n%s", text)
+	}
+	if strings.Contains(text, "alt+c") {
+		t.Fatalf("collapsed box must not advertise alt+c:\n%s", text)
 	}
 	if strings.Contains(text, "sleep 30") || strings.Contains(text, "proc-1") {
 		t.Fatalf("collapsed box still shows rows:\n%s", text)
@@ -159,13 +162,13 @@ func screenVanishesWhenIdle(t *testing.T, sc *uiScenario, panel *bgpanel.Panel, 
 	}
 
 	startSleepTasks(t, mgr, 1)
-	sc.engine.SendKey("alt+c")
+	sc.engine.SendKey("shift+left")
 	if !panel.Collapsed() {
 		t.Fatal("panel should collapse while a task runs")
 	}
 	mgr.StopAll(2 * time.Second)
 	waitNoRunning(t, mgr)
-	sc.engine.SendKey("alt+c") // falls through: nothing to toggle any more
+	sc.engine.SendKey("shift+left") // Shared key must not recreate an idle panel.
 	if text := screenText(sc); strings.Contains(text, "Background") {
 		t.Fatalf("collapsed box must vanish with no active task:\n%s", text)
 	}

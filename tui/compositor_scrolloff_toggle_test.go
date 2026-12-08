@@ -14,7 +14,7 @@ import (
 // filmstrip regression for bugs.md "Out-of-screen tool call results corrupt
 // the terminal UI": a completed tool widget whose rows are committed to
 // terminal scrollback must be IMMUNE to expansion — both the per-widget
-// Enter/Ctrl+O and the global Ctrl+O toggle-all. Expanding it would change
+// Enter/Shift+Left and the global Shift+Left toggle-all. Expanding it would change
 // its line count, shifting every later entry's repaint geometry so the
 // compositor's diffs no longer match the physical screen (the corruption in
 // the bug report). The test replays the raw byte stream through the screen
@@ -31,8 +31,8 @@ func TestCompositor_ScrolledOffToolTogglePreservesScrollback(t *testing.T) {
 	writesBefore := len(term.writes)
 
 	// The bug's triggers: per-widget toggle on the scrolled-off widget and
-	// the global Ctrl+O toggle-all.
-	victim.HandleInput("ctrl+o")
+	// the global Shift+Left toggle-all.
+	victim.HandleInput(KeyShiftLeft)
 	chat.ToggleAllToolsView()
 	engine.RenderNow()
 

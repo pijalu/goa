@@ -44,9 +44,9 @@ func (b *Bubble) ToggleCollapse() { b.collapsed = !b.collapsed }
 // Collapsed reports whether the bubble is collapsed.
 func (b *Bubble) Collapsed() bool { return b.collapsed }
 
-// HandleInput toggles collapse on Ctrl+G.
+// HandleInput toggles collapse on Shift+Left.
 func (b *Bubble) HandleInput(data string) {
-	if data == "ctrl+g" {
+	if data == "shift+left" {
 		b.ToggleCollapse()
 	}
 }

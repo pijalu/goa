@@ -91,7 +91,7 @@ func (c *Compositor) replayChunk(canvas []string, from, to, globalFrom, width, h
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	windowH := height - c.chromeH
+	windowH := height - visibleChromeHeight(c.chromeH, height)
 	if windowH < 1 {
 		windowH = 1
 	}

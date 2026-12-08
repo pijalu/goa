@@ -114,16 +114,46 @@ func TestCollapsibleComponent_ExpandsAndCollapses(t *testing.T) {
 		t.Errorf("expected body text, got %q", strings.Join(lines, "\n"))
 	}
 
-	c.HandleInput(KeyEnter)
+	c.HandleInput(KeyShiftLeft)
 	lines = c.Render(80)
 	if strings.Contains(strings.Join(lines, "\n"), "body text") {
-		t.Errorf("expected body hidden after collapse")
+		t.Errorf("expected body hidden after Shift+Left collapse")
+	}
+	c.HandleInput(KeyShiftLeft)
+	if !strings.Contains(strings.Join(c.Render(80), "\n"), "body text") {
+		t.Error("expected body restored after second Shift+Left")
+	}
+	c.HandleInput(KeyEnter)
+	if strings.Contains(strings.Join(c.Render(80), "\n"), "body text") {
+		t.Error("expected Enter to retain its focused-block collapse behavior")
 	}
 
 	c.SetDone()
 	lines = c.Render(80)
 	if !strings.Contains(strings.Join(lines, "\n"), "[done]") {
 		t.Errorf("expected done marker, got %q", strings.Join(lines, "\n"))
+	}
+}
+
+func TestThinkingAndCompanionBlocks_CollapseExpandKeys(t *testing.T) {
+	thinking := newThinkingBlock("reasoning")
+	thinking.HandleInput(KeyShiftLeft)
+	if thinking.expanded {
+		t.Error("Shift+Left must collapse a thinking block")
+	}
+	thinking.HandleInput(KeyEnter)
+	if !thinking.expanded {
+		t.Error("Enter must still expand a focused thinking block")
+	}
+
+	companion := newCompanionSection(1, "")
+	companion.HandleInput(KeyShiftLeft)
+	if companion.expanded {
+		t.Error("Shift+Left must collapse a companion block")
+	}
+	companion.HandleInput(KeyShiftLeft)
+	if !companion.expanded {
+		t.Error("second Shift+Left must expand a companion block")
 	}
 }
 

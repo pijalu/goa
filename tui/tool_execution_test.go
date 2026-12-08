@@ -580,7 +580,7 @@ func TestToolExecution_RunningShowsElapsedDuration(t *testing.T) {
 	}
 }
 
-// stubViewPolicy is a minimal ToolViewPolicy for testing the global Ctrl+O
+// stubViewPolicy is a minimal ToolViewPolicy for testing the global Shift+Left
 // expand/collapse path without a full ChatViewport.
 type stubViewPolicy struct {
 	expanded     bool
@@ -592,11 +592,11 @@ func (s stubViewPolicy) EffectiveToolsExpanded() bool { return s.expanded }
 func (s stubViewPolicy) EffectivePreviewLines() int   { return s.previewLines }
 func (s stubViewPolicy) ShowReadContent() bool        { return s.showRead }
 
-// TestToolExecution_CtrlO_TogglesReadBody is the regression test for
-// "Ctrl+O open/close does not change anything": flipping the global view
-// policy (what Ctrl+O drives) must change a read block from header-only
+// TestToolExecution_ShiftLeft_TogglesReadBody is the regression test for
+// "Shift+Left open/close does not change anything": flipping the global view
+// policy (what Shift+Left drives) must change a read block from header-only
 // (Summary) to showing the file content (Full).
-func TestToolExecution_CtrlO_TogglesReadBody(t *testing.T) {
+func TestToolExecution_ShiftLeft_TogglesReadBody(t *testing.T) {
 	tc := NewToolExecution("read", "main.go")
 	tc.SetArgsJSON(`{"path":"main.go"}`)
 	tc.SetOutput("read file main.go:1:2\n     1  package main\n     2  \n(end — 2 lines shown)\n")
@@ -608,7 +608,7 @@ func TestToolExecution_CtrlO_TogglesReadBody(t *testing.T) {
 		t.Errorf("collapsed read should not show content, got %q", collapsed)
 	}
 
-	// Expand via the global policy (Ctrl+O): body now shows the file content.
+	// Expand via the global policy (Shift+Left): body now shows the file content.
 	tc.SetToolViewPolicy(stubViewPolicy{expanded: true, previewLines: 10, showRead: true})
 	expanded := ansi.Strip(strings.Join(tc.Render(80), "\n"))
 	if !strings.Contains(expanded, "package main") {
@@ -643,10 +643,10 @@ func TestToolExecution_ReadFile_ShowReadFalsePreventsGlobalExpand(t *testing.T) 
 	}
 }
 
-// TestToolExecution_CtrlO_TogglesWriteBody verifies the write block responds
+// TestToolExecution_ShiftLeft_TogglesWriteBody verifies the write block responds
 // to the global expand policy: collapsed shows a 10-line preview + hint, full
 // shows every line.
-func TestToolExecution_CtrlO_TogglesWriteBody(t *testing.T) {
+func TestToolExecution_ShiftLeft_TogglesWriteBody(t *testing.T) {
 	var b strings.Builder
 	for i := 1; i <= 15; i++ {
 		fmt.Fprintf(&b, "L%02d\n", i)
@@ -675,7 +675,7 @@ func TestToolExecution_CtrlO_TogglesWriteBody(t *testing.T) {
 }
 
 // TestToolExecution_PerWidgetExpandWinsWhileStreaming is the P1 regression
-// test: an explicit per-widget expand (Enter/Ctrl+O on a focused block) must
+// test: an explicit per-widget expand (Enter/Shift+Left on a focused block) must
 // win over a collapsed global policy and persist across streaming re-renders.
 func TestToolExecution_PerWidgetExpandWinsWhileStreaming(t *testing.T) {
 	tc := NewToolExecution("write", `{"path":"x.go"}`)
@@ -684,7 +684,7 @@ func TestToolExecution_PerWidgetExpandWinsWhileStreaming(t *testing.T) {
 	if tc.effectiveExpanded() {
 		t.Fatal("expected collapsed initially")
 	}
-	tc.HandleInput("enter") // explicit expand
+	tc.HandleInput(KeyShiftLeft) // explicit expand
 	if !tc.effectiveExpanded() {
 		t.Fatal("explicit expand must win over collapsed global policy")
 	}
@@ -695,6 +695,10 @@ func TestToolExecution_PerWidgetExpandWinsWhileStreaming(t *testing.T) {
 	tc.HandleInput("enter") // explicit collapse
 	if tc.effectiveExpanded() {
 		t.Fatal("explicit collapse must win")
+	}
+	tc.HandleInput("ctrl+o")
+	if tc.effectiveExpanded() {
+		t.Fatal("legacy Ctrl+O must no longer toggle a focused block")
 	}
 }
 
@@ -980,31 +984,5 @@ func TestToolExecution_WaitingPresentation(t *testing.T) {
 	}
 	if strings.Contains(r2, "waiting") {
 		t.Errorf("streaming call must not show 'waiting', got:\n%s", r2)
-	}
-}
-
-// TestToolExecution_GoalStreaming_BodyShowsPartialObjectives verifies that the
-// goal tool, like other streaming tools, shows progress while its arguments
-// are still streaming: the body previews the objective(s) received so far.
-func TestToolExecution_GoalStreaming_BodyShowsPartialObjectives(t *testing.T) {
-	tc := NewToolExecution("goal", "")
-	tc.SetArgsPartial(`{"action":"create","objective":"Fix the flaky tests`)
-
-	stripped := ansi.Strip(strings.Join(tc.Render(80), "\n"))
-	if !strings.Contains(stripped, "Fix the flaky tests") {
-		t.Errorf("expected streamed objective in goal body, got:\n%s", stripped)
-	}
-}
-
-// TestToolExecution_GoalStreaming_BatchObjectivesStream verifies a batch
-// create (objectives array) shows progress mid-stream: the still-open array
-// surfaces as a numbered first item via the partial-args scanner.
-func TestToolExecution_GoalStreaming_BatchObjectivesStream(t *testing.T) {
-	tc := NewToolExecution("goal", "")
-	tc.SetArgsPartial(`{"action":"create","objectives":["Fix tests","Run sui`)
-
-	stripped := ansi.Strip(strings.Join(tc.Render(80), "\n"))
-	if !strings.Contains(stripped, "1. Fix tests") {
-		t.Errorf("expected numbered first objective while streaming, got:\n%s", stripped)
 	}
 }

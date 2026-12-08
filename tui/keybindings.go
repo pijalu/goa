@@ -112,7 +112,7 @@ func DefaultKeybindings() map[string]KeybindingDef {
 		KbSelectConfirm:        {[]string{KeyEnter}, "Confirm selection"},
 		KbSelectCancel:         {[]string{KeyEscape, KeyCtrlC}, "Cancel selection"},
 		KbDeleteLastMsg:        {[]string{"ctrl+shift+backspace"}, "Delete last chat message"},
-		KbToggleExpand:         {[]string{"ctrl+o"}, "Toggle all tool output (Summary/Full)"},
+		KbToggleExpand:         {[]string{KeyShiftLeft}, "Toggle all tool output (Summary/Full)"},
 		KbCycleThinkingLevel:   {[]string{"alt+t"}, "Cycle thinking level"},
 		KbChangeMode:           {[]string{"alt+m"}, "Cycle major mode"},
 		KbOpenModeSelector:     {[]string{"alt+o"}, "Open the mode selector"},
@@ -126,11 +126,11 @@ func DefaultKeybindings() map[string]KeybindingDef {
 		KbHistorySearch:     {[]string{"ctrl+r"}, "Reverse history search"},
 		KbHistorySearchPrev: {[]string{"ctrl+s"}, "Cycle previous history match"},
 		KbEditSteering:      {[]string{"alt+e"}, "Edit pending steering message"},
-		// Shift+arrows are forwarded by every terminal (CSI 1;2A/B) and are
-		// otherwise unbound; Alt+C carries the macOS Option-char alias.
+		// Shift+arrows avoid macOS Option-character translation. Shift+Left is
+		// shared with tool output and the goal bubble.
 		KbBgTaskNext:   {[]string{KeyShiftDown}, "Next background task"},
 		KbBgTaskPrev:   {[]string{KeyShiftUp}, "Previous background task"},
-		KbBgTaskToggle: {[]string{"alt+c"}, "Collapse/expand the background task panel"},
+		KbBgTaskToggle: {[]string{KeyShiftLeft}, "Collapse/expand the background task panel"},
 	}
 }
 

@@ -14,7 +14,7 @@ import (
 // call identity) plus output stats — never raw output lines, never the
 // collapsed-view truncation hint. This is the regression test for the
 // reported corruption where a scrolled-off tool's result was echoed as
-// "← ✓ … N earlier lines (ctrl+o to expand)" + duplicated output lines.
+// "← ✓ … N earlier lines (shift+← to expand)" + duplicated output lines.
 func TestCompletionEcho_BashContent(t *testing.T) {
 	swapToolRenderer(t, "bash", echoTestBashRenderer{})
 
@@ -30,7 +30,7 @@ func TestCompletionEcho_BashContent(t *testing.T) {
 	if strings.Contains(echo, "\n") {
 		t.Errorf("echo must be a single line, got %q", echo)
 	}
-	if strings.Contains(echo, "ctrl+o") || strings.Contains(echo, "earlier lines") {
+	if strings.Contains(echo, "shift+←") || strings.Contains(echo, "earlier lines") {
 		t.Errorf("echo leaked the collapsed-view truncation hint: %q", echo)
 	}
 	if strings.Contains(echo, "l1") || strings.Contains(echo, "l12") {
@@ -130,7 +130,7 @@ func (echoTestBashRenderer) RenderCall(args map[string]any, _ RenderContext) str
 func (echoTestBashRenderer) RenderResult(output string, _ RenderContext) string {
 	lines := strings.Split(output, "\n")
 	if len(lines) > 5 {
-		return "… " + "7 earlier lines (ctrl+o to expand)\n" + strings.Join(lines[len(lines)-5:], "\n")
+		return "… " + "7 earlier lines (shift+← to expand)\n" + strings.Join(lines[len(lines)-5:], "\n")
 	}
 	return output
 }

@@ -6,7 +6,7 @@ package config
 
 type ToolDisplayConfig struct {
 	// View is the default mode: "summary" (collapsed, N-line preview) or
-	// "full" (expanded). Defaults to "summary". Ctrl+O toggles all tool
+	// "full" (expanded). Defaults to "summary". Shift+Left toggles all tool
 	// blocks between the two modes for the running session.
 	View ToolView `yaml:"view"`
 	// PreviewLines is the number of input/output lines shown per tool block

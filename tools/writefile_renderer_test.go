@@ -87,7 +87,7 @@ func TestWriteFileRenderer_CompletedWriteShowsTotalLines(t *testing.T) {
 	}
 	full := strings.Join(all, "\n")
 	preview := strings.Join(all[:10], "\n")
-	out := "[write: big.txt]\n✓ Written — 100 bytes, 25 lines\n```\n" + preview + "\n```\n… 15 more lines (ctrl+o to expand)\n"
+	out := "[write: big.txt]\n✓ Written — 100 bytes, 25 lines\n```\n" + preview + "\n```\n… 15 more lines (shift+← to expand)\n"
 
 	ctx := tuirender.RenderContext{
 		IsPartial:    false,
@@ -160,7 +160,7 @@ func TestWriteFileRenderer_RenderResult_StreamingShowsPartialContent(t *testing.
 
 // TestWriteFileRenderer_WriteStatsDuringPreparation pins the collapsed
 // write-preparation footer: it must always show the line-count stat and the
-// Ctrl+O expand affordance — even when the whole content fits inside the
+// Shift+Left expand affordance — even when the whole content fits inside the
 // preview window (previously such writes rendered bare content with no stats
 // at all, leaving only the elapsed timer). While streaming it reads
 // "writing N lines"; after completion it reports the final "N lines".
@@ -178,7 +178,7 @@ func TestWriteFileRenderer_WriteStatsDuringPreparation(t *testing.T) {
 				args := map[string]any{"path": "main.go", "content": "package main\n\nfunc main() {}"}
 				return r.RenderPartial(args, tuirender.RenderContext{IsPartial: true, Args: args, PreviewLines: 10})
 			},
-			want: []string{"writing 3 lines", "ctrl+o"},
+			want: []string{"writing 3 lines", "shift+←"},
 		},
 		{
 			name: "streaming content exceeds preview",
@@ -186,7 +186,7 @@ func TestWriteFileRenderer_WriteStatsDuringPreparation(t *testing.T) {
 				args := map[string]any{"path": "big.go", "content": strings.Repeat("line\n", 19) + "line"}
 				return r.RenderPartial(args, tuirender.RenderContext{IsPartial: true, Args: args, PreviewLines: 10})
 			},
-			want: []string{"writing 20 lines", "10 more lines", "ctrl+o"},
+			want: []string{"writing 20 lines", "10 more lines", "shift+←"},
 		},
 		{
 			name: "single line uses singular",
@@ -212,7 +212,7 @@ func TestWriteFileRenderer_WriteStatsDuringPreparation(t *testing.T) {
 				args := map[string]any{"path": "main.go", "content": "package main\n\nfunc main() {}"}
 				return r.RenderPartial(args, tuirender.RenderContext{IsPartial: true, Args: args, PreviewLines: 10, Expanded: true})
 			},
-			notWant: []string{"writing", "ctrl+o"},
+			notWant: []string{"writing", "shift+←"},
 		},
 	}
 	for _, tc := range cases {

@@ -220,7 +220,7 @@ func TestUI_ScrolledOffToolResultGetsEcho(t *testing.T) {
 // widget is genuinely scrolled into terminal scrollback must echo a compact,
 // self-attributing one-liner — icon + command identity + timing/size stats —
 // NEVER the truncated body preview. The old implementation replayed the
-// renderer's collapsed output ("… N earlier lines (ctrl+o to expand)" +
+// renderer's collapsed output ("… N earlier lines (shift+← to expand)" +
 // output tail lines), duplicating on-screen content and leaking the expand
 // hint into the transcript.
 func TestUI_ScrolledOffEchoIsAttributable(t *testing.T) {
@@ -252,7 +252,7 @@ func TestUI_ScrolledOffEchoIsAttributable(t *testing.T) {
 	if strings.Contains(echo, "\n") {
 		t.Errorf("echo must be one line, got %q", echo)
 	}
-	if strings.Contains(echo, "ctrl+o") || strings.Contains(echo, "earlier lines") {
+	if strings.Contains(echo, "shift+←") || strings.Contains(echo, "earlier lines") {
 		t.Errorf("echo leaked the truncation hint: %q", echo)
 	}
 	if strings.Contains(echo, "match-") {

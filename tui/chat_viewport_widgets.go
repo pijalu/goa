@@ -28,7 +28,7 @@ func (c *collapsibleComponent) SetDone() {
 	c.expanded = false
 }
 func (c *collapsibleComponent) HandleInput(data string) {
-	if matchesKey(data, KeyEnter) {
+	if matchesKey(data, KeyShiftLeft) || matchesKey(data, KeyEnter) {
 		c.expanded = !c.expanded
 	}
 }
@@ -164,7 +164,7 @@ func (sc *CompanionSectionComponent) Render(width int) []string {
 }
 
 func (sc *CompanionSectionComponent) HandleInput(data string) {
-	if matchesKey(data, KeyEnter) {
+	if matchesKey(data, KeyShiftLeft) || matchesKey(data, KeyEnter) {
 		sc.expanded = !sc.expanded
 	}
 }
@@ -237,7 +237,7 @@ func (c *collapsibleComponent) Render(width int) []string {
 }
 
 // thinkingBlock renders thinking content: italic, dim, indented with ▏.
-// Supports collapse/expand with Enter (S8). When agentLabel is set, the header
+// Supports collapse/expand with Shift+Left or Enter (S8). When agentLabel is set, the header
 // reads "<label> thinking..." so multiple agents can be distinguished.
 type thinkingBlock struct {
 	text        string
@@ -265,8 +265,8 @@ func (m *thinkingBlock) SetTiming(t string, tokens int, turn int) {
 	m.turnNumber = turn
 }
 func (m *thinkingBlock) HandleInput(data string) {
-	// Toggle expand/collapse on Enter
-	if matchesKey(data, KeyEnter) {
+	// Toggle expand/collapse on Shift+Left or Enter.
+	if matchesKey(data, KeyShiftLeft) || matchesKey(data, KeyEnter) {
 		m.expanded = !m.expanded
 	}
 }

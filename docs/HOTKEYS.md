@@ -58,7 +58,6 @@ terminal that never forwards the chord still pastes images with `Ctrl+V`.
 
 | Key | Action |
 |-----|--------|
-| `Ctrl+G` | Toggle the goal status bubble |
 | `Tab` | Next multi-agent tab (yields to a visible completion popup) |
 | `Shift+Tab` | Previous multi-agent tab |
 | `Alt+]` / `Alt+[` | Next / previous multi-agent tab (aliases) |
@@ -71,9 +70,8 @@ terminal that never forwards the chord still pastes images with `Ctrl+V`.
 | `Ctrl+P` | Show the assembled system prompt |
 | `Ctrl+X` | Switch orchestrator tab (Conversation ↔ Stats) |
 | `Ctrl+T` | Toggle thinking block visibility |
-| `Ctrl+O` | Toggle all tool output (Summary/Full) |
+| `Shift+←` | Collapse / expand all tool output, the goal bubble, and the background task panel |
 | `Shift+↓` / `Shift+↑` | Select the next / previous background task |
-| `Alt+C` | Collapse / expand the background task panel |
 | `Ctrl+Shift+Z` | Delete the last chat message |
 | `Ctrl+C` | Cancel input request / quit when empty |
 | `Esc` | Cancel completion / close selection |
@@ -124,7 +122,7 @@ The tables above are the whole story: over the web UI **the same bindings
 apply**, because the page does not implement shortcuts of its own. A keypress
 is reported to the server (`key`, `ctrl`, `alt`, `shift`), and the server's
 encoder turns it into the byte sequence a terminal would have written — so
-`Ctrl+G`, `Alt+1`, `Ctrl+L`, `PgUp`, `F5` and friends mean in the page exactly
+`Shift+←`, `Alt+1`, `Ctrl+L`, `PgUp`, `F5` and friends mean in the page exactly
 what they mean in a terminal. Click the page first to give it focus.
 
 What does differ, and is worth knowing:

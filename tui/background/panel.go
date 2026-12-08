@@ -72,12 +72,16 @@ const (
 	// maxShownRows is the height of the row window. The selection moves inside
 	// it; it scrolls only when the selection leaves it.
 	maxShownRows = 3
-	// navHint and collapseHint name the keys the panel answers to. The box
-	// teaches them itself — a hidden hotkey is the same as no hotkey — next to
-	// the overflow notice and in the title, where they are also the only way
-	// back from a collapsed box.
-	navHint      = "shift+↑↓"
-	collapseHint = "alt+c"
+	// Field colors make the three kinds of task data readable at a glance. The
+	// selection uses a real background instead of reverse video, which would
+	// erase these foreground colors and make the row's background depend on the
+	// user's terminal theme.
+	taskIDColor            = "#7dd3fc"
+	taskPIDColor           = "#d29922"
+	taskRunningColor       = "#3fb950"
+	taskSelectedBackground = "#2a3241"
+	// navHint names the navigation keys next to the overflow notice.
+	navHint = "shift+↑↓"
 )
 
 // Snapshot returns the current set of background tasks. It is called on the
@@ -206,7 +210,7 @@ func sortTasks(tasks []Task) {
 
 // render draws the box around the given (already filtered) running tasks.
 // Collapsed, only the title and the closing border are emitted: the count is
-// the whole message, and the title carries the key that brings the rows back.
+// the whole message.
 func (p *Panel) render(width int, tasks []Task, cursor int, collapsed bool) []string {
 	title := titleFor(titleBudget(width), len(tasks), collapsed)
 	lines := []string{renderTitleLine(width, title)}
@@ -242,16 +246,14 @@ func titleBudget(width int) int {
 
 // titleFor picks the longest title that fits the budget. The count is the whole
 // message of a collapsed box, so it survives to the narrowest width by shedding
-// the label first and then the hotkey hint; a narrow terminal loses adjectives,
-// never the number.
+// the label; a narrow terminal loses adjectives, never the number.
 func titleFor(budget, n int, collapsed bool) string {
 	count := "Background (" + strconv.Itoa(n) + ")"
-	hint := " · " + collapseHint
-	candidates := []string{count + hint, count, "(" + strconv.Itoa(n) + ")"}
+	candidates := []string{count, "(" + strconv.Itoa(n) + ")"}
 	if !collapsed {
 		// An expanded box already shows its rows; the bare number only has to
 		// survive when even "Background (N)" does not fit.
-		candidates = candidates[:2]
+		candidates = candidates[:1]
 	}
 	for _, candidate := range candidates {
 		if ansi.Width(candidate) <= budget {
@@ -313,7 +315,8 @@ func renderTitleLine(width int, title string) string {
 		}
 	}
 	line := ansi.BoxTopLeft + head + ansi.Bold + text + ansi.BoldReset + tail
-	return padToWidth(line, width-1) + ansi.BoxTopRight
+	fill := max(0, width-1-ansi.Width(line))
+	return line + ansi.RepeatHorizontal(fill) + ansi.BoxTopRight
 }
 
 // renderTaskLine builds one task row: a fixed prefix (border + proc name), a
@@ -337,18 +340,22 @@ func (p *Panel) renderTaskLine(width int, t Task, selected bool) string {
 		}
 		content = left + command + tail
 	}
-	return padToWidth(styleRow(content, selected), width-1) + ansi.BoxVertical
+	// Include the right border before styling so the selection background covers
+	// the complete row, including padding and both borders.
+	line := padToWidth(content, width-1) + ansi.BoxVertical
+	return styleRow(line, selected)
 }
 
-// styleRow closes the row's SGR state and marks the selected row. The mark is
-// applied to the STRIPPED text on purpose: a colour reset inside the row (the
-// status colour) would otherwise cancel the reverse video halfway across it, and
-// reverse video is zero-width, so marking can never change a row's column count.
+// styleRow closes the row's SGR state and marks the selected row with a subtle
+// background. Field colors use FgReset rather than Reset, so they do not clear
+// that background partway through the row. Styling after padding keeps the
+// selection continuous all the way to the closing border.
 func styleRow(content string, selected bool) string {
+	content = ansi.CloseSGR(content)
 	if !selected {
-		return ansi.CloseSGR(content)
+		return content
 	}
-	return ansi.Reverse + ansi.Strip(content) + ansi.Reset
+	return ansi.Bg(taskSelectedBackground) + content + ansi.Reset
 }
 
 // taskRowParts splits a row into the parts with fixed position: the prefix up to
@@ -356,14 +363,14 @@ func styleRow(content string, selected bool) string {
 // this in one place means the marquee window and the animation check agree on
 // exactly how many columns the command can use.
 func taskRowParts(t Task) (left, tail string) {
-	left = ansi.BoxVertical + " " + t.ID + " "
+	left = ansi.BoxVertical + " " + ansi.Fg(taskIDColor) + t.ID + ansi.FgReset + " "
 	if t.PID > 0 {
-		tail = fmt.Sprintf(" (pid %d)", t.PID)
+		tail = fmt.Sprintf(" (%spid %d%s)", ansi.Fg(taskPIDColor), t.PID, ansi.FgReset)
 	}
 	if t.Status != "" {
 		status := t.Status
 		if status == statusRunning {
-			status = ansi.Fg("#58a6ff") + status + ansi.Reset
+			status = ansi.Fg(taskRunningColor) + status + ansi.FgReset
 		}
 		tail += " — " + status
 	}

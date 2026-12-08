@@ -6,17 +6,31 @@ package tui
 
 import "fmt"
 
-func (t *TUI) handleToggleExpand(data string) bool {
-	if !matchesKey(data, "ctrl+o") {
+// handleCollapseExpand toggles every global collapsible surface together.
+// Central dispatch is required because tool output, goal state, and background
+// tasks otherwise compete for the same key before the focused editor sees it.
+func (t *TUI) handleCollapseExpand(data string) bool {
+	if !matchesKey(data, KeyShiftLeft) {
 		return false
 	}
-	cv := t.findChatViewport()
-	if cv == nil {
-		return false
+	handled := false
+	if cv := t.findChatViewport(); cv != nil {
+		cv.ToggleAllToolsView()
+		handled = true
 	}
-	cv.ToggleAllToolsView()
-	t.RequestRender()
-	return true
+	for _, child := range t.children {
+		if list, ok := child.(TaskListNav); ok && list.ToggleCollapsed() {
+			handled = true
+		}
+	}
+	if t.OnToggleGoalBubble != nil {
+		t.OnToggleGoalBubble()
+		handled = true
+	}
+	if handled {
+		t.RequestRender()
+	}
+	return handled
 }
 
 // findChatViewport finds the ChatViewport child, if any.

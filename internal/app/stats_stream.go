@@ -250,7 +250,7 @@ func (a *App) handleToolResult(ev *agentic.OutputEvent) {
 // identity + timing/output stats (+ the renderer's one-line outcome when it
 // implements ResultSummarizer). It deliberately NEVER replays raw output
 // lines: echoing the truncated body preview duplicated on-screen content and
-// leaked the "… N earlier lines (ctrl+o to expand)" hint into the transcript,
+// leaked the "… N earlier lines (shift+← to expand)" hint into the transcript,
 // reading as rendering corruption (the reported offscreen-tool bug).
 func (a *App) echoScrolledOffToolResult(tc *tui.ToolExecutionComponent, _ *agentic.OutputEvent) {
 	if a.subs.chat == nil || !a.subs.chat.IsScrolledOff(tc) {

@@ -87,19 +87,17 @@ func hotkeysGroups() []hotkeysGroup {
 		{
 			title: "Application",
 			entries: []hotkeysEntry{
-				{key: "ctrl+g", desc: "Toggle the goal bubble"},
+				{key: "shift+←", desc: "Collapse/expand tool output, goal bubble, and background panel"},
 				{name: tui.KbCycleThinkingLevel, desc: "Cycle thinking level"},
 				{name: tui.KbChangeMode, desc: "Cycle major mode"},
 				{name: tui.KbOpenModeSelector, desc: "Open the mode selector"},
 				{name: tui.KbCycleAutonomy, desc: "Cycle autonomy level"},
 				{name: tui.KbChangeModel, desc: "Open the model selector"},
 				{name: tui.KbToggleThinkingBlocks, desc: "Toggle thinking block visibility"},
-				{name: tui.KbToggleExpand, desc: "Toggle tool/output expand"},
 				{name: tui.KbEditSteering, desc: "Edit pending steering message"},
 				// Background task panel (works without focus).
 				{name: tui.KbBgTaskNext, desc: "Select the next background task"},
 				{name: tui.KbBgTaskPrev, desc: "Select the previous background task"},
-				{name: tui.KbBgTaskToggle, desc: "Collapse/expand the background task panel"},
 				{name: tui.KbDeleteLastMsg, desc: "Delete the last chat message"},
 				{key: "ctrl+c", desc: "Cancel input request / quit when empty"},
 				{key: "esc", desc: "Cancel completion / selection"},
@@ -145,6 +143,10 @@ func joinKeys(keys []string) string {
 	return strings.Join(display, " / ")
 }
 
-// prettyKey formats a raw key name for display (e.g. "shift+tab" stays, but
-// arrow keys are left as-is). Centralised so future remapping is easy.
-func prettyKey(k string) string { return k }
+// prettyKey formats internal key names for display.
+func prettyKey(k string) string {
+	if k == tui.KeyShiftLeft {
+		return "shift+←"
+	}
+	return k
+}

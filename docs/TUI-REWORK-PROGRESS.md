@@ -105,12 +105,12 @@ within gocognit 15 / gocyclo 12 (`transcriptWindow`, `emitFirstFrameScroll`,
 ## P1 solution (committed `3c92af0`)
 
 `ToolExecutionComponent.expandedSet` flag: an explicit per-widget toggle
-(Enter/Ctrl+O on a focused block, `HandleInput` → `setExpandedExplicit`) wins
+(Enter/Shift+Left on a focused block, `HandleInput` → `setExpandedExplicit`) wins
 over the global view policy in BOTH directions and persists across streaming
 re-renders. `effectiveExpanded()` checks `expandedSet` first
 (`tui/tool_execution.go`). The global toggle-all clears overrides via
 `ClearExplicitExpand()` in `ChatViewport.invalidateAllToolWidgets`
-(`tui/chat_viewport.go`) so Ctrl+O-all still flips everything uniformly.
+(`tui/chat_viewport.go`) so Shift+Left-all still flips everything uniformly.
 
 ## P2 solution (committed `8269910`)
 

@@ -183,7 +183,7 @@ func TestToolStreaming_LiveContentNotCounter(t *testing.T) {
 	}
 }
 
-// TestToolStreaming_GlobalToggleExpand verifies G5: Ctrl+O flips ALL tool
+// TestToolStreaming_GlobalToggleExpand verifies G5: Shift+Left flips ALL tool
 // blocks between Summary and Full for the session.
 func TestToolStreaming_GlobalToggleExpand(t *testing.T) {
 	sc := newUIScenario(t, 100, 24)
@@ -192,17 +192,17 @@ func TestToolStreaming_GlobalToggleExpand(t *testing.T) {
 	sc.apply(&agentic.OutputEvent{Type: agentic.EventToolResult, State: agentic.StateToolResult,
 		ToolName: "bash", ToolCallID: "b1", Text: strings.Repeat("line\n", 30)})
 
-	// Summary: body is truncated and the stats line advertises Ctrl+O.
+	// Summary: body is truncated and the stats line advertises Shift+Left.
 	summary := renderToolBody(t, sc)
-	if !strings.Contains(summary, "ctrl+o to expand") {
-		t.Fatalf("summary should advertise ctrl+o, got:\n%s", summary)
+	if !strings.Contains(summary, "shift+← to expand") {
+		t.Fatalf("summary should advertise shift+←, got:\n%s", summary)
 	}
 
-	// Ctrl+O → Full: every widget expands; no more "ctrl+o to expand" hint.
-	sc.engine.SendKey("ctrl+o")
+	// Shift+Left → Full: every widget expands; no more "shift+← to expand" hint.
+	sc.engine.SendKey("shift+left")
 	full := renderToolBody(t, sc)
-	if strings.Contains(full, "ctrl+o to expand") {
-		t.Fatalf("after ctrl+o the expand hint should be gone, got:\n%s", full)
+	if strings.Contains(full, "shift+← to expand") {
+		t.Fatalf("after shift+← the expand hint should be gone, got:\n%s", full)
 	}
 }
 
@@ -218,7 +218,7 @@ func TestToolStreaming_ConfigDefaultFull(t *testing.T) {
 		ToolName: "bash", ToolCallID: "b1", Text: strings.Repeat("line\n", 30)})
 
 	body := renderToolBody(t, sc)
-	if strings.Contains(body, "ctrl+o to expand") {
+	if strings.Contains(body, "shift+← to expand") {
 		t.Fatalf("config view=full should start expanded (no hint), got:\n%s", body)
 	}
 }

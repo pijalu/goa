@@ -179,7 +179,7 @@ func (r *WriteFileRenderer) HideResultWhenCollapsed() bool { return false }
 
 // appendWriteStats appends the collapsed write footer to body: the total
 // number of lines being written, how many are hidden by the preview window
-// (when any), and the Ctrl+O affordance to expand the full content. While
+// (when any), and the Shift+Left affordance to expand the full content. While
 // the write is still streaming (partial) the stat is phrased as an ongoing
 // "writing N lines"; once the result is in it reports the final "N lines".
 // This footer is what carries the write-preparation stats next to the

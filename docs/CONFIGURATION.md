@@ -835,10 +835,11 @@ Some TUI settings can be changed without editing config files:
 `/thinking-blocks` updates `tui.transparency.thinking_collapsed` in
 `~/.goa/config.yaml` using a targeted write that preserves your other settings.
 
-**Tool output view (Ctrl+O).** Press `Ctrl+O` at runtime to flip **every** tool
+**Collapse/expand (Shift+←).** Press `Shift+←` at runtime to flip **every** tool
 block between **Summary** (a compact N-line preview, the default) and **Full**
-(the complete input/output). The toggle applies to all tool blocks for the
-rest of the session; the starting mode and the Summary line count come from
+(the complete input/output). The same key also collapses/expands the goal bubble
+and background task panel. The tool toggle applies for the rest of the session;
+the starting mode and Summary line count come from
 `tui.tools.view` and `tui.tools.preview_lines` (see [Config File Structure](#config-file-structure)).
 
 ## Tool Call Display
@@ -854,10 +855,10 @@ call is detected — even while its arguments are still streaming from the model
   streamed input (file content, code, diff) and the **last** N lines of output
   (command stdout, search results). N is `tui.tools.preview_lines` (default 10).
 - **Stats line** — a live counter (`streaming… 42 lines in · 7 lines out`)
-  so long calls stay honest about how much has arrived, plus a `Ctrl+O to
+  so long calls stay honest about how much has arrived, plus a `Shift+← to
   expand` hint when collapsed.
 
-`Ctrl+O` toggles **all** tool blocks between Summary and Full for the session.
+`Shift+←` toggles **all** tool blocks between Summary and Full for the session.
 A per-widget expand (focus + `Enter`) is also available as a secondary
 affordance.
 

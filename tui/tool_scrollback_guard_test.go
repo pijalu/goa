@@ -54,7 +54,7 @@ func scrolledOffIndex(t *testing.T, cv *ChatViewport, tools []*ToolExecutionComp
 }
 
 // TestToolExecution_ScrolledOffToggleNoOp is the per-widget regression for
-// the out-of-screen corruption: pressing Ctrl+O/Enter on a tool widget whose
+// the out-of-screen corruption: pressing Shift+Left/Enter on a tool widget whose
 // rows are committed to terminal scrollback must NOT rebuild the widget
 // (its new height would shift later entries' repaint geometry and corrupt
 // the screen). The toggle is a no-op and the user gets a one-line flash.
@@ -65,7 +65,7 @@ func TestToolExecution_ScrolledOffToggleNoOp(t *testing.T) {
 
 	linesBefore := append([]string(nil), cv.entries[off].renderedLines...)
 
-	tc.HandleInput("ctrl+o")
+	tc.HandleInput(KeyShiftLeft)
 
 	if tc.effectiveExpanded() {
 		t.Error("scrolled-off widget expanded — toggle must be a no-op")
@@ -94,14 +94,14 @@ func TestToolExecution_ScrolledOffToggleNoOp(t *testing.T) {
 	if cv.IsScrolledOff(tools[vis]) {
 		vis = len(tools) - 1
 	}
-	tools[vis].HandleInput("ctrl+o")
+	tools[vis].HandleInput(KeyShiftLeft)
 	if !tools[vis].expandedSet {
 		t.Error("visible widget toggle did not record the explicit override — guard over-fires")
 	}
 }
 
 // TestChatViewport_ToggleAllToolsViewSkipsScrolledOff is the global-toggle
-// regression: Ctrl+O (ToggleAllToolsView) must not rebuild scrolled-off
+// regression: Shift+Left (ToggleAllToolsView) must not rebuild scrolled-off
 // widgets. Their geometry is frozen; rebuilding them is what corrupted the
 // terminal. Skipped widgets keep byte-identical rows and the user gets one
 // summary flash.

@@ -27,7 +27,7 @@ func TestHotkeysCommand_OutputContainsShortcuts(t *testing.T) {
 		"ctrl+shift+m", // cycle autonomy level
 		"ctrl+l",       // model selector
 		"ctrl+t",       // toggle thinking blocks
-		"ctrl+g",       // goal bubble
+		"shift+←",      // shared collapse/expand
 		"enter",        // submit
 		"shift+enter",  // newline
 		"ctrl+c",       // cancel/quit
@@ -41,6 +41,11 @@ func TestHotkeysCommand_OutputContainsShortcuts(t *testing.T) {
 	for _, want := range cases {
 		if !strings.Contains(out, want) {
 			t.Errorf("hotkeys output missing %q\n--- output ---\n%s", want, out)
+		}
+	}
+	for _, legacy := range []string{"ctrl+o", "ctrl+g", "alt+c"} {
+		if strings.Contains(out, legacy) {
+			t.Errorf("hotkeys output still advertises %q\n--- output ---\n%s", legacy, out)
 		}
 	}
 }

@@ -225,9 +225,3 @@ func (o *inputOverlay) HandleInput(data string) {
 func (o *inputOverlay) SetFocused(f bool) { o.input.SetFocused(f) }
 func (o *inputOverlay) Focused() bool     { return o.input.Focused() }
 func (o *inputOverlay) Invalidate()       {}
-
-// handleToggleExpand handles Ctrl+O to toggle ALL tool components between
-// Summary (collapsed, N-line preview) and Full (expanded) view for the
-// running session. Previously it toggled only the last widget; the global
-// toggle matches the spec (one key flips every tool block) and is honored by
-// every widget via the ChatViewport's ToolViewPolicy.

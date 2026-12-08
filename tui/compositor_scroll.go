@@ -37,16 +37,18 @@ func (c *Compositor) advanceScrollback(buf *strings.Builder, canvas []string, ta
 // blank rows — clearing the stale rows the taller previous frame left on the
 // lower screen, without repainting the already-scrolled rows above vt.
 func (c *Compositor) repaintWindow(buf *strings.Builder, canvas []string, vt, width, height int) {
-	contentEnd := len(canvas) - c.chromeH
-	windowH := height - c.chromeH
-	if windowH < 1 {
-		windowH = 1
-	}
+	// Painting uses the raw transcript end and the distinct VISIBLE chrome
+	// start. When chrome is taller than the screen, its top rows are clipped;
+	// using one boundary for both splices hidden rows into the visible panel.
+	m := newWindowMapping(len(canvas), height, c.chromeH, c.scrollTop)
+	contentEnd := m.contentEnd
+	chromeStart := m.chromeStart
+	windowH := m.windowH
 	skipFrom := contentEnd - c.lastScrollCount
 	skipTo := contentEnd
 
 	c.repaintTranscriptRows(buf, canvas, vt, windowH, contentEnd, skipFrom, skipTo, width)
-	c.repaintChromeRows(buf, canvas, windowH, height, contentEnd, width)
+	c.repaintChromeRows(buf, canvas, windowH, height, chromeStart, width)
 }
 
 // repaintTranscriptRows paints screen rows [1, windowH] from canvas transcript
@@ -131,8 +133,9 @@ func (c *Compositor) emitScrollbackAdvance(buf *strings.Builder, canvas []string
 // to the transcript region by emitting DECSTBM into buf.
 func (c *Compositor) transcriptWindow(buf *strings.Builder, height int) (windowH, scrollBot int) {
 	windowH, scrollBot = height, height
-	if c.chromeH > 0 {
-		windowH = max(1, height-c.chromeH)
+	visibleChrome := visibleChromeHeight(c.chromeH, height)
+	if visibleChrome > 0 {
+		windowH = max(1, height-visibleChrome)
 		scrollBot = windowH
 		c.setScrollRegion(buf, scrollBot)
 	}

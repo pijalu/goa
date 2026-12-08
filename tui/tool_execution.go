@@ -21,7 +21,7 @@ import (
 type ToolViewPolicy interface {
 	// EffectiveToolsExpanded reports whether tool blocks should render fully
 	// expanded (Full view), either because the config default is "full" or the
-	// user toggled all blocks on with Ctrl+O.
+	// user toggled all blocks on with Shift+Left.
 	EffectiveToolsExpanded() bool
 	// EffectivePreviewLines returns the configured Summary line count.
 	EffectivePreviewLines() int
@@ -90,8 +90,8 @@ type ToolExecutionComponent struct {
 	output   string
 	expanded bool
 	// expandedSet is true once the user has explicitly toggled this block
-	// (Enter/Ctrl+O on the focused widget). An explicit choice wins over the
-	// global view policy (Ctrl+O-all / config default) in BOTH directions — so
+	// (Enter/Shift+Left on the focused widget). An explicit choice wins over the
+	// global view policy (Shift+Left-all / config default) in BOTH directions — so
 	// collapsing one block while the rest are expanded, or expanding one while
 	// the rest are collapsed, sticks across streaming re-renders.
 	expandedSet  bool
@@ -303,7 +303,7 @@ func (tc *ToolExecutionComponent) updateBox() {
 
 // bodyCacheKey captures every input buildBody's result depends on: the
 // widget-state version plus the view-policy-derived expand/preview values
-// (which can change globally, e.g. via Ctrl+O, without a widget setter).
+// (which can change globally, e.g. via Shift+Left, without a widget setter).
 type bodyCacheKey struct {
 	ver      uint64
 	expanded bool
@@ -426,7 +426,7 @@ func (tc *ToolExecutionComponent) progressSuffix() string {
 // widget's own final header (status icon + agent label + call identity) plus
 // the timing/output stats, and — when the renderer implements
 // ResultSummarizer — its self-contained one-line outcome. It never contains
-// raw output lines or "… N earlier lines (ctrl+o to expand)" hints: those
+// raw output lines or "… N earlier lines (shift+← to expand)" hints: those
 // duplicate content that may still be visible elsewhere on screen and read
 // as rendering corruption (the reported "offscreen tool results rendered on
 // screen" bug).
@@ -496,10 +496,10 @@ func (tc *ToolExecutionComponent) SetExpanded(expanded bool) {
 	tc.Invalidate()
 }
 
-// setExpandedExplicit records a user-initiated toggle (Enter/Ctrl+O on the
+// setExpandedExplicit records a user-initiated toggle (Enter/Shift+Left on the
 // focused block): the choice becomes an explicit override that wins over the
 // global view policy until ClearExplicitExpand is called (e.g. by the global
-// Ctrl+O toggle-all).
+// Shift+Left toggle-all).
 //
 // A widget whose rows are committed to terminal scrollback can never be
 // repainted, so expanding/collapsing it would silently corrupt the layout
@@ -516,7 +516,7 @@ func (tc *ToolExecutionComponent) setExpandedExplicit(expanded bool) {
 }
 
 // ClearExplicitExpand drops the per-widget override so the widget follows the
-// global view policy again. Called by the global toggle-all so a fresh Ctrl+O
+// global view policy again. Called by the global toggle-all so a fresh Shift+Left
 // flips every block uniformly regardless of earlier per-widget toggles.
 func (tc *ToolExecutionComponent) ClearExplicitExpand() {
 	tc.expandedSet = false

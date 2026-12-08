@@ -243,7 +243,7 @@ func (cv *ChatViewport) AddToolExecution(name, argsJSON string) *ToolExecutionCo
 		}
 	}
 	// Attach the global tool-view policy so the widget honours the config
-	// default and live Ctrl+O toggles from its first render.
+	// default and live Shift+Left toggles from its first render.
 	tc.SetToolViewPolicy(cv)
 	cv.Append(MessageEntry{Data: MessageData{Type: ConsoleToolCall, Text: name}, View: tc})
 	return tc

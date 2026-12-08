@@ -121,7 +121,7 @@ type TUI struct {
 	// Used to delete the last completed chat message.
 	OnDeleteLast func()
 
-	// OnToggleGoalBubble is called when Ctrl+G is pressed.
+	// OnToggleGoalBubble is called by the shared Shift+Left collapse/expand key.
 	OnToggleGoalBubble func()
 
 	// OnEditSteering is called when the steering-edit key (Alt+E) is pressed.

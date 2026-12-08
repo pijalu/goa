@@ -404,8 +404,8 @@ time and names the keys that drive it in the box itself:
 
 | Key | Action |
 |-----|--------|
-| `Shift+↓` / `Shift+↑` | Select the next / previous running task; the row window follows the selection and the selected row is reverse-video marked |
-| `Alt+C` | Collapse the box to its title and border (count only), or expand it again |
+| `Shift+↓` / `Shift+↑` | Select the next / previous running task; the row window follows the selection and the selected row uses a distinct background |
+| `Shift+←` | Collapse the box to its title and border (count only), or expand it again; shared with tool output and the goal bubble |
 
 Navigation needs no focus: the editor keeps receiving everything you type, and
 the keys are only claimed while a task is actually running.

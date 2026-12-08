@@ -24,6 +24,16 @@ func TestDefaultKeybindings_HasAppShortcuts(t *testing.T) {
 	}
 }
 
+func TestDefaultKeybindings_CollapseExpandUsesShiftLeft(t *testing.T) {
+	defs := DefaultKeybindings()
+	for _, name := range []string{KbToggleExpand, KbBgTaskToggle} {
+		keys := defs[name].DefaultKeys
+		if len(keys) != 1 || keys[0] != KeyShiftLeft {
+			t.Errorf("%s keys = %v, want only %q", name, keys, KeyShiftLeft)
+		}
+	}
+}
+
 func TestTUI_HandleAppShortcuts_CycleThinkingLevel(t *testing.T) {
 	tui := NewTUI(NewProcessTerminal())
 	called := false

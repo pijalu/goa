@@ -58,9 +58,13 @@ func TestBubble_CollapseToggle(t *testing.T) {
 		Objective: "Create a html page that renders a fire",
 	})
 	b.Render(80)
+	b.HandleInput("shift+left")
+	if !b.Collapsed() {
+		t.Error("expected bubble to be collapsed after Shift+Left")
+	}
 	b.HandleInput("ctrl+g")
 	if !b.Collapsed() {
-		t.Error("expected bubble to be collapsed after ctrl+g")
+		t.Error("legacy Ctrl+G must no longer toggle the bubble")
 	}
 	collapsed := b.Render(80)
 	if !strings.Contains(strings.Join(collapsed, ""), "indigo.elk") {

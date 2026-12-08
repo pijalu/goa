@@ -20,7 +20,7 @@ func (tc *ToolExecutionComponent) SetOnInvalidate(fn func()) {
 
 // SetToolViewPolicy attaches the global tool-view policy (effective expand
 // mode + preview line count) from the owning ChatViewport. Must be called
-// before the first render so the widget honours the config/Ctrl+O state.
+// before the first render so the widget honours the config/Shift+Left state.
 func (tc *ToolExecutionComponent) SetToolViewPolicy(p ToolViewPolicy) {
 	tc.viewPolicy = p
 	tc.invalidateBody()
@@ -204,7 +204,7 @@ func (tc *ToolExecutionComponent) effectivePreviewLines() int {
 // considering both the per-widget toggle (tc.expanded) and the global view
 // policy. For read tools, the showRead policy prevents global expansion when
 // false so read output stays silent by default, while the per-widget toggle
-// (Ctrl+O/Enter on the block) still works.
+// (Shift+Left/Enter on the block) still works.
 func (tc *ToolExecutionComponent) effectiveExpanded() bool {
 	// An explicit per-widget toggle wins over the global policy in both
 	// directions, and persists across streaming re-renders.
@@ -233,7 +233,7 @@ func (tc *ToolExecutionComponent) bgANSI() string {
 
 // HandleInput processes key events for expand/collapse.
 func (tc *ToolExecutionComponent) HandleInput(data string) {
-	if matchesKey(data, "ctrl+o") || matchesKey(data, "enter") {
+	if matchesKey(data, KeyShiftLeft) || matchesKey(data, KeyEnter) {
 		tc.setExpandedExplicit(!tc.effectiveExpanded())
 	}
 }
