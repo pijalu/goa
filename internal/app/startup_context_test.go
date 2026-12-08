@@ -114,12 +114,20 @@ func TestStartupContextBreakdown(t *testing.T) {
 // component first (see TestStartupContextBreakdown -v for the per-component
 // table); raise the ceiling only with a fresh measured breakdown as
 // justification.
+//
+// 2026-12-08 (bugs.md B57, core `tool` primitive): 26,902 bytes measured — the
+// always-declared `tool` schema (~1,016 bytes) is now part of the fixed payload
+// WHILE the legacy tool_search loader (~575 bytes) still ships alongside it.
+// Ceiling raised to 27,600 for that interim, bounded cost; deleting the loader
+// and its deferral machinery (the next B57 step) removes the loader schema and
+// drops the total back under the previous 26,000 ceiling, at which point this
+// constant returns to 26,000.
 func TestStartupContextBudget(t *testing.T) {
 	subs := newStartupContextSubsystems(t)
 	cs := StartupContextBreakdown(subs)
 	total := cs.totalBytes()
 
-	const maxStartupContextBytes = 26000
+	const maxStartupContextBytes = 27600
 	if total > maxStartupContextBytes {
 		t.Errorf("startup context = %d bytes, ceiling %d — the fixed payload ships with EVERY provider request; "+
 			"shrink a component (see TestStartupContextBreakdown -v) or raise the ceiling with a measured justification",

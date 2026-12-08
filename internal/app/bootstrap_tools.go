@@ -109,6 +109,12 @@ func registerTools(reg *tools.ToolRegistry, wm *internal.WorktreeManager, sandbo
 	// the full deferred set; the model pulls deferred schemas on demand
 	// instead of shipping every schema with every request.
 	reg.Register(tools.NewToolSearchTool(reg))
+	// Core `tool` primitive (bugs.md B57): one always-declared function whose
+	// arguments name the tool to run, so every tool the wire surface does not
+	// declare — deferred, MCP, plugin, runtime-toggle — stays reachable without
+	// changing the request's tool array. Registered after the loader so its
+	// catalog sees the same set.
+	reg.Register(tools.NewToolMetaTool(reg, cfg.Tools.Tool.MaxChainDepth))
 	mcpMgr := registerMCPServers(reg, projectDir, cfg)
 	return lspMgr, mcpMgr
 }

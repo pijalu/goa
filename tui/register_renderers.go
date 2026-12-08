@@ -38,6 +38,8 @@ func init() {
 	RegisterToolRenderer("delegate_to", &tools.DelegateRenderer{})
 	RegisterToolRenderer("request_review", &tools.DelegateRenderer{})
 	RegisterToolRenderer("mcp", tools.NewAgentMCPRenderer())
+	// The core `tool` proxy projects the inner tool name/args on its call line.
+	RegisterToolRenderer(tools.ToolMetaName, tools.NewToolMetaRenderer())
 	RegisterToolRenderer(imagegentui.ToolName, imagegentui.NewRenderer())
 }
 

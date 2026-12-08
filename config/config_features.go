@@ -265,18 +265,20 @@ type ToolsConfig struct {
 	// StripANSI controls removal of ANSI escape sequences from untrusted
 	// tool output. nil = enabled (default); set false to keep the legacy
 	// visible `\e[...]` rendering. The embedded default sets true.
-	StripANSI   *bool                `yaml:"strip_ansi,omitempty"`
-	Bash        BashConfig           `yaml:"bash"`
-	Terminal    TerminalConfig       `yaml:"terminal"`
-	SSH         SSHConfig            `yaml:"ssh"`
-	Search      SearchConfig         `yaml:"search"`
-	SmartSearch SmartSearchConfig    `yaml:"smartsearch"`
-	Edit        EditConfig           `yaml:"edit"`
-	Python      PythonConfig         `yaml:"python"`
-	RunCode     RunCodeConfig        `yaml:"run_code"`
-	ReadFile    tools.FileToolConfig `yaml:"read_file"`
-	Write       WriteConfig          `yaml:"write"`
-	WebFetch    tools.WebFetchConfig `yaml:"webfetch"`
+	StripANSI   *bool             `yaml:"strip_ansi,omitempty"`
+	Bash        BashConfig        `yaml:"bash"`
+	Terminal    TerminalConfig    `yaml:"terminal"`
+	SSH         SSHConfig         `yaml:"ssh"`
+	Search      SearchConfig      `yaml:"search"`
+	SmartSearch SmartSearchConfig `yaml:"smartsearch"`
+	Edit        EditConfig        `yaml:"edit"`
+	Python      PythonConfig      `yaml:"python"`
+	RunCode     RunCodeConfig     `yaml:"run_code"`
+	// Tool controls the core `tool` proxy primitive (operation search|exec).
+	Tool     ToolMetaConfig       `yaml:"tool"`
+	ReadFile tools.FileToolConfig `yaml:"read_file"`
+	Write    WriteConfig          `yaml:"write"`
+	WebFetch tools.WebFetchConfig `yaml:"webfetch"`
 	// ImageGeneration controls the generate_image tool. Whether the tool is
 	// offered at all still depends on a provider being image-capable (§6.1 of
 	// specs/image-generation-plan.md); this block owns the switch, the model

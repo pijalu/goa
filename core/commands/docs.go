@@ -445,7 +445,7 @@ func showToolDetail(out core.OutputWriter, reg core.ToolRegistry, name string) e
 	writeFmt(out, "🔧 Tool: %s\n", schema.Name)
 	writeStr(out, ansi.RepeatHorizontal(40)+"\n")
 	if isDeferredTool(tool) {
-		writeStr(out, "  🔍 Must use search — schema withheld from the prompt; the model loads it via tool_search before calling.\n")
+		writeStr(out, "  🔍 Must use search — schema withheld from the prompt; the model loads it via tool_search or runs it through the `tool` proxy (operation=exec) before calling it directly.\n")
 	} else {
 		writeStr(out, "  Default part of prompt — schema always shipped to the model.\n")
 	}
@@ -570,14 +570,14 @@ func listTools(out core.OutputWriter, reg core.ToolRegistry) error {
 	}
 
 	if len(deferred) > 0 {
-		writeStr(out, "\n**Must use search** (load via tool_search before calling)\n\n")
+		writeStr(out, "\n**Must use search** (via tool_search, or run it through the `tool` proxy's exec operation)\n\n")
 		writeStr(out, "| Tool | Description |\n| --- | --- |\n")
 		for _, t := range deferred {
 			writeFmt(out, "| `%s` | 🔍 via tool_search — %s |\n", t.Schema().Name, mdTableCell(toolSummaryLine(t.Schema().Description)))
 		}
 	}
 
-	writeFmt(out, "\n%d tool(s) available (%d in prompt, %d via tool_search). Use /tools:name for details, or /docs:TOOLS for the full reference.\n", len(all), len(eager), len(deferred))
+	writeFmt(out, "\n%d tool(s) available (%d in prompt, %d searchable). Use /tools:name for details, or /docs:TOOLS for the full reference.\n", len(all), len(eager), len(deferred))
 	return nil
 }
 

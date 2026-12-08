@@ -489,9 +489,13 @@ func (a *Agent) runTool(ctx context.Context, name, input string) (ToolResult, er
 		return ToolResult{}, err
 	}
 	// Deferred-tool gate (P1): a deferred tool that has not yet been loaded
-	// via tool_search is unreachable. Reject with a clear redirect instead of
-	// a generic "unknown tool" so the model learns to load it first.
-	if loader, unloaded := a.reg.DeferredStatus(name); unloaded {
+	// via tool_search is unreachable — unless the call arrived through a
+	// sanctioned channel: a nested proxy dispatch (the `tool` primitive names
+	// the tool in its arguments, which IS discovery) or a session with
+	// fix-tool-calls enabled, where a call the model spelled out in text is
+	// taken at its word. Reject with a clear redirect instead of a generic
+	// "unknown tool" so the model learns to load it first.
+	if loader, unloaded := a.reg.DeferredStatus(name); unloaded && !a.directDeferredCallAllowed(ctx) {
 		return ToolResult{}, fmt.Errorf("tool %q is deferred and not yet loaded: call %s with query %q to load it first", name, loader, "select:"+name)
 	}
 	tool, ok := a.reg.Get(name)
@@ -521,6 +525,19 @@ func (a *Agent) runTool(ctx context.Context, name, input string) (ToolResult, er
 	}
 	out, err := tool.Execute(input)
 	return ToolResult{Output: out, Error: err}, err
+}
+
+// directDeferredCallAllowed reports whether an unloaded deferred tool may run
+// anyway. Two sanctioned channels exist, both meaning "the model already named
+// the tool explicitly":
+//
+//   - a nested proxy dispatch (chain depth > 0): `tool{operation:"exec",
+//     name:...}` is discovery by construction, so the loader round-trip would
+//     only add a hop;
+//   - fix-tool-calls (auto-heal) enabled: a model that writes the call in text
+//     is taken at its word instead of being redirected to the loader.
+func (a *Agent) directDeferredCallAllowed(ctx context.Context) bool {
+	return ToolChainDepth(ctx) > 0 || a.AutoHealEnabled()
 }
 
 // dispatchSubCalls returns a ToolDispatcher bound to this agent that re-enters

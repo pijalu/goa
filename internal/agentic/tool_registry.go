@@ -190,6 +190,25 @@ func (r *ToolRegistry) Schemas() []ToolSchema {
 	return r.cached
 }
 
+// ExecutableSchemas returns the schemas of EVERY registered tool, alpha-sorted,
+// regardless of the wire surface or the loaded set. It is not an execution
+// authorization on its own: the agent asks for it only when fix-tool-calls
+// (auto-heal) is enabled, where the `tool` proxy can run any registered tool by
+// name — so a model that names one in text is asking for the same thing the
+// proxy would do. Never used for the request payload; that stays Schemas().
+func (r *ToolRegistry) ExecutableSchemas() []ToolSchema {
+	keys := make([]string, 0, len(r.tools))
+	for k := range r.tools {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]ToolSchema, len(keys))
+	for i, k := range keys {
+		out[i] = r.tools[k].Schema()
+	}
+	return out
+}
+
 // CallableSchemas returns the schemas of every tool the agent may execute: the
 // wire surface plus the deferred tools loaded this session, in load order. It
 // is the execution-side view (tool-loop gating, healed-call resolution) and is

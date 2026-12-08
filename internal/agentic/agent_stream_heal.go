@@ -49,7 +49,7 @@ func (a *Agent) tryAutoHealToolCalls() bool {
 	}
 
 	a.stripHealedMarkup(content, thinking)
-	controller := NewToolLoopController(a.reg.CallableSchemas(), a.reg.LoopHints(), true)
+	controller := NewToolLoopController(a.healCallableSchemas(), a.reg.LoopHints(), true)
 	for _, pc := range calls {
 		a.dispatchHealedCall(controller, pc)
 	}
@@ -175,12 +175,38 @@ func closedInvokeCallNames(text string, accept func(string) bool) []string {
 	return names
 }
 
+// ExecutableCatalog is an optional interface a ToolLookup may implement to
+// enumerate every registered tool. The agent asks for it only on the healing
+// path (see healCallableSchemas): the `tool` proxy can run any registered tool
+// by name, so with fix-tool-calls enabled a text/XML call naming one is the
+// same request in a different channel and must not be rejected as unknown.
+type ExecutableCatalog interface {
+	ExecutableSchemas() []ToolSchema
+}
+
+// healCallableSchemas returns the schema set the healed-call controller gates
+// on. Normally that is the execution-side view (wire surface + deferred tools
+// loaded this session). With fix-tool-calls (auto-heal) enabled it widens to
+// every registered tool: the model may legitimately name a tool it never
+// "loaded", because `tool{operation:\"exec\"}` reaches the same tool without a
+// load — rejecting the healed call would only force a proxy round-trip for a
+// call the model already spelled correctly.
+func (a *Agent) healCallableSchemas() []ToolSchema {
+	if a.AutoHealEnabled() {
+		if ec, ok := a.reg.(ExecutableCatalog); ok {
+			return ec.ExecutableSchemas()
+		}
+	}
+	return a.reg.CallableSchemas()
+}
+
 // registeredToolName reports whether name matches a tool the agent can execute
-// right now — the wire surface plus the deferred tools loaded this session.
+// right now — the healCallableSchemas set (wire surface, loaded deferred tools,
+// and with fix-tool-calls enabled every registered tool).
 // Callers run in the same context as the other registry reads in the
 // stream-completion path (see toolListHashLocked).
 func (a *Agent) registeredToolName(name string) bool {
-	for _, s := range a.reg.CallableSchemas() {
+	for _, s := range a.healCallableSchemas() {
 		if s.Name == name {
 			return true
 		}

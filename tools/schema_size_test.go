@@ -58,7 +58,15 @@ const (
 	maxToolSearchSchemaJSONBytes = 1400
 	// maxTotalSchemaJSONBytes caps the combined JSON payload of the default
 	// tool set (descriptions + parameter schemas).
-	maxTotalSchemaJSONBytes = 22000
+	//
+	// 23500 rather than the pre-proxy 22000: the core `tool` primitive (bugs.md
+	// B57) is an ADDED always-declared schema (~1.0KB) while the legacy
+	// tool_search loader (~0.6KB) still ships alongside it. Deleting the loader
+	// and its deferral machinery — the next B57 step — brings the default set
+	// back under the old ceiling; the number goes back to 22000 then. Raising it
+	// here keeps the guard honest in the meantime instead of silently disabling
+	// it.
+	maxTotalSchemaJSONBytes = 23500
 )
 
 func defaultToolSet() []agentic.Tool {
@@ -100,7 +108,7 @@ func defaultToolSet() []agentic.Tool {
 	for _, t := range list {
 		reg.Register(t)
 	}
-	return append(list, tools.NewToolSearchTool(reg))
+	return append(list, tools.NewToolSearchTool(reg), tools.NewToolMetaTool(reg, 0))
 }
 
 func TestToolDescriptionSizeCeilings(t *testing.T) {
@@ -110,10 +118,9 @@ func TestToolDescriptionSizeCeilings(t *testing.T) {
 		switch s.Name {
 		case "goal":
 			ceiling = maxGoalDescriptionChars
-		case "tool_search":
-			// The loader's description legitimately embeds the compact
-			// deferred-tool catalog (P1); its size is bounded separately by
-			// catalogBudget in tools/tool_search.go.
+		case "tool_search", tools.ToolMetaName:
+			// The loader and the `tool` proxy both embed the compact tool
+			// catalog; its size is bounded separately by catalogBudget.
 			ceiling = maxToolSearchDescriptionChars
 		}
 		if len(s.Description) > ceiling {
@@ -137,9 +144,9 @@ func TestPerToolSchemaJSONCeiling(t *testing.T) {
 		switch s.Name {
 		case "goal":
 			ceiling = maxGoalSchemaJSONBytes
-		case "tool_search":
-			// The loader schema legitimately carries the compact deferred-tool
-			// catalog (P1); its total is bounded by the catalog budget.
+		case "tool_search", tools.ToolMetaName:
+			// The loader and proxy schemas carry the compact catalog; the total
+			// is bounded by the catalog budget.
 			ceiling = maxToolSearchSchemaJSONBytes
 		}
 		if len(b) > ceiling {

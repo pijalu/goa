@@ -93,7 +93,7 @@ func TestListTools_PartitionsEagerAndDeferred(t *testing.T) {
 		t.Errorf("found truncation ellipsis in output:\n%s", text)
 	}
 	// Counts line reports the split.
-	if !strings.Contains(text, "4 tool(s) available (2 in prompt, 2 via tool_search)") {
+	if !strings.Contains(text, "4 tool(s) available (2 in prompt, 2 searchable)") {
 		t.Errorf("expected eager/deferred counts, got:\n%s", text)
 	}
 }
@@ -115,7 +115,7 @@ func TestListTools_AllEager(t *testing.T) {
 	if strings.Contains(text, "Must use search") {
 		t.Errorf("did not expect a deferred section, got:\n%s", text)
 	}
-	if !strings.Contains(text, "1 tool(s) available (1 in prompt, 0 via tool_search)") {
+	if !strings.Contains(text, "1 tool(s) available (1 in prompt, 0 searchable)") {
 		t.Errorf("expected counts, got:\n%s", text)
 	}
 }

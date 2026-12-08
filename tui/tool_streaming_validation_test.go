@@ -52,6 +52,7 @@ func TestToolStreaming_AllRenderersSupportPartialArgs(t *testing.T) {
 		{"delegate_to", map[string]any{"agent": "coder", "task": "Refactor the parser"}, map[string]any{"agent": "coder"}, `{"status":"completed","agent":"coder","id":"dlg-coder-01"}`, nil},
 		{"request_review", map[string]any{"content": "critique the diff"}, map[string]any{"content": "critique"}, `{"status":"review_complete"}`, nil},
 		{"mcp", map[string]any{"action": "call_tool", "server": "alpha", "tool": "echo"}, map[string]any{"action": "call_tool"}, `{"content":[{"type":"text","text":"hi"}]}`, nil},
+		{"tool", map[string]any{"operation": "exec", "name": "webfetch", "args": map[string]any{"url": "https://example.com"}}, map[string]any{"operation": "exec"}, "webfetch:\n<html></html>", nil},
 		{"generate_image", map[string]any{"prompt": "a red fox in snow", "path": "fox.png"}, map[string]any{"prompt": "a red fox"}, "Generated 1 image with openai/gpt-image-1 (1024x1024, 1.5 MB)\nSaved: fox.png\n", nil},
 	}
 
@@ -105,6 +106,7 @@ func TestToolStreaming_RegistryIsComplete(t *testing.T) {
 		"plan", "task_outcome", "session_search", "session_event_read",
 		"schedule_create", "schedule_delete", "schedule_list",
 		"delegate_to", "request_review", "mcp",
+		"tool",
 		"generate_image",
 	}
 	for _, name := range cases {

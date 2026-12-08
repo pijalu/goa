@@ -268,6 +268,15 @@ tools:
   # locator notice ("Full result stored at: ..."). 0 (default) disables the
   # policy entirely.
   max_inline_bytes: 0
+  # tool controls the core `tool` proxy primitive (operation search|exec). The
+  # proxy keeps the provider's function-name vocabulary fixed so a runtime
+  # registration never invalidates the prompt cache: the inner tool is named in
+  # an argument, not in the function name.
+  tool:
+    # max_chain_depth caps nested proxy hops (tool exec -> inner tool -> nested
+    # dispatch -> tool exec ...). 0 uses the built-in default (4). The cap is
+    # required because the self-name refusal only blocks direct recursion.
+    max_chain_depth: 4
   bash:
     blocked_commands:
       - "rm -rf /"

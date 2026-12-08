@@ -34,6 +34,18 @@ type PythonConfig struct {
 	Jail bool `yaml:"jail"`
 }
 
+// ToolMetaConfig controls the core `tool` proxy primitive (operation
+// search|exec). The proxy keeps the provider's function-name vocabulary fixed:
+// the tool a model wants is named in an argument, so a runtime registration
+// (MCP server, plugin, /tools toggle) never changes the wire tool array.
+type ToolMetaConfig struct {
+	// MaxChainDepth caps nested proxy hops: tool(exec) → inner tool → (nested
+	// dispatch, e.g. run_code) → tool(exec) → … Zero selects the built-in
+	// default (agentic.DefaultToolChainDepth). A cap is required because the
+	// per-call self-name refusal only blocks direct recursion.
+	MaxChainDepth int `yaml:"max_chain_depth"`
+}
+
 // RunCodeConfig controls the run_code code-mode dispatch tool (gap TL7).
 type RunCodeConfig struct {
 	TimeoutSeconds int `yaml:"timeout_seconds"`

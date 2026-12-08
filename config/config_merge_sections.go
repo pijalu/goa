@@ -187,8 +187,19 @@ func (c *Config) mergeTools(other *Config) {
 	mergeWriteFile(&c.Tools.Write, &other.Tools.Write)
 	mergePython(&c.Tools.Python, &other.Tools.Python)
 	mergeRunCode(&c.Tools.RunCode, &other.Tools.RunCode)
+	mergeToolMeta(&c.Tools.Tool, &other.Tools.Tool)
 	mergeImageGen(&c.Tools.ImageGeneration, &other.Tools.ImageGeneration)
 	other.Tools.Enabled.ApplyTo(&c.Tools.Enabled)
+}
+
+// mergeToolMeta merges the core `tool` proxy config. MaxChainDepth is a plain
+// scalar, so a non-zero source value wins and 0 keeps the inherited value
+// ("use the built-in default" is expressed by omitting the key, not by
+// zeroing an outer layer's explicit cap).
+func mergeToolMeta(dst, src *ToolMetaConfig) {
+	if src.MaxChainDepth != 0 {
+		dst.MaxChainDepth = src.MaxChainDepth
+	}
 }
 
 // mergeReadFile merges the read_file tool config, preserving the default-on

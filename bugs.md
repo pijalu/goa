@@ -216,3 +216,43 @@ sub-agents (must register `tool`, or skills lose access to deferred tools).
 - `go test -count=1 -race -cover ./...`
 - Live check: new session, ask for a task needing `python`; confirm the tool call executes on
   the first round after the `select:` (previously impossible).
+
+### Progress — stage 1 landed (2026-12-08, `tools/tool.go`)
+
+The primitive exists and is wired; the collapse of the old machinery is NOT done yet.
+
+Landed:
+
+- `tools/tool.go` — `ToolMetaTool` (name `tool`): `operation: search|exec`. `search` reuses the
+  shared resolver (`searchCatalog`, also behind `tool_search`) and carries **no load state** — no
+  `Meta[MetaLoadTools]`, nothing becomes callable. `exec` dispatches `name`+`args` through
+  `agentic.ToolDispatcher`, so guard policy, solo policy, confirmation, jail, hooks and registry
+  lookup all run exactly as for a direct call; args are normalised (object or JSON string) and
+  validated with `agentic.Validate` against the INNER schema (violations execute nothing and carry
+  the field path). Output is wrapped with the inner tool name; inner `Meta` is dropped, `Images`
+  and `StopTurn` are forwarded.
+- Recursion guards: the proxy refuses `exec tool`, and `agentic.WithToolChainDepth` /
+  `agentic.ToolChainDepth` (
+  `internal/agentic/tool_dispatch.go`) enforce a ctx-carried chain cap that survives
+  `tool exec run_code` → sub-call → `tool exec` (the depth rides the ctx that `dispatchSubCalls`
+  forwards). Cap is configurable: `tools.tool.max_chain_depth` (default 4,
+  `agentic.DefaultToolChainDepth`), including cascade merge.
+- Fix-tool-calls channel: `agentic.ToolRegistry.ExecutableSchemas` + `Agent.healCallableSchemas`
+  widen the healed-call gate to every registered tool when auto-heal is on, so a model that writes
+  a searchable tool's call as text executes it directly instead of needing a `tool exec` hop. The
+  deferred redirect in `runTool` now exempts the two sanctioned channels (nested proxy dispatch,
+  auto-heal) and keeps rejecting everything else.
+- Hooks are deliberately NOT suppressed: the outer `tool` call and the inner call both traverse
+  `executeToolWithResult`, so `tool-call:pre/post` fire for each (hooked-as-tool plus hooked
+  sub-call, per operator decision).
+- Presentation/doc: `tools/tool_renderer.go` projects the inner name+args on the call line;
+  `ToolMetaTool` implements `common.Documentable`; `/tools` and `<deferred_tools>` now name the
+  proxy as the second route.
+- Gates: `tools/schema_size_test.go` total ceiling 22000→23500 and
+  `internal/app/startup_context_test.go` 26000→27600, both interim (the loader still ships
+  alongside); they return to the old values when `tool_search` is deleted.
+
+Still open (stage 2): delete `DeferredStatus`, `LoadDeferred`, `LoadedDeferred`, `MetaLoadTools`,
+`applyToolLoadRequests`, `CallableSchemas`, the heal-path load gating, the deferred redirect, the
+frozen-surface comments, the four tests pinning them, and `tool_search` itself; widen `search` from
+"deferred tools" to "every tool not in the core set"; return the two ceilings above.
