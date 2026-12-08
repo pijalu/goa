@@ -41,7 +41,7 @@ type PythonConfig struct {
 type ToolMetaConfig struct {
 	// MaxChainDepth caps nested proxy hops: tool(exec) → inner tool → (nested
 	// dispatch, e.g. run_code) → tool(exec) → … Zero selects the built-in
-	// default (agentic.DefaultToolChainDepth). A cap is required because the
+	// default (agentic.DefaultToolDepth). A cap is required because the
 	// per-call self-name refusal only blocks direct recursion.
 	MaxChainDepth int `yaml:"max_chain_depth"`
 }

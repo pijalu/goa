@@ -231,20 +231,19 @@ Landed:
   validated with `agentic.Validate` against the INNER schema (violations execute nothing and carry
   the field path). Output is wrapped with the inner tool name; inner `Meta` is dropped, `Images`
   and `StopTurn` are forwarded.
-- Recursion guards: the proxy refuses `exec tool`, and `agentic.WithToolChainDepth` /
-  `agentic.ToolChainDepth` (
-  `internal/agentic/tool_dispatch.go`) enforce a ctx-carried chain cap that survives
-  `tool exec run_code` → sub-call → `tool exec` (the depth rides the ctx that `dispatchSubCalls`
-  forwards). Cap is configurable: `tools.tool.max_chain_depth` (default 4,
-  `agentic.DefaultToolChainDepth`), including cascade merge.
+- Recursion guards: the proxy refuses `exec tool`, and `agentic.WithToolDepth` /
+  `agentic.ToolDepthFrom` / `agentic.CheckToolDepth` (`internal/agentic/tool_dispatch.go`) enforce a
+  ctx-carried chain cap that survives `tool exec run_code` → sub-call → `tool exec` (the depth rides
+  the ctx that `dispatchSubCalls` forwards). Cap is configurable: `tools.tool.max_chain_depth`
+  (default 4, `agentic.DefaultToolDepth`), including cascade merge.
 - Fix-tool-calls channel: `agentic.ToolRegistry.ExecutableSchemas` + `Agent.healCallableSchemas`
   widen the healed-call gate to every registered tool when auto-heal is on, so a model that writes
   a searchable tool's call as text executes it directly instead of needing a `tool exec` hop. The
   deferred redirect in `runTool` now exempts the two sanctioned channels (nested proxy dispatch,
   auto-heal) and keeps rejecting everything else.
-- Hooks are deliberately NOT suppressed: the outer `tool` call and the inner call both traverse
-  `executeToolWithResult`, so `tool-call:pre/post` fire for each (hooked-as-tool plus hooked
-  sub-call, per operator decision).
+- Hooks/gating: the proxy hop is TRANSPARENT at the agent boundary (`agentic.ToolProxy`,
+  stage 2 below). `tools.ToolMetaTool` still does not special-case hooks — the transparency lives
+  in the agent, so any future proxy gets the same treatment.
 - Presentation/doc: `tools/tool_renderer.go` projects the inner name+args on the call line;
   `ToolMetaTool` implements `common.Documentable`; `/tools` and `<deferred_tools>` now name the
   proxy as the second route.
@@ -252,7 +251,36 @@ Landed:
   `internal/app/startup_context_test.go` 26000→27600, both interim (the loader still ships
   alongside); they return to the old values when `tool_search` is deleted.
 
-Still open (stage 2): delete `DeferredStatus`, `LoadDeferred`, `LoadedDeferred`, `MetaLoadTools`,
+Still open (stage 3): delete `DeferredStatus`, `LoadDeferred`, `LoadedDeferred`, `MetaLoadTools`,
 `applyToolLoadRequests`, `CallableSchemas`, the heal-path load gating, the deferred redirect, the
 frozen-surface comments, the four tests pinning them, and `tool_search` itself; widen `search` from
 "deferred tools" to "every tool not in the core set"; return the two ceilings above.
+
+### Progress — stage 2: proxy transparency at the agent boundary (2026-12-08)
+
+A proxy dispatch previously ran the whole per-tool machinery twice (outer `tool` + inner tool).
+It now runs once, for the tool that actually executes:
+
+- `agentic.ToolProxy` (`internal/agentic/tool_proxy.go`) — `ProxyTarget(name, input)` reports the
+  inner tool name + arguments, or `ok=false` for a non-dispatch call (a `search`).
+  `tools.ToolMetaTool` implements it.
+- `executeToolWithResult` classifies the hop (`toolHop{transparent}`): a transparent hop skips the
+  plugin seams (`tool-call:pre/post`), the shell `beforeTool`/`afterTool` hooks, and — in `runTool`
+  — guard policy, solo policy and confirmation. The inner call re-enters the same entry point under
+  its own name and fires each exactly once. Tool-output progress events report under the inner name.
+- Loop controller: `NewToolLoopController` takes a `ToolCallProjector` (the agent passes
+  `a.proxyTarget`), so hints, OneShot bookkeeping, the status line and the duplicate-call key
+  resolve on the INNER name; `ToolCallDecision.EffectiveName` carries the resolved name while
+  `ToolName` stays the emitted one. The disabled-tools check still reads the emitted name (the
+  declared vocabulary is what the request offers).
+- Events: `EventToolCall` is projected via `Agent.projectToolCallEvent` at every final emission
+  site (native buffer, healed call, direct message emit), so observers render the inner name+args
+  under the outer `ToolCallID`. `OutputEvent.EmittedToolName`/`EmittedToolInput` preserve the
+  emitted call and `EventsToHistory` prefers them, so a restored transcript keeps the outer call
+  and its result still matches the outer id (Hard Rule 7).
+- Chain depth helper renamed to the documented shape: `WithToolDepth` / `ToolDepthFrom` /
+  `CheckToolDepth` + `DefaultToolDepth` (`tools.tool.max_chain_depth` unchanged).
+- Tests (`internal/agentic/tool_proxy_test.go`, `tools/tool_proxy_target_test.go`): hooks fire once
+  on the inner name (RED-verified: 2×2 before the fix), confirmation resolves the inner name once,
+  the projected event vs. emitted history pair, OneShot hints on the inner tool (with a
+  no-projector counterfactual), and the depth cap refusing through a `run_code`-shaped nested hop.

@@ -402,41 +402,71 @@ func (a *Agent) confirmToolIfNeeded(ctx context.Context, name, input string) err
 	return nil
 }
 
+// toolHop is one hop of a tool call through the guarded pipeline.
+//
+// transparent marks a proxy hop: the call addressed the proxy (`tool`), which
+// executes a DIFFERENT tool named in its own arguments (agentic.ToolProxy). The
+// per-executed-tool gate layers (plugin seams, shell hooks, guard/solo/
+// confirmation) therefore belong to the INNER call, which runs its own hop with
+// its own name and arguments — running them here too would fire each of them
+// twice and prompt the operator for a tool they never called. Registry lookup,
+// execution and result handling still happen on this hop.
+type toolHop struct {
+	name        string
+	input       string
+	transparent bool
+}
+
 func (a *Agent) executeToolWithResult(ctx context.Context, name, input, callID string) (ToolResult, error) {
+	// A proxy dispatch is transparent at this boundary: the outer hop skips the
+	// layers that fire per executed tool and the inner hop (same entry point,
+	// inner name) fires them exactly once.
+	innerName, _, isProxy := a.proxyTarget(name, input)
+	hop := toolHop{name: name, input: input, transparent: isProxy}
 	// Plugin seam (M1): tool-call:pre runs BEFORE fireBeforeToolHook so shell
 	// hooks see (and veto against) the possibly-mutated final input. A denial
 	// returns the veto text as both output and error, matching the existing
 	// shell-veto style so the model sees the reason.
-	if veto, denied := a.interceptToolCallPre(ctx, name, &input, callID); denied {
-		return ToolResult{Output: veto}, fmt.Errorf("%s", veto)
-	}
-	if err := a.fireBeforeToolHook(ctx, name, input, callID); err != nil {
-		return ToolResult{}, err
+	if !hop.transparent {
+		if veto, denied := a.interceptToolCallPre(ctx, name, &hop.input, callID); denied {
+			return ToolResult{Output: veto}, fmt.Errorf("%s", veto)
+		}
+		if err := a.fireBeforeToolHook(ctx, hop.name, hop.input, callID); err != nil {
+			return ToolResult{}, err
+		}
 	}
 	// Inject an execution-progress emitter so streaming-capable tools (those
 	// that call agentic.ProgressFromContext) can report partial output while
 	// still running. The emitted EventToolProgress events are transient UI
-	// updates; the final EventToolResult is still emitted on completion.
+	// updates; the final EventToolResult is still emitted on completion. A proxy
+	// hop reports under the INNER tool's name: that is the work in progress.
 	execCtx := ctx
 	if callID != "" {
+		progressName := hop.name
+		if isProxy {
+			progressName = innerName
+		}
 		emit := ProgressFunc(func(partial string) {
 			a.emitEvent(OutputEvent{
 				Type:       EventToolProgress,
 				State:      StateToolCall,
-				ToolName:   name,
+				ToolName:   progressName,
 				ToolCallID: callID,
 				Text:       partial,
 			})
 		})
 		execCtx = WithProgress(ctx, emit)
 	}
-	result, err := a.runTool(execCtx, name, input)
+	result, err := a.runTool(execCtx, hop)
+	if hop.transparent {
+		return result, err
+	}
 	// Plugin seam (M1): tool-call:post runs AFTER execution and BEFORE the
 	// caller appends the result to history, so rewrites reach history and
 	// observers exactly like a real execution outcome. fireAfterToolHook then
 	// audits what actually took effect (chain semantics).
-	result, err = a.interceptToolCallPost(ctx, name, input, callID, result, err)
-	a.fireAfterToolHook(ctx, name, input, callID, result, err)
+	result, err = a.interceptToolCallPost(ctx, hop.name, hop.input, callID, result, err)
+	a.fireAfterToolHook(ctx, hop.name, hop.input, callID, result, err)
 	return result, err
 }
 
@@ -478,15 +508,22 @@ func (a *Agent) fireAfterToolHook(ctx context.Context, name, input, callID strin
 // long-running/hung tools can be cancelled. Tools implementing ResultTool are
 // called directly; otherwise the string output of Execute is wrapped into a
 // ToolResult.
-func (a *Agent) runTool(ctx context.Context, name, input string) (ToolResult, error) {
-	if err := a.enforceGuardPolicy(name, input); err != nil {
-		return ToolResult{}, err
-	}
-	if err := a.enforceSoloPolicy(name, input); err != nil {
-		return ToolResult{}, err
-	}
-	if err := a.confirmToolIfNeeded(ctx, name, input); err != nil {
-		return ToolResult{}, err
+func (a *Agent) runTool(ctx context.Context, hop toolHop) (ToolResult, error) {
+	name, input := hop.name, hop.input
+	// A transparent (proxy) hop runs no gate of its own: the inner call named in
+	// its arguments re-enters this function with its own name and input, where
+	// guard policy, solo policy and confirmation are evaluated once, for the tool
+	// that actually executes.
+	if !hop.transparent {
+		if err := a.enforceGuardPolicy(name, input); err != nil {
+			return ToolResult{}, err
+		}
+		if err := a.enforceSoloPolicy(name, input); err != nil {
+			return ToolResult{}, err
+		}
+		if err := a.confirmToolIfNeeded(ctx, name, input); err != nil {
+			return ToolResult{}, err
+		}
 	}
 	// Deferred-tool gate (P1): a deferred tool that has not yet been loaded
 	// via tool_search is unreachable — unless the call arrived through a
@@ -537,7 +574,7 @@ func (a *Agent) runTool(ctx context.Context, name, input string) (ToolResult, er
 //   - fix-tool-calls (auto-heal) enabled: a model that writes the call in text
 //     is taken at its word instead of being redirected to the loader.
 func (a *Agent) directDeferredCallAllowed(ctx context.Context) bool {
-	return ToolChainDepth(ctx) > 0 || a.AutoHealEnabled()
+	return ToolDepthFrom(ctx) > 0 || a.AutoHealEnabled()
 }
 
 // dispatchSubCalls returns a ToolDispatcher bound to this agent that re-enters

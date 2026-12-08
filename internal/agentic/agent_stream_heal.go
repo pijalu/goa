@@ -49,7 +49,7 @@ func (a *Agent) tryAutoHealToolCalls() bool {
 	}
 
 	a.stripHealedMarkup(content, thinking)
-	controller := NewToolLoopController(a.healCallableSchemas(), a.reg.LoopHints(), true)
+	controller := NewToolLoopController(a.healCallableSchemas(), a.reg.LoopHints(), true, a.proxyTarget)
 	for _, pc := range calls {
 		a.dispatchHealedCall(controller, pc)
 	}
@@ -87,13 +87,13 @@ func (a *Agent) dispatchHealedCall(controller *ToolLoopController, pc parsedTool
 		return
 	}
 	a.bufferedToolCallCount++
-	a.emitEvent(OutputEvent{
+	a.emitEvent(a.projectToolCallEvent(OutputEvent{
 		Type:       EventToolCall,
 		State:      StateToolCall,
 		ToolName:   decision.ToolName,
 		ToolInput:  decision.Arguments,
 		ToolCallID: decision.ToolCallID,
-	})
+	}))
 	a.bufferedToolCalls = append(a.bufferedToolCalls, provider.ContentBlock{
 		Type:          provider.ContentBlockToolCall,
 		ToolCallID:    decision.ToolCallID,

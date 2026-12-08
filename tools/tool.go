@@ -52,21 +52,20 @@ const (
 //	                     call. Args are validated with agentic.Validate against
 //	                     the inner tool's own schema first.
 //
+// Hooks and gating: this proxy hop is TRANSPARENT at the agent boundary
+// (agentic.ToolProxy). The outer `tool` call fires no tool-call:pre/post hook, no
+// confirmation and reads no loop hints; the INNER call — which re-enters the same
+// guarded pipeline under its own name — fires them exactly once, and the loop
+// controller resolves OneShot/status hints on that inner name. History is
+// untouched: the emitted outer call and its result stay paired by tool_call_id.
+//
 // Two guards keep a proxy chain finite: the proxy refuses to exec itself, and a
-// context-carried chain depth (agentic.WithToolChainDepth) is capped by
-// maxChainDepth so exec → run_code → exec → … cannot recurse without bound.
+// context-carried chain depth (agentic.WithToolDepth / agentic.CheckToolDepth) is
+// capped by maxChainDepth so exec → run_code → exec → … cannot recurse without
+// bound.
 //
 // The resolver is shared with ToolSearchTool (search_catalog below) so both
 // surfaces answer discovery queries identically.
-//
-// Hooks and gating: the outer `tool` call is a real tool call, so it fires
-// tool-call:pre/post and goes through guard/solo/confirmation like any other —
-// AND the inner call fires them again under its own name. That is deliberate
-// (a session hooks the proxy and its sub-calls independently); the renderer
-// projects the inner name so the call still reads correctly. One residual
-// difference from a direct call: loop hints (LoopAnnotated) are looked up by the
-// outer name, so an inner tool's one-shot status does not propagate through the
-// proxy.
 type ToolMetaTool struct {
 	agentic.BaseTool
 	// reg is the app-level live registry: catalog, schema lookup and the inner
@@ -74,19 +73,24 @@ type ToolMetaTool struct {
 	// register/unregister is reflected immediately.
 	reg *ToolRegistry
 	// maxChainDepth caps nested proxy hops; <= 0 means
-	// agentic.DefaultToolChainDepth.
+	// agentic.DefaultToolDepth.
 	maxChainDepth int
 	// seq numbers synthesized inner call IDs so a nested exec is traceable in
 	// the transcript ("tool:1", "tool:2", …).
 	seq atomic.Uint64
 }
 
+// Compile-time assurance that the proxy is transparent at the agent boundary:
+// ToolProxy is what lets internal/agentic run hooks, confirmation and loop hints
+// on the INNER tool instead of on this hop (bugs.md B57).
+var _ agentic.ToolProxy = (*ToolMetaTool)(nil)
+
 // NewToolMetaTool creates the proxy bound to the app-level registry.
-// maxChainDepth <= 0 selects agentic.DefaultToolChainDepth; the configured
+// maxChainDepth <= 0 selects agentic.DefaultToolDepth; the configured
 // value comes from tools.tool.max_chain_depth.
 func NewToolMetaTool(reg *ToolRegistry, maxChainDepth int) *ToolMetaTool {
 	if maxChainDepth <= 0 {
-		maxChainDepth = agentic.DefaultToolChainDepth
+		maxChainDepth = agentic.DefaultToolDepth
 	}
 	return &ToolMetaTool{reg: reg, maxChainDepth: maxChainDepth}
 }
@@ -169,6 +173,41 @@ func (t *ToolMetaTool) Examples() []string {
 		`{"operation":"search","query":"select:python,webfetch"}`,
 		`{"operation":"exec","name":"webfetch","args":{"url":"https://example.com"}}`,
 	}
+}
+
+// ProxyTarget implements agentic.ToolProxy: an exec call displaces the tool named
+// in the arguments, so the agent boundary treats this hop as transparent — hooks,
+// confirmation and loop hints belong to the inner call. A search call (or a call
+// without a name) is not a dispatch and reports ok=false.
+func (t *ToolMetaTool) ProxyTarget(_, input string) (string, string, bool) {
+	params, err := parseToolMetaParams(input)
+	if err != nil || params.Operation != "exec" {
+		return "", "", false
+	}
+	name := strings.TrimSpace(params.Name)
+	if name == "" || name == ToolMetaName {
+		return "", "", false
+	}
+	args, err := normalizeToolArgs(params.Args)
+	if err != nil {
+		// Leave argument diagnostics to exec: the projection only needs the raw
+		// text when it is decodable.
+		args = strings.TrimSpace(string(params.Args))
+		if args == "" {
+			args = "{}"
+		}
+	}
+	return name, args, true
+}
+
+// checkDepth refuses a nested proxy hop that would exceed the cap. It is the
+// single place the chain limit is enforced, so `exec` and any future dispatch
+// path share one rule.
+func (t *ToolMetaTool) checkDepth(ctx context.Context) error {
+	if err := agentic.CheckToolDepth(ctx, t.maxChainDepth); err != nil {
+		return fmt.Errorf("tool: %w", err)
+	}
+	return nil
 }
 
 // Execute runs the proxy with a background context (base Tool contract): search
@@ -284,14 +323,12 @@ func (t *ToolMetaTool) exec(ctx context.Context, params toolMetaParams) (agentic
 		return agentic.ToolResult{}, fmt.Errorf(
 			"tool: no agent dispatch context for %q: exec must run through the guarded pipeline", name)
 	}
-	depth := agentic.ToolChainDepth(ctx)
-	if depth >= t.maxChainDepth {
-		return agentic.ToolResult{}, fmt.Errorf(
-			"tool: chain-depth cap reached (%d): refusing to exec %q from a nested tool chain",
-			t.maxChainDepth, name)
+	depth := agentic.ToolDepthFrom(ctx)
+	if err := t.checkDepth(ctx); err != nil {
+		return agentic.ToolResult{}, err
 	}
 	callID := fmt.Sprintf("%s:%d", ToolMetaName, t.seq.Add(1))
-	innerRes, runErr := dispatcher(agentic.WithToolChainDepth(ctx, depth+1), name, argsJSON, callID)
+	innerRes, runErr := dispatcher(agentic.WithToolDepth(ctx, depth+1), name, argsJSON, callID)
 	res := agentic.ToolResult{
 		Output:   wrapToolExecOutput(name, innerRes.Output),
 		Images:   innerRes.Images,

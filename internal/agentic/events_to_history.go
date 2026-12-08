@@ -131,9 +131,16 @@ func (b *historyBuilder) handleContent(ev OutputEvent) {
 
 func (b *historyBuilder) handleToolCall(ev OutputEvent) {
 	b.ensureAccum()
+	// A projected event names the tool that executed (proxy dispatch) in
+	// ToolName/ToolInput; the transcript must keep the call the model EMITTED,
+	// so the Emitted* fields win when present.
+	name, args := ev.ToolName, ev.ToolInput
+	if ev.EmittedToolName != "" {
+		name, args = ev.EmittedToolName, ev.EmittedToolInput
+	}
 	b.cur.toolCalls = append(b.cur.toolCalls, ToolCallInfo{
 		ID: ev.ToolCallID, Type: "function",
-		Name: ev.ToolName, Arguments: ev.ToolInput,
+		Name: name, Arguments: args,
 	})
 }
 

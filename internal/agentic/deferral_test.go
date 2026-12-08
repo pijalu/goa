@@ -223,7 +223,7 @@ func TestDeferralLoadedToolExecutableButUndeclared(t *testing.T) {
 			t.Fatalf("%s is declared on the wire after a reply-only load", name)
 		}
 	}
-	if _, err := agent.runTool(context.Background(), name, `{}`); err != nil {
+	if _, err := agent.runTool(context.Background(), toolHop{name: name, input: `{}`}); err != nil {
 		t.Errorf("runTool(%s) after load: %v", name, err)
 	}
 }
@@ -236,13 +236,13 @@ func TestDeferralHealPathAllowsLoadedTool(t *testing.T) {
 	agent := newDeferralProbeAgent(deferralProbeTools())
 	name := deferredProbeNames()[1]
 
-	controller := NewToolLoopController(agent.reg.CallableSchemas(), agent.reg.LoopHints(), true)
+	controller := NewToolLoopController(agent.reg.CallableSchemas(), agent.reg.LoopHints(), true, agent.proxyTarget)
 	if got := controller.PrepareCall(name, `{}`, "call-1"); got.Action != ActionDisabled {
 		t.Fatalf("precondition: unloaded %s PrepareCall = %v, want ActionDisabled", name, got.Action)
 	}
 
 	agent.reg.LoadDeferred([]string{name})
-	controller = NewToolLoopController(agent.reg.CallableSchemas(), agent.reg.LoopHints(), true)
+	controller = NewToolLoopController(agent.reg.CallableSchemas(), agent.reg.LoopHints(), true, agent.proxyTarget)
 	if got := controller.PrepareCall(name, `{}`, "call-2"); got.Action != ActionExecute {
 		t.Errorf("loaded %s PrepareCall = %v, want ActionExecute", name, got.Action)
 	}
@@ -428,7 +428,7 @@ func TestAgentSetTools_PreservesDeferredLoadedTail(t *testing.T) {
 	}
 
 	// And the loaded tool is callable again: no deferred redirect.
-	if _, err := agent.runTool(context.Background(), "d0", `{}`); err != nil {
+	if _, err := agent.runTool(context.Background(), toolHop{name: "d0", input: `{}`}); err != nil {
 		t.Errorf("d0 call after SetTools failed: %v", err)
 	}
 }
@@ -514,7 +514,7 @@ func TestRunToolDeferredRedirect(t *testing.T) {
 	// loader) and swap it in.
 	agent.reg = deferralProbeRegistry()
 
-	_, err := agent.runTool(context.Background(), "d0", `{}`)
+	_, err := agent.runTool(context.Background(), toolHop{name: "d0", input: `{}`})
 	if err == nil {
 		t.Fatal("expected deferred redirect error for unloaded d0")
 	}
@@ -526,7 +526,7 @@ func TestRunToolDeferredRedirect(t *testing.T) {
 	reg := deferralProbeRegistry()
 	agent.reg = reg
 	reg.LoadDeferred([]string{"d0"})
-	if _, err := agent.runTool(context.Background(), "d0", `{}`); err != nil {
+	if _, err := agent.runTool(context.Background(), toolHop{name: "d0", input: `{}`}); err != nil {
 		t.Errorf("d0 call after load failed: %v", err)
 	}
 }

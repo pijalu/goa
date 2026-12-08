@@ -20,13 +20,13 @@ func TestHealDirectCallAllowsUnloadedToolWhenAutoHealOn(t *testing.T) {
 	name := deferredProbeNames()[0]
 
 	// Counterfactual: the execution-side view alone does not know the name.
-	strict := NewToolLoopController(agent.reg.CallableSchemas(), agent.reg.LoopHints(), true)
+	strict := NewToolLoopController(agent.reg.CallableSchemas(), agent.reg.LoopHints(), true, agent.proxyTarget)
 	if got := strict.PrepareCall(name, `{}`, "call-1"); got.Action != ActionDisabled {
 		t.Fatalf("precondition: unloaded %s PrepareCall = %v, want ActionDisabled", name, got.Action)
 	}
 
 	agent.SetAutoHealToolCalls(true)
-	healed := NewToolLoopController(agent.healCallableSchemas(), agent.reg.LoopHints(), true)
+	healed := NewToolLoopController(agent.healCallableSchemas(), agent.reg.LoopHints(), true, agent.proxyTarget)
 	if got := healed.PrepareCall(name, `{}`, "call-2"); got.Action != ActionExecute {
 		t.Errorf("fix-tool-calls: %s PrepareCall = %v, want ActionExecute", name, got.Action)
 	}
@@ -41,13 +41,13 @@ func TestHealDirectCallExecutesUnloadedToolWhenAutoHealOn(t *testing.T) {
 	agent := newDeferralProbeAgent(deferralProbeTools())
 	name := deferredProbeNames()[0]
 
-	if _, err := agent.runTool(context.Background(), name, `{}`); err == nil ||
+	if _, err := agent.runTool(context.Background(), toolHop{name: name, input: `{}`}); err == nil ||
 		!strings.Contains(err.Error(), "deferred") {
 		t.Fatalf("precondition: unloaded %s runTool = %v, want the deferred redirect", name, err)
 	}
 
 	agent.SetAutoHealToolCalls(true)
-	if _, err := agent.runTool(context.Background(), name, `{}`); err != nil {
+	if _, err := agent.runTool(context.Background(), toolHop{name: name, input: `{}`}); err != nil {
 		t.Errorf("fix-tool-calls: runTool(%s) = %v, want execution", name, err)
 	}
 }
@@ -62,8 +62,8 @@ func TestNestedProxyDispatchBypassesDeferredGate(t *testing.T) {
 	if agent.AutoHealEnabled() {
 		t.Fatal("precondition: auto-heal must be off for this test")
 	}
-	ctx := WithToolChainDepth(context.Background(), 1)
-	if _, err := agent.runTool(ctx, name, `{}`); err != nil {
+	ctx := WithToolDepth(context.Background(), 1)
+	if _, err := agent.runTool(ctx, toolHop{name: name, input: `{}`}); err != nil {
 		t.Errorf("nested dispatch of %s = %v, want execution", name, err)
 	}
 }
@@ -78,7 +78,7 @@ func TestHealDirectCallStillRejectsUnknownTool(t *testing.T) {
 	if agent.registeredToolName("definitely-not-a-tool") {
 		t.Error("registeredToolName accepted an unregistered name")
 	}
-	if _, err := agent.runTool(context.Background(), "definitely-not-a-tool", `{}`); err == nil {
+	if _, err := agent.runTool(context.Background(), toolHop{name: "definitely-not-a-tool", input: `{}`}); err == nil {
 		t.Error("runTool executed an unregistered tool")
 	}
 }

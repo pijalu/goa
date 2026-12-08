@@ -159,7 +159,15 @@ type OutputEvent struct {
 	ToolName       string
 	ToolInput      string
 	ToolCallID     string
-	ToolResult     string
+	// EmittedToolName and EmittedToolInput carry the call exactly as the model
+	// emitted it when ToolName/ToolInput were projected for display: a proxy
+	// dispatch (agentic.ToolProxy — the core `tool` primitive) surfaces the INNER
+	// tool there, because that is the tool that runs. The transcript is
+	// append-only and pairs results by ToolCallID, so history reconstruction
+	// takes these fields when present and keeps the EMITTED call (Hard Rule 7).
+	EmittedToolName  string
+	EmittedToolInput string
+	ToolResult       string
 	Images         []string        `json:"images,omitempty"`
 	Timings        *TokenTimings   `json:"timings,omitempty"`
 	PromptProgress *PromptProgress `json:"prompt_progress,omitempty"`

@@ -31,7 +31,7 @@ func terminalHints() map[string]ToolLoopHints {
 }
 
 func TestPrepareCallExecute(t *testing.T) {
-	c := NewToolLoopController([]ToolSchema{{Name: "terminal"}}, terminalHints(), true)
+	c := NewToolLoopController([]ToolSchema{{Name: "terminal"}}, terminalHints(), true, nil)
 	d := c.PrepareCall("terminal", `{"command":"ls"}`, "c1")
 	if d.Action != ActionExecute {
 		t.Fatalf("expected execute, got %v", d.Action)
@@ -42,7 +42,7 @@ func TestPrepareCallExecute(t *testing.T) {
 }
 
 func TestPrepareCallDisabled(t *testing.T) {
-	c := NewToolLoopController([]ToolSchema{{Name: "terminal"}}, terminalHints(), true)
+	c := NewToolLoopController([]ToolSchema{{Name: "terminal"}}, terminalHints(), true, nil)
 	d := c.PrepareCall("web_search", `{"query":"x"}`, "c1")
 	if d.Action != ActionDisabled {
 		t.Fatalf("expected disabled, got %v", d.Action)
@@ -50,7 +50,7 @@ func TestPrepareCallDisabled(t *testing.T) {
 }
 
 func TestPrepareCallHealing(t *testing.T) {
-	c := NewToolLoopController([]ToolSchema{{Name: "terminal"}}, terminalHints(), true)
+	c := NewToolLoopController([]ToolSchema{{Name: "terminal"}}, terminalHints(), true, nil)
 	d := c.PrepareCall("terminal", `ls -la`, "c1")
 	if d.Action != ActionExecute {
 		t.Fatalf("expected execute, got %v", d.Action)
@@ -64,7 +64,7 @@ func TestPrepareCallHealing(t *testing.T) {
 }
 
 func TestDuplicateDetection(t *testing.T) {
-	c := NewToolLoopController([]ToolSchema{{Name: "terminal"}}, terminalHints(), true)
+	c := NewToolLoopController([]ToolSchema{{Name: "terminal"}}, terminalHints(), true, nil)
 	d1 := c.PrepareCall("terminal", `{"command":"ls"}`, "c1")
 	c.RecordResult(d1, "out", false)
 	d2 := c.PrepareCall("terminal", `{"command":"ls"}`, "c2")
@@ -74,7 +74,7 @@ func TestDuplicateDetection(t *testing.T) {
 }
 
 func TestForceFinalAnswerAfterRepeats(t *testing.T) {
-	c := NewToolLoopController([]ToolSchema{{Name: "terminal"}}, terminalHints(), true)
+	c := NewToolLoopController([]ToolSchema{{Name: "terminal"}}, terminalHints(), true, nil)
 	d1 := c.PrepareCall("terminal", `{"command":"ls"}`, "c1")
 	c.RecordResult(d1, "out", false)
 	for i := 0; i < 3; i++ {

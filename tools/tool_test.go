@@ -93,7 +93,7 @@ func recordingDispatcher(recs *[]dispatchRec, res agentic.ToolResult, runErr err
 			name:   name,
 			input:  input,
 			callID: callID,
-			depth:  agentic.ToolChainDepth(ctx),
+			depth:  agentic.ToolDepthFrom(ctx),
 		})
 		return res, runErr
 	}
@@ -439,7 +439,7 @@ func TestToolMetaTool_ExecDepthIncrements(t *testing.T) {
 	var recs []dispatchRec
 	ctx := agentic.WithToolDispatcher(context.Background(), recordingDispatcher(&recs,
 		agentic.ToolResult{Output: "ok"}, nil))
-	ctx = agentic.WithToolChainDepth(ctx, 1)
+	ctx = agentic.WithToolDepth(ctx, 1)
 
 	if _, err := tr.ExecuteContextWithResult(ctx, `{"operation":"exec","name":"echo","args":{"text":"x"}}`); err != nil {
 		t.Fatalf("exec: %v", err)
@@ -455,7 +455,7 @@ func TestToolMetaTool_ExecDepthCap(t *testing.T) {
 	var recs []dispatchRec
 	ctx := agentic.WithToolDispatcher(context.Background(), recordingDispatcher(&recs,
 		agentic.ToolResult{Output: "ok"}, nil))
-	ctx = agentic.WithToolChainDepth(ctx, 2)
+	ctx = agentic.WithToolDepth(ctx, 2)
 
 	_, err := tr.ExecuteContextWithResult(ctx, `{"operation":"exec","name":"echo","args":{"text":"x"}}`)
 	if err == nil {
@@ -472,7 +472,7 @@ func TestToolMetaTool_DefaultDepthCap(t *testing.T) {
 	var recs []dispatchRec
 	ctx := agentic.WithToolDispatcher(context.Background(), recordingDispatcher(&recs,
 		agentic.ToolResult{Output: "ok"}, nil))
-	ctx = agentic.WithToolChainDepth(ctx, agentic.DefaultToolChainDepth)
+	ctx = agentic.WithToolDepth(ctx, agentic.DefaultToolDepth)
 
 	if _, err := tr.ExecuteContextWithResult(ctx, `{"operation":"exec","name":"echo","args":{"text":"x"}}`); err == nil {
 		t.Fatal("the default cap must be enforced when the constructor gets 0")

@@ -51,11 +51,11 @@ func (a *Agent) emitEndEvent(msg Message) {
 
 func (a *Agent) emitToolCallEvent(msg Message) {
 	a.transitionTo(StateToolCall)
-	a.emitEvent(OutputEvent{
+	a.emitEvent(a.projectToolCallEvent(OutputEvent{
 		Type: EventToolCall, State: StateToolCall,
 		ToolName: msg.ToolName, ToolInput: msg.ToolInput, ToolCallID: msg.ToolCallID,
 		Metadata: msg.Metadata,
-	})
+	}))
 	a.transitionTo(StateIdle)
 }
 

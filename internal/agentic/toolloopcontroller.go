@@ -21,6 +21,15 @@ const (
 	ActionRenderHTMLRepeat ToolAction = "render_html_repeat"
 )
 
+// ToolCallProjector resolves a tool call onto the call it actually executes. A
+// proxy dispatch (agentic.ToolProxy — the core `tool` primitive) is emitted as
+// `tool{operation:"exec", name:…, args:…}` and runs a DIFFERENT tool, so the
+// loop controller must key hints, one-shot bookkeeping, status text and the
+// duplicate-call key on the INNER name; otherwise a one-shot tool reached
+// through the proxy silently loses its one-shot semantics. ok is false when the
+// call is not a dispatch (the ordinary path).
+type ToolCallProjector func(name, arguments string) (innerName, innerArguments string, ok bool)
+
 // ToolCallDecision is the controller's verdict on a parsed tool call.
 type ToolCallDecision struct {
 	Action     ToolAction
@@ -31,6 +40,12 @@ type ToolCallDecision struct {
 	Healed     bool
 	StatusText string
 	NoopResult string
+
+	// EffectiveName is the tool the outcome belongs to: the inner tool for a
+	// proxy dispatch, and equal to ToolName otherwise. Hints and one-shot
+	// bookkeeping resolve on it, while ToolName stays the EMITTED call so the
+	// transcript keeps the outer name (Hard Rule 7).
+	EffectiveName string
 }
 
 // ToolLoopController maintains per-response state for tool loops.
@@ -47,11 +62,17 @@ type ToolLoopController struct {
 	duplicateNoopCounts map[string]int
 	duplicateNoopLimit  int
 	forceFinalAnswer    bool
+	// project resolves a proxy dispatch onto its inner call, or nil when the
+	// controller has no registry to ask (previews, tests).
+	project ToolCallProjector
 }
 
 // NewToolLoopController creates a controller for a single assistant response.
-// hints may be nil when no tool supplies LoopAnnotated metadata.
-func NewToolLoopController(tools []ToolSchema, hints map[string]ToolLoopHints, autoHeal bool) *ToolLoopController {
+// hints may be nil when no tool supplies LoopAnnotated metadata. project may be
+// nil; when set, a proxy dispatch resolves onto the inner tool for hints,
+// one-shot bookkeeping, status text and duplicate detection.
+func NewToolLoopController(tools []ToolSchema, hints map[string]ToolLoopHints, autoHeal bool,
+	project ToolCallProjector) *ToolLoopController {
 	allowed := make(map[string]bool, len(tools))
 	for _, t := range tools {
 		allowed[t.Name] = true
@@ -60,6 +81,7 @@ func NewToolLoopController(tools []ToolSchema, hints map[string]ToolLoopHints, a
 		allowedToolNames:    allowed,
 		autoHeal:            autoHeal,
 		hints:               hints,
+		project:             project,
 		successfulKeys:      make(map[string]bool),
 		completedOneShot:    make(map[string]bool),
 		duplicateNoopCounts: make(map[string]int),
@@ -78,11 +100,15 @@ func (c *ToolLoopController) hintFor(name string) ToolLoopHints {
 // PrepareCall classifies a parsed tool call before execution.
 func (c *ToolLoopController) PrepareCall(name, arguments, callID string) ToolCallDecision {
 	coerced, healed := c.coerceArguments(name, arguments)
-	key := canonicalToolCallKey(name, coerced)
+	// Resolve the effective call first: a proxy dispatch acts on the tool named in
+	// its arguments, so hints, status text and the duplicate key must all resolve
+	// there.
+	effectiveName, effectiveArgs := c.resolve(name, coerced)
+	key := canonicalToolCallKey(effectiveName, effectiveArgs)
 	action := ActionExecute
 	noop := ""
 
-	if hint := c.hintFor(name); hint.OneShot && c.completedOneShot[name] {
+	if hint := c.hintFor(effectiveName); hint.OneShot && c.completedOneShot[effectiveName] {
 		action = ActionRenderHTMLRepeat
 		noop = renderHTMLRepeatNudge
 	} else if len(c.allowedToolNames) > 0 && !c.allowedToolNames[name] {
@@ -94,25 +120,47 @@ func (c *ToolLoopController) PrepareCall(name, arguments, callID string) ToolCal
 	}
 
 	return ToolCallDecision{
-		Action:     action,
-		ToolName:   name,
-		Arguments:  coerced,
-		ToolCallID: callID,
-		Key:        key,
-		Healed:     healed,
-		StatusText: c.statusFor(name, coerced),
-		NoopResult: noop,
+		Action:        action,
+		ToolName:      name,
+		Arguments:     coerced,
+		ToolCallID:    callID,
+		Key:           key,
+		Healed:        healed,
+		StatusText:    c.statusFor(effectiveName, effectiveArgs),
+		NoopResult:    noop,
+		EffectiveName: effectiveName,
 	}
+}
+
+// resolve maps a call onto the tool that actually executes. Without a projector,
+// or for a non-dispatch call, the call resolves to itself.
+func (c *ToolLoopController) resolve(name, arguments string) (string, string) {
+	if c.project == nil {
+		return name, arguments
+	}
+	if innerName, innerArgs, ok := c.project(name, arguments); ok && innerName != "" {
+		return innerName, innerArgs
+	}
+	return name, arguments
 }
 
 // RecordResult records the outcome of an executed tool call.
 func (c *ToolLoopController) RecordResult(decision ToolCallDecision, result string, isError bool) {
 	if !isError {
 		c.successfulKeys[decision.Key] = true
-		if c.hintFor(decision.ToolName).OneShot {
-			c.completedOneShot[decision.ToolName] = true
+		if c.hintFor(decision.effectiveName()).OneShot {
+			c.completedOneShot[decision.effectiveName()] = true
 		}
 	}
+}
+
+// effectiveName is the tool the decision's outcome belongs to: the inner tool
+// for a proxy dispatch, the emitted name otherwise.
+func (d ToolCallDecision) effectiveName() string {
+	if d.EffectiveName != "" {
+		return d.EffectiveName
+	}
+	return d.ToolName
 }
 
 // RecordNoop records a suppressed controller decision.
