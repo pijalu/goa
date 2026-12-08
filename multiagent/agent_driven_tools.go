@@ -47,7 +47,7 @@ func (t *RequestReviewTool) Schema() agentic.ToolSchema {
 }
 
 // Deferred reports that request_review's schema is withheld from the eager
-// block and loaded on demand via tool_search (P1). It is an opt-in-heavy
+// block and reached through the `tool` proxy (B57). It is an opt-in-heavy
 // companion tool; core tools stay eager.
 func (*RequestReviewTool) Deferred() bool { return true }
 

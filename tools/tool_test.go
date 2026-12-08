@@ -109,18 +109,19 @@ func search(t *testing.T, tr *tools.ToolMetaTool, input string) (agentic.ToolRes
 
 func TestToolMetaTool_Schema(t *testing.T) {
 	reg, _, _, _ := metaProbeSet()
-	tr := tools.NewToolMetaTool(reg, 4)
-	s := tr.Schema()
+	s := tools.NewToolMetaTool(reg, 4).Schema()
 
 	if s.Name != tools.ToolMetaName {
 		t.Fatalf("name = %q, want %q", s.Name, tools.ToolMetaName)
 	}
-	if !strings.Contains(s.Description, "echo") {
-		t.Errorf("description missing catalog entry for %q:\n%s", "echo", s.Description)
-	}
-	if strings.Contains(s.Description, "tool_search") {
-		t.Errorf("description still advertises tool_search:\n%s", s.Description)
-	}
+	props := assertProxyProperties(t, s)
+	assertOperationEnum(t, props["operation"])
+}
+
+// assertProxyProperties checks the four argument slots plus the single required
+// field, and returns the properties for further assertions.
+func assertProxyProperties(t *testing.T, s agentic.ToolSchema) map[string]interface{} {
+	t.Helper()
 	props, ok := s.Schema["properties"].(map[string]interface{})
 	if !ok {
 		t.Fatalf("schema properties = %T", s.Schema["properties"])
@@ -130,9 +131,20 @@ func TestToolMetaTool_Schema(t *testing.T) {
 			t.Errorf("schema missing property %q", want)
 		}
 	}
-	op, ok := props["operation"].(map[string]interface{})
+	req, _ := s.Schema["required"].([]string)
+	if len(req) != 1 || req[0] != "operation" {
+		t.Errorf("required = %v, want [operation]", s.Schema["required"])
+	}
+	return props
+}
+
+// assertOperationEnum checks the search|exec discriminator and the single
+// required field.
+func assertOperationEnum(t *testing.T, raw interface{}) {
+	t.Helper()
+	op, ok := raw.(map[string]interface{})
 	if !ok {
-		t.Fatalf("operation property = %T", props["operation"])
+		t.Fatalf("operation property = %T", raw)
 	}
 	rawEnum, err := json.Marshal(op["enum"])
 	if err != nil {
@@ -145,26 +157,41 @@ func TestToolMetaTool_Schema(t *testing.T) {
 	if len(enum) != 2 || enum[0] != "search" || enum[1] != "exec" {
 		t.Fatalf("operation enum = %v, want [search exec]", enum)
 	}
-	req, _ := s.Schema["required"].([]string)
-	if len(req) != 1 || req[0] != "operation" {
-		t.Errorf("required = %v, want [operation]", s.Schema["required"])
+}
+
+// The description is CONSTANT: the tool array precedes the conversation, so a
+// live name catalog here would invalidate the prefix cache whenever a tool is
+// registered or removed (bugs.md B57). It must still name both operations.
+func TestToolMetaTool_DescriptionIsConstant(t *testing.T) {
+	reg, _, _, _ := metaProbeSet()
+	desc := tools.NewToolMetaTool(reg, 4).Schema().Description
+
+	if strings.Contains(desc, "echo") {
+		t.Errorf("description embeds a live tool name (must be constant):\n%s", desc)
+	}
+	for _, want := range []string{"search", "exec"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("description does not name operation %q:\n%s", want, desc)
+		}
 	}
 }
 
-// The schema SHAPE is fixed (one discriminator + three argument slots) while
-// the description's catalog is recomputed from the live registry, so a runtime
-// registration is discoverable immediately without changing the parameters.
-func TestToolMetaTool_DescriptionTracksRegistry(t *testing.T) {
+// The schema is CONSTANT — shape and description both. The request's tool array
+// precedes every message, so a live catalog here would invalidate the whole
+// prefix cache whenever a tool is registered or removed (bugs.md B57);
+// freshness belongs in the search RESULT, which is an append.
+func TestToolMetaTool_SchemaConstantAcrossRegistrations(t *testing.T) {
 	reg, _, _, _ := metaProbeSet()
 	tr := tools.NewToolMetaTool(reg, 4)
 	before := tr.Schema()
-	if strings.Contains(before.Description, "late") {
-		t.Fatalf("description already lists a tool that is not registered:\n%s", before.Description)
-	}
 	reg.Register(&metaProbeTool{name: "late", desc: "registered at runtime", deferred: true})
 	after := tr.Schema()
-	if !strings.Contains(after.Description, "late") {
-		t.Errorf("description did not pick up the runtime registration:\n%s", after.Description)
+
+	if strings.Contains(after.Description, "late") {
+		t.Errorf("description picked up a runtime registration (must stay constant):\n%s", after.Description)
+	}
+	if after.Description != before.Description {
+		t.Errorf("description changed with the registry:\nbefore %q\nafter  %q", before.Description, after.Description)
 	}
 	beforeJSON, err := json.Marshal(before.Schema)
 	if err != nil {
@@ -176,6 +203,15 @@ func TestToolMetaTool_DescriptionTracksRegistry(t *testing.T) {
 	}
 	if string(beforeJSON) != string(afterJSON) {
 		t.Errorf("parameter schema changed with the registry:\nbefore %s\nafter  %s", beforeJSON, afterJSON)
+	}
+
+	// Freshness lands where it is free: the search result.
+	res, err := search(t, tr, `{"operation":"search"}`)
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if !strings.Contains(res.Output, "late") {
+		t.Errorf("catalog did not pick up the runtime registration:\n%s", res.Output)
 	}
 }
 
@@ -203,15 +239,12 @@ func TestToolMetaTool_SearchCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
-	for _, want := range []string{"echo", "crash"} {
+	for _, want := range []string{"echo", "crash", eager.name} {
 		if !strings.Contains(res.Output, want) {
-			t.Errorf("catalog missing %q:\n%s", want, res.Output)
+			t.Errorf("catalog missing %q (every registered tool is exec-able):\n%s", want, res.Output)
 		}
 	}
-	if strings.Contains(res.Output, eager.name) {
-		t.Errorf("catalog lists the eager tool %q:\n%s", eager.name, res.Output)
-	}
-	if strings.Contains(res.Output, "- "+tools.ToolMetaName+":") {
+	if strings.Contains(res.Output, tools.ToolMetaName+",") || strings.Contains(res.Output, ", "+tools.ToolMetaName) {
 		t.Errorf("catalog lists the proxy itself:\n%s", res.Output)
 	}
 	if res.Meta != nil {
@@ -234,7 +267,7 @@ func TestToolMetaTool_SearchSelect(t *testing.T) {
 	if len(schemas) != 2 || schemas[0].Name != "echo" || schemas[1].Name != "crash" {
 		t.Fatalf("schemas = %v, want [echo crash]", namesOf(schemas))
 	}
-	if _, ok := res.Meta[agentic.MetaLoadTools]; ok || res.Meta != nil {
+	if res.Meta != nil {
 		t.Errorf("select: must not request a load, got Meta=%v", res.Meta)
 	}
 }
@@ -276,7 +309,7 @@ func TestToolMetaTool_ExecDispatch(t *testing.T) {
 	var recs []dispatchRec
 	ctx := agentic.WithToolDispatcher(context.Background(), recordingDispatcher(&recs,
 		agentic.ToolResult{Output: "hi there", Images: []string{"pic.png"}, StopTurn: true,
-			Meta: map[string]string{agentic.MetaLoadTools: "leaked"}}, nil))
+			Meta: map[string]string{"inner-control": "leaked"}}, nil))
 
 	res, err := tr.ExecuteContextWithResult(ctx, `{"operation":"exec","name":"echo","args":{"text":"hi"}}`)
 	if err != nil {
@@ -303,7 +336,7 @@ func TestToolMetaTool_ExecDispatch(t *testing.T) {
 	if !res.StopTurn {
 		t.Error("StopTurn not forwarded")
 	}
-	if _, ok := res.Meta[agentic.MetaLoadTools]; ok {
+	if _, ok := res.Meta["inner-control"]; ok {
 		t.Errorf("inner Meta leaked to the outer result: %v", res.Meta)
 	}
 }

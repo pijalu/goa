@@ -31,7 +31,7 @@ func documentedToolNames() []string {
 			add(member)
 		}
 	}
-	for _, always := range []string{"read", "write", "edit", "search", "bash", "tool_search", "run_skill"} {
+	for _, always := range []string{"read", "write", "edit", "search", "bash", "tool", "run_skill"} {
 		add(always)
 	}
 	return names
@@ -41,8 +41,8 @@ func documentedToolNames() []string {
 // contract (bugs.md B51 docs deliverable): docs/TOOLS.md must carry a
 // `### `name“ section for EVERY tool the runtime can register.
 // /docs <tool> falls back to these sections when a tool has no embedded
-// Documentable docs, and the deferred tool_search catalog points the model
-// here — a tool without a section is invisible to autonomous discovery.
+// Documentable docs, and the `tool` proxy catalog points the model here — a
+// tool without a section is invisible to autonomous discovery.
 //
 // The heading must name the tool EXACTLY (backtick-quoted), so stale names
 // (e.g. `goa_command` for the `goa` tool, `terminal` for `terminals`) fail.
@@ -77,7 +77,7 @@ func TestDocsEngine_ResolvesEveryToolLongDoc(t *testing.T) {
 	for _, name := range names {
 		have[name] = true
 	}
-	for _, must := range []string{"generate_image", "read", "tool_search"} {
+	for _, must := range []string{"generate_image", "read", "tool"} {
 		if !have[must] {
 			t.Fatalf("documentedToolNames() is missing %q: %v", must, names)
 		}
@@ -102,8 +102,8 @@ func TestDocsEngine_ResolvesEveryToolLongDoc(t *testing.T) {
 // TestToolsDoc_MCPSectionSupportsAutonomousWork pins the autonomous-workflow
 // vocabulary in the mcp section: the model must be able to discover how to
 // connect a server (config_add), enumerate what it offers (list_servers/
-// list_tools), use it (call_tool/read_resource/get_prompt), and load the
-// deferred schema (tool_search) — without reading the Go source.
+// list_tools), use it (call_tool/read_resource/get_prompt), and reach the
+// withheld schema through the `tool` proxy — without reading the Go source.
 func TestToolsDoc_MCPSectionSupportsAutonomousWork(t *testing.T) {
 	content, err := docs.Get("TOOLS")
 	if err != nil {
@@ -116,7 +116,7 @@ func TestToolsDoc_MCPSectionSupportsAutonomousWork(t *testing.T) {
 
 	for _, marker := range []string{
 		"config_add", "list_servers", "list_tools", "call_tool",
-		"read_resource", "get_prompt", "tool_search", "invalid_params",
+		"read_resource", "get_prompt", "`tool` proxy", "invalid_params",
 		"mcp_error",
 	} {
 		if !strings.Contains(section, marker) {

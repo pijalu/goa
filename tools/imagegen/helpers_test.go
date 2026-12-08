@@ -23,7 +23,7 @@ import (
 func TestToolAccessors(t *testing.T) {
 	tool := NewTool(Environment{})
 	if !tool.Deferred() {
-		t.Error("Deferred() = false, want true: the schema is pulled in through tool_search")
+		t.Error("Deferred() = false, want true: the schema stays out of the wire tool array")
 	}
 	if got := tool.Name(); got != ToolImageGen {
 		t.Errorf("Name() = %q, want %q", got, ToolImageGen)

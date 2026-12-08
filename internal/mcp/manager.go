@@ -306,8 +306,9 @@ func (m *Manager) logf(lv agentic.Level, format string, args ...interface{}) {
 }
 
 // mcpGroupDeferralThreshold is the minimum number of tools a single MCP
-// server must expose before its tools are marked deferred (P1). Small
-// servers stay eager — the indirection is not worth it for a few schemas.
+// server must expose before its tools' schemas are withheld from the wire
+// surface. Small servers stay declared — the proxy hop is not worth it for a
+// few schemas.
 const mcpGroupDeferralThreshold = 6
 
 func (m *Manager) registerTools(server string, toolsInfo []client.ToolInfo) {
@@ -344,14 +345,14 @@ type mcpTool struct {
 	desc   string
 	schema map[string]any
 	mgr    *Manager
-	// deferred marks the tool as a P1 deferred candidate: servers exposing
-	// more than mcpGroupDeferralThreshold tools have their schemas withheld
-	// from the eager block and loaded on demand via tool_search.
+	// deferred marks the tool as withheld-eligible: servers exposing more than
+	// mcpGroupDeferralThreshold tools have their schemas kept out of the wire
+	// surface and are reached through the `tool` proxy.
 	deferred bool
 }
 
-// Deferred reports whether this MCP tool's schema is withheld from the eager
-// block (large-group servers only, P1).
+// Deferred reports whether this MCP tool's schema is withheld from the wire
+// surface (large-group servers only).
 func (t *mcpTool) Deferred() bool { return t.deferred }
 
 func (t *mcpTool) Schema() agentic.ToolSchema {

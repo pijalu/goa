@@ -72,7 +72,7 @@ func (p *toolCaptureProvider) systemPrompt() string {
 
 // assertVisibleToModel pins that the model can reach the tool: its schema
 // ships with the request, or (P1 deferred loading) the tool is named in the
-// prompt's <deferred_tools> listing so tool_search can load it on demand.
+// prompt's <deferred_tools> listing so the `tool` proxy can run it on demand.
 func assertVisibleToModel(t *testing.T, p *toolCaptureProvider, want ...string) {
 	t.Helper()
 	tools := p.advertised()

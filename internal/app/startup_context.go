@@ -15,8 +15,9 @@ import (
 
 // Startup context accounting (bugs.md B52): the fixed payload every provider
 // request carries before any conversation history — the assembled system
-// prompt plus the eager tool schemas (deferred tools ship only the
-// tool_search catalog). StartupContextBreakdown reports it per component so
+// prompt plus the declared tool schemas (withheld tools ship no schema at all;
+// they are reached through the `tool` proxy). StartupContextBreakdown reports
+// it per component so
 // waste (duplicates, stale sections, over-eager schemas) stays visible, and
 // the budget-pinning test (startup_context_test.go) keeps it bounded.
 
@@ -52,9 +53,8 @@ func (cs startupContextComponents) totalBytes() int {
 // fixed first-request payload for this session: every system-prompt section
 // plus each eager tool schema. It is pure with respect to the subsystems
 // snapshot it receives (no provider traffic), so tests and the budget guard
-// can call it repeatedly. Deferred tools are withheld by the registry and
-// appear only via the tool_search catalog; they are reported in aggregate as
-// "tool:tool_search (catalog)" inside the tool_search schema.
+// can call it repeatedly. Withheld tools never enter the request payload at
+// all; they are reached through the `tool` proxy.
 func StartupContextBreakdown(subs *subsystems) startupContextComponents {
 	out := systemPromptBreakdown(subs)
 	out = append(out, toolSchemaBreakdown(subs)...)
@@ -96,33 +96,32 @@ func systemPromptBreakdown(subs *subsystems) startupContextComponents {
 }
 
 // toolSchemaBreakdown reports what the agent registry actually sends: the
-// live registry holds every tool, and PartitionDeferred is the single source
-// of truth for the eager/deferred split, so this is exactly the schemas a
-// first request carries — eager tools + the tool_search loader (whose
-// description embeds the compact catalog). Deferred tools are counted but
-// not itemized (they ship only via the catalog).
+// live registry holds every tool, and PartitionWithheld is the single source
+// of truth for the declared/withheld split, so this is exactly the schemas a
+// first request carries. Withheld tools are counted but not itemized (their
+// schema bytes are not sent at all).
 func toolSchemaBreakdown(subs *subsystems) startupContextComponents {
 	if subs.toolRegistry == nil {
 		return nil
 	}
 	all := subs.toolRegistry.All()
-	loaderName, deferredNames := agentic.PartitionDeferred(all)
-	deferredSet := make(map[string]bool, len(deferredNames))
-	for _, n := range deferredNames {
-		deferredSet[n] = true
+	_, withheldNames := agentic.PartitionWithheld(all)
+	withheld := make(map[string]bool, len(withheldNames))
+	for _, n := range withheldNames {
+		withheld[n] = true
 	}
 	out := make(startupContextComponents, 0, len(all))
 	var eagerTotal int
-	var deferredCount int
+	var withheldCount int
 	for _, t := range all {
 		s := t.Schema()
 		b, err := json.Marshal(s)
 		if err != nil {
 			continue
 		}
-		if deferredSet[s.Name] {
-			deferredCount++
-			continue // withheld: ships only via the tool_search catalog
+		if withheld[s.Name] {
+			withheldCount++
+			continue // not in the request payload at all
 		}
 		out = append(out, StartupContextComponent{
 			Name:   "tool:" + s.Name,
@@ -141,7 +140,7 @@ func toolSchemaBreakdown(subs *subsystems) startupContextComponents {
 		Name:   "tool:eager-total",
 		Bytes:  eagerTotal,
 		Tokens: TokensFromBytes(eagerTotal),
-		Note:   fmt.Sprintf("loader=%s, %d deferred tools withheld", loaderName, deferredCount),
+		Note:   fmt.Sprintf("%d tools withheld from the request", withheldCount),
 	})
 	return out
 }

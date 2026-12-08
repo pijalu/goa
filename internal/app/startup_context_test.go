@@ -93,7 +93,7 @@ func writeFile(t *testing.T, dir, name, content string) {
 //
 // The table is the repeatable B52 measurement: system prompt sections
 // (post-budget, i.e. what is actually sent) and every eager tool schema;
-// deferred tools are withheld and ship only through the tool_search catalog.
+// withheld tools stay out of the request and are reached via the `tool` proxy.
 func TestStartupContextBreakdown(t *testing.T) {
 	subs := newStartupContextSubsystems(t)
 	if got := buildSystemPrompt(subs); !strings.Contains(got, "<project_context>") {
@@ -115,19 +115,16 @@ func TestStartupContextBreakdown(t *testing.T) {
 // table); raise the ceiling only with a fresh measured breakdown as
 // justification.
 //
-// 2026-12-08 (bugs.md B57, core `tool` primitive): 26,902 bytes measured — the
-// always-declared `tool` schema (~1,016 bytes) is now part of the fixed payload
-// WHILE the legacy tool_search loader (~575 bytes) still ships alongside it.
-// Ceiling raised to 27,600 for that interim, bounded cost; deleting the loader
-// and its deferral machinery (the next B57 step) removes the loader schema and
-// drops the total back under the previous 26,000 ceiling, at which point this
-// constant returns to 26,000.
+// 2026-12-08 (bugs.md B57, core `tool` primitive): the always-declared `tool`
+// schema (~1,016 bytes) joins the fixed payload while the retired loader schema
+// (~575 bytes) and the eager schemas of every withheld tool are gone, so the
+// pre-B57 26,000 ceiling holds again.
 func TestStartupContextBudget(t *testing.T) {
 	subs := newStartupContextSubsystems(t)
 	cs := StartupContextBreakdown(subs)
 	total := cs.totalBytes()
 
-	const maxStartupContextBytes = 27600
+	const maxStartupContextBytes = 26000
 	if total > maxStartupContextBytes {
 		t.Errorf("startup context = %d bytes, ceiling %d — the fixed payload ships with EVERY provider request; "+
 			"shrink a component (see TestStartupContextBreakdown -v) or raise the ceiling with a measured justification",

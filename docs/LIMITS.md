@@ -191,13 +191,14 @@ continue the work rather than re-read or restart it.
 | read `count` / wait `timeout` | `500` lines / `5s` | Terminal read defaults; PTY opens at 80×24. |
 | `tools.terminal.sandbox.*` | off | Command screening lists for the terminals tool; disabled by default (the internal safety blocklist still screens). |
 
-### Deferred tools (tool_search)
+### Withheld tools and the `tool` proxy
 
 | Key | Default | Description |
 |---|---|---|
-| Deferral activation threshold *(code)* | `8` deferred tools + loader present | Below this, all schemas ship eagerly (no `tool_search` indirection). |
-| `tool_search` description name list *(code)* | 64 names, then "+N more" | Name-only discovery surface in the loader schema; recomputed from the live registry on every call. |
-| `tool_search` result catalog *(code)* | `512` bytes / `80`-rune descriptions | Annotated catalog served in tool results; overflow summarized with a count line. |
+| Withholding threshold *(code)* | `2` withheld-eligible tools | Below this, every schema is declared (no proxy indirection). |
+| `tool` catalog *(code)* | `1024` bytes, 76-column name list | Name-only catalog served in a `search` RESULT (never in the wire schema); recomputed per call, overflow truncated with a "search by keyword" hint. |
+| `tool` schema *(code)* | constant | The proxy schema and description never change, so registering a tool at runtime cannot bust the prompt prefix cache. |
+| `tools.tool.max_chain_depth` | `4` | Cap on nested proxy hops (`exec` → `run_code` → `exec` …); the proxy also refuses to exec itself. |
 | `<deferred_tools>` prompt section *(code)* | `80`-rune descriptions | System-prompt listing of every withheld tool; lowest-priority section (dropped first under budget pressure). |
 
 ## Memory & dream

@@ -160,8 +160,8 @@ func detectLLMAnomalies(reqs []llmTraceRequest) []string {
 // predecessor followed by a request that recomputed the prefix from zero. This
 // is the per-request view the session footer cannot give — it only counts
 // misses — and it is what identifies a cache bust after the fact (export
-// goa-export-20261208-204715: round 17 went 57,728 → 0 cached tokens after a
-// tool_search load changed the tool array).
+// goa-export-20261208-204715: round 17 went 57,728 →0 cached tokens after a
+// tool schema change mid-session altered the tool array).
 func cacheDropAnomalies(reqs []llmTraceRequest) []string {
 	var flags []string
 	warmIdx := -1

@@ -2,7 +2,8 @@
 # T5 — Image generation: the shipped generate_image tool, end to end.
 #
 # The chat model is the deterministic mock LLM, not a local model: what this
-# scenario validates is the path *below* the model — tool_search deferral, the
+# scenario validates is the path *below* the model — schema withholding + the
+# `tool` proxy, the
 # capability gate, the model-set resolution, the codec, the wire, the file and
 # the result text. A scripted mock makes that reproducible and free, and it
 # keeps the point of the design visible: the chat model only asks, the provider
@@ -132,11 +133,11 @@ fi
 cat > "$DIR/mock-script.json" <<JSON
 {"rules": [
   {"match": "$MARKER", "tool_once": true,
-   "tool": {"name": "tool_search", "args": {"query": "select:generate_image"}}},
+   "tool": {"name": "tool", "args": {"operation": "search", "query": "select:generate_image"}}},
   {"match": "$MARKER", "tool_once": true,
-   "tool": {"name": "generate_image", "args": {$MODEL_JSON
+   "tool": {"name": "tool", "args": {"operation": "exec", "name": "generate_image", "args": {$MODEL_JSON
             "prompt": "a small red square centred on a plain white background",
-            "path": "generated-images/t5.png"}}},
+            "path": "generated-images/t5.png"}}}},
   {"match": "$MARKER", "reply": "T5 image scenario complete."}
 ]}
 JSON
@@ -189,22 +190,23 @@ if [ -e "$IMG" ]; then
   fail "T5.0 could not clear $IMG"; record T5 FAIL "stale artifact not removable"; exit 1
 fi
 
-log "T5 run: scripted tool_search -> generate_image (timeout $TIMEOUT)"
+log "T5 run: scripted tool search -> tool exec generate_image (timeout $TIMEOUT)"
 ( cd "$PROJ" && "$GOA_BIN" --prompt "$MARKER: use the tools to make one image." \
     --yes --timeout "$TIMEOUT" --no-memory --no-plugins --plain ) > "$LOG" 2>&1 || true
 
-# 1. the deferred schema was actually loaded before the call
-if grep -qE "^-- tool call tool_search" "$LOG"; then
-  pass "T5.1 generate_image schemas loaded through tool_search"
+# 1. the withheld schema was actually retrievable through the proxy's search
+if grep -qE "^-- tool call tool id=" "$LOG" && grep -q '"generate_image"' "$LOG"; then
+  pass "T5.1 generate_image schema returned by tool search"
 else
-  fail "T5.1 no tool_search tool call in headless output"; fails=$((fails+1))
+  fail "T5.1 no tool search returning the generate_image schema"; fails=$((fails+1))
 fi
 
-# 2. the tool itself ran (a real tool call, not model prose)
-if grep -qE "^-- tool call generate_image" "$LOG"; then
-  pass "T5.2 generate_image was invoked"
+# 2. the tool itself ran through the proxy (a real call, not model prose). The
+#    call line is projected to the inner name, so either spelling is the proof.
+if grep -qE "^-- tool call (tool|generate_image) id=" "$LOG"; then
+  pass "T5.2 generate_image was invoked through the proxy"
 else
-  fail "T5.2 no generate_image tool call (see $LOG)"; fails=$((fails+1))
+  fail "T5.2 no generate_image call (see $LOG)"; fails=$((fails+1))
 fi
 
 if [ -f "$IMG" ]; then

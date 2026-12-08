@@ -28,16 +28,9 @@ type ToolResult struct {
 	// model's summary response comes immediately.
 	StopTurn bool
 	// Meta carries out-of-band control data from the tool to the agent loop.
-	// Keys are tool-defined. The deferred-tool loader (tool_search) sets
-	// Meta[MetaLoadTools] to the comma-separated deferred tool names that
-	// should be exposed on the next stream round.
+	// Keys are tool-defined.
 	Meta map[string]string
 }
-
-// MetaLoadTools is the ToolResult.Meta key set by the tool_search loader to
-// request that the named deferred tools be exposed (appended to the
-// loaded-tail) on the next stream round.
-const MetaLoadTools = "load_tools"
 
 // Tool is the interface implemented by tools that can be used by an Agent.
 // Each tool must provide a schema for LLM discovery and an Execute method
@@ -86,25 +79,16 @@ type ContextResultTool interface {
 }
 
 // Deferred is an optional interface a Tool may implement to declare that its
-// schema should be withheld from the per-request eager block and exposed only
-// through the deferred-tool loader (tool_search). A deferred tool remains
-// registered and executable once the model pulls it via tool_search; before
-// that, calls are rejected with a clear redirect error.
+// schema should be withheld from the wire tool surface to save per-request
+// bytes. A withheld tool stays registered and executable: the model reaches it
+// through the core `tool` proxy (operation="exec"), whose own schema is
+// constant, so using a withheld tool never changes the request's tool array.
+// Withholding activates only when at least WithholdThreshold tools declare it.
 type Deferred interface {
 	Tool
-	// Deferred reports whether this tool's schema should be withheld from
-	// the eager block until the model loads it via tool_search.
+	// Deferred reports whether this tool's schema should be withheld from the
+	// wire surface.
 	Deferred() bool
-}
-
-// DeferredToolLoader is an optional interface a Tool may implement to serve as
-// the deferred-tool loader (tool_search). The registry keeps the loader in the
-// eager block and only activates deferral when a loader is part of the exposed
-// tool set, so withheld tools always remain loadable.
-type DeferredToolLoader interface {
-	Tool
-	// IsDeferredToolLoader identifies this tool as the deferred-tool loader.
-	IsDeferredToolLoader() bool
 }
 
 // BaseTool provides a default IsRetryable implementation that returns false.

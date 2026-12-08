@@ -99,13 +99,13 @@ type Tool struct {
 // convenience: a retried image request is billed twice (§7.7).
 func NewTool(env Environment) *Tool { return &Tool{env: env} }
 
-// Deferred withholds the schema from the per-request eager block: an image call
-// is rare, and the schema is one of the larger ones, so the model pulls it in
-// through tool_search (select:generate_image) on first use (§6.5).
+// Deferred withholds the schema from the request's tool array: an image call
+// is rare, and the schema is one of the larger ones, so the model reaches it
+// through the `tool` proxy on first use (§6.5).
 //
-// The marker is on the type, not the value, so the deferred set stays a pure
+// The marker is on the type, not the value, so the withheld set stays a pure
 // naming question — the gate decides whether the tool exists at all, and an
-// unregistered tool also leaves the tool_search catalog.
+// unregistered tool also leaves the discovery catalog.
 func (*Tool) Deferred() bool { return true }
 
 // Name returns the tool name.

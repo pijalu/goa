@@ -23,12 +23,12 @@ import (
 // All/AllDocumented/Match). Registered tools are written from the TUI goroutine
 // (/config, /tools), MCP connect/disconnect, and plugin load, while the agent
 // path reads the live registry on every request
-// (ToolSearchTool.Schema/ExecuteWithResult → deferredTools → All).
+// (ToolMetaTool.Schema/ExecuteWithResult → All).
 //
 // The lock must never be held across a call into a registered tool — or into any
 // code outside this type: a tool's Schema() can re-enter the registry
-// (ToolSearchTool.Schema() derives its deferred-tool listing from the live
-// registry via All()), which would deadlock a non-reentrant mutex. That makes
+// (ToolMetaTool search derives its catalog from the live registry via All()),
+// which would deadlock a non-reentrant mutex. That makes
 // mu a leaf lock, so it can never participate in a lock cycle with a caller's
 // own mutex (plugins' completionsMu, acp_driver's mu, the TUI/subsystems locks).
 type ToolRegistry struct {

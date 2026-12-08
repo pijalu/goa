@@ -394,36 +394,46 @@ func TestRefreshToolRegistry_FallsBackToRegistry(t *testing.T) {
 	}
 }
 
-// deferredProbeSet builds a registry whose deferral is ACTIVE: the tool_search
-// loader plus at least agentic.DeferralThreshold deferred-eligible tools, which
+// withheldProbeSet builds a registry whose withholding is ACTIVE: at least
+// agentic.WithholdThreshold deferred-eligible tools plus the `tool` proxy, which
 // is what makes the withheld partition real at session start.
-func deferredProbeSet() *tools.ToolRegistry {
+func withheldProbeSet() *tools.ToolRegistry {
 	reg := tools.NewToolRegistry()
 	reg.Register(&probeTool{name: "read"})
-	for i := 0; i < agentic.DeferralThreshold; i++ {
-		reg.Register(&probeTool{name: fmt.Sprintf("deferred%d", i), deferred: true})
+	for i := 0; i < agentic.WithholdThreshold; i++ {
+		reg.Register(&probeTool{name: fmt.Sprintf("withheld%d", i), deferred: true})
 	}
-	reg.Register(tools.NewToolSearchTool(reg))
+	reg.Register(tools.NewToolMetaTool(reg, 0))
 	return reg
 }
 
-// TestRuntimeToggle_KeepsDeferredTail pins that a runtime toggle does not
-// disturb the deferred loaded-tail: the set pushed by ApplyToolToggle is the
-// same session-shaped set a start would push, so the tools the model already
-// pulled through tool_search stay loaded (append-only) instead of reverting to
-// "deferred, not loaded" — which would make the next call fail with the
-// deferred redirect (bugs.md "Tools are disabled out of the blue", C2).
-func TestRuntimeToggle_KeepsDeferredTail(t *testing.T) {
-	cfg := &config.Config{}
-	h := newLiveToggleHarnessWithRegistry(t, cfg, deferredProbeSet())
+// declaredToolNames returns the names the provider request declares for reg —
+// the wire surface of the same partition the agent applies.
+func declaredToolNames(reg *tools.ToolRegistry) []string {
+	var names []string
+	for _, s := range agentic.NewToolRegistry(reg.All()).Schemas() {
+		names = append(names, s.Name)
+	}
+	return names
+}
 
-	if _, unloaded := h.am.DeferredStatus("deferred0"); !unloaded {
-		t.Fatal("precondition: deferred0 must start deferred and unloaded")
+// TestRuntimeToggle_KeepsWithheldToolsRegistered pins that a runtime toggle does
+// not disturb the withheld partition: the tool set ApplyToolToggle pushes is the
+// same session-shaped set a start would push, so a tool whose schema is off the
+// wire surface stays registered and executable through the `tool` proxy instead
+// of being dropped by the re-push (bugs.md "Tools are disabled out of the blue",
+// C2).
+func TestRuntimeToggle_KeepsWithheldToolsRegistered(t *testing.T) {
+	cfg := &config.Config{}
+	h := newLiveToggleHarnessWithRegistry(t, cfg, withheldProbeSet())
+
+	// Precondition: the partition is real — withheld0 is registered but undeclared.
+	if _, ok := h.reg.Get("withheld0"); !ok {
+		t.Fatal("precondition: withheld0 must be registered")
 	}
-	if got := h.am.LoadDeferredTools([]string{"deferred0"}); len(got) != 1 || got[0] != "deferred0" {
-		t.Fatalf("precondition: LoadDeferredTools = %v, want [deferred0]", got)
+	if containsName(declaredToolNames(h.reg), "withheld0") {
+		t.Fatalf("precondition: withheld0 must not be declared, got %v", declaredToolNames(h.reg))
 	}
-	before := h.am.LoadedDeferred()
 
 	h.ctx.ToolFactory = func(name string) (agentic.Tool, bool) {
 		if name != "verify" {
@@ -440,11 +450,15 @@ func TestRuntimeToggle_KeepsDeferredTail(t *testing.T) {
 	if !containsName(h.agentToolNames(), "verify") {
 		t.Fatalf("precondition: the toggled tool must have been pushed: %v", h.agentToolNames())
 	}
-	if _, unloaded := h.am.DeferredStatus("deferred0"); unloaded {
-		t.Error("the toggle re-partitioned the tool set: deferred0 reverted to not-loaded")
-	}
-	if got := h.am.LoadedDeferred(); len(got) != len(before) || (len(got) == 1 && got[0] != before[0]) {
-		t.Errorf("LoadedDeferred = %v after the toggle, want %v", got, before)
+	// The withheld tools survive the re-push: still registered, still off the
+	// wire surface, so the proxy can still run them by name.
+	for _, name := range []string{"withheld0", "withheld1"} {
+		if !containsName(h.agentToolNames(), name) {
+			t.Errorf("the toggle dropped the withheld tool %q: %v", name, h.agentToolNames())
+		}
+		if containsName(declaredToolNames(h.reg), name) {
+			t.Errorf("the toggle declared the withheld tool %q: %v", name, declaredToolNames(h.reg))
+		}
 	}
 }
 

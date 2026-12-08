@@ -626,7 +626,7 @@ func emitPluginChat(s *subsystems, msg string) {
 }
 
 // pluginToolWrapper adapts a plugin's JavaScript tool to agentic.Tool.
-// It is Deferred so tool_search withholds it from the default tool set and
+// It is Deferred so its schema stays out of the default tool set and
 // serves it on keyword discovery + select: loading.
 type pluginToolWrapper struct {
 	agentic.BaseTool
@@ -635,7 +635,8 @@ type pluginToolWrapper struct {
 	execute     func(map[string]any) (interface{}, error)
 }
 
-// Deferred marks plugin tools as deferred-load tools visible via tool_search.
+// Deferred marks plugin tools as withheld-schema tools reachable via the `tool`
+// proxy.
 func (p *pluginToolWrapper) Deferred() bool { return true }
 
 func (p *pluginToolWrapper) Schema() agentic.ToolSchema {

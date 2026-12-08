@@ -75,7 +75,7 @@ func TestRefreshImageGenToolRegistersWhenGateOpen(t *testing.T) {
 
 // TestRefreshImageGenToolClosesWhenDisabled covers the master switch, including the
 // second half of the promise: turning it off removes the tool everywhere, because an
-// unregistered tool also leaves the tool_search catalog.
+// unregistered tool also leaves the `tool` proxy catalog.
 func TestRefreshImageGenToolClosesWhenDisabled(t *testing.T) {
 	s := imageWiring(t, imageWiringConfig("sk-test", nil))
 	s.refreshImageGenTool()
@@ -134,7 +134,7 @@ func TestImageGenToolNameMatchesRenderer(t *testing.T) {
 }
 
 // TestImageGenToolIsDeferred pins the schema-cost decision (§6.5): the loader must
-// find it, so it is withheld from the eager block and pulled through tool_search.
+// find it, so it is withheld from the tool array and run through the proxy.
 func TestImageGenToolIsDeferred(t *testing.T) {
 	s := imageWiring(t, imageWiringConfig("sk-test", nil))
 	s.refreshImageGenTool()

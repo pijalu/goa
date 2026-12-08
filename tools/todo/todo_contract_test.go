@@ -12,8 +12,9 @@ import (
 	"github.com/pijalu/goa/core/goal"
 )
 
-// TestTodoListTool_DeferredAndRetryable pins the on-demand loading contract:
-// todo_list is deferred (schema fetched via tool_search) and never retried.
+// TestTodoListTool_DeferredAndRetryable pins the withheld-schema contract:
+// todo_list is withheld (schema kept out of the request, reached through the
+// `tool` proxy) and never retried.
 func TestTodoListTool_DeferredAndRetryable(t *testing.T) {
 	tool := &TodoListTool{}
 	if !tool.Deferred() {
@@ -36,8 +37,8 @@ func TestTodoListTool_SchemaShape(t *testing.T) {
 		t.Errorf("Name = %q, want todo_list", schema.Name)
 	}
 	// The description is the model's only always-visible usage guidance (the
-	// schema is deferred: this line ships in the <deferred_tools> listing and
-	// the tool_search catalog). It must say WHEN to reach for the tool.
+	// schema is withheld: this line ships in the <deferred_tools> listing and
+	// the proxy catalog). It must say WHEN to reach for the tool.
 	for _, want := range []string{"ulti-step", "in_progress", "done"} {
 		if !strings.Contains(schema.Description, want) {
 			t.Errorf("Description missing when-to-use guidance %q: %q", want, schema.Description)

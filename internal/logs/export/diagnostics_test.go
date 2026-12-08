@@ -233,7 +233,7 @@ func TestParseLLMUsage(t *testing.T) {
 // export was missing: the footer counted CM:4 while diagnostics/trace.json held
 // no token numbers at all, so a reader could not tell WHICH request recomputed
 // the prefix (export goa-export-20261208-204715, round 17: 57,728 -> 0 cached
-// after a tool_search load grew the tool array).
+// after a tool list change grew the tool array).
 func TestBuildLLMTrace_CacheDropAnomaly(t *testing.T) {
 	warm := `data: {"usage":{"prompt_tokens":57728,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":53056}}}`
 	cold := `data: {"usage":{"prompt_tokens":69735,"completion_tokens":41,"prompt_tokens_details":{"cached_tokens":0}}}`

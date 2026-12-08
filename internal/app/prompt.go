@@ -82,9 +82,9 @@ func buildSystemPromptSections(subs *subsystems) []systemPromptSection {
 	// <mcp_instructions> block.
 	add("mcp-instructions", buildMCPInstructionsSection(subs))
 
-	// 7. Deferred tools listing — name + short description for every tool the
-	// agent registry withholds behind tool_search, so the model knows these
-	// exist and can pull details/schemas on demand (bugs.md 2026-08-26).
+	// 7. Withheld tools listing — name + short description for every tool the
+	// agent registry keeps out of the request's tool array, so the model knows
+	// these exist and can reach them through the `tool` proxy (bugs.md B57).
 	// Appended LAST on purpose: applySystemPromptBudget drops trailing
 	// sections first, and this listing is the lowest-priority context.
 	add("deferred-tools", deferredToolsSection(subs))
@@ -151,13 +151,13 @@ func buildMCPInstructionsSection(subs *subsystems) string {
 	return b.String()
 }
 
-// deferredDescRunes caps each deferred tool's short description in the
-// <deferred_tools> listing (mirrors the tool_search catalog cap).
+// deferredDescRunes caps each withheld tool's short description in the
+// <deferred_tools> listing.
 const deferredDescRunes = 80
 
-// deferredToolsSection renders the system-prompt listing of deferred tools
+// deferredToolsSection renders the system-prompt listing of withheld tools
 // from the app registry as filtered for the current mode. Returns "" when
-// there is no registry or deferral does not activate for this tool set.
+// there is no registry or nothing is withheld for this tool set.
 func deferredToolsSection(subs *subsystems) string {
 	if subs.toolRegistry == nil {
 		return ""
@@ -166,13 +166,14 @@ func deferredToolsSection(subs *subsystems) string {
 }
 
 // renderDeferredToolsSection builds the <deferred_tools> block: one line per
-// withheld tool (name + capped one-line description) plus the load
-// instruction. PartitionDeferred is the single source of truth for which
-// tools are actually withheld, so the prompt can never advertise a tool the
-// agent registry would serve eagerly. Pure function for unit testing.
+// withheld tool (name + capped one-line description) plus the invocation
+// instruction. The section is disclosure only — withholding is a payload
+// decision, not a permission one: every withheld tool is registered and
+// executable, and PartitionWithheld is the single source of truth for which
+// ones the request does not declare. Pure function for unit testing.
 func renderDeferredToolsSection(toolsList []agentic.Tool) string {
-	_, deferred := agentic.PartitionDeferred(toolsList)
-	if len(deferred) == 0 {
+	_, withheld := agentic.PartitionWithheld(toolsList)
+	if len(withheld) == 0 {
 		return ""
 	}
 	desc := make(map[string]string, len(toolsList))
@@ -182,11 +183,11 @@ func renderDeferredToolsSection(toolsList []agentic.Tool) string {
 	}
 	var b strings.Builder
 	b.WriteString("<deferred_tools>\n")
-	b.WriteString("These tools exist but their schemas are withheld to save context. " +
-		"Two ways to use one: (1) run tool_search with query \"select:<name>\" — the reply carries the full schema and makes the tool callable from then on; " +
-		"(2) call tool with {\"operation\":\"exec\",\"name\":\"<name>\",\"args\":{...}} — it runs any registered tool by name and needs no load. " +
-		"Calls to unloaded deferred tools from anywhere else are rejected.")
-	for _, name := range deferred {
+	b.WriteString("These tools exist but their schemas are not in your tool list (withheld to save context). " +
+		"Run any of them through the `tool` proxy: {\"operation\":\"exec\",\"name\":\"<name>\",\"args\":{...}} — " +
+		"it validates the arguments against the tool's own schema and applies every policy a direct call would. " +
+		"If you need a tool's exact schema first, ask tool with {\"operation\":\"search\",\"query\":\"select:<name>\"}.")
+	for _, name := range withheld {
 		fmt.Fprintf(&b, "\n- %s: %s", name, desc[name])
 	}
 	b.WriteString("\n</deferred_tools>")

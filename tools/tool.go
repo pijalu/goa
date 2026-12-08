@@ -23,16 +23,11 @@ import (
 const ToolMetaName = "tool"
 
 const (
-	// catalogBudget caps the compact catalog text (name + one-line description)
-	// served in search RESULTS. The catalog is the model's discovery surface; it
-	// must stay small.
-	catalogBudget = 512
-	// catalogDescriptionRunes caps each tool's one-line description in the
-	// catalog.
-	catalogDescriptionRunes = 80
-	// nameCatalogBudget caps how many names the schema description embeds
-	// before summarizing the remainder.
-	nameCatalogBudget = 64
+	// catalogBudget caps the compact catalog text (the name list) served in
+	// search RESULTS. The catalog is the model's discovery surface; it must
+	// stay small. It rides in a result (an append to the conversation), never
+	// in the wire tool array, so growing it cannot bust the prompt cache.
+	catalogBudget = 1024
 	// selectPrefix marks an exact-name search query.
 	selectPrefix = "select:"
 )
@@ -40,11 +35,12 @@ const (
 // ToolMetaTool is the core `tool` primitive: one always-declared function with
 // an `operation` discriminator.
 //
-//	operation:"search" — discovery. Empty query returns the compact catalog,
+//	operation:"search" — discovery. Empty query returns the compact catalog
+//	                     (every registered tool, names only),
 //	                     "select:Name1,Name2" returns exact schemas, anything
 //	                     else matches names/descriptions. Discovery carries NO
-//	                     load state: nothing is "loaded", nothing becomes
-//	                     callable, the reply is information only.
+//	                     state: nothing is "loaded", nothing becomes callable,
+//	                     the reply is information only.
 //	operation:"exec"   — run any registered tool by name. The call re-enters the
 //	                     agent's guarded pipeline through agentic.ToolDispatcher,
 //	                     so guard policy, solo policy, confirmation, jail, hooks
@@ -64,8 +60,8 @@ const (
 // capped by maxChainDepth so exec → run_code → exec → … cannot recurse without
 // bound.
 //
-// The resolver is shared with ToolSearchTool (search_catalog below) so both
-// surfaces answer discovery queries identically.
+// The resolver answers one question: which tools are searchable, and what do
+// their schemas look like?
 type ToolMetaTool struct {
 	agentic.BaseTool
 	// reg is the app-level live registry: catalog, schema lookup and the inner
@@ -95,10 +91,11 @@ func NewToolMetaTool(reg *ToolRegistry, maxChainDepth int) *ToolMetaTool {
 	return &ToolMetaTool{reg: reg, maxChainDepth: maxChainDepth}
 }
 
-// Schema returns the proxy schema. Its shape is fixed — one enum discriminator
-// plus the three argument slots — while the description embeds the compact
-// catalog, recomputed from the live registry on every call so runtime toggles
-// are reflected immediately (a cached list went stale, bugs.md 2026-08-26).
+// Schema returns the proxy schema. Its shape AND description are constant: the
+// request's tool array sits before every message, so anything volatile here
+// (a live tool-name list, a count, an "and N more" tail) would invalidate the
+// whole prefix cache the moment a tool is registered or removed. Freshness
+// lives in the search RESULT instead, which is an append to the conversation.
 func (t *ToolMetaTool) Schema() agentic.ToolSchema {
 	return agentic.ToolSchema{
 		Name:        ToolMetaName,
@@ -131,15 +128,14 @@ func (t *ToolMetaTool) Schema() agentic.ToolSchema {
 	}
 }
 
-// description returns the proxy schema description: query semantics plus the
-// compact name-only catalog. Both are cheap and the name list is a fallback
-// discovery surface for contexts without goa's app system prompt (sub-agents,
-// skill runners).
+// description returns the constant proxy schema description. It names both
+// operations and how to discover the rest; the tool set itself is never
+// embedded here (see Schema).
 func (t *ToolMetaTool) description() string {
-	return "Discover and run any registered tool. operation=search: empty query returns the catalog, " +
-		"'select:Name1,Name2' returns exact schemas, keywords match names and descriptions (discovery only, " +
-		"nothing is loaded). operation=exec: run one tool by name with args, validated against its own schema.\n\n" +
-		t.catalog().nameCatalog()
+	return "Discover and run any registered tool. operation=search: empty query returns the catalog of every " +
+		"tool you can run, 'select:Name1,Name2' returns exact schemas, keywords match names and descriptions " +
+		"(discovery only, nothing is loaded). operation=exec: run one tool by name with args, validated against " +
+		"its own schema. Use exec for any tool whose schema is not in your tool list."
 }
 
 // ShortDoc implements tools/common.Documentable.
@@ -382,9 +378,9 @@ func (t *ToolMetaTool) catalog() *searchCatalog {
 
 // --- shared discovery resolver -------------------------------------------
 //
-// searchCatalog is the load-state-free resolver behind both discovery surfaces
-// (the `tool` proxy and the legacy tool_search loader). It answers one
-// question: which tools are searchable, and what do their schemas look like?
+// searchCatalog is the resolver behind the `tool` proxy's discovery operation.
+// It answers one question: which tools are searchable, and what do their
+// schemas look like?
 
 // matchKind classifies a discovery query.
 type matchKind int
@@ -421,17 +417,16 @@ func newSearchCatalog(reg *ToolRegistry, header string, skip ...string) *searchC
 	return c
 }
 
-// searchable returns the discovery-visible tools (deferred-eligible ones today;
-// the set collapses once deferral is retired), minus skipped names.
+// searchable returns the discovery-visible tools: every registered tool the
+// proxy can run (itself excluded — a proxy must not advertise itself as an
+// exec target). Declared and withheld tools are both listed: the catalog tells
+// the model what it CAN run, which is exactly what exec accepts.
 func (c *searchCatalog) searchable() []agentic.Tool {
 	if c.reg == nil {
 		return nil
 	}
 	var out []agentic.Tool
 	for _, tool := range c.reg.All() {
-		if d, ok := tool.(agentic.Deferred); !ok || !d.Deferred() {
-			continue
-		}
 		if c.skip[tool.Schema().Name] {
 			continue
 		}
@@ -506,60 +501,60 @@ func (c *searchCatalog) schemaJSON(names []string) (string, error) {
 	return string(out), nil
 }
 
-// catalogText returns the compact catalog (name + one-line description),
-// recomputed from the live registry on every call, always listing at least one
-// tool, with overflow summarized.
+// catalogText returns the compact catalog: the header, then one comma-wrapped
+// name list of every tool the proxy can run, with a hint line naming the two
+// query forms. Names only — descriptions are one `search <keyword>` away, and
+// keeping the catalog to names means it stays inside catalogBudget however many
+// MCP servers or plugins are registered.
 func (c *searchCatalog) catalogText() string {
 	tools := c.searchable()
 	var b strings.Builder
 	b.WriteString(c.header)
 	b.WriteString("\n")
-	listed := 0
+	if len(tools) == 0 {
+		b.WriteString("(none registered)\n")
+		b.WriteString(catalogHint)
+		return b.String()
+	}
+	names := make([]string, 0, len(tools))
 	for _, tool := range tools {
-		s := tool.Schema()
-		line := fmt.Sprintf("- %s: %s\n", s.Name, firstRunes(s.Description, catalogDescriptionRunes))
-		// Always list at least one; after that, respect the budget.
-		if listed > 0 && b.Len()+len(line) > catalogBudget {
-			break
-		}
-		b.WriteString(line)
-		listed++
+		names = append(names, tool.Schema().Name)
 	}
-	if remaining := len(tools) - listed; remaining > 0 {
-		fmt.Fprintf(&b, "- … and %d more\n", remaining)
+	body := b.String() + wrapNameList(names, catalogLineWidth)
+	if len(body) > catalogBudget {
+		// Extremely wide tool sets (many MCP servers): keep the head of the
+		// list, drop the tail, and say how to reach the rest.
+		body = body[:catalogBudget] + "\n… catalog truncated: search by keyword\n"
 	}
-	return b.String()
+	return body + catalogHint
 }
 
-// nameCatalog returns the compact, name-only list embedded in a schema
-// description.
-func (c *searchCatalog) nameCatalog() string {
-	tools := c.searchable()
+// catalogLineWidth is the soft wrap width of the catalog name list.
+const catalogLineWidth = 76
+
+// wrapNameList renders names as an indented, comma-separated list wrapped at
+// width.
+func wrapNameList(names []string, width int) string {
 	var b strings.Builder
-	b.WriteString(c.header)
-	b.WriteString("\n")
-	listed := 0
-	for _, tool := range tools {
-		if listed == nameCatalogBudget {
-			break
+	col := 2
+	for i, name := range names {
+		if i > 0 {
+			if col+2+len(name) > width {
+				b.WriteString("\n")
+				col = 2
+			} else {
+				b.WriteString(", ")
+				col += 2
+			}
 		}
-		b.WriteString("- ")
-		b.WriteString(tool.Schema().Name)
-		b.WriteString("\n")
-		listed++
+		b.WriteString(name)
+		col += len(name)
 	}
-	if remaining := len(tools) - listed; remaining > 0 {
-		fmt.Fprintf(&b, "- … and %d more\n", remaining)
-	}
+	b.WriteString("\n")
 	return b.String()
 }
 
-// firstRunes returns the first n runes of s on a single line.
-func firstRunes(s string, n int) string {
-	s = strings.SplitN(s, "\n", 2)[0]
-	runes := []rune(s)
-	if len(runes) > n {
-		return string(runes[:n]) + "…"
-	}
-	return s
-}
+// catalogHint closes the catalog with the query forms that turn a name into an
+// invocation (select:) and a name into a schema (keyword / select:).
+const catalogHint = "Quote a name in select:Name1,Name2 for its full schema; any keyword matches names and descriptions. " +
+	"Run one with {\"operation\":\"exec\",\"name\":\"<name>\",\"args\":{...}}."

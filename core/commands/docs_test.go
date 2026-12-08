@@ -39,8 +39,8 @@ func TestToolSummaryLine_StripsSPDXHeader(t *testing.T) {
 	}
 }
 
-// fakeDeferredTool is a tool whose schema is withheld from the prompt and
-// loaded on demand via tool_search (implements agentic.Deferred).
+// fakeDeferredTool is a tool whose schema is withheld from the request and
+// reached through the `tool` proxy (implements agentic.Deferred).
 type fakeDeferredTool struct {
 	fakeTool
 }
@@ -59,11 +59,11 @@ func (f *descTool) Schema() agentic.ToolSchema {
 func (f *descTool) Execute(string) (string, error) { return "ok", nil }
 func (f *descTool) IsRetryable(error) bool         { return false }
 
-// TestListTools_PartitionsEagerAndDeferred verifies /tools groups tools into
-// "Default part of prompt" and "Must use search", marks deferred tools with
-// the 🔍 icon and a "via tool_search" label, and does not truncate
+// TestListTools_PartitionsDeclaredAndWithheld verifies /tools groups tools into
+// "Default part of prompt" and "Withheld from the prompt", marks withheld tools
+// with the 🔍 icon and a "via `tool`" label, and does not truncate
 // descriptions.
-func TestListTools_PartitionsEagerAndDeferred(t *testing.T) {
+func TestListTools_PartitionsDeclaredAndWithheld(t *testing.T) {
 	reg := tools.NewToolRegistry()
 	longDesc := "This is a deliberately long tool description that exceeds sixty characters to prove the list view no longer truncates it."
 	reg.Register(&descTool{name: "read", desc: "Read a file."})
@@ -80,11 +80,11 @@ func TestListTools_PartitionsEagerAndDeferred(t *testing.T) {
 	if !strings.Contains(text, "Default part of prompt") {
 		t.Errorf("expected eager section header, got:\n%s", text)
 	}
-	if !strings.Contains(text, "Must use search") {
-		t.Errorf("expected deferred section header, got:\n%s", text)
+	if !strings.Contains(text, "Withheld from the prompt") {
+		t.Errorf("expected withheld section header, got:\n%s", text)
 	}
-	if !strings.Contains(text, "🔍 via tool_search") {
-		t.Errorf("expected deferred tools marked with 🔍 via tool_search, got:\n%s", text)
+	if !strings.Contains(text, "🔍 via `tool`") {
+		t.Errorf("expected withheld tools marked with the proxy label, got:\n%s", text)
 	}
 	if !strings.Contains(text, longDesc) {
 		t.Errorf("description was truncated; expected full text, got:\n%s", text)
@@ -93,14 +93,14 @@ func TestListTools_PartitionsEagerAndDeferred(t *testing.T) {
 		t.Errorf("found truncation ellipsis in output:\n%s", text)
 	}
 	// Counts line reports the split.
-	if !strings.Contains(text, "4 tool(s) available (2 in prompt, 2 searchable)") {
-		t.Errorf("expected eager/deferred counts, got:\n%s", text)
+	if !strings.Contains(text, "4 tool(s) available (2 in prompt, 2 withheld)") {
+		t.Errorf("expected declared/withheld counts, got:\n%s", text)
 	}
 }
 
-// TestListTools_AllEager verifies the deferred section is omitted when no
-// tool is deferred.
-func TestListTools_AllEager(t *testing.T) {
+// TestListTools_AllDeclared verifies the withheld section is omitted when every
+// tool is declared.
+func TestListTools_AllDeclared(t *testing.T) {
 	reg := tools.NewToolRegistry()
 	reg.Register(&descTool{name: "read", desc: "Read a file."})
 
@@ -112,16 +112,16 @@ func TestListTools_AllEager(t *testing.T) {
 	if !strings.Contains(text, "Default part of prompt") {
 		t.Errorf("expected eager section header, got:\n%s", text)
 	}
-	if strings.Contains(text, "Must use search") {
-		t.Errorf("did not expect a deferred section, got:\n%s", text)
+	if strings.Contains(text, "Withheld from the prompt") {
+		t.Errorf("did not expect a withheld section, got:\n%s", text)
 	}
-	if !strings.Contains(text, "1 tool(s) available (1 in prompt, 0 searchable)") {
+	if !strings.Contains(text, "1 tool(s) available (1 in prompt, 0 withheld)") {
 		t.Errorf("expected counts, got:\n%s", text)
 	}
 }
 
 // TestShowToolDetail_DeferredAvailability verifies the detail view announces
-// whether a tool is in the prompt or must be loaded via tool_search.
+// whether a tool is declared in the request or reached through the proxy.
 func TestShowToolDetail_DeferredAvailability(t *testing.T) {
 	reg := tools.NewToolRegistry()
 	reg.Register(&descTool{name: "read", desc: "Read a file."})
@@ -131,8 +131,11 @@ func TestShowToolDetail_DeferredAvailability(t *testing.T) {
 	if err := showToolDetail(w, reg, "webfetch"); err != nil {
 		t.Fatalf("showToolDetail: %v", err)
 	}
-	if !strings.Contains(w.Text(), "🔍 Must use search") {
-		t.Errorf("expected deferred availability line, got:\n%s", w.Text())
+	if !strings.Contains(w.Text(), "🔍 Schema not in the prompt") {
+		t.Errorf("expected withheld availability line, got:\n%s", w.Text())
+	}
+	if !strings.Contains(w.Text(), "`tool` proxy") {
+		t.Errorf("availability line must name the proxy, got:\n%s", w.Text())
 	}
 
 	w2 := newWriter()

@@ -33,7 +33,7 @@ type ToolCallResult struct {
 	Err      error
 	StopTurn bool
 	// Meta carries out-of-band control data from the tool's ToolResult.
-	// tool_search sets Meta[MetaLoadTools] to request deferred-tool loads.
+	// Meta is tool-defined control data (see ToolResult.Meta).
 	Meta map[string]string
 }
 

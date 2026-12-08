@@ -114,32 +114,14 @@ func (a *Agent) ReasoningEffort() ReasoningEffort {
 // The updated list takes effect on the next provider call without losing the
 // current conversation history.
 //
-// The rebuilt registry preserves the deferred loaded-tail: tools the model
-// pulled with tool_search stay loaded (append-only, provider-cache stable)
-// instead of silently reverting to "deferred, not loaded" — which made the
-// next call to such a tool hit the deferred-status redirect (bugs.md "Tools
-// are disabled out of the blue", C2). Names that are no longer deferred in the
-// new set are skipped by LoadDeferred, so a genuinely removed tool is not
-// resurrected.
+// The rebuilt registry recomputes the wire surface from the new set. No tool
+// carries load state, so nothing has to be reapplied: every registered tool is
+// executable whether or not its schema is declared.
 func (a *Agent) SetTools(tools []Tool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	loaded := loadedDeferredOf(a.reg)
 	a.cfg.Tools = tools
 	a.reg = NewToolRegistry(tools)
-	if len(loaded) > 0 {
-		a.reg.LoadDeferred(loaded)
-	}
-}
-
-// loadedDeferredOf snapshots the loaded-tail of a registry for re-application
-// to a rebuilt one. Nil-safe (an Agent may be constructed without a registry
-// in tests).
-func loadedDeferredOf(reg ToolLookup) []string {
-	if reg == nil {
-		return nil
-	}
-	return reg.LoadedDeferred()
 }
 
 // Tools returns a copy of the agent's current tool set. Use with SetTools to
@@ -150,43 +132,6 @@ func (a *Agent) Tools() []Tool {
 	out := make([]Tool, len(a.cfg.Tools))
 	copy(out, a.cfg.Tools)
 	return out
-}
-
-// DeferredStatus reports whether name names a deferred tool that has not been
-// loaded yet on this agent's live registry (with the loader's name), so hosts,
-// commands and tests can observe the deferred state without reaching into the
-// registry. Nil-safe: an agent without a registry reports ("", false).
-func (a *Agent) DeferredStatus(name string) (loaderName string, unloaded bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.reg == nil {
-		return "", false
-	}
-	return a.reg.DeferredStatus(name)
-}
-
-// LoadedDeferred returns the names of the deferred tools already exposed on
-// this agent's live registry, in load order (append-only). Nil-safe.
-func (a *Agent) LoadedDeferred() []string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.reg == nil {
-		return nil
-	}
-	return a.reg.LoadedDeferred()
-}
-
-// LoadDeferredTools exposes deferred tools by name on this agent's live
-// registry — the same append-only operation the tool_search loader performs
-// when the model selects tools. Hosts use it to preload tools a known next
-// turn needs; names that are not deferred in the current set are skipped.
-func (a *Agent) LoadDeferredTools(names []string) []string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.reg == nil {
-		return nil
-	}
-	return a.reg.LoadDeferred(names)
 }
 
 // SteeringSource supplies mid-turn steering messages typed by the user while

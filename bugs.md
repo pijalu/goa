@@ -284,3 +284,51 @@ It now runs once, for the tool that actually executes:
   on the inner name (RED-verified: 2×2 before the fix), confirmation resolves the inner name once,
   the projected event vs. emitted history pair, OneShot hints on the inner tool (with a
   no-projector counterfactual), and the depth cap refusing through a `run_code`-shaped nested hop.
+
+### Progress — stage 3: the loader is gone (2026-12-08)
+
+`tool_search` no longer exists: no type, no registration, no reference in the tree.
+
+Deleted (net −1,872 lines in the stage-3 diff):
+
+- `tools/tool_search.go` + `tools/tool_search_test.go`; its resolver (`searchCatalog`) lives on
+  inside `tools/tool.go`, behind the proxy's `search` operation, now over **every** registered tool
+  except the proxy itself (declared and withheld alike — the catalog answers "what can I run").
+- `agentic.DeferredToolLoader`, the loader leg of the partition (`PartitionDeferred` →
+  `PartitionWithheld`, `DeferralThreshold` → `WithholdThreshold`), `LoadDeferred`,
+  `LoadedDeferred`, `DeferredStatus`, `CallableSchemas` → `ExecutableSchemas`, `loadedSet` /
+  `loadedOrder` / `loadedSchemas`, `MetaLoadTools`, `applyToolLoadRequests`,
+  `directDeferredCallAllowed`, the `runTool` deferred redirect, the `ExecutableCatalog` /
+  `healCallableSchemas` hop (the heal gate now reads `ExecutableSchemas` directly), and
+  `AgentManager.{DeferredStatus,LoadedDeferred,LoadDeferredTools}`.
+- `internal/agentic/deferral_test.go` and the four assertions that pinned the frozen-surface /
+  "executable but undeclared" behaviour (they encoded the bug).
+
+Constant schema: `ToolMetaTool.Schema()` no longer derives a name catalog from the live registry —
+description and parameters are fixed, so the wire tool array is byte-identical for the life of the
+process. Freshness moved into the `search` RESULT (`catalogBudget` 1024 B).
+
+Bug found and fixed while rewriting the registry tests: `PartitionWithheld` returned the
+below-threshold set in map-iteration order, so a tool set smaller than the threshold produced a
+NON-DETERMINISTIC wire surface — a silent prompt-prefix cache buster. The declared list is now
+sorted in both branches (`TestToolRegistry_Schemas_Ordered`, 3 attempts).
+
+Migration surface, all moved: `/tools` list + detail wording (`Withheld from the prompt`,
+`🔍 via `tool``), the `<deferred_tools>` prompt block (proxy instruction only), the startup-context
+accounting note, `docs/TOOLS.md` (new "Withheld tools and the `tool` proxy" section, `### `tool``
+reference, per-tool deferred notes), `docs/LIMITS.md`, `e2e/t5_imagegen.sh` (scripts
+`tool search` → `tool exec generate_image`), `e2e/README.md`, and the regenerated `web/*.html`.
+
+Ceilings restored: `tools/schema_size_test.go` total 23,500 → **22,000** — and honestly, since the
+test now measures the DECLARED payload (`agentic.ToolRegistry.Schemas()`), which is what a request
+ships: 13,279 B. `internal/app/startup_context_test.go` 27,600 → **26,000**, measured 25,788 B.
+
+Tests rewritten rather than deleted: proxy visibility + wire-surface stability for a
+plugin-registered tool (`internal/app/plugins_tool_proxy_test.go`), the runtime-toggle property
+that withheld tools survive a re-push (`core/commands/tool_lifecycle_runtime_test.go`), heal-path
+callability of a withheld tool with its wire-surface counterfactual
+(`internal/agentic/heal_direct_test.go`), and the schema-constant-across-registrations pin
+(`tools/tool_test.go`).
+
+Gates: `go build ./...`, `go vet ./...`, `staticcheck ./...`, `gocognit -over 15`, `gocyclo -over
+12` clean; `go test -count=1 -race ./...` green.

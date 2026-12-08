@@ -95,7 +95,7 @@ func (t *Tool) Execute(input string) (string, error) {
 }
 
 // Deferred marks the lsp tool as opt-in: its schema is withheld from the
-// per-request eager block and loaded on demand via tool_search.
+// per-request tool array and reached through the `tool` proxy.
 func (*Tool) Deferred() bool { return true }
 
 // ExecuteContext runs the lsp tool, honoring cancellation so a hung language

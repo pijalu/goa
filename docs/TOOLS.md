@@ -58,38 +58,39 @@ func (r *ToolRegistry) Schemas() []agentic.ToolSchema
 func (r *ToolRegistry) AllDocumented() []DocumentedTool
 ```
 
-## Deferred loading (tool_search)
+## Withheld tools and the `tool` proxy
 
-Some tools are **deferred**: they stay registered and executable, but their
-call schemas are withheld from every request to save context. Deferral
-activates when the session's tool set contains the `tool_search` loader and
-at least 2 deferred-eligible tools (`agentic.DeferralThreshold`); otherwise
-all schemas ship eagerly.
+Some tools are **withheld**: they stay registered and executable, but their
+call schemas are kept out of every request to save context. Withholding
+activates when at least 2 tools declare it (`agentic.WithholdThreshold`);
+otherwise every schema is declared.
 
-The model discovers deferred tools from two surfaces:
-
-- The system prompt `<deferred_tools>` block lists every withheld tool with a
-  one-line description, plus the load instruction.
-- The `tool_search` schema itself carries a compact name-only list (fallback
-  for sub-agents that do not receive goa's app system prompt).
-
-Loading is explicit and on demand:
+The model reaches a withheld tool through the always-declared `tool` proxy,
+which names the tool in its **arguments** rather than in the function name:
 
 ```
-tool_search {"query": "select:lsp,verify"}   // load exact tools
-tool_search {"query": "language server"}     // discovery only (no load)
+tool {"operation":"exec","name":"lsp","args":{"operation":"definition", ...}}
+tool {"operation":"search"}                          // full catalog
+tool {"operation":"search","query":"select:lsp,verify"}  // exact schemas
+tool {"operation":"search","query":"language server"}    // keyword discovery
 ```
 
-`select:` returns the full schemas in the tool reply and marks the tools
-callable from the next round on. The request's tool array is **never**
-mutated by a load: the rendered prompt is `[system][tools…][messages…]`, so
-appending a schema would land before the whole conversation and invalidate
-the provider prefix cache (re-billing every token) — the schema therefore
-travels in the tool result, which is a cache-safe append to the history.
-Calling an unloaded deferred tool is rejected with an error naming the exact
-`select:` remedy. Runtime toggles (`/tools:*`, `/config`, MCP connect /
-disconnect, plugin load/unload) are announced to the model as one batched
-`[goa-tools]` user message listing what was enabled/disabled.
+`search` is information only: nothing is "loaded" and nothing becomes
+callable, because everything registered is already callable through `exec`.
+`exec` re-enters the guarded pipeline, so guard policy, solo policy,
+confirmation, jail and hooks apply to the inner call exactly as for a direct
+call; its arguments are validated against the inner tool's own schema first.
+
+The request's tool array is therefore **constant**: registering a tool at
+runtime (`/tools:*`, `/config`, MCP connect / disconnect, plugin load/unload)
+changes neither the declared schemas nor `prompt_cache_key`. Runtime toggles
+are still announced to the model as one batched `[goa-tools]` user message
+listing what was enabled/disabled, and the system prompt's
+`<deferred_tools>` block lists every withheld tool with a one-line
+description plus the proxy invocation form.
+
+The proxy cannot exec itself, and nested chains (`exec` → `run_code` →
+`exec` …) are capped by `tools.tool.max_chain_depth` (default 4).
 
 ## Tool Reference
 
@@ -309,9 +310,9 @@ Runs Python code using the embedded gpython interpreter. Each call gets a
 fresh isolated interpreter context with stdout and stderr captured. Supports
 Python 3.4 language subset and stdlib modules provided by gpython.
 
-**Deferred:** like other opt-in-heavy tools, the `python` schema loads on
-demand via `tool_search select:python` (see "Deferred loading" above); it
-stays registered and executable once loaded.
+**Withheld:** like other opt-in-heavy tools, the `python` schema stays out
+of the request and runs through the `tool` proxy (see "Withheld tools" above):
+`{"operation":"exec","name":"python","args":{...}}`.
 
 **Parameters:**
 | Field | Type | Description |
@@ -341,7 +342,7 @@ fan-out/fan-in patterns, and parsing intermediate results without shipping
 each step through the model. Like `python`, it runs in the embedded gpython
 interpreter.
 
-**Deferred:** loads on demand via `tool_search select:run_code`.
+**Withheld:** run it through the `tool` proxy: `{"operation":"exec","name":"run_code","args":{...}}`.
 
 **Parameters:**
 | Field | Type | Description |
@@ -595,8 +596,10 @@ capability. Turn it off with `tools.image_generation.enabled: false`; see
 `docs/CONFIGURATION.md` for the block and
 [the kill switch](CONFIGURATION.md#image-generation).
 
-It is a **deferred** tool: its schema is not in the always-on prompt. Load it
-with `tool_search` (`select:generate_image`) before the first call.
+It is a **withheld** tool: its schema is not in the request's tool array. Run
+it through the `tool` proxy (`{"operation":"exec","name":"generate_image","args":{...}}`),
+or ask for its schema first with
+`{"operation":"search","query":"select:generate_image"}`.
 
 **Where you see it, and where you change it.** Three inventories list it and
 they agree, because all three read the same live registry:
@@ -798,7 +801,7 @@ goa runs and are shared with other agent-mcp clients. Goa auto-starts the
 daemon itself; no `agent-mcp` executable installation is required. **Enabled
 by default** (opt out with
 `tools.enabled.mcp: false`); like other deferred tools the full schema
-loads on demand via `tool_search select:mcp`.
+loads on demand through the `tool` proxy (`{"operation":"exec","name":"mcp","args":{...}}`).
 
 **Actions:** `list_servers`, `list_tools`, `call_tool`, `list_resources`,
 `read_resource`, `list_prompts`, `get_prompt`, `config_add`, `shutdown`.
@@ -823,23 +826,28 @@ entries on its next client call. `/docs mcp` has the full action reference.
 failures), `internal_error`. Unknown server/tool names are parameter
 mistakes — run `list_servers` / `list_tools` first.
 
-### `tool_search` — Search and load deferred tools
+### `tool` — Discover or run any registered tool
 
-The deferred-tool loader: heavyweight/opt-in tool schemas are withheld from
-the per-request prompt and replaced by a compact name-only catalog embedded
-in `tool_search`'s own description. Call it to discover deferred tools and
-pull their full schemas into context before the first call.
+The single entry point for every tool whose schema is not declared in the
+request. It keeps the provider's function-name vocabulary fixed: the tool you
+want is named in the `name` argument, not in the function name, so
+registering a tool at runtime never changes the wire tool array and never
+invalidates the prompt cache.
 
 **Parameters:**
 | Field | Type | Description |
 |-------|------|-------------|
-| `query` | string | Tool name or keyword. `select:webfetch,memento` loads exact tools; plain keywords match names/descriptions (discovery only) (required) |
+| `operation` | string | `search` (discovery) or `exec` (run one tool) (required) |
+| `query` | string | search only: empty returns the catalog, `select:Name1,Name2` returns exact schemas, anything else matches names/descriptions |
+| `name` | string | exec only: exact registered tool name |
+| `args` | object \| string | exec only: the inner tool's arguments (a JSON string is accepted too) |
 
-Loaded schemas stay callable for the rest of the session without changing
-the request payload: the agent's execution view (`CallableSchemas`) grows,
-the wire view (`Schemas`) does not. A call to a deferred tool that has not
-been loaded yet returns a redirect to `tool_search select:<name>` rather
-than failing.
+`search` carries no state — nothing is loaded, nothing becomes callable.
+`exec` validates `args` against the inner tool's own schema (a violation
+returns a validation error naming the failing field and executes nothing) and
+re-enters the full guarded pipeline, so permissions, confirmation, jail and
+hooks behave exactly as for a direct call. Withheld tools are ordinary
+registered tools: there is no load step and no redirect.
 
 ### `run_skill` — Execute a skill
 

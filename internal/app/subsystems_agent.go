@@ -62,8 +62,8 @@ func initBaseSubsystems(cfg *config.Config, projectDir string, headless bool) ba
 	// Scheduler tools (P18/TL2): persistent job store + model-facing
 	// schedule_create/delete/list. Gated by tools.enabled.schedule (B46
 	// minimal default tool set: OFF by default, toggleable via /tools) —
-	// their schemas are deferred to tool_search; the model loads them on
-	// demand, after which they execute normally. The store is always built:
+	// their schemas are withheld from the request; the model runs them through
+	// the `tool` proxy. The store is always built:
 	// schedules persist and fire regardless of the tool gate.
 	scheduleStore := newScheduleStore(scheduleStorePath(projectDir))
 	if cfg.Tools.Enabled.Schedule {

@@ -42,10 +42,10 @@ const (
 	maxToolDescriptionChars = 500
 	// maxGoalDescriptionChars caps the goal tool description (spec-grade).
 	maxGoalDescriptionChars = 3600
-	// maxToolSearchDescriptionChars caps the tool_search loader description:
-	// its base text plus the compact deferred-tool catalog (P1). The catalog
-	// itself is bounded by catalogBudget in tools/tool_search.go.
-	maxToolSearchDescriptionChars = 1100
+	// maxToolProxyDescriptionChars caps the core `tool` proxy description. Its
+	// text is constant (no live catalog — see tools/tool.go rule on the wire
+	// surface), so the bound is a plain description budget.
+	maxToolProxyDescriptionChars = 600
 	// maxToolSchemaJSONBytes caps the total JSON payload (description +
 	// parameter schema) of each non-goal tool, so parameter-schema bloat is
 	// bounded too — the per-description cap alone does not catch it.
@@ -53,20 +53,18 @@ const (
 	// maxGoalSchemaJSONBytes caps the goal tool's total JSON payload; its
 	// parameter surface (11 actions) is inherently larger than other tools.
 	maxGoalSchemaJSONBytes = 5000
-	// maxToolSearchSchemaJSONBytes caps the loader's total JSON payload
-	// (description incl. catalog + one-field parameter schema).
-	maxToolSearchSchemaJSONBytes = 1400
+	// maxToolProxySchemaJSONBytes caps the proxy's total JSON payload
+	// (description + the four-field parameter schema). The catalog it serves
+	// rides in a search RESULT, never here.
+	maxToolProxySchemaJSONBytes = 1400
 	// maxTotalSchemaJSONBytes caps the combined JSON payload of the default
 	// tool set (descriptions + parameter schemas).
 	//
-	// 23500 rather than the pre-proxy 22000: the core `tool` primitive (bugs.md
-	// B57) is an ADDED always-declared schema (~1.0KB) while the legacy
-	// tool_search loader (~0.6KB) still ships alongside it. Deleting the loader
-	// and its deferral machinery — the next B57 step — brings the default set
-	// back under the old ceiling; the number goes back to 22000 then. Raising it
-	// here keeps the guard honest in the meantime instead of silently disabling
-	// it.
-	maxTotalSchemaJSONBytes = 23500
+	// Back to 22000: the ceiling now guards the DECLARED payload, the only one
+	// the request ships. The core `tool` primitive (bugs.md B57) is always
+	// declared (~1.0KB) and it REPLACED the retired loader schema (~0.6KB)
+	// plus the eager schemas of every withheld tool, so the old number holds.
+	maxTotalSchemaJSONBytes = 22000
 )
 
 func defaultToolSet() []agentic.Tool {
@@ -101,14 +99,14 @@ func defaultToolSet() []agentic.Tool {
 		&multiagent.RequestReviewTool{},
 		&multiagent.DelegateTool{},
 	}
-	// The P1 loader (tool_search) is registered last at runtime so its
-	// catalog sees the full deferred set; mirror that here by building a
-	// registry with all tools and then appending the loader.
+	// The `tool` proxy is registered last at runtime (it reads the live
+	// registry), so mirror that here: build a registry over the whole set and
+	// append the proxy.
 	reg := tools.NewToolRegistry()
 	for _, t := range list {
 		reg.Register(t)
 	}
-	return append(list, tools.NewToolSearchTool(reg), tools.NewToolMetaTool(reg, 0))
+	return append(list, tools.NewToolMetaTool(reg, 0))
 }
 
 func TestToolDescriptionSizeCeilings(t *testing.T) {
@@ -118,10 +116,10 @@ func TestToolDescriptionSizeCeilings(t *testing.T) {
 		switch s.Name {
 		case "goal":
 			ceiling = maxGoalDescriptionChars
-		case "tool_search", tools.ToolMetaName:
-			// The loader and the `tool` proxy both embed the compact tool
-			// catalog; its size is bounded separately by catalogBudget.
-			ceiling = maxToolSearchDescriptionChars
+		case tools.ToolMetaName:
+			// The proxy is the one tool whose description is deliberately
+			// larger: it must teach both operations without embedding state.
+			ceiling = maxToolProxyDescriptionChars
 		}
 		if len(s.Description) > ceiling {
 			t.Errorf("tool %q description = %d chars, ceiling %d — tool descriptions are sent with every LLM request; keep them dense",
@@ -144,10 +142,9 @@ func TestPerToolSchemaJSONCeiling(t *testing.T) {
 		switch s.Name {
 		case "goal":
 			ceiling = maxGoalSchemaJSONBytes
-		case "tool_search", tools.ToolMetaName:
-			// The loader and proxy schemas carry the compact catalog; the total
-			// is bounded by the catalog budget.
-			ceiling = maxToolSearchSchemaJSONBytes
+		case tools.ToolMetaName:
+			// The proxy carries four properties (operation/query/name/args).
+			ceiling = maxToolProxySchemaJSONBytes
 		}
 		if len(b) > ceiling {
 			t.Errorf("tool %q schema = %d JSON bytes total, ceiling %d — description AND parameter schema ship with every LLM request; keep both dense",
@@ -157,69 +154,70 @@ func TestPerToolSchemaJSONCeiling(t *testing.T) {
 }
 
 func TestTotalToolSchemaJSONCeiling(t *testing.T) {
+	total := schemaBytes(t, wireSchemas(t))
+	if total > maxTotalSchemaJSONBytes {
+		t.Errorf("wire tool schemas = %d JSON bytes total, ceiling %d — this payload ships with every LLM request",
+			total, maxTotalSchemaJSONBytes)
+	}
+	t.Logf("wire tool schemas: %d JSON bytes (~%d tokens)", total, total/4)
+}
+
+// wireSchemas returns the schemas the provider request actually declares for
+// the default tool set: everything that is not withheld. It is the payload the
+// total ceiling guards.
+func wireSchemas(t *testing.T) []agentic.ToolSchema {
+	t.Helper()
+	return agentic.NewToolRegistry(defaultToolSet()).Schemas()
+}
+
+// schemaBytes is the combined marshalled size of schemas.
+func schemaBytes(t *testing.T, schemas []agentic.ToolSchema) int {
+	t.Helper()
 	total := 0
-	for _, tl := range defaultToolSet() {
-		s := tl.Schema()
+	for _, s := range schemas {
 		b, err := json.Marshal(s)
 		if err != nil {
 			t.Fatalf("marshal %s: %v", s.Name, err)
 		}
 		total += len(b)
 	}
-	if total > maxTotalSchemaJSONBytes {
-		t.Errorf("default tool schemas = %d JSON bytes total, ceiling %d — this payload ships with every LLM request",
-			total, maxTotalSchemaJSONBytes)
-	}
-	t.Logf("default tool schemas: %d JSON bytes (~%d tokens)", total, total/4)
+	return total
 }
 
-// TestDeferredToolSchemaCeiling asserts that with P1 deferred loading active
-// (≥ deferralThreshold deferred-eligible tools + a tool_search loader), the
-// per-request schema payload is partitioned: the stable eager block +
-// tool_search catalog, with deferred tools withheld until loaded. The
-// partitioned payload must be measurably smaller than the full set — the
-// point of P1.
-func TestDeferredToolSchemaCeiling(t *testing.T) {
+// TestWithheldToolSchemaCeiling asserts that the partition is real: tools
+// marked Deferred keep their schemas off the wire surface, so the per-request
+// payload is the declared block alone (plus the constant `tool` proxy), and
+// every withheld tool stays reachable through that proxy. The declared payload
+// must be measurably smaller than the full set — the point of withholding.
+func TestWithheldToolSchemaCeiling(t *testing.T) {
 	full := 0
 	for _, tl := range defaultToolSet() {
-		s := tl.Schema()
-		b, err := json.Marshal(s)
-		if err != nil {
-			t.Fatalf("marshal %s: %v", s.Name, err)
-		}
-		full += len(b)
+		full += schemaBytes(t, []agentic.ToolSchema{tl.Schema()})
 	}
 
-	// Build the agentic registry over the same set; the loader is present and
-	// the deferred count is ≥ threshold, so deferral must be active.
+	// Build the agentic registry over the same set: enough tools declare
+	// Deferred, so the partition must withhold them.
 	reg := agentic.NewToolRegistry(defaultToolSet())
 
-	// Verify deferral actually activated: at least one deferred tool is
-	// withheld from the eager view.
+	// Verify withholding actually activated: at least one schema is off the
+	// wire surface.
 	first := reg.Schemas()
 	if len(first) >= len(defaultToolSet()) {
-		t.Fatalf("deferral did not activate: partitioned view has %d schemas, full set %d (loader missing or deferred count < threshold)",
+		t.Fatalf("withholding did not activate: partitioned view has %d schemas, full set %d (deferred count < threshold)",
 			len(first), len(defaultToolSet()))
 	}
 
-	partitioned := 0
-	for _, s := range first {
-		b, err := json.Marshal(s)
-		if err != nil {
-			t.Fatalf("marshal %s: %v", s.Name, err)
-		}
-		partitioned += len(b)
-	}
+	partitioned := schemaBytes(t, first)
 
-	// The partitioned view must be measurably smaller (P1 goal: drop the
-	// ~17KB full payload toward core ≈ 8–10KB + catalog ≈ 0.5KB). Use a
-	// clear relative margin so the guard is about the win, not a fixed number
-	// that drifts as descriptions evolve.
+	// The partitioned view must be measurably smaller (goal: drop the ~22KB
+	// full payload toward the declared core set). Use a clear relative margin
+	// so the guard is about the win, not a fixed number that drifts as
+	// descriptions evolve.
 	const minRelativeDrop = 0.15
 	if partitioned > int(float64(full)*(1-minRelativeDrop)) {
-		t.Errorf("deferred partition = %d JSON bytes vs full %d (drop %.1f%%) — P1 requires a measurable drop (≥%.0f%%)",
+		t.Errorf("withheld partition = %d JSON bytes vs full %d (drop %.1f%%) — withholding requires a measurable drop (≥%.0f%%)",
 			partitioned, full, 100*float64(full-partitioned)/float64(full), 100*minRelativeDrop)
 	}
-	t.Logf("full tool schemas: %d JSON bytes; partitioned (eager+catalog): %d bytes (drop %.1f%%)",
+	t.Logf("full tool schemas: %d JSON bytes; partitioned (declared): %d bytes (drop %.1f%%)",
 		full, partitioned, 100*float64(full-partitioned)/float64(full))
 }

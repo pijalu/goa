@@ -67,7 +67,7 @@ unset = silent). Point a throwaway project at it with
 | `t2_companion.sh` | Companion qwen+qwythos, agent-driven **and** framework-driven | seeded `state.json` headless + `ptydrive` TUI `/companion:framework` |
 | `t3_goals_companion.sh` | Goals + companion | `goa --goal` headless with seeded companion |
 | `t4_all.sh` | Orchestration + goals + companion | `ptydrive` TUI `/orchestrate:new` (binds a goal) with seeded companion |
-| `t5_imagegen.sh` | `generate_image` through a text-only chat model | headless `tool_search` discovery + one real generation (free on a Codex login; `GOA_IMAGE_E2E=1` allows a paid provider) |
+| `t5_imagegen.sh` | `generate_image` through a text-only chat model | headless `tool` proxy discovery (`tool` search) + one real generation through `tool` exec (free on a Codex login; `GOA_IMAGE_E2E=1` allows a paid provider) |
 
 ## Live / spend (`imagegen_probe.sh`)
 

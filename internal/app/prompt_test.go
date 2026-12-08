@@ -642,8 +642,8 @@ func TestAvailableSkillsSection_FiltersModelInvocable(t *testing.T) {
 	}
 }
 
-// deferredSectionProbe / loader stubs exercise renderDeferredToolsSection
-// without depending on concrete goa tools.
+// deferredSectionProbe stubs a withheld tool: Deferred()==true keeps its schema
+// off the wire surface, so the system prompt advertises it instead.
 
 type deferredSectionProbe struct {
 	agentic.BaseTool
@@ -659,27 +659,14 @@ func (p *deferredSectionProbe) Schema() agentic.ToolSchema {
 
 func (p *deferredSectionProbe) Execute(input string) (string, error) { return "", nil }
 
-type sectionLoaderProbe struct{ agentic.BaseTool }
-
-func (l *sectionLoaderProbe) IsDeferredToolLoader() bool { return true }
-
-func (l *sectionLoaderProbe) Schema() agentic.ToolSchema {
-	return agentic.ToolSchema{Name: "tool_search", Description: "loader"}
-}
-
-func (l *sectionLoaderProbe) Execute(input string) (string, error) { return "", nil }
-
-// buildSectionSet returns a tool set that crosses the deferral threshold:
-// 8 deferred probes + 2 eager tools + the loader.
+// buildSectionSet returns a tool set that crosses the withholding threshold:
+// 8 withheld probes + 1 declared tool.
 func buildSectionSet(longDesc bool) []agentic.Tool {
 	desc := "short description"
 	if longDesc {
 		desc = strings.Repeat("very long ", 20)
 	}
-	set := []agentic.Tool{
-		&sectionLoaderProbe{},
-		&mockTool{name: "bash"},
-	}
+	set := []agentic.Tool{&mockTool{name: "bash"}}
 	names := []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"}
 	for i, n := range names {
 		d := desc
@@ -691,15 +678,15 @@ func buildSectionSet(longDesc bool) []agentic.Tool {
 	return set
 }
 
-// The system prompt lists every withheld deferred tool with its short
-// description and the select: load instruction (bugs.md 2026-08-26).
+// The system prompt lists every withheld tool with its short description and the
+// proxy invocation instruction (bugs.md B57).
 func TestRenderDeferredToolsSection(t *testing.T) {
 	got := renderDeferredToolsSection(buildSectionSet(false))
 	for _, want := range []string{
 		"<deferred_tools>", "</deferred_tools>",
 		"- alpha:", "- bravo:", "- charlie:", "- delta:", "- echo:",
 		"- foxtrot:", "- golf:", "- hotel:",
-		`tool_search`, `select:<name>`,
+		"`tool` proxy", `select:<name>`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("section missing %q:\n%s", want, got)
@@ -711,23 +698,15 @@ func TestRenderDeferredToolsSection(t *testing.T) {
 	}
 }
 
-// Below the activation threshold (or without a loader) nothing is advertised.
-func TestRenderDeferredToolsSection_InactiveDeferral(t *testing.T) {
-	// One deferred-eligible tool is below DeferralThreshold (2): no section.
+// Below the activation threshold nothing is withheld, so nothing is advertised.
+func TestRenderDeferredToolsSection_BelowThreshold(t *testing.T) {
+	// One withheld-eligible tool is below WithholdThreshold (2): no section.
 	small := []agentic.Tool{
-		&sectionLoaderProbe{},
+		&mockTool{name: "bash"},
 		&deferredSectionProbe{name: "alpha", desc: "d"},
 	}
 	if got := renderDeferredToolsSection(small); got != "" {
-		t.Errorf("deferral below threshold must render no section, got:\n%s", got)
-	}
-
-	noLoader := []agentic.Tool{&mockTool{name: "bash"}}
-	for i := 0; i < 10; i++ {
-		noLoader = append(noLoader, &deferredSectionProbe{name: fmt.Sprintf("p%d", i), desc: "d"})
-	}
-	if got := renderDeferredToolsSection(noLoader); got != "" {
-		t.Errorf("no loader must render no section, got:\n%s", got)
+		t.Errorf("withholding below threshold must render no section, got:\n%s", got)
 	}
 }
 

@@ -445,7 +445,7 @@ func showToolDetail(out core.OutputWriter, reg core.ToolRegistry, name string) e
 	writeFmt(out, "🔧 Tool: %s\n", schema.Name)
 	writeStr(out, ansi.RepeatHorizontal(40)+"\n")
 	if isDeferredTool(tool) {
-		writeStr(out, "  🔍 Must use search — schema withheld from the prompt; the model loads it via tool_search or runs it through the `tool` proxy (operation=exec) before calling it directly.\n")
+		writeStr(out, "  🔍 Schema not in the prompt — the model runs it through the `tool` proxy (operation=exec) or asks for its schema (operation=search).\n")
 	} else {
 		writeStr(out, "  Default part of prompt — schema always shipped to the model.\n")
 	}
@@ -547,9 +547,9 @@ func listTools(out core.OutputWriter, reg core.ToolRegistry) error {
 
 	all := reg.All()
 
-	// Partition into the eager set (schema shipped in the system prompt on
-	// every request) and the deferred set (schema withheld; the model loads
-	// it on demand via the tool_search tool).
+	// Partition into the declared set (schema shipped in the tool array on
+	// every request) and the withheld set (no schema in the request; reached
+	// through the `tool` proxy).
 	var eager, deferred []agentic.Tool
 	for _, t := range all {
 		if isDeferredTool(t) {
@@ -570,14 +570,14 @@ func listTools(out core.OutputWriter, reg core.ToolRegistry) error {
 	}
 
 	if len(deferred) > 0 {
-		writeStr(out, "\n**Must use search** (via tool_search, or run it through the `tool` proxy's exec operation)\n\n")
+		writeStr(out, "\n**Withheld from the prompt** (run through the `tool` proxy's exec operation)\n\n")
 		writeStr(out, "| Tool | Description |\n| --- | --- |\n")
 		for _, t := range deferred {
-			writeFmt(out, "| `%s` | 🔍 via tool_search — %s |\n", t.Schema().Name, mdTableCell(toolSummaryLine(t.Schema().Description)))
+			writeFmt(out, "| `%s` | 🔍 via `tool` — %s |\n", t.Schema().Name, mdTableCell(toolSummaryLine(t.Schema().Description)))
 		}
 	}
 
-	writeFmt(out, "\n%d tool(s) available (%d in prompt, %d searchable). Use /tools:name for details, or /docs:TOOLS for the full reference.\n", len(all), len(eager), len(deferred))
+	writeFmt(out, "\n%d tool(s) available (%d in prompt, %d withheld). Use /tools:name for details, or /docs:TOOLS for the full reference.\n", len(all), len(eager), len(deferred))
 	return nil
 }
 
@@ -588,7 +588,7 @@ func mdTableCell(s string) string {
 }
 
 // isDeferredTool reports whether a tool's schema is withheld from the
-// per-request eager block and exposed only through the tool_search loader.
+// per-request tool array and reachable through the `tool` proxy.
 func isDeferredTool(t agentic.Tool) bool {
 	d, ok := t.(agentic.Deferred)
 	return ok && d.Deferred()

@@ -118,9 +118,9 @@ func TestToolRegistryUnregister(t *testing.T) {
 	}
 }
 
-// reentrantTool derives its schema from the live registry, exactly like
-// ToolSearchTool (Schema → nameCatalog → deferredTools → reg.All). Register and
-// the read paths must never hold the registry lock across Schema().
+// reentrantTool derives its schema from the live registry, exactly like the
+// `tool` proxy (Schema → searchCatalog → reg.All). Register and the read paths
+// must never hold the registry lock across Schema().
 type reentrantTool struct {
 	name string
 	reg  *ToolRegistry
@@ -166,7 +166,7 @@ func churnRegistry(reg *ToolRegistry, worker int) {
 }
 
 // readRegistry performs the reads the agent path does on every request
-// (tool_search → deferredTools → All, plus lookup and match).
+// (the `tool` proxy catalog → All, plus lookup and match).
 func readRegistry(reg *ToolRegistry, t *testing.T) {
 	for i := 0; i < registryRaceIterations; i++ {
 		if len(reg.All()) == 0 {
@@ -185,7 +185,7 @@ func readRegistry(reg *ToolRegistry, t *testing.T) {
 // TestToolRegistry_ConcurrentRegisterAndAll is the RED test for the
 // unsynchronized registry: writers (TUI /config, /tools, MCP connect, plugin
 // load) register/unregister while the agent path reads the live registry on
-// every request (tool_search → deferredTools → All). Before the RWMutex the
+// every request (the `tool` proxy catalog → All). Before the RWMutex the
 // -race build reports a data race (and All can observe a torn map); after the
 // fix it must be clean and the stable tool must always survive.
 func TestToolRegistry_ConcurrentRegisterAndAll(t *testing.T) {
@@ -367,7 +367,7 @@ func TestToolRegistry_AllWhileSchemaReenters(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		reg.Register(&reentrantTool{name: "tool_search", reg: reg})
+		reg.Register(&reentrantTool{name: "reentrant", reg: reg})
 		reg.Register(&reentrantDocTool{
 			testDocTool: testDocTool{testTool: testTool{name: "docs"}, shortDoc: "d"},
 			reg:         reg,
@@ -386,7 +386,7 @@ func TestToolRegistry_AllWhileSchemaReenters(t *testing.T) {
 		t.Fatal("deadlock: the registry lock is held across a call into a registered tool")
 	}
 
-	if _, ok := reg.Get("tool_search"); !ok {
+	if _, ok := reg.Get("reentrant"); !ok {
 		t.Error("re-entrant tool was not registered")
 	}
 }
