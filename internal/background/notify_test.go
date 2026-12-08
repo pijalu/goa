@@ -225,3 +225,45 @@ func TestManager_NotifyDroppedOnReattach(t *testing.T) {
 		t.Errorf("persisted record still carries notify:true after reconcile")
 	}
 }
+
+// The exit callback runs on the task's exit goroutine, where an unrecovered
+// panic is fatal for the whole host process. A bg_exec task finishing must never
+// take goa down, whatever its completion hook does: the panic is isolated and
+// the manager keeps working (the next task notifies normally).
+func TestBackgroundPanickingExitCallbackDoesNotKillHost(t *testing.T) {
+	mgr, err := NewManager("")
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	fired := make(chan struct{})
+	var once sync.Once
+	mgr.SetOnExit(func(*Task) {
+		once.Do(func() { close(fired) })
+		panic("completion hook exploded")
+	})
+
+	first, err := mgr.StartWithNotify("exit 0", "", nil, true)
+	if err != nil {
+		t.Fatalf("StartWithNotify: %v", err)
+	}
+	select {
+	case <-fired:
+	case <-time.After(5 * time.Second):
+		t.Fatal("exit callback never ran")
+	}
+	if !waitStatus(mgr, first.ID, 5*time.Second) {
+		t.Fatalf("task %s never completed", first.ID)
+	}
+	// The recovered panic must not have left the manager wedged: a second
+	// notify task still runs to completion.
+	second, err := mgr.StartWithNotify("exit 0", "", nil, true)
+	if err != nil {
+		t.Fatalf("StartWithNotify after panic: %v", err)
+	}
+	if !waitStatus(mgr, second.ID, 5*time.Second) {
+		t.Fatalf("task %s never completed after a panicking callback", second.ID)
+	}
+	if task := mgr.Get(second.ID); task.Status != StatusCompleted || task.ExitCode != 0 {
+		t.Errorf("second task = %s (exit %d), want completed (0)", task.Status, task.ExitCode)
+	}
+}

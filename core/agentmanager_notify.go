@@ -64,36 +64,78 @@ func (am *AgentManager) Notify(text string) error {
 	if text == "" {
 		return nil
 	}
-	am.mu.Lock()
-	agent := am.activeAgent
-	running := am.running
-	am.mu.Unlock()
-	if agent == nil {
+	agent, claim, status := am.claimTurn()
+	switch status {
+	case turnNoSession:
 		return fmt.Errorf("no active session")
-	}
-	if running || agent.IsProcessing() {
+	case turnBusy:
 		am.steering.AppendTagged(text, notifyMetadata())
 		return nil
 	}
-	return am.startTurn(agent, text, nil, turnOriginNotify, notifyMetadata())
+	claim.launch(am, agent, text, nil, turnOriginNotify, notifyMetadata())
+	return nil
 }
 
-// startTurn launches a manager-owned turn for the given input. Shared by
-// SendUserInputWithImages (user turns) and Notify (notice turns).
-func (am *AgentManager) startTurn(agent *agentic.Agent, input string, images []string, origin turnOrigin, meta map[string]string) error {
-	ctx, cancel := context.WithCancel(context.Background())
+// turnClaimStatus is the outcome of claimTurn.
+type turnClaimStatus int
+
+const (
+	// turnClaimed: the caller owns the agent and must launch the turn.
+	turnClaimed turnClaimStatus = iota
+	// turnBusy: a turn already owns the agent; the caller must queue its input
+	// as steering instead of starting a second one.
+	turnBusy
+	// turnNoSession: there is no active agent to talk to.
+	turnNoSession
+)
+
+// turnClaim is a reserved manager-owned turn. Holding one means am.running is
+// true and gen is the current generation, so the claimer must launch it — and
+// only the claimer: launching twice would run two turns at once.
+type turnClaim struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	gen    int
+}
+
+// launch starts the claimed turn's goroutine. Callers run it after their own
+// pre-turn bookkeeping (turn recorder reset), so the turn never observes
+// half-updated manager state.
+func (c turnClaim) launch(am *AgentManager, agent *agentic.Agent, input string, images []string, origin turnOrigin, meta map[string]string) {
+	go am.runAgentTurnOrigin(c.ctx, c.cancel, c.gen, agent, input, images, origin, meta)
+}
+
+// claimTurn atomically reserves the active agent for a manager-owned turn.
+//
+// Session lookup, the busy test (a manager-owned turn in flight, or an
+// externally driven turn such as a goal continuation owning the agent) and the
+// claim itself happen in ONE critical section. That atomicity is what makes a
+// second turn impossible: with the test and the claim in separate sections, two
+// callers arriving together — a bg_exec completion notice and a user turn, or
+// two background processes finishing at the same moment — both observed an idle
+// agent and both started a turn, running two agent.Run calls concurrently over
+// one history. The losers now queue their input as steering, which is the busy
+// behaviour both callers already implemented.
+func (am *AgentManager) claimTurn() (*agentic.Agent, turnClaim, turnClaimStatus) {
 	am.mu.Lock()
+	defer am.mu.Unlock()
+
+	agent := am.activeAgent
+	if agent == nil {
+		return nil, turnClaim{}, turnNoSession
+	}
+	if am.running || agent.IsProcessing() {
+		return nil, turnClaim{}, turnBusy
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
 	am.cancelGen++
-	gen := am.cancelGen
 	am.running = true
 	am.cancel = cancel
 	am.cancelSource = ""
 	am.cancelReason = ""
 	am.loopStopReason = ""
-	am.mu.Unlock()
-
-	go am.runAgentTurnOrigin(ctx, cancel, gen, agent, input, images, origin, meta)
-	return nil
+	return agent, turnClaim{ctx: ctx, cancel: cancel, gen: am.cancelGen}, turnClaimed
 }
 
 // splitSteering separates typed input from tagged host notices in a drained

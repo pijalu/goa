@@ -98,7 +98,15 @@ func (a *Agent) runInternal(ctx context.Context, input string, images []string, 
 			Images:   images,
 			Metadata: metadata,
 		}
+		// Append under a.mu: history is guarded by that mutex everywhere else
+		// (GetHistory, the compression passes, the sticky/goal injectors), so
+		// an off-turn reader — stats, session export — races an unlocked
+		// append. The bg_exec notify path makes the window real: a completion
+		// notice starts a second Run whose own entry reads history under the
+		// lock while this turn appends outside it.
+		a.mu.Lock()
 		a.history = append(a.history, userMsg)
+		a.mu.Unlock()
 		a.emitMessage(userMsg)
 
 		// Persist the goal context once per turn (kimi-code parity): the

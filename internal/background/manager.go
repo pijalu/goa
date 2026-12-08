@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -369,8 +370,22 @@ func (m *Manager) waitForExit(task *Task, proc *runningProc) {
 	m.mu.Unlock()
 	close(proc.done)
 	if notify && onExit != nil {
-		onExit(final)
+		deliverExitNotice(onExit, final)
 	}
+}
+
+// deliverExitNotice invokes a host completion callback for a task that exited on
+// its own. It runs on the task's exit goroutine, where an unrecovered panic is
+// fatal for the whole host: a bg_exec task finishing must never take down goa,
+// so whatever the callback does (in production it starts an agent turn) is
+// isolated behind a recover and logged.
+func deliverExitNotice(onExit func(*Task), task *Task) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("background: exit callback for %s panicked: %v", task.ID, r)
+		}
+	}()
+	onExit(task)
 }
 
 func (m *Manager) terminate(proc *runningProc, grace time.Duration) {

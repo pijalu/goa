@@ -267,8 +267,6 @@ func (am *AgentManager) SendUserInput(input string) error {
 func (am *AgentManager) SendUserInputWithImages(input string, images []string) error {
 	am.mu.Lock()
 	am.lastUserInput = input
-	agent := am.activeAgent
-	alreadyRunning := am.running
 	// A genuine user turn resets the consecutive loop auto-resume counter so
 	// the cap is per-stuck-episode, not lifetime. An auto-resume dispatch sets
 	// loopResumeTurn first and is excluded from the reset.
@@ -283,19 +281,20 @@ func (am *AgentManager) SendUserInputWithImages(input string, images []string) e
 		orch.ResetCompanionCount()
 	}
 
-	if agent == nil {
-		return fmt.Errorf("no active session")
-	}
-
 	// Queue as steering whenever the agent cannot start a user turn right now:
-	// a manager-owned turn is in flight (alreadyRunning) OR an externally
-	// driven turn owns the agent (e.g. a goal continuation turn — the goal
-	// driver calls agent.Run directly, so alreadyRunning stays false while
-	// the agent is processing). Without the IsProcessing half, such input
-	// spawned a phantom runAgentTurn that returned instantly on the agent's
-	// internal queue — never woven mid-turn, and stranded if the in-flight
-	// turn errored or was cancelled.
-	if alreadyRunning || (agent != nil && agent.IsProcessing()) {
+	// a manager-owned turn is in flight OR an externally driven turn owns the
+	// agent (e.g. a goal continuation turn — the goal driver calls agent.Run
+	// directly, so am.running stays false while the agent is processing).
+	// Without the IsProcessing half, such input spawned a phantom
+	// runAgentTurn that returned instantly on the agent's internal queue —
+	// never woven mid-turn, and stranded if the in-flight turn errored or was
+	// cancelled. claimTurn tests both and claims the turn atomically, so a
+	// bg_exec completion notice arriving at this instant cannot claim it too.
+	agent, claim, status := am.claimTurn()
+	switch status {
+	case turnNoSession:
+		return fmt.Errorf("no active session")
+	case turnBusy:
 		am.steering.Append(input)
 		return nil
 	}
@@ -306,7 +305,8 @@ func (am *AgentManager) SendUserInputWithImages(input string, images []string) e
 	// lost the session's cache stats exactly while a goal ran (the finalized
 	// TurnRecord came out empty).
 	am.turnRecorder.ResetTurn(time.Now())
-	return am.startTurn(agent, input, images, turnOriginUser, nil)
+	claim.launch(am, agent, input, images, turnOriginUser, nil)
+	return nil
 }
 
 // StopSession stops the active agent session.
