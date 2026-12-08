@@ -824,50 +824,130 @@ func TestGoalCommand_QueueGoalsGetUniqueFriendlyNames(t *testing.T) {
 	}
 }
 
-// TestGoalCommand_B1_TrailingQuestionMarkIsObjective is the end-to-end
-// regression for bugs.md B1. Typing
+// TestGoalCommand_B1_ColonAndSpaceFormsAgree is the table-driven regression
+// for bugs.md B1: the colon form `/goal:next:last <objective>` must behave
+// exactly like the space-separated `/goal:next last <objective>` — same
+// placement (last), same context mode, same WHOLE objective (trailing '?'
+// included) — and cmd.Run must persist the goal at the end of the queue.
 //
-//	/goal:next:last Investigate possible crash on bg_exec ... - possible race ?
-//
-// must queue a goal carrying the WHOLE objective (trailing '?' included).
-// Before the fix the router treated the trailing '?' as a doc suffix for the
-// entire line, so Run was never called: the TUI rendered the command's
-// ShortHelp ("Manage autonomous goals") — the panel in the report — and no
-// goal was created.
-func TestGoalCommand_B1_TrailingQuestionMarkIsObjective(t *testing.T) {
-	const line = "/goal:next:last Investigate possible crash on bg_exec end of execution that could crash goa - possible race ?"
-	const objective = "Investigate possible crash on bg_exec end of execution that could crash goa - possible race ?"
+// Before the fix the router stripped a trailing '?' from the entire line, so
+// `/goal:next:last Investigate ... possible race ?` was classified as a
+// `/goal?` SHORT-HELP request: Run never saw the objective and the TUI
+// rendered the command's ShortHelp ("Manage autonomous goals", the panel in
+// the report) instead of creating the queued goal.
+func TestGoalCommand_B1_ColonAndSpaceFormsAgree(t *testing.T) {
+	cases := []struct {
+		name      string
+		objective string
+	}{
+		{
+			name:      "reported line with trailing question mark",
+			objective: "Investigate possible crash on bg_exec end of execution that could crash goa - possible race ?",
+		},
+		{
+			name:      "glued question mark",
+			objective: "Investigate a possible race?",
+		},
+		{
+			name:      "plain objective",
+			objective: "tidy the docs",
+		},
+	}
+	for _, tc := range cases {
+		t.Run("parse/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			assertB1FormsParseAgree(t, tc.objective)
+		})
+		t.Run("run/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			assertB1RunQueuesLast(t, tc.objective)
+		})
+	}
+}
 
+// assertB1FormsParseAgree proves the colon and space-separated forms reach the
+// command with the same parse: placement last, no context token, full text.
+func assertB1FormsParseAgree(t *testing.T, objective string) {
+	t.Helper()
+	cmd := &GoalCommand{Mode: goal.NewGoalMode(nil, nil, nil, nil)}
+	router := goalB1Router(t, cmd)
+
+	colon := cmd.parseArgs(goalB1Route(t, router, "/goal:next:last "+objective))
+	space := cmd.parseArgs(goalB1Route(t, router, "/goal:next last "+objective))
+	if colon != space {
+		t.Errorf("colon form parsed %+v, space form parsed %+v: the two forms must agree", colon, space)
+	}
+	want := parsedGoalArgs{kind: "next-add", placement: placementLast, objective: objective}
+	if colon != want {
+		t.Errorf("parsed = %+v, want %+v", colon, want)
+	}
+}
+
+// assertB1RunQueuesLast drives the colon form through cmd.Run and proves the
+// goal is persisted in the queue with its whole objective.
+func assertB1RunQueuesLast(t *testing.T, objective string) {
+	t.Helper()
 	mode := goal.NewGoalMode(nil, nil, nil, nil)
 	queue := core.NewGoalQueueStore(filepath.Join(t.TempDir(), "q.json"))
 	cmd := &GoalCommand{Mode: mode, Queue: queue}
 	ctx := testContext()
+	router := goalB1Router(t, cmd)
 
-	reg := core.NewCommandRegistry()
-	if err := reg.Register(cmd); err != nil {
-		t.Fatalf("register goal command: %v", err)
+	// A pre-existing queued goal proves the new one is APPENDED (placement
+	// last), not prepended.
+	if _, err := queue.AppendGoal(goal.UpcomingGoalInput{Objective: "existing"}); err != nil {
+		t.Fatalf("seed queue: %v", err)
 	}
-	router := core.NewCommandRouter(reg, core.NewDocEngine(reg))
 
-	result := router.Parse(line)
-	if result == nil || result.Command == nil {
-		t.Fatalf("Parse(%q) did not route to the goal command", line)
-	}
-	if result.DocLevel != core.DocSuffixNone {
-		t.Fatalf("DocLevel = %d: the '?' was taken as a doc suffix, so the objective is dropped", result.DocLevel)
-	}
-	if _, err := router.Execute(ctx, result); err != nil {
-		t.Fatalf("execute: %v", err)
+	line := "/goal:next:last " + objective
+	// Execute owns the OutputBuffer, so the confirmation comes back as the
+	// returned string.
+	out, err := router.Execute(ctx, router.Parse(line))
+	if err != nil {
+		t.Fatalf("execute %q: %v", line, err)
 	}
 
 	queued, err := queue.Read()
 	if err != nil {
 		t.Fatalf("read queue: %v", err)
 	}
-	if len(queued) != 1 {
-		t.Fatalf("queue = %+v, want exactly 1 goal", queued)
+	if len(queued) != 2 {
+		t.Fatalf("queue = %+v, want 2 goals", queued)
 	}
-	if queued[0].Objective != objective {
-		t.Errorf("objective = %q, want %q", queued[0].Objective, objective)
+	if queued[0].Objective != "existing" || queued[1].Objective != objective {
+		t.Errorf("queue = [%q %q], want [%q %q]",
+			queued[0].Objective, queued[1].Objective, "existing", objective)
 	}
+	if mode.GetGoal().Goal != nil {
+		t.Errorf("goal was started; with no active goal /goal:next:last must stay queued")
+	}
+	if !strings.Contains(out, "Queued goal") {
+		t.Errorf("output = %q, want a 'Queued goal' confirmation", out)
+	}
+}
+
+// goalB1Router registers cmd on a fresh registry and returns the router the
+// TUI uses, so the test exercises the real slash dispatcher.
+func goalB1Router(t *testing.T, cmd *GoalCommand) *core.CommandRouter {
+	t.Helper()
+	reg := core.NewCommandRegistry()
+	if err := reg.Register(cmd); err != nil {
+		t.Fatalf("register goal command: %v", err)
+	}
+	return core.NewCommandRouter(reg, core.NewDocEngine(reg))
+}
+
+// goalB1Route parses line and returns the args the command receives, failing
+// when the line was routed as a documentation request instead.
+func goalB1Route(t *testing.T, router *core.CommandRouter, line string) []string {
+	t.Helper()
+	result := router.Parse(line)
+	if result == nil || result.Command == nil {
+		t.Fatalf("Parse(%q) did not route to the goal command", line)
+	}
+	if result.DocLevel != core.DocSuffixNone {
+		t.Fatalf("Parse(%q) DocLevel = %d: the trailing '?' was taken as a doc suffix, dropping the objective",
+			line, result.DocLevel)
+	}
+	return result.Args
 }

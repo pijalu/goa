@@ -77,10 +77,16 @@ already reached `splitGoalNextArgs` with the objective and still does.
   glued `?` in the objective preserved). Fails before the fix with
   `DocLevel = 1, want 0` and the `?` stripped from `Args[1]`.
 - `core/commands/goal_command_queue_test.go` —
-  `TestGoalCommand_B1_TrailingQuestionMarkIsObjective` drives the exact input
-  line through `CommandRouter.Parse` → `Execute` → `GoalCommand.Run` and asserts
-  one queued goal with the full objective. Fails before the fix at
-  `DocLevel = 1`.
+  `TestGoalCommand_B1_ColonAndSpaceFormsAgree` is a table test over three
+  objectives (the exact reported line with a trailing `?`, a glued `?`, and a
+  plain objective). For each case it routes `/goal:next:last <objective>` and
+  `/goal:next last <objective>` through the real `CommandRouter` and asserts
+  both parse to the same `parsedGoalArgs` (placement `last`, no context token,
+  the WHOLE objective), then drives the colon form through
+  `CommandRouter.Execute` → `GoalCommand.Run` and asserts the goal is APPENDED
+  to the queue after a pre-existing entry, with its full objective and a
+  `Queued goal` confirmation. Fails before the fix at `DocLevel = 1` and with a
+  single-entry queue.
 - `internal/app/goal_b1_slash_test.go` —
   `TestHandleSlashCommand_B1_GoalObjectiveWithTrailingQuestionMark` drives
   `App.handleSlashCommand` and renders the chat viewport. Before the fix it
