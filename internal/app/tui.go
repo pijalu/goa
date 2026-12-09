@@ -297,11 +297,19 @@ func (a *App) handleEscape() {
 }
 
 func (a *App) stopBackgroundProcesses() {
-	bg, ok := a.subs.toolRegistry.Get("bg_exec")
-	if ok {
-		if stopper, ok := bg.(interface{ StopAll() }); ok {
+	for _, name := range []string{"bg_exec", "ssh_bash"} {
+		tool, ok := a.subs.toolRegistry.Get(name)
+		if !ok {
+			continue
+		}
+		if stopper, ok := tool.(interface{ StopAll() }); ok {
 			stopper.StopAll()
 		}
+	}
+	// A manager whose tool was toggled off is no longer in the registry; close
+	// its sessions here so none can outlive the process.
+	if a.subs.sshMgr != nil {
+		a.subs.sshMgr.CloseAll()
 	}
 	// Shut down gopls so it does not leak across restarts/reloads.
 	if a.subs.lspMgr != nil {

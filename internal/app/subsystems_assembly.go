@@ -88,6 +88,7 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 		agentStreams:      newAgentStreamRegistry(),
 		registry:          registry,
 		bgMgr:             base.bgMgr,
+		sshMgr:            base.sshMgr,
 		scheduleStore:     base.scheduleStore,
 		lspMgr:            base.lspMgr,
 		mcpManager:        base.mcpManager,

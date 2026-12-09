@@ -528,8 +528,13 @@ func makeMementoTool(subs *subsystems) agentic.Tool {
 	return &tools.MementoTool{ProjectDir: subs.projectDir, GlobalDir: subs.cfg.ConfigDir}
 }
 
+// makeSSHBashTool rebuilds the tool around the app's session manager, so a
+// runtime toggle keeps the live SSH connections instead of dropping them.
 func makeSSHBashTool(subs *subsystems) agentic.Tool {
-	return &tools.SSHBashTool{Hosts: sshHosts(subs.cfg)}
+	if subs.sshMgr != nil {
+		subs.sshMgr.SetSpecs(sshHostSpecs(subs.cfg))
+	}
+	return &tools.SSHBashTool{Manager: subs.sshMgr}
 }
 
 func makePythonTool(subs *subsystems) agentic.Tool {

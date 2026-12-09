@@ -357,25 +357,54 @@ interpreter.
 }
 ```
 
-### `ssh_bash` — Execute commands on remote hosts
+### `ssh_bash` — Execute commands on remote hosts over reused sessions
 
-Runs shell commands on SSH hosts using the system `ssh` binary.
+Runs commands on a remote host over ONE authenticated SSH session per host,
+kept for the lifetime of the goa process. The first call connects (and runs the
+host's `init` login recipe if it needs one); later calls run on the same shell
+— a login gate is paid once, not once per command. Sessions are in-memory only
+and are closed on shutdown.
 
 **Parameters:**
 | Field | Type | Description |
 |-------|------|-------------|
-| `host` | string | Host ID from config (required) |
-| `command` | string | Command to run (required) |
-| `timeout` | number | Timeout in seconds (optional) |
+| `action` | string | `run` (default), `connect`, `sessions`, `close` |
+| `host_id` | string | Host ID from config (required except for `sessions`) |
+| `command` | string | Command to run (required for `run`) |
+| `workdir` | string | Working directory for THIS command only (subshell-confined) |
+| `timeout` | number | Command timeout in seconds (default 60); a timeout drops the session |
+| `init` | array | `{expect, send, timeout, optional}` login steps used when the call has to connect |
 
 **Example:**
 ```json
 {
-  "host": "server1",
+  "action": "run",
+  "host_id": "server1",
   "command": "systemctl status app",
   "timeout": 30
 }
 ```
+
+**Interactive hosts (a skill's job):** when a host gates its shell behind
+prompts or a wait, describe the sequence once as an `init` recipe — or in
+`tools.ssh.hosts[].init` — and the session pays it a single time:
+
+```json
+{
+  "action": "connect",
+  "host_id": "gateway",
+  "init": [
+    {"expect": "Press ENTER", "send": "\\n"},
+    {"expect": "Continuing in \\d+ sec", "optional": true},
+    {"expect": "Continuing in 1 sec", "timeout": 100}
+  ]
+}
+```
+
+**Secrets:** the password is never a tool parameter. It is configured as
+`password_env` (variable name) or `password_command` (keychain lookup) and is
+redacted from all tool output, including the echoed command header. In an init
+step, `${password}` is substituted in memory.
 
 ### `bg_exec` — Background process execution
 

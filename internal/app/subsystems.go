@@ -23,6 +23,7 @@ import (
 	"github.com/pijalu/goa/internal/event"
 	"github.com/pijalu/goa/internal/lsp"
 	"github.com/pijalu/goa/internal/mcp"
+	"github.com/pijalu/goa/internal/sshsession"
 	"github.com/pijalu/goa/internal/tooltracker"
 	"github.com/pijalu/goa/internal/trust"
 	"github.com/pijalu/goa/memory"
@@ -221,6 +222,10 @@ type subsystems struct {
 
 	// Background task manager shared by the bg_exec tool and the status panel.
 	bgMgr *background.Manager
+
+	// sshMgr owns the live SSH sessions behind ssh_bash; closed on shutdown so no
+	// session outlives the goa process.
+	sshMgr *sshsession.Manager
 
 	// scheduleStore persists schedule jobs; retained so /tools:schedule:on can
 	// rebuild the schedule_create/delete/list family at runtime (B51) — the

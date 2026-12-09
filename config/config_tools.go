@@ -112,6 +112,41 @@ type SSHHostConfig struct {
 	Port    int    `yaml:"port"`
 	User    string `yaml:"user"`
 	KeyFile string `yaml:"key_file"`
+	// PasswordEnv names the environment variable that holds the password. The
+	// value is read when the session connects, kept in memory for the lifetime of
+	// the process, and never written to config, logs, tool output or the model's
+	// context.
+	PasswordEnv string `yaml:"password_env,omitempty"`
+	// PasswordCommand prints the password on stdout, for a keychain lookup. Used
+	// only when PasswordEnv is empty.
+	PasswordCommand string `yaml:"password_command,omitempty"`
+	// KnownHosts overrides the known_hosts file used for verification.
+	KnownHosts string `yaml:"known_hosts,omitempty"`
+	// HostKeyPolicy is "strict" (default), "accept-new" (trust an unknown key
+	// once, still reject a changed one) or "insecure" (no verification).
+	HostKeyPolicy string `yaml:"host_key_policy,omitempty"`
+	// Init is the login recipe run once per connection: a sequence of
+	// expect/send steps that drives whatever interactive gate the host imposes
+	// before it yields a usable shell. A skill can ship this recipe.
+	Init []SSHInitStep `yaml:"init,omitempty"`
+	// Term overrides the TERM requested for the remote pty.
+	Term string `yaml:"term,omitempty"`
+	// AgentAuth disables ssh-agent authentication when set to false (default on).
+	AgentAuth *bool `yaml:"agent_auth,omitempty"`
+	// InitTimeoutSeconds bounds one init step's expect wait (default 30).
+	InitTimeoutSeconds int `yaml:"init_timeout_seconds,omitempty"`
+}
+
+// SSHInitStep is one expect/send pair of a host's login recipe. Send may
+// reference ${password}, ${user}, ${host} and ${port}; the password is
+// substituted in memory at connect time.
+type SSHInitStep struct {
+	Expect         string `yaml:"expect"`
+	Send           string `yaml:"send"`
+	TimeoutSeconds int    `yaml:"timeout_seconds,omitempty"`
+	// Optional keeps a step from failing the connect when its Expect never
+	// appears.
+	Optional bool `yaml:"optional,omitempty"`
 }
 
 // SearchConfig controls search tool behavior.

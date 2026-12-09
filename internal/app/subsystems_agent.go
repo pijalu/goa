@@ -19,6 +19,7 @@ import (
 	"github.com/pijalu/goa/internal/lsp"
 	"github.com/pijalu/goa/internal/mcp"
 	"github.com/pijalu/goa/internal/sandbox"
+	"github.com/pijalu/goa/internal/sshsession"
 	"github.com/pijalu/goa/internal/trust"
 	"github.com/pijalu/goa/memory"
 	"github.com/pijalu/goa/plugins"
@@ -40,6 +41,9 @@ func initBaseSubsystems(cfg *config.Config, projectDir string, headless bool) ba
 	providerMgr := provider.NewProviderManager(cfg)
 	modelValidator := provider.NewModelValidator(providerMgr, cfg)
 	bgMgr := createBackgroundManager(projectDir)
+	// SSH sessions are owned here, not by the tool: a tool rebuild (TUI reload,
+	// /tools toggle) must reuse the live connections instead of leaking them.
+	sshMgr := sshsession.NewManager(sshHostSpecs(cfg))
 
 	sandboxMgr, err := sandbox.NewManager("", worktreeMgr)
 	if err != nil {
@@ -49,6 +53,11 @@ func initBaseSubsystems(cfg *config.Config, projectDir string, headless bool) ba
 
 	toolRegistry := tools.NewToolRegistry()
 	lspMgr, mcpMgr := registerTools(toolRegistry, worktreeMgr, sandboxMgr, projectDir, cfg, bgMgr, headless)
+	// ssh_bash is registered beside the manager that owns its sessions, so the
+	// tool never holds a second copy of the connections.
+	if cfg.Tools.Enabled.SSHBash {
+		toolRegistry.Register(&tools.SSHBashTool{Manager: sshMgr})
+	}
 	if cfg.Tools.Enabled.Terminals {
 		toolRegistry.Register(&tools.TerminalsTool{
 			Mgr:        ptyMgr,
@@ -82,6 +91,7 @@ func initBaseSubsystems(cfg *config.Config, projectDir string, headless bool) ba
 		trustMgr:          trustMgr,
 		lifecycleRegistry: plugins.NewLifecycleRegistry(),
 		bgMgr:             bgMgr,
+		sshMgr:            sshMgr,
 		lspMgr:            lspMgr,
 		mcpManager:        mcpMgr,
 		scheduleStore:     scheduleStore,
@@ -98,9 +108,12 @@ type baseSubsystems struct {
 	trustMgr          *trust.Manager
 	lifecycleRegistry *plugins.LifecycleRegistry
 	bgMgr             *background.Manager
-	lspMgr            *lsp.Manager
-	mcpManager        *mcp.Manager
-	scheduleStore     tools.ScheduleStore
+	// sshMgr owns the live SSH sessions for ssh_bash; closed on shutdown so no
+	// session outlives the process.
+	sshMgr        *sshsession.Manager
+	lspMgr        *lsp.Manager
+	mcpManager    *mcp.Manager
+	scheduleStore tools.ScheduleStore
 }
 
 func createBackgroundManager(projectDir string) *background.Manager {

@@ -306,6 +306,24 @@ tools:
         port: 22
         user: deploy
         key_file: ~/.ssh/deploy_key
+        # host_key_policy: strict     # strict (default) | accept-new | insecure
+        # known_hosts: ~/.ssh/known_hosts
+        # agent_auth: true           # use ssh-agent when available
+        # Password auth: the VALUE is never stored in config. Give the name of
+        # an environment variable, or a command that prints the password
+        # (keychain). It is held in the session's memory only and redacted from
+        # everything the model can see.
+        # password_env: SERVER1_SSH_PASSWORD
+        # password_command: security find-generic-password -s server1 -w
+        # Login recipe for hosts that gate the shell behind prompts or a wait:
+        # expect/send steps run ONCE per connection. ${password}, ${user},
+        # ${host}, ${port} are substituted in `send`.
+        # init_timeout_seconds: 30
+        # init:
+        #   - expect: "Press ENTER to continue\\.\\.\\."
+        #     send: "\\n"
+        #   - expect: "Continuing in 1 sec"
+        #     timeout_seconds: 100
   # ── Image generation ─────────────────────────────────────────────
   # generate_image is ON by default and gated by PROVIDER capability, not by
   # any model list: if any configured provider can serve an image (OpenAI,

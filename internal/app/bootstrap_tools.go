@@ -22,6 +22,7 @@ import (
 	"github.com/pijalu/goa/internal/netutil"
 	"github.com/pijalu/goa/internal/sandbox"
 	"github.com/pijalu/goa/internal/secrets"
+	"github.com/pijalu/goa/internal/sshsession"
 	"github.com/pijalu/goa/multiagent"
 	"github.com/pijalu/goa/tools"
 	"github.com/pijalu/goa/tools/ask"
@@ -153,9 +154,6 @@ func registerOptionalTools(reg *tools.ToolRegistry, wm *internal.WorktreeManager
 	registerVerifyTool(reg, projectDir, cfg)
 	registerPythonTool(reg, projectDir, cfg)
 	registerRunCodeTool(reg, projectDir, cfg)
-	if cfg.Tools.Enabled.SSHBash {
-		reg.Register(&tools.SSHBashTool{Hosts: sshHosts(cfg)})
-	}
 	if cfg.Tools.Enabled.BGExec {
 		reg.Register(tools.NewBGExecToolWithManager(bgMgr))
 	}
@@ -492,15 +490,54 @@ func (p *webFetchAgentPool) GetOrCreate(role string) (tools.AgentRunner, error) 
 	return p.pool.GetOrCreate(role)
 }
 
-func sshHosts(cfg *config.Config) []tools.SSHHostConfig {
-	var hosts []tools.SSHHostConfig
+// sshHostSpecs converts the configured hosts into session specs. Secrets are
+// carried as an environment-variable NAME or a lookup command, never as a value,
+// so the configuration file and the model context hold no password.
+func sshHostSpecs(cfg *config.Config) []sshsession.HostSpec {
+	if cfg == nil {
+		return nil
+	}
+	specs := make([]sshsession.HostSpec, 0, len(cfg.Tools.SSH.Hosts))
 	for _, h := range cfg.Tools.SSH.Hosts {
-		hosts = append(hosts, tools.SSHHostConfig{
-			ID: h.ID, Host: h.Host, Port: h.Port,
-			User: h.User, KeyFile: h.KeyFile,
+		spec := sshsession.HostSpec{
+			ID:              h.ID,
+			Host:            h.Host,
+			Port:            h.Port,
+			User:            h.User,
+			KeyFile:         h.KeyFile,
+			PasswordEnv:     h.PasswordEnv,
+			PasswordCommand: h.PasswordCommand,
+			KnownHosts:      h.KnownHosts,
+			HostKeyPolicy:   h.HostKeyPolicy,
+			Term:            h.Term,
+			AgentAuth:       h.AgentAuth,
+			Init:            sshInitSteps(h),
+		}
+		specs = append(specs, spec)
+	}
+	return specs
+}
+
+// sshInitSteps converts a host's login recipe, applying the host's default step
+// timeout where a step does not set one.
+func sshInitSteps(h config.SSHHostConfig) []sshsession.InitStep {
+	if len(h.Init) == 0 {
+		return nil
+	}
+	steps := make([]sshsession.InitStep, 0, len(h.Init))
+	for _, step := range h.Init {
+		seconds := step.TimeoutSeconds
+		if seconds <= 0 {
+			seconds = h.InitTimeoutSeconds
+		}
+		steps = append(steps, sshsession.InitStep{
+			Expect:   step.Expect,
+			Send:     step.Send,
+			Timeout:  time.Duration(seconds) * time.Second,
+			Optional: step.Optional,
 		})
 	}
-	return hosts
+	return steps
 }
 
 // buildAgentLogger creates a file logger for the agentic SDK when config
