@@ -268,7 +268,7 @@ func buildOSModule(scope pyFileScope) *py.ModuleImpl {
 	return &py.ModuleImpl{
 		Info: py.ModuleInfo{
 			Name: "os",
-			Doc:  "os — curated, jail-confined file interface for the embedded interpreter.",
+			Doc:  "os — curated file interface for the embedded interpreter; paths resolve against the project root and, when the jail is enabled, are confined to it.",
 		},
 		Methods: []*py.Method{
 			gMethod("getcwd", osGetcwdDoc, osGetcwd, scope),
@@ -617,7 +617,8 @@ func osGetpid(_ pyFileScope, _ py.Tuple, _ py.StringDict) (py.Object, error) {
 
 const osBuiltinOpenDoc = `open(file, mode='r', encoding=None, errors=None) -> file
 
-Open a file, jail-confined to the project root. Supports the common modes
+Open a file, resolved against the project root (and confined to it when the jail
+is enabled). Supports the common modes
 ('r', 'w', 'a', optionally with 'b' or '+') and an optional encoding
 (utf-8 only — the interpreter's native string encoding). The errors
 argument accepts 'strict' (default: bytes pass through unchanged, since
