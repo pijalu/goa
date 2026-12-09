@@ -34,6 +34,7 @@ func NewManager(specs []HostSpec) *Manager {
 		dial:     DefaultDial,
 	}
 	for _, spec := range specs {
+		spec = spec.withDefaults()
 		m.specs[spec.ID] = spec
 	}
 	return m
@@ -45,6 +46,7 @@ func NewManager(specs []HostSpec) *Manager {
 func (m *Manager) SetSpecs(specs []HostSpec) {
 	next := make(map[string]HostSpec, len(specs))
 	for _, spec := range specs {
+		spec = spec.withDefaults()
 		next[spec.ID] = spec
 	}
 	m.mu.Lock()
@@ -69,7 +71,9 @@ func (m *Manager) SetDial(dial DialFunc) {
 	m.mu.Unlock()
 }
 
-// Hosts lists the configured host IDs in stable order.
+// Hosts lists the configured hosts in stable order, with defaults applied so a
+// caller sees the effective port, terminal and policies rather than the raw
+// config.
 func (m *Manager) Hosts() []HostSpec {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -193,6 +193,15 @@ func TestManagerHostsAndRedact(t *testing.T) {
 	if len(hosts) != 2 || hosts[0].ID != "a" || hosts[1].ID != "b" {
 		t.Fatalf("hosts = %+v, want stable order a,b", hosts)
 	}
+	// Hosts must expose the effective configuration, not the raw one: a host
+	// configured without a port renders as :22, never :0.
+	if hosts[0].Port != DefaultPort || hosts[0].Term != DefaultTerm || hosts[0].HostKeyPolicy != HostKeyStrict {
+		t.Fatalf("hosts[0] = %+v, want defaults applied", hosts[0])
+	}
+	mgr.SetSpecs([]HostSpec{{ID: "c", Host: "hc"}})
+	if got := mgr.Hosts(); len(got) != 1 || got[0].Port != DefaultPort {
+		t.Fatalf("hosts after SetSpecs = %+v, want one host with port %d", got, DefaultPort)
+	}
 	if got := mgr.Redact("a", "no session"); got != "no session" {
 		t.Fatalf("Redact without a session = %q", got)
 	}
