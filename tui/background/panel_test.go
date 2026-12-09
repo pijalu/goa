@@ -39,11 +39,11 @@ func TestPanel_Render_SingleTask(t *testing.T) {
 	}
 }
 
-// TestPanel_ReportedRowKeepsBorderBackgroundAndFieldColors reproduces the
-// reported proc-9 row. Selection must not erase the field colors, and its
-// background must cover the padding and both borders instead of ending after
-// the status text.
-func TestPanel_ReportedRowKeepsBorderBackgroundAndFieldColors(t *testing.T) {
+// TestPanel_ReportedRowKeepsFieldColorsAndStopsBackgroundAtTheFrame reproduces
+// the reported proc-9 row. Selection must not erase the field colors, and its
+// background must cover the content columns and their padding while leaving the
+// two side borders unpainted, so the box frame stays one continuous line.
+func TestPanel_ReportedRowKeepsFieldColorsAndStopsBackgroundAtTheFrame(t *testing.T) {
 	const width = 80
 	panel := NewPanel(func() []Task {
 		return []Task{{ID: "proc-9", Command: "make e2e", Status: statusRunning, PID: 50824}}
@@ -67,13 +67,23 @@ func TestPanel_ReportedRowKeepsBorderBackgroundAndFieldColors(t *testing.T) {
 	emu := tui.NewTermEmulator(1, width)
 	emu.Process(row)
 	const selectedBG = "48;2;42;50;65" // #2a3241
+	// Layout contract: the frame columns are NOT part of the highlighted content,
+	// so a reader always sees an unbroken border column; everything between them
+	// is painted, including the padding, so the selection cannot end mid-row.
 	for col, bg := range emu.VisibleBg(0) {
-		if bg != selectedBG {
-			t.Errorf("column %d background = %q, want %q", col, bg, selectedBG)
+		wantBG := selectedBG
+		if col == 0 || col == width-1 {
+			wantBG = ""
+		}
+		if bg != wantBG {
+			t.Errorf("column %d background = %q, want %q", col, bg, wantBG)
 		}
 		if emu.Cell(0, col).Flags&tui.AttrInverse != 0 {
 			t.Errorf("column %d uses reverse video instead of the selection background", col)
 		}
+	}
+	if got := emu.Cell(0, 0).Text; got != ansi.BoxVertical {
+		t.Errorf("first cell = %q, want opening border", got)
 	}
 	if got := emu.Cell(0, width-1).Text; got != ansi.BoxVertical {
 		t.Errorf("last cell = %q, want closing border", got)

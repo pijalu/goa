@@ -319,11 +319,11 @@ func renderTitleLine(width int, title string) string {
 	return line + ansi.RepeatHorizontal(fill) + ansi.BoxTopRight
 }
 
-// renderTaskLine builds one task row: a fixed prefix (border + proc name), a
-// command region that scrolls when it does not fit, and a fixed tail (pid +
-// status) that always stays readable. Metadata is what tells a reader whether the
-// process is alive, so it must not be clipped away; keeping it pinned and
-// moving the command also keeps the row's shape constant frame to frame, so the
+// renderTaskLine builds one task row: a fixed prefix (proc name), a command
+// region that scrolls when it does not fit, and a fixed tail (pid + status) that
+// always stays readable. Metadata is what tells a reader whether the
+// process is alive, so it must not be clipped away; keeping it pinned and moving
+// the command also keeps the row's shape constant frame to frame, so the
 // box never appears to shift.
 func (p *Panel) renderTaskLine(width int, t Task, selected bool) string {
 	left, tail := taskRowParts(t)
@@ -333,23 +333,25 @@ func (p *Panel) renderTaskLine(width int, t Task, selected bool) string {
 	if room <= 0 {
 		// Even the prefix and metadata do not fit: clip the whole row so the
 		// border still closes.
-		content = ansi.Truncate(left+command+tail, width-1)
+		content = ansi.Truncate(left+command+tail, width-2)
 	} else {
 		if ansi.Width(command) > room {
 			command = marqueeWindow(command, room, p.phase())
 		}
 		content = left + command + tail
 	}
-	// Include the right border before styling so the selection background covers
-	// the complete row, including padding and both borders.
-	line := padToWidth(content, width-1) + ansi.BoxVertical
-	return styleRow(line, selected)
+	// The selection background stops at the box frame: it covers the content
+	// columns and their padding, never the two side borders, so the frame stays a
+	// continuous line instead of reading as a coloured band broken at the edges.
+	interior := padToWidth(content, width-2)
+	return ansi.BoxVertical + styleRow(interior, selected) + ansi.BoxVertical
 }
 
 // styleRow closes the row's SGR state and marks the selected row with a subtle
 // background. Field colors use FgReset rather than Reset, so they do not clear
 // that background partway through the row. Styling after padding keeps the
-// selection continuous all the way to the closing border.
+// selection continuous across the content columns; the caller adds the border
+// columns outside this styling, so they keep the box's own colour.
 func styleRow(content string, selected bool) string {
 	content = ansi.CloseSGR(content)
 	if !selected {
@@ -359,11 +361,13 @@ func styleRow(content string, selected bool) string {
 }
 
 // taskRowParts splits a row into the parts with fixed position: the prefix up to
-// the command (border, proc name) and the metadata tail (pid, status). Keeping
+// the command (proc name) and the metadata tail (pid, status). Keeping
 // this in one place means the marquee window and the animation check agree on
-// exactly how many columns the command can use.
+// exactly how many columns the command can use. The border columns are NOT part
+// of either part: the caller adds them around the styled content, so the
+// selection background can stop at the frame.
 func taskRowParts(t Task) (left, tail string) {
-	left = ansi.BoxVertical + " " + ansi.Fg(taskIDColor) + t.ID + ansi.FgReset + " "
+	left = " " + ansi.Fg(taskIDColor) + t.ID + ansi.FgReset + " "
 	if t.PID > 0 {
 		tail = fmt.Sprintf(" (%spid %d%s)", ansi.Fg(taskPIDColor), t.PID, ansi.FgReset)
 	}
@@ -377,10 +381,10 @@ func taskRowParts(t Task) (left, tail string) {
 	return left, tail
 }
 
-// commandRoom is the visible width available to the command. width-1 reserves
-// the closing border column.
+// commandRoom is the visible width available to the command. width-2 reserves
+// both border columns, which the row adds outside the content.
 func commandRoom(width int, left, tail string) int {
-	return width - 1 - ansi.Width(left) - ansi.Width(tail)
+	return width - 2 - ansi.Width(left) - ansi.Width(tail)
 }
 
 // marqueeWindow returns the `width`-column window of text visible at the given
