@@ -365,6 +365,18 @@ host's `init` login recipe if it needs one); later calls run on the same shell
 — a login gate is paid once, not once per command. Sessions are in-memory only
 and are closed on shutdown.
 
+**A configured host is mandatory.** `host_id` must match an entry under
+`tools.ssh.hosts`. The inline `init` parameter supplies or overrides only that
+entry's login recipe for a new connection; it **cannot create a host** and
+cannot supply its address, user, port, or authentication. For machine-wide
+access, add the host to `~/.goa/config.yaml` using the worked example in
+CONFIGURATION (`SSH host field reference`), preserving existing host entries.
+After adding or changing SSH hosts, **restart Goa**; SSH host configuration is
+loaded at process startup rather than hot-reloaded. Then call
+`{"action":"sessions"}` and confirm that the host ID is listed before trying
+to connect. A project or local `tools.ssh.hosts` list replaces the global list
+rather than appending to it.
+
 **Parameters:**
 | Field | Type | Description |
 |-------|------|-------------|
@@ -401,10 +413,58 @@ prompts or a wait, describe the sequence once as an `init` recipe — or in
 }
 ```
 
-**Secrets:** the password is never a tool parameter. It is configured as
-`password_env` (variable name) or `password_command` (keychain lookup) and is
-redacted from all tool output, including the echoed command header. In an init
-step, `${password}` is substituted in memory.
+**Secrets:** a password is never a tool parameter or a literal `send` value.
+Configure `password_env` (variable name) or `password_command` (for example, a
+keychain lookup); its value is redacted from all tool output, including the
+echoed command header. In an init step, `${password}` is substituted in memory.
+A `password_env` variable must be present in Goa's environment when the session
+connects. For a host with a documented public password, a self-contained
+`password_command` such as the segfault.net example in CONFIGURATION is also
+supported.
+
+**Init step reference** (each step is `{expect, send, timeout, optional}`):
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `expect` | string | Regular expression (RE2) matched against the raw session output; the step blocks until it matches |
+| `send` | string | Bytes written once `expect` matches. `${password}`, `${user}`, `${host}`, `${port}` are substituted; `\n`, `\r`, `\t`, `\\` are decoded. In JSON, a literal newline keypress is `"\\n"`. An empty/absent `send` is legal — the step just drains output |
+| `timeout` | number | Seconds to wait for `expect` (default: host's `init_timeout_seconds`, else 30) |
+| `optional` | boolean | Continue when `expect` never appears instead of failing the connect — use for banner lines that may or may not print |
+
+A press-key → wait → press-key gate (e.g. segfault.net, whose recipe is the
+feature's integration-test target) is expressed as:
+
+```json
+"init": [
+  {"expect": "Press ENTER to continue\\.\\.\\.", "send": "\\n"},
+  {"expect": "Press ENTER to continue\\.\\.\\.", "send": "\\n", "optional": true},
+  {"expect": "Continuing in \\d+ sec", "optional": true},
+  {"expect": "Continuing in 1 sec", "timeout": 100}
+]
+```
+
+The first step answers the gate's keypress prompt; the repeat is `optional`
+because some runs ask twice; the third step confirms the countdown started; the
+last step blocks through the ~60 s wait until the countdown reaches 1 and the
+shell appears. Give the final step a timeout comfortably longer than the wait —
+the init `timeout` is independent of the command `timeout`. A shell-prompt
+regex like `"\\$ $"` works as the final `expect` too.
+
+**Recipe debugging workflow:** call `{"action": "connect", "host_id": ..., "init": [...]}`
+to pay the login cost on its own and see a connect failure isolated from any
+command. A failed exchange (timeout, closed channel) drops the session; the
+next call reconnects and re-runs the recipe. Use `{"action": "sessions"}` to
+list configured host IDs and live sessions.
+
+**Error taxonomy:** `host_not_found` (the `host_id` has no configured entry —
+run `sessions`, add/fix `tools.ssh.hosts`, and restart Goa; adding inline `init`
+does not fix it),
+`timeout` (command exceeded its budget; session dropped, next call
+reconnects), `cancelled` (turn was stopped), `invalid_input` /
+`missing_parameter` (fix the JSON), `ssh_error` (connect/auth/recipe failure —
+rerun with `action=connect` to isolate). `not_configured` means the tool has no
+SSH session manager (host wiring); an empty host list instead produces
+`host_not_found` when a `host_id` is used.
 
 ### `bg_exec` — Background process execution
 

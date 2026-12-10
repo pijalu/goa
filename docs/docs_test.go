@@ -131,6 +131,70 @@ func TestGet_UnknownDoc(t *testing.T) {
 	}
 }
 
+// TestGet_SSHBashDocs pins the facts an agent needs to author an ssh_bash
+// skill without reading tools/sshbash.go: the init recipe contract, the
+// secret-substitution rules and the worked press-key → wait → press-key gate.
+func TestGet_SSHBashDocs(t *testing.T) {
+	tools, err := Get("TOOLS")
+	if err != nil {
+		t.Fatalf("Get(TOOLS) failed: %v", err)
+	}
+	for _, want := range []string{
+		"ssh_bash",
+		"connect", "sessions", "close",
+		"${password}", "${user}", "${host}", "${port}",
+		"optional",
+		"Press ENTER to continue",
+		"Continuing in 1 sec",
+		"password_env", "password_command",
+		"tools.ssh.hosts", "~/.goa/config.yaml",
+		"cannot create a host", "restart Goa",
+		"host_not_found", "timeout", "ssh_error",
+	} {
+		if !strings.Contains(tools, want) {
+			t.Errorf("TOOLS.md must document %q so an agent can drive ssh_bash without source", want)
+		}
+	}
+
+	cfg, err := Get("CONFIGURATION")
+	if err != nil {
+		t.Fatalf("Get(CONFIGURATION) failed: %v", err)
+	}
+	for _, want := range []string{
+		"tools.ssh.hosts", "# ~/.goa/config.yaml",
+		"host_key_policy", "accept-new",
+		"init_timeout_seconds", "timeout_seconds",
+		"SEGFAULT_SSH_PASSWORD",
+		"        password_command: \"",
+		"Press ENTER to continue",
+		"Continuing in 1 sec",
+		"restart Goa",
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("CONFIGURATION.md must document %q so an ssh host entry can be written without source", want)
+		}
+	}
+	if strings.Contains(cfg, "when no config entry exists") {
+		t.Error("CONFIGURATION.md must not claim that inline init replaces the mandatory host entry")
+	}
+
+	skills, err := Get("SKILLS")
+	if err != nil {
+		t.Fatalf("Get(SKILLS) failed: %v", err)
+	}
+	for _, want := range []string{
+		"ssh_bash",
+		"init",
+		"expect",
+		"tools.ssh.hosts", "host_not_found", "restart Goa",
+		"~/.agents/skills/",
+	} {
+		if !strings.Contains(skills, want) {
+			t.Errorf("SKILLS.md must document %q so an agent can author an ssh_bash skill without source", want)
+		}
+	}
+}
+
 func TestParseGoaURL_Valid(t *testing.T) {
 	cases := []struct {
 		input string

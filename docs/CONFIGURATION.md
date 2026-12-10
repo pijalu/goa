@@ -498,6 +498,95 @@ features:
   multi_agent_scrollback_replay: false
 ```
 
+### SSH host field reference
+
+For machine-wide SSH access, add each entry under `tools.ssh.hosts` in the
+global `~/.goa/config.yaml`. Every `ssh_bash` host needs this entry, even when
+a skill passes an inline `init` recipe: inline steps can override the recipe
+for a new connection, but cannot define the host, user, address, or
+credentials. Append to an existing `hosts` list instead of replacing its other
+entries. Since configuration slices are replaced rather than merged, a
+project/local `tools.ssh.hosts` value also replaces the global list.
+
+After adding or changing SSH hosts, **restart Goa** before calling `ssh_bash`;
+the running process does not hot-reload its SSH host set. Use
+`{"action":"sessions"}` after restart to verify that the host is configured.
+
+Each entry under `tools.ssh.hosts` accepts:
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `id` | string | (required) | Host ID used as `host_id` in `ssh_bash` calls |
+| `host` | string | (required) | Hostname or IP |
+| `port` | int | 22 | SSH port |
+| `user` | string | local `$USER` | Login name |
+| `key_file` | path | none | Private key for publickey auth |
+| `agent_auth` | bool | true | Use ssh-agent (`SSH_AUTH_SOCK`) when available |
+| `password_env` | string | none | Name of the env var holding the password (read at connect time) |
+| `password_command` | string | none | Command that prints the password on stdout (e.g. a keychain lookup); used only when `password_env` is empty |
+| `known_hosts` | path | `~/.ssh/known_hosts` | Host-key verification file |
+| `host_key_policy` | string | `strict` | `strict` (must match known_hosts), `accept-new` (record an unknown key once, still reject a CHANGED key), `insecure` (no verification — throwaway hosts only) |
+| `term` | string | `xterm-256color` | TERM requested for the remote pty |
+| `init_timeout_seconds` | int | 30 | Per-step `expect` wait during the login recipe |
+| `init` | list | none | Login recipe: expect/send steps run ONCE per connection (see below) |
+
+Each `init` step:
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `expect` | regex | (required) | RE2 pattern awaited in session output |
+| `send` | string | empty (pure drain) | Bytes sent on match; `${password}`, `${user}`, `${host}`, `${port}` substituted, `\n` `\r` `\t` `\\` decoded |
+| `timeout_seconds` | int | `init_timeout_seconds` | Bound on this step's `expect` wait |
+| `optional` | bool | false | Continue when `expect` never appears instead of failing the connect |
+
+**Worked example — global segfault.net setup** (a press-key → 60 s wait gate;
+this recipe is Goa's live integration-test target). Add this to
+`~/.goa/config.yaml`:
+
+```yaml
+# ~/.goa/config.yaml
+tools:
+  ssh:
+    hosts:
+      - id: segfault
+        host: segfault.net
+        user: root
+        # segfault.net's password is documented as public, so this
+        # self-contained command is suitable for this host only:
+        password_command: "printf %s segfault"
+        # For a private host, use a secret environment variable instead:
+        # password_env: SEGFAULT_SSH_PASSWORD
+        # Export it in Goa's environment before starting Goa:
+        # export SEGFAULT_SSH_PASSWORD='...'
+        host_key_policy: accept-new           # throwaway host: record key once, still reject a changed one
+        init:
+          - expect: "Press ENTER to continue\\.\\.\\."
+            send: "\\n"
+          - expect: "Press ENTER to continue\\.\\.\\."
+            send: "\\n"
+            optional: true                    # some runs ask twice
+          - expect: "Continuing in \\d+ sec"
+            optional: true                    # confirms the countdown started
+          - expect: "Continuing in 1 sec"
+            timeout_seconds: 100              # outlast the 60 s countdown
+```
+
+With that entry the agent never needs to repeat the recipe. After restarting
+Goa, verify configuration, connect, prove session reuse, and clean up:
+
+```json
+{"action":"sessions"}
+{"action":"connect","host_id":"segfault"}
+{"action":"run","host_id":"segfault","command":"hostname && id","timeout":60}
+{"action":"close","host_id":"segfault"}
+```
+
+The `run` result must say `Session: reused`, because `connect` already paid the
+login gate. The first connection takes over a minute; do not abort and restart
+it. A skill may instead pass the recipe inline as `init` on the first connection,
+but the `tools.ssh.hosts` entry is still mandatory — see "Authoring an ssh_bash
+skill" in SKILLS.
+
 ### Idle Summarize After a Stop
 
 `context_compression.idle_summarize` runs the explicit `/compact:summarize`

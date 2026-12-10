@@ -306,6 +306,92 @@ Skills in `~/.agents/skills/` follow a format shared by other AI
 coding agents (inspired by Pi, Claude Code, etc.). This means you can share skills
 between agents — a SKILL.md created for one agent works in Goa, and vice versa.
 
+## Authoring an ssh_bash Skill
+
+A common skill shape is "how to reach and drive a specific remote host" — the
+skill teaches the agent a host's `ssh_bash` incantation so nobody has to read
+`tools/sshbash.go`. Everything below is also in TOOLS (`ssh_bash`) and
+CONFIGURATION (`tools.ssh.hosts`); this section is the recipe for packaging it
+as a skill.
+
+### What the skill must carry
+
+1. **The mandatory host setup**: `host_id` (pick one stable ID, e.g.
+   `segfault`), `host`, `user`, port if not 22, and authentication all come
+   from an entry under `tools.ssh.hosts`. Include that complete YAML entry in
+   the skill or its setup instructions; `~/.goa/config.yaml` makes it global.
+   Inline `init` cannot create an unconfigured host. Tell the user to **restart
+   Goa** after adding/changing the entry, then check `{"action":"sessions"}`.
+   `host_not_found` means this setup is still missing or hidden by a
+   higher-priority project/local hosts list; retrying inline `init` will not
+   fix it.
+2. **The auth model** — key file, agent, `password_env`, or
+   `password_command`. Never put a private password in the skill, a `command`,
+   or a literal `send`; use `${password}` in `send` when a gate must receive
+   the configured secret. A documented public password may use the
+   self-contained `password_command` shown in CONFIGURATION's segfault.net
+   example.
+3. **The login recipe** for an interactive gate, as `init` expect/send steps.
+   Either ship it inline in the skill (the agent passes it as `init` on the
+   first connection, overriding the configured recipe) or install it in
+   `tools.ssh.hosts[].init` so plain `run` calls suffice. Both forms require
+   the host entry from step 1.
+4. **Verification and cleanup**: call
+   `{"action":"connect","host_id":...,"init":[...]}` to prove the recipe,
+   then one cheap `run` (e.g. `hostname`) and require `Session: reused` in the
+   output header. Finish with `{"action":"close","host_id":...}` when the
+   disposable session is no longer needed.
+
+### Gate recipe patterns
+
+- `expect` is a RE2 regex against raw session output — escape literal dots as
+  `\\.` (written `"\\.\\.\\."` in JSON or double-quoted YAML) and use `\\d+`
+  for varying numbers.
+- `send: "\\n"` is a keypress (newline). `\r`, `\t`, `\\` decode too.
+- `optional: true` for prompts that appear only on some runs.
+- A wait (countdown, "continuing in N sec") is a step whose `expect` matches
+  the END of the wait with a `timeout` longer than the wait itself — e.g.
+  `{"expect": "Continuing in 1 sec", "timeout": 100}` for a 60 s countdown.
+- Press-key → wait → press-key gates (segfault.net is the worked example in
+  CONFIGURATION and goa's live integration target) chain these: keypress,
+  optional keypress repeat, optional countdown-start confirmation, long
+  countdown-end wait.
+
+### Minimal template
+
+```markdown
+---
+name: my-host
+description: Access root@host.example via ssh_bash, handling its <gate description>.
+---
+
+# my-host via ssh_bash
+
+Prerequisite: add the complete `my-host` entry under `tools.ssh.hosts` in
+`~/.goa/config.yaml` (host, user, auth, and optional configured init), restart
+Goa, and check {"action":"sessions"}. Inline init below only supplies the
+login recipe; it does not configure the host.
+
+Connect: {"action":"connect","host_id":"my-host","init":[
+  {"expect":"<prompt regex>","send":"\\n"},
+  {"expect":"<shell-ready regex>","timeout":90}
+]}
+Then run commands: {"action":"run","host_id":"my-host","command":"..."}
+Password comes from config (password_env MY_HOST_PASSWORD); never type it —
+write ${password} in send if the gate asks. On ssh_error, rerun action=connect
+and adjust the step whose expect did not match. On host_not_found, fix the
+mandatory host entry and restart Goa instead of retrying the recipe. Close the
+session with {"action":"close","host_id":"my-host"} when finished.
+```
+
+### Distribution
+
+Drop the file at `~/.agents/skills/<name>/SKILL.md` (user-global, highest
+priority) or `<project>/.agents/skills/<name>/SKILL.md` — both directories are
+always searched. Prefer a `knowledge`/inline skill when the main agent must
+run `ssh_bash` itself; a sub-agent only sees `ssh_bash` when it inherits the
+parent's tools.
+
 ## Registering a New Skill
 
 1. Create a directory with a `SKILL.md` file:
