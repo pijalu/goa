@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"sync"
+	"time"
 )
 
 // Diagnostic matches a subset of the LSP Diagnostic type.
@@ -67,6 +68,10 @@ type diagnosticEntry struct {
 	version     int
 	published   bool
 	pending     int
+	// publishedAt is when this publication arrived. It is the reference point
+	// for freshness: a source file modified after it may invalidate the
+	// diagnostics, which is exactly the generated-code case (B58).
+	publishedAt time.Time
 	updated     chan struct{}
 }
 
@@ -78,6 +83,8 @@ type DiagnosticSnapshot struct {
 	Version     int
 	Published   bool
 	Pending     int
+	// At is the publication time (zero for an unpublished document).
+	At time.Time
 }
 
 // NewDiagnostics creates an empty diagnostics store.
@@ -120,6 +127,7 @@ func (d *Diagnostics) SetVersion(uri string, version int, diags []Diagnostic) {
 		}
 	}
 	entry.version, entry.published, entry.pending = version, true, 0
+	entry.publishedAt = time.Now()
 	if entry.updated == nil {
 		entry.updated = make(chan struct{})
 	} else {
@@ -161,7 +169,7 @@ func (d *Diagnostics) Snapshot(uri string) DiagnosticSnapshot {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	e := d.byFile[uri]
-	return DiagnosticSnapshot{Diagnostics: append([]Diagnostic(nil), e.diagnostics...), Version: e.version, Published: e.published, Pending: e.pending}
+	return DiagnosticSnapshot{Diagnostics: append([]Diagnostic(nil), e.diagnostics...), Version: e.version, Published: e.published, Pending: e.pending, At: e.publishedAt}
 }
 
 // Wait blocks until a publication reaches requested version or ctx expires.
@@ -169,7 +177,7 @@ func (d *Diagnostics) Wait(ctx context.Context, uri string, version int) Diagnos
 	for {
 		d.mu.Lock()
 		e := d.byFile[uri]
-		snap := DiagnosticSnapshot{append([]Diagnostic(nil), e.diagnostics...), e.version, e.published, e.pending}
+		snap := DiagnosticSnapshot{append([]Diagnostic(nil), e.diagnostics...), e.version, e.published, e.pending, e.publishedAt}
 		ch := e.updated
 		d.mu.Unlock()
 		if snap.Published && snap.Version >= version {

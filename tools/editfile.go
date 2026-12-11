@@ -664,8 +664,8 @@ func (t *EditFileTool) notifyLSP(ctx context.Context, resolvedPath string) strin
 	}
 	_ = t.LSPManager.DidChange(ctx, resolvedPath, string(content))
 	// Diagnostics are published asynchronously; poll until they settle (L1).
-	diags := collectLSPDiagnostics(ctx, t.LSPManager, resolvedPath)
-	return formatLSPDiagnostics(resolvedPath, diags, t.LSPManager.ServerIDFor(resolvedPath))
+	report := collectLSPDiagnosticReport(ctx, t.LSPManager, resolvedPath)
+	return formatLSPDiagnosticReport(resolvedPath, report, t.LSPManager.ServerIDFor(resolvedPath))
 }
 
 func (t *EditFileTool) ShortDoc() string { return readDoc(editfileDocs, "editfile.short.md") }

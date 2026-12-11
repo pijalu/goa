@@ -124,12 +124,7 @@ func (m *Manager) ResyncExternal(ctx context.Context) int {
 	if m == nil || !m.Started() {
 		return 0
 	}
-	m.mu.Lock()
-	clients := make([]*serverClient, 0, len(m.clients))
-	for _, c := range m.clients {
-		clients = append(clients, c)
-	}
-	m.mu.Unlock()
+	clients := m.runningClients()
 	refreshed := 0
 	for _, c := range clients {
 		updates := c.resync(ctx)

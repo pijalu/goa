@@ -79,7 +79,12 @@ type serverClient struct {
 	// registrations records dynamic server capabilities (for example pull
 	// diagnostics) acknowledged through client/registerCapability.
 	registrations map[string]string
-	resultIDs     map[string]string // URI → pull-diagnostic result id
+	// watchers records the dynamic file-watcher registrations
+	// (workspace/didChangeWatchedFiles) this server asked for, so on-disk
+	// changes to files the server does not hold open can be reported to it.
+	// Guarded by mu.
+	watchers  []watcherRegistration
+	resultIDs map[string]string // URI → pull-diagnostic result id
 }
 
 // Option configures
@@ -311,6 +316,15 @@ func (m *Manager) registerClientHandlers(client *Client, running *serverClient) 
 				running.registrations[reg.ID] = reg.Method
 			}
 			running.mu.Unlock()
+			// A file-watcher registration is only useful if the client can
+			// address notifications to it: record the globs, not just the
+			// method name (B58).
+			for _, reg := range p.Registrations {
+				if reg.Method != didChangeWatchedFilesMethod {
+					continue
+				}
+				running.recordWatcher(reg.ID, parseWatcherGlobs(reg.RegisterOptions))
+			}
 		}
 		return nil
 	})
@@ -322,6 +336,9 @@ func (m *Manager) registerClientHandlers(client *Client, running *serverClient) 
 				delete(running.registrations, reg.ID)
 			}
 			running.mu.Unlock()
+			for _, reg := range p.Unregisterations {
+				running.dropWatcher(reg.ID)
+			}
 		}
 		return nil
 	})
@@ -399,6 +416,10 @@ func clientCapabilities() map[string]any {
 			"configuration":          true,
 			"didChangeConfiguration": map[string]any{"dynamicRegistration": true},
 			"diagnostics":            map[string]any{"refreshSupport": true},
+			// Without this declaration gopls does not register a file watcher,
+			// so on-disk changes to files it does not hold open (generated code,
+			// shell-rewritten sources) would never reach it at all.
+			"didChangeWatchedFiles": map[string]any{"dynamicRegistration": true},
 		},
 		"window": map[string]any{"workDoneProgress": true},
 		"textDocument": map[string]any{

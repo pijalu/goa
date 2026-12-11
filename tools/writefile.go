@@ -160,17 +160,28 @@ func (t *WriteFileTool) lspDiagnostics(ctx context.Context, resolvedPath, conten
 	} else {
 		_ = t.LSPManager.DidChange(ctx, resolvedPath, content)
 	}
-	var diags []lsp.Diagnostic
+	var report lspDiagnosticReport
 	if waiter, ok := t.LSPManager.(boundedDiagnosticWaiter); ok {
 		waitCtx, cancel := context.WithTimeout(ctx, lspPollTimeout)
 		snap := waiter.WaitDiagnostics(waitCtx, resolvedPath)
 		cancel()
-		diags = snap.Diagnostics
+		report.Items = snap.Diagnostics
 	} else {
 		// Compatibility path for test/custom managers without lifecycle state.
-		diags = collectLSPDiagnostics(ctx, t.LSPManager, resolvedPath)
+		report.Items = collectLSPDiagnostics(ctx, t.LSPManager, resolvedPath)
 	}
-	return formatLSPDiagnostics(resolvedPath, diags, t.LSPManager.ServerIDFor(resolvedPath))
+	// A publication can still predate an on-disk change to a file the server
+	// does not hold open (generated code, a shell rewrite): label it instead of
+	// reporting it as a current error.
+	if freshness, ok := t.LSPManager.(lspFreshness); ok && len(report.Items) > 0 {
+		if stale, changed := freshness.DiagnosticFreshness(ctx, resolvedPath); stale {
+			report.Stale, report.Changed = true, changed
+			if watcher, ok := t.LSPManager.(lspWatcher); ok {
+				watcher.NotifyWatchedFiles(ctx, changed...)
+			}
+		}
+	}
+	return formatLSPDiagnosticReport(resolvedPath, report, t.LSPManager.ServerIDFor(resolvedPath))
 }
 
 func parseWriteFileParams(input string) (writeFileParams, error) {
