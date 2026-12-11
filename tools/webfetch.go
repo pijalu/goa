@@ -189,14 +189,20 @@ func (t *WebFetchTool) parseParams(input string) (webfetchParams, error) {
 			HintText: "Provide a URL in the 'url' field.",
 		}
 	}
-	if p.StartLine == 0 {
+	if p.StartLine < 1 {
 		p.StartLine = 1
 	}
-	if p.MaxLines == 0 {
+	// max_lines is model input: a negative or absent value must never reach the
+	// renderer, where selected[:p.MaxLines] would panic on a negative bound.
+	if p.MaxLines < 1 {
 		p.MaxLines = t.Config.MaxLinesDefault
 	}
-	if p.MaxLines > t.Config.MaxLinesHard {
-		p.MaxLines = t.Config.MaxLinesHard
+	if p.MaxLines < 1 {
+		p.MaxLines = defaultWebFetchMaxLines
+	}
+	// A zero hard limit means "unconfigured", not "cap everything to zero".
+	if hard := t.Config.MaxLinesHard; hard > 0 && p.MaxLines > hard {
+		p.MaxLines = hard
 	}
 	return p, nil
 }
@@ -333,27 +339,16 @@ func (t *WebFetchTool) goaDoc(p webfetchParams, name string) (string, error) {
 // renderGoaDocEntry renders an embedded doc like a fetch result, minus the
 // cache TTL: embedded docs are versioned with the binary, never fetched.
 func renderGoaDocEntry(rawURL, markdown string, p webfetchParams) string {
-	lines := splitLines(markdown)
-	total := len(lines)
-	start, end := clampLineRange(p.StartLine, p.EndLine, total, p.MaxLines)
-	selected := lines[start-1 : end]
-	if len(selected) > p.MaxLines {
-		selected = selected[:p.MaxLines]
-		end = start + p.MaxLines - 1
-	}
+	view := viewBody(splitLines(markdown), p)
 
 	var buf strings.Builder
-	fmt.Fprintf(&buf, "webfetch %s:%d:%d\n", rawURL, start, end)
-	for _, line := range selected {
-		buf.WriteString(line)
-		buf.WriteByte('\n')
+	view.write(&buf, rawURL)
+	if view.empty() {
+		buf.WriteString(emptyDocumentNote("this embedded doc"))
+		return buf.String()
 	}
 
-	remaining := total - end
-	if remaining < 0 {
-		remaining = 0
-	}
-	fmt.Fprintf(&buf, "(end — %d lines shown, %d remaining; embedded)\n", len(selected), remaining)
+	fmt.Fprintf(&buf, "(end — %d lines shown, %d remaining; embedded)\n", len(view.selected), view.remaining())
 	return buf.String()
 }
 
@@ -399,33 +394,99 @@ func (t *WebFetchTool) timeout() time.Duration {
 	return 30 * time.Second
 }
 
-func (t *WebFetchTool) renderEntry(url string, markdown []byte, p webfetchParams, meta WebFetchMeta) string {
-	lines := splitLines(string(markdown))
+// defaultWebFetchMaxLines is the fallback cap when neither the request nor the
+// config supplied one, so a zero-valued config can never disable the cap.
+const defaultWebFetchMaxLines = 250
+
+// bodyView is a clamped, capped window over a document body. It is the single
+// place that turns a body plus a request into slice bounds, so an empty
+// document (total == 0) can never reach a caller as a negative index (B59).
+type bodyView struct {
+	start, end int
+	total      int
+	selected   []string
+	// blank is true when the whole body carries no visible text. A converted
+	// page can yield "" or a run of blank lines; both mean "nothing readable",
+	// and reporting that is more honest than a 0-line window.
+	blank bool
+}
+
+// viewBody clamps the requested range and caps it to max_lines. The clamp
+// guarantees start >= 1, which is what keeps lines[start-1:end] in bounds for
+// an empty body.
+func viewBody(lines []string, p webfetchParams) bodyView {
 	total := len(lines)
 	start, end := clampLineRange(p.StartLine, p.EndLine, total, p.MaxLines)
 	selected := lines[start-1 : end]
-	if len(selected) > p.MaxLines {
+	if p.MaxLines > 0 && len(selected) > p.MaxLines {
 		selected = selected[:p.MaxLines]
 		end = start + p.MaxLines - 1
 	}
+	return bodyView{start: start, end: end, total: total, selected: selected, blank: !hasVisibleText(lines)}
+}
 
-	var buf strings.Builder
-	fmt.Fprintf(&buf, "webfetch %s:%d:%d\n", url, start, end)
-	for _, line := range selected {
+// hasVisibleText reports whether any line carries non-whitespace content.
+func hasVisibleText(lines []string) bool {
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// write emits the header line followed by the selected lines.
+func (v bodyView) write(buf *strings.Builder, url string) {
+	fmt.Fprintf(buf, "webfetch %s:%d:%d\n", url, v.start, v.end)
+	for _, line := range v.selected {
 		buf.WriteString(line)
 		buf.WriteByte('\n')
 	}
+}
 
-	remaining := total - end
-	if remaining < 0 {
-		remaining = 0
+// empty reports a document that produced no readable text at all.
+func (v bodyView) empty() bool { return v.blank }
+
+// remaining reports the lines past the emitted range.
+func (v bodyView) remaining() int {
+	if remaining := v.total - v.end; remaining > 0 {
+		return remaining
 	}
-	ttlRemaining := time.Until(meta.FetchedAt.Add(t.Cache.EffectiveTTL(meta)))
+	return 0
+}
+
+// emptyDocumentNote reports an empty body explicitly instead of an empty line
+// count that reads like a silent truncation.
+func emptyDocumentNote(source string) string {
+	return fmt.Sprintf("(end — empty document: %s produced no readable text)\n", source)
+}
+
+func (t *WebFetchTool) renderEntry(url string, markdown []byte, p webfetchParams, meta WebFetchMeta) string {
+	view := viewBody(splitLines(string(markdown)), p)
+
+	var buf strings.Builder
+	view.write(&buf, url)
+	if view.empty() {
+		buf.WriteString(emptyDocumentNote("the page"))
+		return buf.String()
+	}
+
+	ttlRemaining := time.Until(meta.FetchedAt.Add(t.effectiveTTL(meta)))
 	if ttlRemaining < 0 {
 		ttlRemaining = 0
 	}
-	fmt.Fprintf(&buf, "(end — %d lines shown, %d remaining; ttl: %s)\n", len(selected), remaining, ttlRemaining.Round(time.Minute))
+	fmt.Fprintf(&buf, "(end — %d lines shown, %d remaining; ttl: %s)\n", len(view.selected), view.remaining(), ttlRemaining.Round(time.Minute))
 	return buf.String()
+}
+
+// effectiveTTL reports the cache TTL that applies to meta. A tool without a
+// cache still renders (the TTL line is informational), so a nil cache is
+// defaulted rather than dereferenced.
+func (t *WebFetchTool) effectiveTTL(meta WebFetchMeta) time.Duration {
+	if t.Cache == nil {
+		return 24 * time.Hour
+	}
+	return t.Cache.EffectiveTTL(meta)
 }
 
 func (t *WebFetchTool) fetchError(err error) *internal.ToolError {

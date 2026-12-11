@@ -453,6 +453,11 @@ func splitLines(text string) []string {
 }
 
 // clampLineRange adjusts start/end lines to valid ranges.
+//
+// The returned start is always a usable 1-based line index, even for an empty
+// document (totalLines == 0 → 1,0). Every caller slices lines[start-1:end], so
+// a 0 start turns into lines[-1:end] and panics with "slice bounds out of
+// range [-1:]" (B59: a webfetch response that converted to no text).
 func clampLineRange(startLine, endLine, totalLines, maxLines int) (int, int) {
 	if startLine < 1 {
 		startLine = 1
@@ -462,6 +467,9 @@ func clampLineRange(startLine, endLine, totalLines, maxLines int) (int, int) {
 	}
 	if startLine > endLine {
 		startLine = endLine
+	}
+	if startLine < 1 {
+		startLine = 1
 	}
 	return startLine, endLine
 }
