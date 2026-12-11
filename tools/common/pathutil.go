@@ -21,33 +21,45 @@ func IsProtectedPath(path string) bool {
 	return perms.IsProtectedPath(path)
 }
 
-// ResolveToolPath resolves a user-provided path through the WorktreeManager.
-// If worktree is active, relative paths are resolved to the worktree directory.
+// ResolveToolPath resolves a user-provided path to an absolute path.
+//
+// It never consults an ambient "active worktree": a tool with no session
+// binding resolves exactly the path its caller named. The previous behaviour
+// (prepend whatever worktree some session had created) could return a sibling
+// checkout's bytes for a relative path — an unannounced file substitution
+// (B58). Worktree-scoped callers use ResolveToolPathIn with the tree they own.
+//
 // A leading "~" (optionally followed by a path separator) is expanded to the
-// current user's home directory before worktree resolution, so tools accept
-// paths like "~/dev/project/file.go" the same way a shell would.
+// current user's home directory before resolution, so tools accept paths like
+// "~/dev/project/file.go" the same way a shell would.
 // Path protection (.goa/.git and project-root containment) is intentionally
 // NOT enforced here; it is the responsibility of the autonomy/policy layer
 // (e.g. SoloGuard for SOLO mode). This lets YOLO mode access any path and
 // confirm/review modes ask approval through the normal confirmation flow.
 func ResolveToolPath(wm *internal.WorktreeManager, userPath string) (string, error) {
-	worktreePath := ""
+	return resolveAbsolute(ExpandHome(userPath))
+}
+
+// ResolveToolPathIn resolves userPath inside an explicitly named worktree. Use
+// it when the caller owns the tree (a session bound to a worktree); it is the
+// only way a relative path may be redirected.
+func ResolveToolPathIn(wm *internal.WorktreeManager, worktreePath, userPath string) (string, error) {
 	if wm != nil {
-		worktreePath = wm.CurrentWorktree()
+		return resolveAbsolute(wm.ResolvePath(worktreePath, ExpandHome(userPath)))
 	}
+	return resolveAbsolute(ExpandHome(userPath))
+}
 
-	resolved := wm.ResolvePath(worktreePath, ExpandHome(userPath))
-
-	// Ensure the resolved path is absolute for consistent handling
-	if !filepath.IsAbs(resolved) {
-		abs, err := filepath.Abs(resolved)
-		if err != nil {
-			return "", fmt.Errorf("resolve path %q: %w", userPath, err)
-		}
-		resolved = abs
+// resolveAbsolute makes path absolute so downstream checks compare like paths.
+func resolveAbsolute(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
 	}
-
-	return resolved, nil
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve path %q: %w", path, err)
+	}
+	return abs, nil
 }
 
 // fuzzySkipDirs are directories FuzzyFindFile must never descend into.

@@ -276,12 +276,6 @@ func (t *SmartSearchTool) IsRetryable(err error) bool { return false }
 // resolveRootPath determines the root directory for indexing.
 func (t *SmartSearchTool) resolveRootPath(path string) string {
 	if path != "" {
-		if t.WorktreeMgr != nil {
-			worktreePath := t.WorktreeMgr.CurrentWorktree()
-			if worktreePath != "" {
-				return t.WorktreeMgr.ResolvePath(worktreePath, path)
-			}
-		}
 		return path
 	}
 

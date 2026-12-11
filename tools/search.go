@@ -146,12 +146,6 @@ func (t *SearchTool) normalizeSearchParams(p *searchParams, input string) (rootP
 	excludes = append(t.ExcludeDirs, p.Exclude...)
 
 	rootPath = p.RootPath
-	if t.WorktreeMgr != nil {
-		worktreePath := t.WorktreeMgr.CurrentWorktree()
-		if worktreePath != "" {
-			rootPath = t.WorktreeMgr.ResolvePath(worktreePath, rootPath)
-		}
-	}
 	return rootPath, excludes
 }
 

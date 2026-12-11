@@ -352,7 +352,10 @@ func (t *ReadFileTool) syncWorktree(resolvedPath string) error {
 	if t.WorktreeMgr == nil {
 		return nil
 	}
-	worktreePath := t.WorktreeMgr.CurrentWorktree()
+	// The worktree is derived from the path being read, not from ambient state:
+	// several sessions can hold worktrees at once, and a read must sync against
+	// the tree it actually landed in (B58).
+	worktreePath := t.WorktreeMgr.WorktreeRootFor(resolvedPath)
 	if worktreePath == "" {
 		return nil
 	}

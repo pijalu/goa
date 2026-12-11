@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // WorktreeManager manages git worktrees for sandboxed agent operations.
@@ -19,15 +20,22 @@ import (
 type WorktreeManager struct {
 	mainDir string
 	mode    WorktreeMode
-	// activeWorktree tracks the currently active worktree per session.
-	activeWorktree string
+	// mu guards sessionWorktrees: tools resolve paths from several goroutines.
+	mu sync.RWMutex
+	// sessionWorktrees binds an active worktree to the SESSION that owns it.
+	// The previous single activeWorktree field was process-global, so one
+	// session's worktree captured every other session's relative paths — a read
+	// could silently return a sibling checkout's bytes (B58). Resolution now
+	// happens only against a tree the caller names.
+	sessionWorktrees map[string]string
 }
 
 // NewWorktreeManager creates a new WorktreeManager for the given main tree directory.
 func NewWorktreeManager(mainDir string, mode WorktreeMode) *WorktreeManager {
 	return &WorktreeManager{
-		mainDir: mainDir,
-		mode:    mode,
+		mainDir:          mainDir,
+		mode:             mode,
+		sessionWorktrees: make(map[string]string),
 	}
 }
 
@@ -64,7 +72,6 @@ func (w *WorktreeManager) Create(name string) (string, error) {
 		return "", fmt.Errorf("git worktree add: %w\nOutput: %s", err, string(output))
 	}
 
-	w.activeWorktree = worktreePath
 	return worktreePath, nil
 }
 
@@ -99,9 +106,6 @@ func (w *WorktreeManager) Discard(worktreePath string) error {
 		return fmt.Errorf("git worktree remove: %w\nOutput: %s", err, string(output))
 	}
 
-	if w.activeWorktree == worktreePath {
-		w.activeWorktree = ""
-	}
 	return nil
 }
 
@@ -169,17 +173,80 @@ func (w *WorktreeManager) Cleanup() error {
 	return nil
 }
 
-// CurrentWorktree returns the active worktree path, or empty string if
-// no worktree is active.
-func (w *WorktreeManager) CurrentWorktree() string {
-	// Check if active worktree still exists
-	if w.activeWorktree != "" {
-		if _, err := os.Stat(w.activeWorktree); err == nil {
-			return w.activeWorktree
-		}
-		w.activeWorktree = ""
+// SetSessionWorktree binds path as the active worktree of sessionID; an empty
+// path clears the binding. This replaces the process-global CurrentWorktree:
+// a single mutable field let one session capture every other session's
+// relative paths (B58).
+func (w *WorktreeManager) SetSessionWorktree(sessionID, path string) {
+	if w == nil {
+		return
 	}
-	return ""
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if path == "" {
+		delete(w.sessionWorktrees, sessionID)
+		return
+	}
+	w.sessionWorktrees[sessionID] = path
+}
+
+// SessionWorktree returns the worktree bound to sessionID, or "" when the
+// session has none or its worktree no longer exists on disk.
+func (w *WorktreeManager) SessionWorktree(sessionID string) string {
+	if w == nil {
+		return ""
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	path := w.sessionWorktrees[sessionID]
+	if path == "" {
+		return ""
+	}
+	if _, err := os.Stat(path); err != nil {
+		delete(w.sessionWorktrees, sessionID)
+		return ""
+	}
+	return path
+}
+
+// ClearSessionWorktree forgets the worktree bound to sessionID.
+func (w *WorktreeManager) ClearSessionWorktree(sessionID string) {
+	w.SetSessionWorktree(sessionID, "")
+}
+
+// SessionWorktreeIDs returns the session ids with a worktree binding. It exists
+// so callers (and tests) can observe bindings without touching manager state.
+func (w *WorktreeManager) SessionWorktreeIDs() []string {
+	if w == nil {
+		return nil
+	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	ids := make([]string, 0, len(w.sessionWorktrees))
+	for id := range w.sessionWorktrees {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// WorktreeRootFor reports which managed worktree contains path, or "" when the
+// path is not inside one. The answer is derived from the path itself, never
+// from ambient state, so lazy sync copies the matching file even while several
+// worktrees are active.
+func (w *WorktreeManager) WorktreeRootFor(path string) string {
+	if w == nil || path == "" {
+		return ""
+	}
+	dir := w.WorktreeDir()
+	rel, err := filepath.Rel(dir, path)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	segments := strings.Split(rel, string(filepath.Separator))
+	if len(segments) < 2 {
+		return "" // the worktrees container itself, not a worktree
+	}
+	return filepath.Join(dir, segments[0])
 }
 
 // Ensure reader interface compliance

@@ -6,6 +6,7 @@ package internal
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -64,13 +65,77 @@ func TestWorktreeManagerWorktreeDir(t *testing.T) {
 	}
 }
 
-// TestWorktreeManagerCurrentWorktree verifies active worktree tracking.
-func TestWorktreeManagerCurrentWorktree(t *testing.T) {
+// TestWorktreeManagerSessionWorktree verifies per-session worktree binding.
+// The process-global CurrentWorktree accessor is gone (B58): a single mutable
+// field let one session capture every other session's relative paths.
+func TestWorktreeManagerSessionWorktree(t *testing.T) {
 	wm := NewWorktreeManager("/tmp", WorktreeAlways)
 
-	// Initially empty
-	if wm.CurrentWorktree() != "" {
-		t.Error("CurrentWorktree should be empty initially")
+	if got := wm.SessionWorktree("session-a"); got != "" {
+		t.Errorf("SessionWorktree should be empty initially, got %q", got)
+	}
+	if ids := wm.SessionWorktreeIDs(); len(ids) != 0 {
+		t.Errorf("no session should be bound, got %v", ids)
+	}
+
+	treeA := t.TempDir()
+	treeB := t.TempDir()
+	wm.SetSessionWorktree("session-a", treeA)
+	wm.SetSessionWorktree("session-b", treeB)
+
+	if got := wm.SessionWorktree("session-a"); got != treeA {
+		t.Errorf("session-a worktree = %q, want %q", got, treeA)
+	}
+	if got := wm.SessionWorktree("session-b"); got != treeB {
+		t.Errorf("session-b worktree = %q, want %q", got, treeB)
+	}
+	if got := wm.SessionWorktree("session-c"); got != "" {
+		t.Errorf("an unbound session must resolve to nothing, got %q", got)
+	}
+
+	wm.ClearSessionWorktree("session-a")
+	if got := wm.SessionWorktree("session-a"); got != "" {
+		t.Errorf("cleared binding still resolves to %q", got)
+	}
+	if got := wm.SessionWorktree("session-b"); got != treeB {
+		t.Errorf("clearing one session disturbed another: %q", got)
+	}
+}
+
+// TestWorktreeManagerSessionWorktreeGone reports a binding whose directory was
+// removed instead of resolving into it.
+func TestWorktreeManagerSessionWorktreeGone(t *testing.T) {
+	wm := NewWorktreeManager(t.TempDir(), WorktreeAlways)
+	gone := filepath.Join(t.TempDir(), "deleted-worktree")
+	wm.SetSessionWorktree("s", gone)
+	if got := wm.SessionWorktree("s"); got != "" {
+		t.Errorf("a deleted worktree must not resolve, got %q", got)
+	}
+	if ids := wm.SessionWorktreeIDs(); len(ids) != 0 {
+		t.Errorf("the stale binding must be dropped, got %v", ids)
+	}
+}
+
+// TestWorktreeManagerWorktreeRootFor derives the owning worktree from the path,
+// so lazy sync needs no ambient "current" worktree.
+func TestWorktreeManagerWorktreeRootFor(t *testing.T) {
+	mainDir := t.TempDir()
+	wm := NewWorktreeManager(mainDir, WorktreeAlways)
+	worktrees := wm.WorktreeDir()
+
+	inside := filepath.Join(worktrees, "alpha", "internal", "x.go")
+	if got := wm.WorktreeRootFor(inside); got != filepath.Join(worktrees, "alpha") {
+		t.Errorf("WorktreeRootFor(%q) = %q, want the alpha worktree", inside, got)
+	}
+	for _, outside := range []string{
+		filepath.Join(mainDir, "internal", "x.go"),
+		worktrees,
+		filepath.Join(worktrees, "alpha"),
+		"",
+	} {
+		if got := wm.WorktreeRootFor(outside); got != "" {
+			t.Errorf("WorktreeRootFor(%q) = %q, want no worktree", outside, got)
+		}
 	}
 }
 
