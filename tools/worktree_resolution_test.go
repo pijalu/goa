@@ -74,6 +74,31 @@ func headerLineCount(t *testing.T, output string) (lines, bytes int) {
 	return lines, bytes
 }
 
+// assertReadMatchesDisk checks that a read of path returns exactly the file's
+// bytes, with a header reporting its real line and byte counts.
+func assertReadMatchesDisk(t *testing.T, tool *ReadFileTool, path string) {
+	t.Helper()
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("os.ReadFile: %v", err)
+	}
+	got, err := tool.Execute(`{"path":"` + path + `","show_numbers":false}`)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	if !strings.Contains(got, string(want)) {
+		t.Fatalf("read of %s did not return that file's bytes\n got: %q\nwant fragment: %q", path, got, string(want))
+	}
+	lines, bytes := headerLineCount(t, got)
+	wantLines := len(strings.Split(strings.TrimSuffix(string(want), "\n"), "\n"))
+	if lines != wantLines {
+		t.Errorf("header line count = %d, want %d for %s", lines, wantLines, path)
+	}
+	if bytes != len(want) {
+		t.Errorf("header byte count = %d, want %d for %s", bytes, len(want), path)
+	}
+}
+
 // TestReadReturnsTheBytesOfThePathItWasGiven is the B58 regression: with two
 // sibling worktrees bound to sessions, a read by absolute path must return
 // exactly os.ReadFile for that path — never a sibling tree's revision of the
@@ -88,27 +113,8 @@ func TestReadReturnsTheBytesOfThePathItWasGiven(t *testing.T) {
 
 	tool := dedupOffReadTool(wm)
 	for attempt := 0; attempt < 3; attempt++ {
-		for _, tree := range []string{treeA, treeB} {
-			path := filepath.Join(tree, relPath)
-			want, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("os.ReadFile: %v", err)
-			}
-			got, err := tool.Execute(`{"path":"` + path + `","show_numbers":false}`)
-			if err != nil {
-				t.Fatalf("read %s: %v", path, err)
-			}
-			if !strings.Contains(got, string(want)) {
-				t.Fatalf("attempt %d: read of %s did not return that file's bytes\n got: %q\nwant fragment: %q", attempt, path, got, string(want))
-			}
-			lines, bytes := headerLineCount(t, got)
-			if wantLines := len(strings.Split(strings.TrimSuffix(string(want), "\n"), "\n")); lines != wantLines {
-				t.Errorf("header line count = %d, want %d for %s", lines, wantLines, path)
-			}
-			if bytes != len(want) {
-				t.Errorf("header byte count = %d, want %d for %s", bytes, len(want), path)
-			}
-		}
+		assertReadMatchesDisk(t, tool, filepath.Join(treeA, relPath))
+		assertReadMatchesDisk(t, tool, filepath.Join(treeB, relPath))
 	}
 }
 
@@ -188,6 +194,23 @@ func TestEditByAbsolutePathTouchesOnlyThatTree(t *testing.T) {
 	}
 }
 
+// readLoopBody performs readsEach reads of tree's copy of relPath and reports
+// the first read that returns foreign content.
+func readLoopBody(tool *ReadFileTool, tree, relPath, wantToken string, readsEach int, t *testing.T) {
+	for j := 0; j < readsEach; j++ {
+		path := filepath.Join(tree, relPath)
+		out, err := tool.Execute(`{"path":"` + path + `"}`)
+		if err != nil {
+			t.Errorf("concurrent read %s: %v", path, err)
+			return
+		}
+		if !strings.Contains(out, wantToken) {
+			t.Errorf("read of %s returned foreign content: %q", path, out)
+			return
+		}
+	}
+}
+
 // TestConcurrentReadsAcrossWorktrees runs alternating reads in parallel (with
 // -race) to expose shared per-manager state — the old single mutable field.
 func TestConcurrentReadsAcrossWorktrees(t *testing.T) {
@@ -198,31 +221,15 @@ func TestConcurrentReadsAcrossWorktrees(t *testing.T) {
 	const workers, readsEach = 6, 10
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
-		tree := treeA
+		tree, token := treeA, "helperOnly"
 		if i%2 == 1 {
-			tree = treeB
+			tree, token = treeB, "TestRemoteCLI"
 		}
 		wg.Add(1)
-		go func(tree string) {
+		go func(tree, token string) {
 			defer wg.Done()
-			tool := dedupOffReadTool(wm)
-			for j := 0; j < readsEach; j++ {
-				path := filepath.Join(tree, relPath)
-				out, err := tool.Execute(`{"path":"` + path + `"}`)
-				if err != nil {
-					t.Errorf("concurrent read %s: %v", path, err)
-					return
-				}
-				if tree == treeA && !strings.Contains(out, "helperOnly") {
-					t.Errorf("tree A read returned foreign content: %q", out)
-					return
-				}
-				if tree == treeB && !strings.Contains(out, "TestRemoteCLI") {
-					t.Errorf("tree B read returned foreign content: %q", out)
-					return
-				}
-			}
-		}(tree)
+			readLoopBody(dedupOffReadTool(wm), tree, relPath, token, readsEach, t)
+		}(tree, token)
 	}
 	wg.Wait()
 }

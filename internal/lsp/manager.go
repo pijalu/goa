@@ -308,45 +308,56 @@ func (m *Manager) registerClientHandlers(client *Client, running *serverClient) 
 		// made from this callback, avoiding re-entrant protocol deadlocks.
 	})
 
-	client.OnRequest("client/registerCapability", func(params json.RawMessage) any {
-		var p RegistrationParams
-		if json.Unmarshal(params, &p) == nil && running != nil {
-			running.mu.Lock()
-			for _, reg := range p.Registrations {
-				running.registrations[reg.ID] = reg.Method
-			}
-			running.mu.Unlock()
-			// A file-watcher registration is only useful if the client can
-			// address notifications to it: record the globs, not just the
-			// method name (B58).
-			for _, reg := range p.Registrations {
-				if reg.Method != didChangeWatchedFilesMethod {
-					continue
-				}
-				running.recordWatcher(reg.ID, parseWatcherGlobs(reg.RegisterOptions))
-			}
-		}
-		return nil
-	})
-	client.OnRequest("client/unregisterCapability", func(params json.RawMessage) any {
-		var p UnregistrationParams
-		if json.Unmarshal(params, &p) == nil && running != nil {
-			running.mu.Lock()
-			for _, reg := range p.Unregisterations {
-				delete(running.registrations, reg.ID)
-			}
-			running.mu.Unlock()
-			for _, reg := range p.Unregisterations {
-				running.dropWatcher(reg.ID)
-			}
-		}
-		return nil
-	})
+	client.OnRequest("client/registerCapability", registerCapabilityHandler(running))
+	client.OnRequest("client/unregisterCapability", unregisterCapabilityHandler(running))
 	client.OnRequest("workspace/configuration", func(params json.RawMessage) any { return []any{} })
 	client.OnRequest("workspace/workspaceFolders", func(_ json.RawMessage) any {
 		return []WorkspaceFolder{{URI: uriFor(running.root), Name: filepath.Base(running.root)}}
 	})
 	client.OnRequest("window/workDoneProgress/create", func(_ json.RawMessage) any { return nil })
+}
+
+// registerCapabilityHandler acknowledges dynamic registrations. File-watcher
+// registrations also keep their globs: a notification can only be addressed to
+// a server that asked for it by pattern (B58).
+func registerCapabilityHandler(running *serverClient) func(json.RawMessage) any {
+	return func(params json.RawMessage) any {
+		var p RegistrationParams
+		if json.Unmarshal(params, &p) != nil || running == nil {
+			return nil
+		}
+		running.mu.Lock()
+		for _, reg := range p.Registrations {
+			running.registrations[reg.ID] = reg.Method
+		}
+		running.mu.Unlock()
+		for _, reg := range p.Registrations {
+			if reg.Method == didChangeWatchedFilesMethod {
+				running.recordWatcher(reg.ID, parseWatcherGlobs(reg.RegisterOptions))
+			}
+		}
+		return nil
+	}
+}
+
+// unregisterCapabilityHandler forgets dynamic registrations, including the
+// file-watcher globs that came with them.
+func unregisterCapabilityHandler(running *serverClient) func(json.RawMessage) any {
+	return func(params json.RawMessage) any {
+		var p UnregistrationParams
+		if json.Unmarshal(params, &p) != nil || running == nil {
+			return nil
+		}
+		running.mu.Lock()
+		for _, reg := range p.Unregisterations {
+			delete(running.registrations, reg.ID)
+		}
+		running.mu.Unlock()
+		for _, reg := range p.Unregisterations {
+			running.dropWatcher(reg.ID)
+		}
+		return nil
+	}
 }
 
 // handshake performs the Initialize → Initialized exchange that completes a
