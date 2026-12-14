@@ -644,7 +644,7 @@ func (m *configMenu) settingCompressionPerModel() {
 			Label:       mod.ID,
 			Description: desc,
 			Color:       localModelColor(cfg, mod.ProviderID),
-			SearchLabel: modelSearchLabel(mod.ID, mod.ProviderID, mod.Model),
+			SearchLabel: modelSearchLabel(cfg, mod.ID, mod.ProviderID, mod.Model),
 		})
 	}
 	if len(items) == 0 {

@@ -593,12 +593,21 @@ func (s *Selector) Render(width int) []string {
 	return s.renderLocked(width)
 }
 
+const (
+	// selectorMinWidth / selectorMaxWidth bound the picker box width. The
+	// upper bound leaves room for a model row together with its catalog
+	// details (display name, context window, price, capabilities) without
+	// letting a very wide terminal stretch the box across the screen.
+	selectorMinWidth = 30
+	selectorMaxWidth = 120
+)
+
 func (s *Selector) renderLocked(width int) []string {
-	if width > 60 {
-		width = 60
+	if width > selectorMaxWidth {
+		width = selectorMaxWidth
 	}
-	if width < 30 {
-		width = 30
+	if width < selectorMinWidth {
+		width = selectorMinWidth
 	}
 
 	colors := s.getColors()
@@ -748,28 +757,54 @@ func (s *Selector) renderItem(c selectorColors, idx, width int) string {
 		desc = frame
 	}
 
-	if idx == s.selected {
+	label := s.renderItemLabel(c, item, marker, idx == s.selected)
+	return padToWidth(layoutItemRow(c, label, desc, width), width)
+}
+
+// renderItemLabel builds the left cell of a row: the selection cursor, the ✓
+// marker for the active value, and the label in its own color.
+func (s *Selector) renderItemLabel(c selectorColors, item SelectorItem, marker string, selected bool) string {
+	if selected {
 		labelColor := c.ast
 		if item.Color != "" {
 			labelColor = item.Color
 		}
-		line := ansi.Fg(c.suc) + "› " + ansi.Reset + marker + ansi.Fg(labelColor) + item.Label + ansi.Reset
-		if desc != "" {
-			line += "  " + ansi.Fg(c.sys) + dimText(desc)
-		}
-		return padToWidth(line, width)
+		return ansi.Fg(c.suc) + "› " + ansi.Reset + marker +
+			ansi.Fg(labelColor) + item.Label + ansi.Reset
 	}
-
 	labelColor := c.sys
 	if item.Color != "" {
 		labelColor = item.Color
 	}
-	label := ansi.Fg(labelColor) + ansi.Faint + item.Label + ansi.Reset
-	line := "  " + marker + label
-	if desc != "" {
-		line += "  " + dimText(ansi.Fg(c.sys)+desc)
+	// Labels stay at full weight: the faint grey is reserved for the
+	// description column, so additional info always reads as secondary
+	// whether or not its row is selected.
+	return "  " + marker + ansi.Fg(labelColor) + item.Label + ansi.Reset
+}
+
+const (
+	// selectorDescGap is the minimum number of blank columns kept between a
+	// row's label and its right-aligned description, so the two never touch.
+	selectorDescGap = 2
+	// selectorDescMinWidth is the narrowest description worth rendering. Below
+	// it only an ellipsis fragment survives, which reads as noise rather than
+	// information, so the label wins the space instead.
+	selectorDescMinWidth = 12
+)
+
+// layoutItemRow places a row's additional info (a model's catalog details, a
+// mode's blurb, …) at the RIGHT edge of the box when the width permits, dimmed
+// grey so the label stays the dominant element of the row. It returns the
+// label alone — truncated to the box — when there is no room, and always
+// returns a line no wider than width.
+func layoutItemRow(c selectorColors, label, desc string, width int) string {
+	lw := visibleWidth(label)
+	if desc == "" || lw+selectorDescGap+selectorDescMinWidth > width {
+		return truncateToWidth(label, width, ellipsisGlyph)
 	}
-	return padToWidth(line, width)
+	text := truncateToWidth(desc, width-lw-selectorDescGap, ellipsisGlyph)
+	gap := width - lw - visibleWidth(text)
+	return label + strings.Repeat(" ", gap) + ansi.Fg(c.sys) + ansi.Faint + text + ansi.Reset
 }
 
 func itoa(n int) string {

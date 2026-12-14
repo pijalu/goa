@@ -61,7 +61,7 @@ func (c *ModelCommand) CompleteArgs(ctx core.Context, prefix string) []core.ArgC
 		if prefix != "" && !strings.HasPrefix(m.ID, prefix) {
 			continue
 		}
-		desc := fmt.Sprintf("provider=%s model=%s", m.ProviderID, m.Model)
+		desc := modelRowDescription(ctx.Config, m.ProviderID, m.Model, m.ID)
 		if m.ID == ctx.Config.ActiveModel {
 			desc += " (active)"
 		}
@@ -259,7 +259,7 @@ func pickModelFromProvider(host core.UIHost, cfg *config.Config, saver config.Co
 		models := modelListForProvider(host, providerID)
 		items := make([]tui.SelectorItem, 0, len(models)+1)
 		for _, mod := range models {
-			desc := providerID
+			desc := modelRowDescription(cfg, providerID, mod.ID, mod.ID)
 			if modelIndex(cfg.Models, mod.ID) >= 0 {
 				desc += " ✓ configured"
 			}
@@ -267,7 +267,7 @@ func pickModelFromProvider(host core.UIHost, cfg *config.Config, saver config.Co
 				Value:       mod.ID,
 				Label:       mod.ID,
 				Description: desc,
-				SearchLabel: modelSearchLabel(mod.ID, providerID, mod.ID),
+				SearchLabel: modelSearchLabel(cfg, mod.ID, providerID, mod.ID),
 			})
 		}
 		items = append(items, tui.SelectorItem{
@@ -357,11 +357,17 @@ func configuredProviderItemsSimple(cfg *config.Config) []tui.SelectorItem {
 
 // modelSearchLabel builds the SelectorItem.SearchLabel for a model row: the
 // only terms a user means when filtering the model picker — the model ID,
-// the provider ID, and the underlying model name. The visible Description
-// ("provider=X model=Y") stays out of the search space so typing "model" or
-// "provider" no longer matches every row.
-func modelSearchLabel(id, providerID, modelName string) string {
-	return id + " " + providerID + " " + modelName
+// the provider ID, the underlying model name, and the catalog's display name
+// when it differs from them (so "deepseek" finds a row whose id never spells
+// it out). The visible Description stays out of the search space so typing
+// "model" or "provider" no longer matches every row.
+func modelSearchLabel(cfg *config.Config, id, providerID, modelName string) string {
+	label := id + " " + providerID + " " + modelName
+	name := catalogDisplayName(cfg, providerID, modelName)
+	if name != "" && !strings.Contains(label, name) {
+		label += " " + name
+	}
+	return label
 }
 
 // modelIndex returns the index of a model by ID, or -1 if not found.
@@ -460,7 +466,7 @@ func promptCustomModel(host core.UIHost, cfg *config.Config, saver config.Config
 		showCustomModelInput(host, cfg, saver)
 		return
 	}
-	host.SelectOption("Select model:", modelSelectorItems(allModels, cfg.ActiveModel), cfg.ActiveModel,
+	host.SelectOption("Select model:", modelSelectorItems(cfg, allModels, cfg.ActiveModel), cfg.ActiveModel,
 		customModelSelectionHandler(host, cfg, saver, providerByModelID(allModels)))
 }
 
@@ -486,16 +492,16 @@ func showCustomModelInput(host core.UIHost, cfg *config.Config, saver config.Con
 	})
 }
 
-func modelSelectorItems(allModels []providerModelEntry, active string) []tui.SelectorItem {
+func modelSelectorItems(cfg *config.Config, allModels []providerModelEntry, active string) []tui.SelectorItem {
 	items := make([]tui.SelectorItem, 0, len(allModels)+1)
 	for _, entry := range allModels {
-		desc := entry.ProviderID
+		desc := modelRowDescription(cfg, entry.ProviderID, entry.Model.ID, entry.Model.ID)
 		if entry.Model.ID == active {
 			desc += " (active)"
 		}
 		items = append(items, tui.SelectorItem{
 			Value: entry.Model.ID, Label: entry.Model.ID, Description: desc,
-			SearchLabel: modelSearchLabel(entry.Model.ID, entry.ProviderID, entry.Model.ID),
+			SearchLabel: modelSearchLabel(cfg, entry.Model.ID, entry.ProviderID, entry.Model.ID),
 		})
 	}
 	return append(items, tui.SelectorItem{Value: "__custom__", Label: ansi.RepeatHorizontal(2) + " custom model " + ansi.RepeatHorizontal(2), Description: "type any model name"})
@@ -831,7 +837,7 @@ func configuredModelItemsFiltered(cfg *config.Config, activeModel string, active
 		if activeProviderOnly && m.ProviderID != providerID {
 			continue
 		}
-		desc := fmt.Sprintf("provider=%s model=%s", m.ProviderID, m.Model)
+		desc := modelRowDescription(cfg, m.ProviderID, m.Model, m.ID)
 		if m.ID == activeModel {
 			desc += " (active)"
 		}
@@ -840,7 +846,7 @@ func configuredModelItemsFiltered(cfg *config.Config, activeModel string, active
 			Label:       m.ID,
 			Description: desc,
 			Color:       localModelColor(cfg, m.ProviderID),
-			SearchLabel: modelSearchLabel(m.ID, m.ProviderID, m.Model),
+			SearchLabel: modelSearchLabel(cfg, m.ID, m.ProviderID, m.Model),
 		})
 	}
 	return items

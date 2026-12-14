@@ -800,16 +800,97 @@ func TestSelector_RenderWidthClamped(t *testing.T) {
 		{Value: "a", Label: "alpha"},
 	}, "", result)
 
-	// Very large width should be clamped to max 60
+	// Very large width should be clamped to selectorMaxWidth
 	lines := s.Render(200)
 	for _, line := range lines {
-		vw := visibleWidth(line)
-		// The hint line can exceed 60 due to wide Unicode arrows (↑↓).
-		// Allow up to 75 for hint text; all other lines must be ≤ 62.
-		if vw > 75 {
-			t.Errorf("line visual width too wide: vw=%d, line=%q", vw, line)
+		if vw := visibleWidth(line); vw > selectorMaxWidth {
+			t.Errorf("line visual width %d exceeds selectorMaxWidth %d: %q", vw, selectorMaxWidth, line)
 		}
 	}
+}
+
+// TestSelector_RenderTruncatesLongItemRow pins the row-clipping contract: a
+// row whose description is longer than the box (a model row carrying its full
+// catalog details on a narrow terminal) must be cut with an ellipsis at the
+// box width instead of overflowing it.
+func TestSelector_RenderTruncatesLongItemRow(t *testing.T) {
+	result := make(chan string, 1)
+	s := NewSelector("Test", []SelectorItem{
+		{Value: "a", Label: "deepseek-v4.1-flash", Description: strings.Repeat("detail ", 40)},
+	}, "", result)
+
+	const width = 60
+	lines := s.Render(width)
+	row := ""
+	for _, line := range lines {
+		if strings.Contains(line, "deepseek-v4.1-flash") {
+			row = line
+			break
+		}
+	}
+	if row == "" {
+		t.Fatal("item row not rendered")
+	}
+	if vw := visibleWidth(row); vw > width {
+		t.Errorf("row width %d exceeds box width %d: %q", vw, width, row)
+	}
+	if !strings.Contains(row, ellipsisGlyph) {
+		t.Errorf("row was not ellipsized: %q", row)
+	}
+}
+
+// TestSelector_RenderDescriptionRightAligned pins the row layout contract for a
+// row's additional info: when the box is wide enough the description sits flush
+// against the RIGHT edge of the selector, separated from the label by a blank
+// gap, so long model details line up in a scannable column instead of trailing
+// the label.
+func TestSelector_RenderDescriptionRightAligned(t *testing.T) {
+	result := make(chan string, 1)
+	s := NewSelector("Test", []SelectorItem{
+		{Value: "a", Label: "flash", Description: "opencode-go · 1M ctx"},
+	}, "a", result)
+
+	const width = 60
+	row := findSelectorRow(t, s.Render(width), "flash")
+	plain := ansi.Strip(row)
+	if got := visibleWidth(row); got != width {
+		t.Fatalf("row width = %d, want %d: %q", got, width, plain)
+	}
+	if !strings.HasSuffix(plain, "opencode-go · 1M ctx") {
+		t.Errorf("description must end flush with the right edge: %q", plain)
+	}
+	if !strings.Contains(plain, "flash  ") {
+		t.Errorf("label and description must be separated by a blank gap: %q", plain)
+	}
+}
+
+// TestSelector_RenderDescriptionDroppedWhenNarrow pins the degrade path: when
+// the box cannot fit both the label and a usable description, the label wins
+// and the description is dropped entirely rather than left as a clipped
+// fragment.
+func TestSelector_RenderDescriptionDroppedWhenNarrow(t *testing.T) {
+	result := make(chan string, 1)
+	s := NewSelector("Test", []SelectorItem{
+		{Value: "a", Label: "deepseek-v4.1-flash", Description: "opencode-go · 1M ctx"},
+	}, "", result)
+
+	line := layoutItemRow(s.getColors(), "  deepseek-v4.1-flash", "opencode-go · 1M ctx",
+		visibleWidth("  deepseek-v4.1-flash")+4)
+	if strings.Contains(line, "opencode") {
+		t.Errorf("description must be dropped when it cannot fit: %q", ansi.Strip(line))
+	}
+}
+
+// findSelectorRow returns the rendered row containing needle.
+func findSelectorRow(t *testing.T, lines []string, needle string) string {
+	t.Helper()
+	for _, line := range lines {
+		if strings.Contains(ansi.Strip(line), needle) {
+			return line
+		}
+	}
+	t.Fatalf("no rendered row contains %q", needle)
+	return ""
 }
 
 func TestSelector_RenderEmptyList(t *testing.T) {

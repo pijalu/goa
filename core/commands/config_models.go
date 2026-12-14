@@ -73,7 +73,7 @@ func (m *configMenu) configuredModelItems() []tui.SelectorItem {
 			Label:       mod.ID,
 			Description: mod.Model,
 			Color:       localModelColor(m.ctx.Config, mod.ProviderID),
-			SearchLabel: modelSearchLabel(mod.ID, mod.ProviderID, mod.Model),
+			SearchLabel: modelSearchLabel(m.ctx.Config, mod.ID, mod.ProviderID, mod.Model),
 		})
 	}
 	if len(items) == 0 {
@@ -127,7 +127,7 @@ func (m *configMenu) resolveModelFull(providerID, modelName string, onSelected f
 	}
 	items := make([]tui.SelectorItem, 0, len(models)+1)
 	for _, mod := range models {
-		desc := providerID
+		desc := modelRowDescription(m.ctx.Config, providerID, mod.ID, mod.ID)
 		if findModelIndex(m.ctx.Config.Models, mod.ID) >= 0 {
 			desc += " ✓ configured"
 		}
@@ -135,7 +135,7 @@ func (m *configMenu) resolveModelFull(providerID, modelName string, onSelected f
 			Value:       mod.ID,
 			Label:       mod.ID,
 			Description: desc,
-			SearchLabel: modelSearchLabel(mod.ID, providerID, mod.ID),
+			SearchLabel: modelSearchLabel(m.ctx.Config, mod.ID, providerID, mod.ID),
 		})
 	}
 	items = append(items, tui.SelectorItem{
