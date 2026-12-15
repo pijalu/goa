@@ -36,12 +36,13 @@ func (cl *CascadeLoader) RepairLayerFile(path string) (string, error) {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
 
+	report := func(message string) { cl.ReportDiagnostic(nil, DiagnosticWarning, message) }
 	root := parseConfigDocument(data)
 	changed := false
 	if root == nil {
 		root = emptyMappingDocument()
 		changed = true
-	} else if repairStallNodes(root, path) {
+	} else if repairStallNodes(root, path, report) {
 		changed = true
 	}
 
@@ -55,7 +56,7 @@ func (cl *CascadeLoader) RepairLayerFile(path string) (string, error) {
 			return "", fmt.Errorf("marshal repaired %s: %w", path, err)
 		}
 		changed = true
-		fmt.Fprintf(os.Stderr, "Warning: %s in %s — dropping the stale override so the file becomes loadable\n", desc, path)
+		report(fmt.Sprintf("%s in %s — dropping the stale override so the file becomes loadable", desc, path))
 	}
 	if err := validateConfigBytes(out, filepath.Base(path)); err != nil {
 		return "", fmt.Errorf("cannot auto-repair %s: %w — fix the file by hand (it has not been modified)", path, err)
@@ -96,7 +97,7 @@ func emptyMappingDocument() *yaml.Node {
 // repairStallNodes fixes the stall-timing values in the document tree in
 // place: bare integers are canonicalized, unparseable values are removed so
 // the cascade default applies. Reports whether anything changed.
-func repairStallNodes(root *yaml.Node, source string) bool {
+func repairStallNodes(root *yaml.Node, source string, report ...func(string)) bool {
 	changed := false
 	for _, key := range []string{"activity_timeout", "activity_warn_after"} {
 		node := findYamlNode(root, []string{"execution", key})
@@ -105,13 +106,13 @@ func repairStallNodes(root *yaml.Node, source string) bool {
 		}
 		switch {
 		case bareDurationPattern.MatchString(node.Value):
-			fmt.Fprintf(os.Stderr, "Warning: execution.%s in %s has no time unit — corrected to %q\n", key, source, node.Value+"s")
+			reportStartupWarning(report, fmt.Sprintf("execution.%s in %s has no time unit — corrected to %q", key, source, node.Value+"s"))
 			node.Value += "s"
 			node.Tag = "!!str"
 			changed = true
 		case node.Value != "":
 			if _, err := time.ParseDuration(node.Value); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: execution.%s in %s: %q is not a duration — removing the key so the default applies\n", key, source, node.Value)
+				reportStartupWarning(report, fmt.Sprintf("execution.%s in %s: %q is not a duration — removing the key so the default applies", key, source, node.Value))
 				deleteYamlNode(root, []string{"execution", key})
 				changed = true
 			}

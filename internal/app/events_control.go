@@ -5,6 +5,7 @@
 package app
 
 import (
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/internal/event"
 	"github.com/pijalu/goa/multiagent"
 	"github.com/pijalu/goa/tui"
@@ -179,6 +180,8 @@ func (a *App) handleChatEvent(ev event.ChatEvent) {
 		a.showFlash(ev.Flash)
 	case ev.SystemMessage != nil:
 		a.showSystemMessage(ev.SystemMessage)
+	case ev.Diagnostic != nil:
+		a.showDiagnostic(ev.Diagnostic)
 	case ev.ShowOutputModal != nil:
 		a.showOutputModal(ev.ShowOutputModal)
 	case ev.ShowReviewPager != nil:
@@ -243,6 +246,16 @@ func (a *App) showFlash(f *event.Flash) {
 
 // showSystemMessage appends a durable system message posted from a background
 // goroutine (e.g. the async OAuth flow surfacing its auth URL / device code).
+func (a *App) showDiagnostic(d *config.Diagnostic) {
+	if a.subs.statusMsg == nil || d == nil || d.Message == "" {
+		return
+	}
+	a.subs.statusMsg.Show(d.Severity.String() + ": " + d.Message)
+	if a.subs.tuiEngine != nil {
+		a.subs.tuiEngine.RequestRender()
+	}
+}
+
 func (a *App) showSystemMessage(m *event.SystemMessage) {
 	if a.subs.chat == nil || m == nil || m.Text == "" {
 		return

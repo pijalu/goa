@@ -498,14 +498,14 @@ func (c *Config) sanitizeSelectorSentinels() {
 // hand, or the local file copied across projects). Dropping the selection is
 // equivalent to /team:off — safe and self-healing — whereas validation would
 // otherwise hard-fail startup. Runs before validation.
-func (c *Config) sanitizeDanglingActiveTeam() {
+func (c *Config) sanitizeDanglingActiveTeam(report ...func(string)) {
 	if c.Teams.Active == "" {
 		return
 	}
 	if _, ok := c.Teams.Definitions[c.Teams.Active]; ok {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "Warning: teams.active %q is not defined in teams.definitions — clearing (team deleted?)\n", c.Teams.Active)
+	reportStartupWarning(report, fmt.Sprintf("teams.active %q is not defined in teams.definitions — clearing (team deleted?)", c.Teams.Active))
 	c.Teams.Active = ""
 }
 
@@ -520,12 +520,17 @@ func (c *Config) sanitizeDanglingActiveTeam() {
 // deliberately keeps rejecting unknown model IDs so interactive edits
 // (/config set on a per_model.<id>.* key) still catch typos. Runs before
 // validation, and after model repair so repaired-in models are kept.
-func (c *Config) sanitizeDanglingCompressionModels() {
+func (c *Config) sanitizeDanglingCompressionModels(report func(string)) {
 	for id := range c.ContextCompression.PerModel {
 		if c.GetModelByID(id) != nil {
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "Warning: context_compression.per_model %q references an unconfigured model — dropping stale override (model deleted?)\n", id)
+		message := fmt.Sprintf("context_compression.per_model %q references an unconfigured model — dropping stale override (model deleted?)", id)
+		if report != nil {
+			report(message)
+		} else {
+			fmt.Fprintln(os.Stderr, message)
+		}
 		delete(c.ContextCompression.PerModel, id)
 	}
 }
@@ -545,14 +550,14 @@ func (c *Config) sanitizeDanglingCompressionModels() {
 // before validation, after model repair so repaired-in models are kept, and
 // skips entirely when no models are configured (the same "can't know what's
 // dangling" contract as the validation skipModelCheck).
-func (c *Config) sanitizeDanglingModelRefs() {
+func (c *Config) sanitizeDanglingModelRefs(report ...func(string)) {
 	fallback, ok := c.modelRefFallback()
 	if !ok {
 		return
 	}
 	known := modelIDs(c.Models)
 	for name, def := range c.Teams.Definitions {
-		if healed, changed := def.healDanglingMemberModels(known, fallback, "teams.definitions."+name); changed {
+		if healed, changed := def.healDanglingMemberModels(known, fallback, "teams.definitions."+name, report...); changed {
 			c.Teams.Definitions[name] = healed
 		}
 	}
@@ -563,7 +568,7 @@ func (c *Config) sanitizeDanglingModelRefs() {
 		if _, ok := known[role.Model]; ok {
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "Warning: orchestrator.roles.%s.model %q references an unconfigured model — rebinding to active model %q (model deleted?)\n", name, role.Model, fallback)
+		reportStartupWarning(report, fmt.Sprintf("orchestrator.roles.%s.model %q references an unconfigured model — rebinding to active model %q (model deleted?)", name, role.Model, fallback))
 		role.Model = fallback
 		c.Orchestrator.Roles[name] = role
 	}
@@ -571,7 +576,7 @@ func (c *Config) sanitizeDanglingModelRefs() {
 		if _, ok := known[id]; ok {
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "Warning: orchestrator.pool.max_agents_per_model %q references an unconfigured model — dropping stale cap (model deleted?)\n", id)
+		reportStartupWarning(report, fmt.Sprintf("orchestrator.pool.max_agents_per_model %q references an unconfigured model — dropping stale cap (model deleted?)", id))
 		delete(c.Orchestrator.Pool.MaxAgentsPerModel, id)
 	}
 }
@@ -597,17 +602,17 @@ func (c *Config) modelRefFallback() (string, bool) {
 // member model that names an unconfigured model rebound to fallback (emitting
 // a warning per heal), and whether anything changed. Main/Companion shorthand
 // and the canonical Members map are all covered.
-func (d TeamDefinition) healDanglingMemberModels(known map[string]struct{}, fallback, prefix string) (TeamDefinition, bool) {
+func (d TeamDefinition) healDanglingMemberModels(known map[string]struct{}, fallback, prefix string, report ...func(string)) (TeamDefinition, bool) {
 	healed := d
 	changed := false
 	if d.Main != nil {
-		if m := healTeamMemberModel(known, fallback, prefix+".main", *d.Main); m != nil {
+		if m := healTeamMemberModel(known, fallback, prefix+".main", *d.Main, report...); m != nil {
 			healed.Main = m
 			changed = true
 		}
 	}
 	if d.Companion != nil {
-		if m := healTeamMemberModel(known, fallback, prefix+".companion", *d.Companion); m != nil {
+		if m := healTeamMemberModel(known, fallback, prefix+".companion", *d.Companion, report...); m != nil {
 			healed.Companion = m
 			changed = true
 		}
@@ -618,7 +623,7 @@ func (d TeamDefinition) healDanglingMemberModels(known map[string]struct{}, fall
 	members := make(map[string]TeamMember, len(d.Members))
 	memberChanged := false
 	for memberName, member := range d.Members {
-		if m := healTeamMemberModel(known, fallback, prefix+".members."+memberName, member); m != nil {
+		if m := healTeamMemberModel(known, fallback, prefix+".members."+memberName, member, report...); m != nil {
 			member = *m
 			memberChanged = true
 		}
@@ -634,14 +639,14 @@ func (d TeamDefinition) healDanglingMemberModels(known map[string]struct{}, fall
 // healTeamMemberModel returns a copy of member with its Model rebound to
 // fallback when it names an unconfigured model (emitting a warning), or nil
 // when the member is already valid and must be left untouched.
-func healTeamMemberModel(known map[string]struct{}, fallback, path string, member TeamMember) *TeamMember {
+func healTeamMemberModel(known map[string]struct{}, fallback, path string, member TeamMember, report ...func(string)) *TeamMember {
 	if member.Model == "" {
 		return nil
 	}
 	if _, ok := known[member.Model]; ok {
 		return nil
 	}
-	fmt.Fprintf(os.Stderr, "Warning: %s.model %q references an unconfigured model — rebinding to active model %q (model deleted?)\n", path, member.Model, fallback)
+	reportStartupWarning(report, fmt.Sprintf("%s.model %q references an unconfigured model — rebinding to active model %q (model deleted?)", path, member.Model, fallback))
 	healed := member
 	healed.Model = fallback
 	return &healed

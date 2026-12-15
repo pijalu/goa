@@ -417,6 +417,11 @@ models:
     context_window: 1000000
     max_tokens: 131072
     thinking_format: zai
+    cost:
+      input: 0
+      output: 0
+      cache_read: 0
+      cache_write: 0
     input_types: [text]
   - id: "glm-5v-turbo"
     provider: zai

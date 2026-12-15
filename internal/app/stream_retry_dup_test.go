@@ -9,6 +9,33 @@ import (
 	"github.com/pijalu/goa/internal/agentic"
 )
 
+func TestTerminalEngineErrorReachesTUI(t *testing.T) {
+	sc := newUIScenario(t, 100, 24)
+	// Agent's terminal stream-failure path emits system-role notification then
+	// clears progress status; exercise both events through app output handling.
+	sc.apply(&agentic.OutputEvent{Type: agentic.EventProgress, Text: "Retrying provider request…"})
+	if got := sc.status.Text(); got != "Retrying provider request…" {
+		t.Fatalf("progress status = %q", got)
+	}
+	sc.apply(&agentic.OutputEvent{
+		Type:     agentic.EventContent,
+		Role:     agentic.System,
+		Text:     "Error: LLM request failed (not retryable): unauthorized",
+		Metadata: map[string]string{"category": "system-notification"},
+	})
+	sc.apply(&agentic.OutputEvent{Type: agentic.EventProgress})
+	var conversation strings.Builder
+	for _, message := range sc.chat.Messages() {
+		conversation.WriteString(message.Content)
+	}
+	if got := conversation.String(); !strings.Contains(got, "Error: LLM request failed") {
+		t.Fatalf("engine error missing from TUI conversation: %q", got)
+	}
+	if got := sc.status.Text(); got != "" {
+		t.Fatalf("progress status remained after terminal engine error: %q", got)
+	}
+}
+
 // TestStreamRetryDoesNotDuplicateAssistantText reproduces Issue 4: when a
 // stream error triggers the agent's retry path, the agent resets its contentBuf
 // and re-streams the SAME response from the start, while a system-notification

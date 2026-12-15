@@ -571,10 +571,8 @@ func LoadConfig(loader *config.CascadeLoader, projectDir string) (*config.Config
 	}
 	applyANSIOutputConfig(cfg)
 	if rep.UsedDefaults {
-		// Non-TUI modes only see stderr; the TUI additionally surfaces this
-		// through announceConfigIssues in the chat.
-		fmt.Fprintf(os.Stderr, "Warning: %s — the default configuration is in effect\n",
-			config.FallbackProblemSummary(rep))
+		message := fmt.Sprintf("%s — the default configuration is in effect", config.FallbackProblemSummary(rep))
+		loader.ReportDiagnostic(rep, config.DiagnosticWarning, message)
 	}
 
 	if !cfg.FirstRun {

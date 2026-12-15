@@ -292,6 +292,8 @@ func (a *App) RunContext(ctx context.Context) bool {
 	attachGoalMutator(subs.toolRegistry, subs.goalConfirmFn)
 	a.loadPersistedPathApprovals()
 	showStartupBanner(subs, chat)
+
+	showStartupDiagnostics(subs.cfgReport, chat)
 	if subs.perfLoad {
 		a.startPerfLoad()
 	} else {
@@ -575,6 +577,13 @@ func runApp(serverMode bool) bool {
 	applyUsageBasedDefaultModel(cfg, projectDir)
 	enableModelsDevCatalog()
 	subs := InitSubsystems(cfg, loader, projectDir, runtimeOpts)
+	loader.SetDiagnosticSink(func(diagnostic config.Diagnostic) {
+		select {
+		case subs.events.Chat <- event.ChatEvent{Diagnostic: &diagnostic}:
+		default:
+			log.Printf("Warning: dropping runtime diagnostic: %s", diagnostic.String())
+		}
+	})
 	subs.cfgReport = cfgReport
 	return runBuiltSession(subs, runtimeOpts)
 }

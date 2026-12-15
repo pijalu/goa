@@ -111,10 +111,11 @@ type ConfigSaver interface {
 // embedded defaults → ~/.goa/config.yaml → .goa/config.yaml → .goa/config.local.yaml
 // → env vars (GOA_*) → CLI flags
 type CascadeLoader struct {
-	homeDir      string
-	projectDir   string
-	configPath   string // explicit --config path (overrides cascade for file)
-	cliOverrides map[string]string
+	homeDir        string
+	projectDir     string
+	configPath     string // explicit --config path (overrides cascade for file)
+	cliOverrides   map[string]string
+	diagnosticSink func(Diagnostic)
 	// writeMu serializes every config-file read-modify-write cycle (Save*,
 	// editConfigFile). All writers mutate the same home/project config.yaml
 	// on disk; without exclusion, a concurrent field-scoped write (skill
@@ -123,8 +124,6 @@ type CascadeLoader struct {
 	writeMu sync.Mutex
 }
 
-// NewCascadeLoader creates a new cascade loader.
-// cliFlags is a map of flag names to values from cobra.
 func NewCascadeLoader(projectDir, explicitConfigPath string, cliFlags map[string]string) *CascadeLoader {
 	homeDir, _ := internal.GoaHome()
 	return &CascadeLoader{
@@ -134,6 +133,9 @@ func NewCascadeLoader(projectDir, explicitConfigPath string, cliFlags map[string
 		cliOverrides: cliFlags,
 	}
 }
+
+// SetDiagnosticSink routes loader diagnostics to the supplied sink; nil preserves stderr output.
+func (cl *CascadeLoader) SetDiagnosticSink(sink func(Diagnostic)) { cl.diagnosticSink = sink }
 
 // LayerProblem describes a config layer that could not be loaded and was
 // skipped: the cascade continues with the remaining layers and the embedded
@@ -161,12 +163,13 @@ type LoadReport struct {
 	Healed []Heal
 	// Dropped lists layers that could not be loaded at all and were skipped.
 	Dropped []LayerProblem
-	// FallbackErr is the merged-config validation failure that forced the
-	// defaults fallback.
+	// FallbackErr is the merged-config validation failure that forced the defaults fallback.
 	FallbackErr error
 	// UsedDefaults is true when the merged config was invalid and goa started
 	// on the default configuration instead.
 	UsedDefaults bool
+
+	Diagnostics []Diagnostic
 }
 
 // Empty reports whether loading needed no self-healing at all.
@@ -254,7 +257,7 @@ func (cl *CascadeLoader) loadCascade(useLayers bool, rep *LoadReport) (*Config, 
 		return nil, fmt.Errorf("registry: %w", err)
 	}
 
-	if err := cl.normalize(cfg); err != nil {
+	if err := cl.normalizeWithReport(cfg, rep); err != nil {
 		return nil, err
 	}
 
@@ -271,6 +274,10 @@ func (cl *CascadeLoader) loadCascade(useLayers bool, rep *LoadReport) (*Config, 
 // from a legacy execution.mode, for instance — are recognised as defaults and
 // never persisted as if the user had chosen them.
 func (cl *CascadeLoader) normalize(cfg *Config) error {
+	return cl.normalizeWithReport(cfg, nil)
+}
+
+func (cl *CascadeLoader) normalizeWithReport(cfg *Config, rep *LoadReport) error {
 	if err := cl.interpolateEnv(cfg); err != nil {
 		return fmt.Errorf("env interpolation: %w", err)
 	}
@@ -300,18 +307,19 @@ func (cl *CascadeLoader) normalize(cfg *Config) error {
 	// selection was persisted — e.g. deleted in another layer or by hand).
 	// Starting with no active team is identical to /team:off, so heal
 	// instead of failing validation and refusing to start.
-	cfg.sanitizeDanglingActiveTeam()
+	report := func(message string) { cl.ReportDiagnostic(rep, DiagnosticWarning, message) }
+	cfg.sanitizeDanglingActiveTeam(report)
 
 	// Drop stale context_compression.per_model overrides (model deleted after
 	// the override was persisted). A dangling override is inert at runtime,
 	// so heal instead of failing validation and refusing to start.
-	cfg.sanitizeDanglingCompressionModels()
+	cfg.sanitizeDanglingCompressionModels(report)
 
 	// Clear dangling model references in team member definitions and
 	// orchestrator roles/pool (model deleted after the reference was
 	// persisted). An empty model falls back to the active model at activation
 	// time, so heal instead of failing validation and refusing to start.
-	cfg.sanitizeDanglingModelRefs()
+	cfg.sanitizeDanglingModelRefs(report)
 
 	return nil
 }
@@ -368,10 +376,11 @@ func (cl *CascadeLoader) mergeProjectLayers(cfg *Config, rep *LoadReport) {
 
 // dropLayer records an unloadable layer: warn on stderr and remember it for
 // the startup report.
-func dropLayer(rep *LoadReport, path string, err error) {
+func (cl *CascadeLoader) dropLayer(rep *LoadReport, path string, err error) {
 	wrapped := &internal.ConfigError{Key: path, Err: err}
 	rep.Dropped = append(rep.Dropped, LayerProblem{Source: path, Err: wrapped})
-	fmt.Fprintf(os.Stderr, "Warning: ignoring invalid config %s: %v — defaults apply for its settings\n", path, err)
+	message := fmt.Sprintf("ignoring invalid config %s: %v — defaults apply for its settings", path, err)
+	cl.ReportDiagnostic(rep, DiagnosticWarning, message)
 }
 
 func (cl *CascadeLoader) mergeProjectFile(cfg *Config, path string, rep *LoadReport) []Heal {
@@ -380,16 +389,17 @@ func (cl *CascadeLoader) mergeProjectFile(cfg *Config, path string, rep *LoadRep
 		if os.IsNotExist(err) {
 			return nil // file is optional
 		}
-		dropLayer(rep, path, err)
+		cl.dropLayer(rep, path, err)
 		return nil
 	}
 	layer := &Config{}
 	if err := yaml.Unmarshal(data, layer); err != nil {
-		dropLayer(rep, path, fmt.Errorf("unmarshal: %w", err))
+		cl.dropLayer(rep, path, fmt.Errorf("unmarshal: %w", err))
 		return nil
 	}
-	heals := sanitizeBareStallDurations(&layer.Execution, path)
-	heals = append(heals, sanitizeActivityPairLayer(&layer.Execution, path)...)
+	report := func(message string) { cl.ReportDiagnostic(rep, DiagnosticWarning, message) }
+	heals := sanitizeBareStallDurations(&layer.Execution, path, report)
+	heals = append(heals, sanitizeActivityPairLayer(&layer.Execution, path, report)...)
 	cfg.DeepMerge(layer)
 	return heals
 }
@@ -411,16 +421,17 @@ func (cl *CascadeLoader) Config() *Config {
 func (cl *CascadeLoader) mergeFile(cfg *Config, path string, rep *LoadReport) []Heal {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		dropLayer(rep, path, err)
+		cl.dropLayer(rep, path, err)
 		return nil
 	}
 	layer := &Config{}
 	if err := yaml.Unmarshal(data, layer); err != nil {
-		dropLayer(rep, path, fmt.Errorf("unmarshal: %w", err))
+		cl.dropLayer(rep, path, fmt.Errorf("unmarshal: %w", err))
 		return nil
 	}
-	heals := sanitizeBareStallDurations(&layer.Execution, path)
-	heals = append(heals, sanitizeActivityPairLayer(&layer.Execution, path)...)
+	report := func(message string) { cl.ReportDiagnostic(rep, DiagnosticWarning, message) }
+	heals := sanitizeBareStallDurations(&layer.Execution, path, report)
+	heals = append(heals, sanitizeActivityPairLayer(&layer.Execution, path, report)...)
 	cfg.DeepMerge(layer)
 	return heals
 }

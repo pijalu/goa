@@ -24,6 +24,12 @@ func (cl *CascadeLoader) SaveHomeFieldValue(path []string, value any) error {
 func (cl *CascadeLoader) SaveLocalFieldValue(path []string, value any) error {
 	return cl.editLocalConfig(path, func(doc *yaml.Node) error { return setYamlNodeValue(doc, path, value) })
 }
+func (cl *CascadeLoader) DeleteLocalField(path []string) error {
+	if len(path) == 0 {
+		return fmt.Errorf("empty field path")
+	}
+	return cl.editLocalConfig(path, func(doc *yaml.Node) error { deleteYamlNode(doc, path); return nil })
+}
 func (cl *CascadeLoader) DeleteHomeField(path []string) error {
 	if len(path) == 0 {
 		return fmt.Errorf("empty field path")

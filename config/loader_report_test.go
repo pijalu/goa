@@ -163,6 +163,47 @@ func TestLoadWithReport_CleanLoadIsEmptyReport(t *testing.T) {
 		t.Errorf("user value must survive, got %q", cfg.Execution.ActivityTimeout)
 	}
 }
+func TestDiagnosticStringPrefixesBySeverity(t *testing.T) {
+	tests := []struct {
+		severity DiagnosticSeverity
+		want     string
+	}{
+		{DiagnosticInfo, "Info: detail"},
+		{DiagnosticWarning, "Warning: detail"},
+		{DiagnosticError, "Error: detail"},
+		{DiagnosticSeverity(255), "Unknown: detail"},
+	}
+	for _, tc := range tests {
+		if got := (Diagnostic{Severity: tc.severity, Message: "detail"}).String(); got != tc.want {
+			t.Errorf("Diagnostic.String() = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestLoadWithReport_DiagnosticSinkCapturesAndSuppressesStderr(t *testing.T) {
+	home := isolatedHome(t)
+	if err := os.WriteFile(homeConfigPath(home), []byte("{[}\\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	var diagnostics []Diagnostic
+	cl := NewCascadeLoader(t.TempDir(), "", nil)
+	cl.SetDiagnosticSink(func(diagnostic Diagnostic) { diagnostics = append(diagnostics, diagnostic) })
+	restore := captureStderr(t)
+	_, rep, err := cl.LoadWithReport()
+	captured := restore()
+	if err != nil {
+		t.Fatalf("LoadWithReport: %v", err)
+	}
+	if len(diagnostics) != 1 || diagnostics[0].Severity != DiagnosticWarning || !strings.Contains(diagnostics[0].Message, "ignoring invalid config") {
+		t.Fatalf("sink diagnostics = %+v", diagnostics)
+	}
+	if len(rep.Diagnostics) != 1 || rep.Diagnostics[0] != diagnostics[0] {
+		t.Fatalf("report diagnostics = %+v, want %+v", rep.Diagnostics, diagnostics)
+	}
+	if captured != "" {
+		t.Fatalf("sink-enabled load wrote to stderr: %q", captured)
+	}
+}
 
 func repairHomeWith(t *testing.T, yamlText string) (cl *CascadeLoader, path string, original []byte) {
 	t.Helper()

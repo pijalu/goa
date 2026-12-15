@@ -415,19 +415,39 @@ func addStartupInfo(chat *tui.ChatViewport, text string) {
 	chat.AddInfoMessage(strings.TrimSpace(strings.TrimPrefix(text, "⟡")))
 }
 
-// showStartupBanner displays startup information in the chat viewport:
-// what context file was loaded (if any) and how many skills are available.
-func showStartupBanner(subs *subsystems, chat *tui.ChatViewport) {
-	// Context file info
-	if len(subs.contextFiles) > 0 {
-		lastFile := subs.contextFiles[len(subs.contextFiles)-1]
-		addStartupInfo(chat, fmt.Sprintf("⟡ Context loaded: %s", lastFile.Path))
-	} else {
-		addStartupInfo(chat, "⟡ No AGENTS.md context file found")
+// showStartupDiagnostics renders typed load diagnostics grouped by severity.
+func showStartupDiagnostics(report *config.LoadReport, chat *tui.ChatViewport) {
+	if report == nil {
+		return
 	}
+	groups := []struct {
+		severity config.DiagnosticSeverity
+		name     string
+		messages []string
+	}{
+		{severity: config.DiagnosticInfo, name: "Info"},
+		{severity: config.DiagnosticWarning, name: "Warning"},
+		{severity: config.DiagnosticError, name: "Error"},
+	}
+	for _, diagnostic := range report.Diagnostics {
+		for i := range groups {
+			if groups[i].severity == diagnostic.Severity {
+				groups[i].messages = append(groups[i].messages, "• "+diagnostic.Message)
+				break
+			}
+		}
+	}
+	for _, group := range groups {
+		if len(group.messages) == 0 {
+			continue
+		}
+		chat.AddSystemMessage("⟡ " + group.name + "\n" + strings.Join(group.messages, "\n"))
+	}
+}
 
-	// Skills summary
+func showStartupBanner(subs *subsystems, chat *tui.ChatViewport) {
 	skillList := subs.skillRegistry.List()
+	// Skills summary
 	if len(skillList) > 0 {
 		showSkillBanner(subs, chat, skillList)
 	} else {
@@ -520,7 +540,7 @@ func countSkillModes(skillList []skills.SkillSummary, globalModeInline bool) (in
 func startAgentSession(subs *subsystems, chat *tui.ChatViewport) {
 	providerCfg, model := subs.providerMgr.Active()
 	if providerCfg == nil {
-		chat.AddSystemMessage("No provider configured. Type /setup to configure.")
+		chat.AddSystemMessage("Error: no provider configured. Type /setup to configure.")
 		subs.tuiEngine.RequestRender()
 		return
 	}
@@ -538,7 +558,7 @@ func startAgentSession(subs *subsystems, chat *tui.ChatViewport) {
 
 	mdl, err := subs.providerMgr.ResolveActiveModel()
 	if err != nil {
-		chat.AddSystemMessage(fmt.Sprintf("Failed to resolve model: %v", err))
+		chat.AddSystemMessage(fmt.Sprintf("Error: failed to resolve model: %v", err))
 		subs.tuiEngine.RequestRender()
 		return
 	}
@@ -561,7 +581,7 @@ func startAgentSession(subs *subsystems, chat *tui.ChatViewport) {
 	agenticTools := filterToolsForCurrentMode(subs, subs.toolRegistry.All())
 	_, err = subs.agentMgr.StartSession(mdl, streamOpts, systemPrompt, agenticTools, subs.liveConfig())
 	if err != nil {
-		chat.AddSystemMessage(fmt.Sprintf("Failed to start session: %v", err))
+		chat.AddSystemMessage(fmt.Sprintf("Error: failed to start session: %v", err))
 		subs.tuiEngine.RequestRender()
 		return
 	}
@@ -611,7 +631,7 @@ func maybeInjectBashComplexityNotice(subs *subsystems, chat *tui.ChatViewport) {
 		return
 	}
 	if err := subs.agentMgr.InjectSystemMessage(bashTool.ComplexityNotice()); err != nil {
-		chat.AddSystemMessage(fmt.Sprintf("[goa-system] Failed to notify agent of bash complexity analysis: %v", err))
+		chat.AddSystemMessage(fmt.Sprintf("Error: [goa-system] failed to notify agent of bash complexity analysis: %v", err))
 	}
 }
 

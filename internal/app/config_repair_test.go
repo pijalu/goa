@@ -5,6 +5,7 @@
 package app
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,7 @@ func repairTestApp(t *testing.T, homeYAML string) (*App, *tui.TUI, *clarifyKeyTe
 	}
 
 	loader := config.NewCascadeLoader(projectDir, "", nil)
+	loader.SetDiagnosticSink(func(config.Diagnostic) {})
 	cfg, rep, err := loader.LoadWithReport()
 	if err != nil || cfg == nil {
 		t.Fatalf("LoadWithReport: cfg=%v err=%v", cfg, err)
@@ -64,6 +66,121 @@ func repairTestApp(t *testing.T, homeYAML string) (*App, *tui.TUI, *clarifyKeyTe
 	subs.loader = loader
 	subs.cfgReport = rep
 	return New(subs), engine, term, homeCfg, rep
+}
+
+func TestLoadConfigDiagnosticConsoleRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		capture    bool
+		wantOutput bool
+	}{
+		{name: "TUI mode captures diagnostics", capture: true},
+		{name: "non-TUI mode prints diagnostics", wantOutput: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			internal.SetGoaHome(home)
+			t.Cleanup(func() { internal.SetGoaHome("") })
+			if err := os.MkdirAll(filepath.Join(home, ".goa"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, ".goa", "config.yaml"), []byte("execution:\n  activity_timeout: soon\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			loader := config.NewCascadeLoader(t.TempDir(), "", nil)
+			if tc.capture {
+				loader.SetDiagnosticSink(func(config.Diagnostic) {})
+			}
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stderr := os.Stderr
+			os.Stderr = w
+			_, report := LoadConfig(loader, t.TempDir())
+			os.Stderr = stderr
+			_ = w.Close()
+			output, _ := io.ReadAll(r)
+			_ = r.Close()
+			if !report.UsedDefaults || len(report.Diagnostics) == 0 {
+				t.Fatalf("expected fallback diagnostic, got %+v", report)
+			}
+			if got := len(output) > 0; got != tc.wantOutput {
+				t.Fatalf("console output present = %v, want %v: %q", got, tc.wantOutput, output)
+			}
+			if tc.wantOutput && !strings.Contains(string(output), "Warning: ") {
+				t.Fatalf("non-TUI output missing warning: %q", output)
+			}
+			if tc.capture && report.Diagnostics[len(report.Diagnostics)-1].Severity != config.DiagnosticWarning {
+				t.Fatalf("TUI report missing fallback warning: %+v", report.Diagnostics)
+			}
+		})
+	}
+}
+
+func TestStaleCompressionWarningVisibleAndPersistentInFilmstrip(t *testing.T) {
+	yamlText := "models:\n  - id: live\n    provider: p\n    model: live\ncontext_compression:\n  per_model:\n    ghost:\n      strategy: summarize\n"
+	app, engine, _, _, rep := repairTestApp(t, yamlText)
+	if len(rep.Diagnostics) != 1 || !strings.Contains(rep.Diagnostics[0].Message, `per_model "ghost"`) {
+		t.Fatalf("startup diagnostics = %q, want stale ghost warning", rep.Diagnostics)
+	}
+	showStartupDiagnostics(rep, app.subs.chat)
+	engine.RenderNow()
+	frame := engine.AgentFrame().Dump()
+	if !strings.Contains(frame, "ghost") || !strings.Contains(frame, "╭") || !strings.Contains(frame, "Warning") {
+		t.Fatalf("stale override diagnostic missing or unboxed:\n%s", frame)
+	}
+	app.subs.chat.AddUserMessage("later message")
+	engine.RenderNow()
+	if !strings.Contains(engine.AgentFrame().Dump(), "ghost") {
+		t.Fatal("stale override warning did not persist after later message")
+	}
+}
+
+func TestStartupDiagnosticGroupingAndMultilineWrapping(t *testing.T) {
+	app, engine, _, _, _ := repairTestApp(t, "execution:\n  activity_timeout: 2m\n")
+	report := &config.LoadReport{Diagnostics: []config.Diagnostic{
+		{Severity: config.DiagnosticWarning, Message: "first warning with enough text to wrap across multiple lines in a narrow terminal window because diagnostic messages must remain readable instead of overflowing the screen width"},
+		{Severity: config.DiagnosticWarning, Message: "second warning"},
+		{Severity: config.DiagnosticWarning, Message: "Warning: retained original body text"},
+		{Severity: config.DiagnosticError, Message: "failed startup check"},
+		{Severity: config.DiagnosticInfo, Message: "Informational detail"},
+	}}
+	showStartupDiagnostics(report, app.subs.chat)
+	engine.RenderNow()
+	frame := engine.AgentFrame().Dump()
+	for _, want := range []string{"Info", "Warning", "Error", "• Informational detail", "• first warning", "• second warning", "• Warning: retained original body text", "• failed startup check", "╭", "╰"} {
+		if !strings.Contains(frame, want) {
+			t.Errorf("grouped diagnostic frame missing %q:\n%s", want, frame)
+		}
+	}
+	if count := strings.Count(frame, "╭"); count != 3 {
+		t.Errorf("boxed diagnostic groups = %d, want 3:\n%s", count, frame)
+	}
+}
+
+func TestConfigDiagnosticVisibleInFilmstrip(t *testing.T) {
+	app, engine, _, _, rep := repairTestApp(t, "{[}\n")
+	if len(rep.Diagnostics) == 0 {
+		t.Fatal("precondition: loader must capture config warning before TUI initialization")
+	}
+	showStartupDiagnostics(rep, app.subs.chat)
+	engine.RenderNow()
+	film := tui.NewFilmstrip()
+	frame := engine.AgentFrame()
+	film.Capture("startup_config_diagnostic", frame, "")
+	t.Logf("startup filmstrip:\n%s", film.Render())
+	if !strings.Contains(film.Render(), "ignoring invalid config") {
+		t.Fatalf("startup diagnostic absent from filmstrip:\n%s", frame.Dump())
+	}
+
+	// Info bubbles remain in the chat model after another message is appended.
+	app.subs.chat.AddUserMessage("later message")
+	engine.RenderNow()
+	film.Capture("startup_diagnostic_after_later_message", engine.AgentFrame(), "")
+	if !strings.Contains(film.Render(), "ignoring invalid config") {
+		t.Fatalf("startup diagnostic did not persist:\n%s", film.Render())
+	}
 }
 
 // TestOfferConfigRepair_YesRewritesBrokenConfig drives the startup repair

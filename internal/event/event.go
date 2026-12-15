@@ -10,6 +10,7 @@
 package event
 
 import (
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core/goal"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
@@ -74,6 +75,8 @@ type ChatEvent struct {
 	// already returned — its OutputBuffer is echoed only at command end and
 	// would otherwise be lost.
 	SystemMessage *SystemMessage
+	// Diagnostic appends a typed runtime diagnostic to the chat viewport.
+	Diagnostic *config.Diagnostic
 	// InterAgent carries an agent-to-agent message.
 	InterAgent *InterAgent
 	// ShowOutputModal requests a modal with command output.

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pijalu/goa/config"
+	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/event"
 	"github.com/pijalu/goa/internal/review"
 	"github.com/pijalu/goa/tui"
@@ -56,6 +58,21 @@ func newFileReviewPager(t *testing.T, projectDir string) *tui.FileReviewPager {
 		t.Fatalf("LoadReviewFile: %v", err)
 	}
 	return tui.NewFileReviewPager(session, content)
+}
+
+func TestRuntimeDiagnosticEventReachesTUI(t *testing.T) {
+	app, _ := newFileReviewHarness(t)
+	app.handleChatEvent(event.ChatEvent{Diagnostic: &config.Diagnostic{
+		Severity: config.DiagnosticWarning,
+		Message:  "runtime repair applied",
+	}})
+	if got := app.subs.statusMsg.Text(); got != "Warning: runtime repair applied" {
+		t.Fatalf("runtime diagnostic status = %q", got)
+	}
+	app.handleAgentOutputEvent(&agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.Assistant, Text: "answer"})
+	if got := app.subs.statusMsg.Text(); got == "Warning: runtime repair applied" {
+		t.Fatal("runtime diagnostic remained after assistant output")
+	}
 }
 
 // dispatchShowFileReviewPager routes the event through the real dispatcher so

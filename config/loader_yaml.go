@@ -3,7 +3,6 @@ package config
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -167,7 +166,7 @@ func quoteHealValue(v string) string {
 // Layer-scoped like the pair heal: applied per cascade layer before the
 // merge, so cross-layer combinations stay coherent and the pair check sees
 // the corrected values.
-func sanitizeBareStallDurations(exec *ExecutionConfig, source string) []Heal {
+func sanitizeBareStallDurations(exec *ExecutionConfig, source string, report ...func(string)) []Heal {
 	var heals []Heal
 	for _, key := range stallTimingKeys {
 		value := execStallValue(exec, key)
@@ -183,7 +182,8 @@ func sanitizeBareStallDurations(exec *ExecutionConfig, source string) []Heal {
 			Fixed:  fixed,
 			Reason: "durations in config files need a time unit",
 		})
-		warnBareStallDuration(source, "execution."+key, fixed)
+		message := fmt.Sprintf("%s in %s has no time unit — corrected to %q (config files require durations like %q; the /config UI accepts plain seconds)", "execution."+key, source, fixed, fixed)
+		reportStartupWarning(report, message)
 	}
 	return heals
 }
@@ -208,10 +208,6 @@ func setExecStallValue(exec *ExecutionConfig, key, value string) {
 	exec.ActivityTimeout = value
 }
 
-func warnBareStallDuration(source, key, corrected string) {
-	fmt.Fprintf(os.Stderr, "Warning: %s in %s has no time unit — corrected to %q (config files require durations like %q; the /config UI accepts plain seconds)\n", key, source, corrected, corrected)
-}
-
 // sanitizeActivityPairLayer corrects a contradictory stall-timing pair WITHIN
 // a single cascade layer: when one file/config source sets BOTH
 // execution.activity_timeout and execution.activity_warn_after and the warning
@@ -232,14 +228,15 @@ func warnBareStallDuration(source, key, corrected string) {
 // Invalid duration shapes are ignored here — Config.Validate reports them with
 // its own wording. Returns one Heal record per corrected key, nil when the pair
 // is already coherent.
-func sanitizeActivityPairLayer(exec *ExecutionConfig, source string) []Heal {
+func sanitizeActivityPairLayer(exec *ExecutionConfig, source string, report ...func(string)) []Heal {
 	desc, bad := ActivityPairViolation(*exec)
 	if !bad {
 		return nil
 	}
 	dropped := exec.ActivityWarnAfter
 	exec.ActivityWarnAfter = ""
-	fmt.Fprintf(os.Stderr, "Warning: %s in %s — dropping the override so the stall warning leads the auto-retry (derived 2/3 of the window)\n", desc, source)
+	message := fmt.Sprintf("%s in %s — dropping the override so the stall warning leads the auto-retry (derived 2/3 of the window)", desc, source)
+	reportStartupWarning(report, message)
 	// Fixed stays empty: the override is dropped, not rewritten.
 	return []Heal{{
 		Source: source,

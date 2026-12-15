@@ -39,9 +39,12 @@ context_compression:
       strategy: summarize
 `)
 
-	cfg, err := NewCascadeLoader(projectDir, "", nil).Load()
+	cfg, report, err := NewCascadeLoader(projectDir, "", nil).LoadWithReport()
 	if err != nil {
-		t.Fatalf("Load must heal a dangling per_model override, got error: %v", err)
+		t.Fatalf("LoadWithReport must heal a dangling per_model override, got error: %v", err)
+	}
+	if len(report.Diagnostics) != 1 || report.Diagnostics[0].Severity != DiagnosticWarning || !strings.Contains(report.Diagnostics[0].Message, `per_model "ghost"`) {
+		t.Fatalf("diagnostics = %q, want stale ghost override warning", report.Diagnostics)
 	}
 	if _, ok := cfg.ContextCompression.PerModel["ghost"]; ok {
 		t.Errorf("ghost override survived the heal, per_model = %v", cfg.ContextCompression.PerModel)
@@ -49,6 +52,39 @@ context_compression:
 	// The override for the surviving model must be untouched.
 	if ov := cfg.ContextCompression.PerModel["m1"]; ov.Strategy != "summarize" {
 		t.Errorf("m1 override = %+v, want strategy summarize preserved", ov)
+	}
+}
+
+func TestLoadWithReportCapturesHealingDiagnosticsAsTypedWarnings(t *testing.T) {
+	homeDir, projectDir, cleanup := setupTestConfig(t)
+	defer cleanup()
+	t.Setenv("HOME", homeDir)
+	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
+models:
+  - id: live
+    provider: p
+    model: live
+context_compression:
+  per_model:
+    ghost:
+      strategy: summarize
+execution:
+  activity_timeout: 60
+`)
+	loader := NewCascadeLoader(projectDir, "", nil)
+	var captured []Diagnostic
+	loader.SetDiagnosticSink(func(d Diagnostic) { captured = append(captured, d) })
+	_, report, err := loader.LoadWithReport()
+	if err != nil {
+		t.Fatalf("LoadWithReport: %v", err)
+	}
+	if len(report.Diagnostics) != 2 || len(captured) != 2 {
+		t.Fatalf("report=%+v sink=%+v, want two diagnostics", report.Diagnostics, captured)
+	}
+	for i, diagnostic := range report.Diagnostics {
+		if diagnostic.Severity != DiagnosticWarning || diagnostic != captured[i] {
+			t.Errorf("diagnostic[%d] = %+v, captured %+v; want matching typed warning", i, diagnostic, captured[i])
+		}
 	}
 }
 
@@ -100,7 +136,7 @@ func TestSanitizeDanglingCompressionModelsWarns(t *testing.T) {
 	cfg.ContextCompression.PerModel = map[string]ModelCompressionOverride{
 		"ghost": {Strategy: "summarize"},
 	}
-	cfg.sanitizeDanglingCompressionModels()
+	cfg.sanitizeDanglingCompressionModels(nil)
 
 	w.Close()
 	out, _ := io.ReadAll(r)
@@ -116,7 +152,7 @@ func TestSanitizeDanglingCompressionModelsWarns(t *testing.T) {
 // on a config without per-model overrides (nil map iteration).
 func TestSanitizeDanglingCompressionModelsEmptyMap(t *testing.T) {
 	cfg := &Config{}
-	cfg.sanitizeDanglingCompressionModels() // must not panic
+	cfg.sanitizeDanglingCompressionModels(nil) // must not panic
 	if len(cfg.ContextCompression.PerModel) != 0 {
 		t.Errorf("per_model = %v, want untouched", cfg.ContextCompression.PerModel)
 	}

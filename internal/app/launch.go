@@ -40,6 +40,9 @@ func Main() {
 	if runCleanupCLI(os.Args[1:]) {
 		return
 	}
+	if runDoctorCLI(os.Args[1:]) {
+		return
+	}
 
 	// `goa attach` is a plain CLI subcommand with its own flag set: it never
 	// builds this process's session, it drives a remote one.

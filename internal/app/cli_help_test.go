@@ -165,6 +165,7 @@ func TestHelpTopic(t *testing.T) {
 		{"verb help word", []string{"server", "help"}, "server", true},
 		{"mcp verb help", []string{"mcp", "help"}, "mcp", true},
 		{"cleanup verb help", []string{"cleanup", "--help"}, "cleanup", true},
+		{"doctor verb help", []string{"doctor", "--help"}, "doctor", true},
 		// Not help requests: they must fall through to the normal paths.
 		{"server mode", []string{"server"}, "", false},
 		{"unknown verb", []string{"serve"}, "", false},
@@ -191,6 +192,7 @@ func TestHelpText_Topics(t *testing.T) {
 		{"server unit", "server", []string{"goa server", "--server-auth", "--server-read-only"}},
 		{"mcp unit", "mcp", []string{"goa mcp add", "goa mcp remove"}},
 		{"cleanup unit", "cleanup", []string{"goa cleanup", "values", "(y/n)"}},
+		{"doctor unit", "doctor", []string{"goa doctor", "model-specific", "default answer is N"}},
 		{"webui doc", "webui", []string{"goa server", "127.0.0.1:8080"}},
 		{"webui doc case-insensitive", "WEBUI", []string{"goa server"}},
 		{"options section", "options", []string{"--model", "--server-addr"}},

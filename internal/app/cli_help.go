@@ -74,6 +74,12 @@ var cliUnits = []cliUnit{
 		Summary: "Remove confirmed redundant or conflicting project configuration",
 		Body:    func() string { return cleanupCLIUsage },
 	},
+	{
+		Name:    "doctor",
+		Title:   "Configuration doctor (goa doctor)",
+		Summary: "Find and confirm removal of stale model-specific configuration",
+		Body:    func() string { return doctorCLIUsage },
+	},
 }
 
 // cliUnitByName resolves a verb (case-insensitively) to its unit.
