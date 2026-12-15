@@ -200,13 +200,13 @@ func (t *Tracker) onCallFinal(ev *agentic.OutputEvent) (*tui.ToolExecutionCompon
 	if ev.ToolCallID != "" {
 		// Already tracked under this id: finalize in place.
 		if tc := t.byID[ev.ToolCallID]; tc != nil {
-			t.finalize(tc, ev.ToolInput)
+			t.finalize(tc, ev)
 			return tc, false
 		}
 		// Late-id adoption: a streaming widget exists under an empty id for the
 		// same tool name. Re-index it under the real id instead of duplicating.
-		if adopted := t.adoptStreamingNoID(ev.ToolName, ev.ToolCallID); adopted != nil {
-			t.finalize(adopted, ev.ToolInput)
+		if adopted := t.adoptStreamingNoID(ev.ToolCallID, finalCallNames(ev)...); adopted != nil {
+			t.finalize(adopted, ev)
 			return adopted, false
 		}
 		// No prior partial: brand-new id'd call.
@@ -214,21 +214,21 @@ func (t *Tracker) onCallFinal(ev *agentic.OutputEvent) (*tui.ToolExecutionCompon
 		if tc == nil {
 			return nil, false
 		}
-		t.finalize(tc, ev.ToolInput)
+		t.finalize(tc, ev)
 		t.byID[ev.ToolCallID] = tc
 		return tc, true
 	}
 	// Empty-id final: complete the most recent streaming widget of this name,
 	// else create one.
-	if tc := t.findStreamingNoID(ev.ToolName); tc != nil {
-		t.finalize(tc, ev.ToolInput)
+	if tc := t.findStreamingNoID(finalCallNames(ev)...); tc != nil {
+		t.finalize(tc, ev)
 		return tc, false
 	}
 	tc := t.create(ev.ToolName, ev.ToolInput)
 	if tc == nil {
 		return nil, false
 	}
-	t.finalize(tc, ev.ToolInput)
+	t.finalize(tc, ev)
 	t.noID = append(t.noID, tc)
 	return tc, true
 }
@@ -252,19 +252,41 @@ func (t *Tracker) register(tc *tui.ToolExecutionComponent, id string) {
 // displayed "elapsed 37.2s"). The Running transition happens on the call's
 // first progress event (applyProgress), which is emitted only when that
 // call's Execute actually starts — giving each call its own true start.
-func (t *Tracker) finalize(tc *tui.ToolExecutionComponent, input string) {
+func (t *Tracker) finalize(tc *tui.ToolExecutionComponent, ev *agentic.OutputEvent) {
+	input := ev.ToolInput
+	// A streamed proxy partial creates an OUTER `tool` widget and therefore its
+	// proxy renderer. The final event is projected to the inner name and args;
+	// feeding only those inner args to the outer renderer erases `operation` and
+	// makes it fall back to "tool search (catalog)". Keep the representation
+	// matching the renderer that actually owns this widget. Non-streamed calls
+	// are created with the projected inner name and continue to use inner args.
+	if ev.EmittedToolName != "" && tc.ToolName() == ev.EmittedToolName {
+		input = ev.EmittedToolInput
+	}
 	tc.SetArgsJSON(input)
 	tc.SetArgsComplete()
+}
+
+// finalCallNames returns both names under which a final call can match a
+// streaming widget: its projected inner name and the emitted outer proxy name.
+func finalCallNames(ev *agentic.OutputEvent) []string {
+	names := []string{ev.ToolName}
+	if ev.EmittedToolName != "" && ev.EmittedToolName != ev.ToolName {
+		names = append(names, ev.EmittedToolName)
+	}
+	return names
 }
 
 // findStreamingNoID returns the NEWEST empty-id widget of name that is still
 // streaming args (Pending, args incomplete). Newest-first because streaming
 // deltas target the call currently being produced.
-func (t *Tracker) findStreamingNoID(name string) *tui.ToolExecutionComponent {
-	for i := len(t.noID) - 1; i >= 0; i-- {
-		tc := t.noID[i]
-		if tc.ToolName() == name && isStreaming(tc) {
-			return tc
+func (t *Tracker) findStreamingNoID(names ...string) *tui.ToolExecutionComponent {
+	for _, name := range names {
+		for i := len(t.noID) - 1; i >= 0; i-- {
+			tc := t.noID[i]
+			if tc.ToolName() == name && isStreaming(tc) {
+				return tc
+			}
 		}
 	}
 	return nil
@@ -273,12 +295,14 @@ func (t *Tracker) findStreamingNoID(name string) *tui.ToolExecutionComponent {
 // adoptStreamingNoID removes and returns the OLDEST empty-id widget of name
 // that is still streaming (Pending, args incomplete), so it can be re-indexed
 // under the late-arriving real id. Oldest-first matches provider call order.
-func (t *Tracker) adoptStreamingNoID(name, id string) *tui.ToolExecutionComponent {
-	for i, tc := range t.noID {
-		if tc.ToolName() == name && isStreaming(tc) {
-			t.noID = append(t.noID[:i], t.noID[i+1:]...)
-			t.byID[id] = tc
-			return tc
+func (t *Tracker) adoptStreamingNoID(id string, names ...string) *tui.ToolExecutionComponent {
+	for _, name := range names {
+		for i, tc := range t.noID {
+			if tc.ToolName() == name && isStreaming(tc) {
+				t.noID = append(t.noID[:i], t.noID[i+1:]...)
+				t.byID[id] = tc
+				return tc
+			}
 		}
 	}
 	return nil

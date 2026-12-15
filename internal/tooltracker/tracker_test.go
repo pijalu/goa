@@ -5,9 +5,11 @@
 package tooltracker
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/pijalu/goa/internal/agentic"
+	"github.com/pijalu/goa/internal/ansi"
 	"github.com/pijalu/goa/tui"
 )
 
@@ -80,6 +82,56 @@ func TestTracker_ConsistentID(t *testing.T) {
 
 	if len(*made) != 1 || (*made)[0].Status() != tui.ToolSuccess {
 		t.Fatalf("baseline: expected 1 Success widget, got %v", toolStatuses(*made))
+	}
+}
+
+// TestTracker_StreamingProxyFinalKeepsRendererArgs reproduces the misleading
+// "tool search (catalog)" header on a streamed `tool exec generate_image` call.
+// Partial events create an outer `tool` widget; the final event is projected to
+// the inner tool. Finalization must keep the outer arguments for that widget's
+// proxy renderer, and must still adopt id-less/late-id partials by emitted name.
+func TestTracker_StreamingProxyFinalKeepsRendererArgs(t *testing.T) {
+	const outerArgs = `{"operation":"exec","name":"generate_image","args":{"prompt":"a dog","path":"dog.png"}}`
+	const innerArgs = `{"prompt":"a dog","path":"dog.png"}`
+
+	tests := []struct {
+		name      string
+		partialID string
+		finalID   string
+	}{
+		{name: "consistent id", partialID: "call-1", finalID: "call-1"},
+		{name: "late id", finalID: "call-1"},
+		{name: "idless"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tr, made := newTestTracker(t)
+			tr.OnCall(&agentic.OutputEvent{Type: agentic.EventToolCall, IsDelta: true,
+				ToolName: "tool", ToolInput: "", ToolCallID: tt.partialID})
+			tr.OnCall(&agentic.OutputEvent{Type: agentic.EventToolCall, IsDelta: true,
+				ToolName: "tool", ToolInput: outerArgs, ToolCallID: tt.partialID})
+			tr.OnCall(&agentic.OutputEvent{Type: agentic.EventToolCall,
+				ToolName: "generate_image", ToolInput: innerArgs, ToolCallID: tt.finalID,
+				EmittedToolName: "tool", EmittedToolInput: outerArgs})
+			result := tr.OnResult(&agentic.OutputEvent{Type: agentic.EventToolResult,
+				ToolName: "tool", ToolCallID: tt.finalID,
+				Text: "Error: [generate_image error: file_exists] dog.png already exists"})
+
+			if len(*made) != 1 {
+				t.Fatalf("streamed proxy call created %d widgets, want 1; statuses=%v", len(*made), toolStatuses(*made))
+			}
+			widget := (*made)[0]
+			if result != widget || widget.Status() != tui.ToolError {
+				t.Fatalf("result did not retire the streamed proxy widget: result=%p widget=%p status=%v", result, widget, widget.Status())
+			}
+			rendered := ansi.Strip(strings.Join(widget.Render(120), "\n"))
+			if strings.Contains(rendered, "tool search") || strings.Contains(rendered, "(catalog)") {
+				t.Errorf("proxied image call rendered as catalog search:\n%s", rendered)
+			}
+			if !strings.Contains(rendered, "generate_image") {
+				t.Errorf("proxied image call does not name generate_image:\n%s", rendered)
+			}
+		})
 	}
 }
 
