@@ -60,12 +60,17 @@ F6 → measure, fix if confirmed. F7 → fix (trivial). F8 → fix if cheap (vie
 
 ### Phase A — Baseline reproduction (before any fix)
 
-- [ ] A1. Build `goa` to `/tmp/goa-orch-e2e/bin/goa`; create dummy project `/tmp/goa-orch-e2e/dummy`
+- [x] A1. Build `goa` to `/tmp/goa-orch-e2e/bin/goa`; create dummy project `/tmp/goa-orch-e2e/dummy`
       with `.goa/config.yaml` roles (table above) and a README.
-- [ ] A2. Drive the real TUI in a pty (`/tmp/goa-orch-e2e/pty_orchestrate.py`, background via
+- [x] A2. Drive the real TUI in a pty (`/tmp/goa-orch-e2e/pty_orchestrate.py`, background via
       `bg_exec`): `/orchestrate:new:topology=hub,name=e2e,objective=<calc.py task>`.
-- [ ] A3. Collect `events.jsonl` + transcript. Record which roles failed and how (expected:
-      zai/kimi roles fail auth or wrong transport per F1). Summarise per-role outcome.
+      Driver note: the pty MUST be drained continuously (reader thread) — the TUI stalls
+      when its output is not consumed; `\e[>7u` must not be used as a ready signal.
+- [x] A3. **Baseline reproduced** (run `run-1797460598243112000-a981524b`, 5 events): the zai
+      orchestrator crashes immediately with `401 token expired or incorrect` — it was sent
+      the active provider's (opencode/big-pickle) API key. `agent_started.thinking=xhigh` is
+      the active model's level, not glm-5-4's own. F1 + F4 confirmed on the real stack;
+      specialists never ran (orchestrator died on turn 1).
 
 ### Phase B — Per-provider / per-model sub-agent wiring (F1, F2, F4)
 
