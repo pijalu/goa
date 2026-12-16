@@ -76,6 +76,19 @@ func (c *Config) GetReasoningEffort() string {
 	return string(c.GetThinkingLevel("main_agent"))
 }
 
+// ThinkingLevelForModel resolves the thinking level for a specific model
+// config id: the model's own thinking_level, else the global
+// thinking_levels.default. Unlike GetThinkingLevel it never falls back to
+// "medium" and never consults the active model — a sub-agent bound to model
+// X must run at X's level, not the active model's. Empty means "unspecified"
+// so the caller can apply its own fallback.
+func (c *Config) ThinkingLevelForModel(modelID string) string {
+	if level := c.modelThinkingLevel(modelID); level != "" {
+		return level
+	}
+	return c.ThinkingLevels.Default
+}
+
 // GetToolResultAsUser returns the explicit provider-level override, or nil to
 // let agentic auto-detect based on provider/model.
 func (c *Config) GetToolResultAsUser() *bool {

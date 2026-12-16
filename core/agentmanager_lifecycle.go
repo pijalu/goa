@@ -121,6 +121,26 @@ func (am *AgentManager) PolicySource() (getAutonomy func() internal.AutonomyLeve
 	return getAutonomy, getGuard, confirmTool, projectDir
 }
 
+// SubAgentCompressionConfig returns the context-compression policy for a
+// sub-agent running modelID (a models[].id; a wire name is also accepted and
+// mapped back to its config id). It is the same per-model builder the main
+// agent uses — global context_compression folded with the per-model override,
+// including idle-summarize, micro compaction, layer strategies, tool-result
+// pruning and fresh-window — so a specialist that waits longer than the cache
+// TTL auto-summarises into a fresh window exactly like the main agent would.
+// The model context window is left at 0 (auto) on purpose: see
+// buildCompressionConfig. Nil-safe: a manager without a config returns the
+// SDK defaults.
+func (am *AgentManager) SubAgentCompressionConfig(modelID string) agentic.ContextCompressionConfig {
+	am.mu.Lock()
+	cfg := am.cfg
+	am.mu.Unlock()
+	if cfg == nil {
+		return agentic.ContextCompressionConfig{}
+	}
+	return am.buildCompressionConfig(cfg, modelID, 0)
+}
+
 func (am *AgentManager) SetLifecycleRegistry(r LifecycleRegistry) {
 	am.mu.Lock()
 	defer am.mu.Unlock()

@@ -371,6 +371,14 @@ func (a *Agent) StreamOptions() provider.StreamOptions {
 	return a.cfg.StreamOptions
 }
 
+// ContextCompressionConfig returns the configured context-compression policy
+// (thresholds, strategies, idle-summarize, micro compaction, pruning).
+func (a *Agent) ContextCompressionConfig() ContextCompressionConfig {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.ContextCompression
+}
+
 // SpillPolicy returns the configured tool-result spill policy (nil when the
 // policy is disabled).
 func (a *Agent) SpillPolicy() SpillPolicy {

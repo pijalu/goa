@@ -100,6 +100,19 @@ func createAgentPool(mdl agenticprovider.Model, providerMgr *provider.ProviderMa
 	pool.ProviderModelFactory = func(providerID, modelName string) (agenticprovider.Model, error) {
 		return providerMgr.ResolveModelForProvider(providerID, modelName)
 	}
+	// Per-provider / per-model sub-agent wiring: a role bound to another
+	// provider than the active one must authenticate with ITS provider's key
+	// and run at ITS model's thinking level — never with the active pair's
+	// options (a zai orchestrator sent the active opencode key got a 401).
+	pool.StreamOptionsForRole = providerMgr.BuildStreamOptionsFor
+	if agentMgr != nil {
+		pool.CompressionConfigFor = agentMgr.SubAgentCompressionConfig
+	}
+	if cfg != nil {
+		pool.ReasoningEffortFor = func(modelID string) agentic.ReasoningEffort {
+			return agentic.ReasoningEffort(cfg.ThinkingLevelForModel(modelID))
+		}
+	}
 
 	configureRoleModels(pool, cfg, modeRegistry)
 	// Register AgentTool and AgentSwarmTool with ModeResolver so sub-agents

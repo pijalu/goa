@@ -261,6 +261,32 @@ func TestConfig_GetReasoningEffort(t *testing.T) {
 	}
 }
 
+// TestConfig_ThinkingLevelForModel pins the sub-agent resolution rule: a
+// role bound to model X runs at X's own thinking_level, else the global
+// default — never the active model's level and never the implicit "medium"
+// (so an unknown model leaves the level unspecified for the caller).
+func TestConfig_ThinkingLevelForModel(t *testing.T) {
+	cfg := &Config{
+		ActiveModel: "big-pickle",
+		Models: []ModelConfig{
+			{ID: "big-pickle", ThinkingLevel: "xhigh"},
+			{ID: "k3-1-pro", ThinkingLevel: "low"},
+			{ID: "no-level"},
+		},
+		ThinkingLevels: ThinkingLevelConfig{Default: "medium"},
+	}
+	if got := cfg.ThinkingLevelForModel("k3-1-pro"); got != "low" {
+		t.Errorf("ThinkingLevelForModel(k3-1-pro) = %q, want low (the model's own level)", got)
+	}
+	if got := cfg.ThinkingLevelForModel("no-level"); got != "medium" {
+		t.Errorf("ThinkingLevelForModel(no-level) = %q, want medium (global default)", got)
+	}
+	cfg.ThinkingLevels.Default = ""
+	if got := cfg.ThinkingLevelForModel("no-level"); got != "" {
+		t.Errorf("ThinkingLevelForModel(no-level) = %q, want empty (unspecified)", got)
+	}
+}
+
 // TestConfig_ValidateTimeContext verifies the time_context validation rules:
 // a malformed refresh interval and an unsupported IANA zone are rejected,
 // while the disabled default and valid settings pass.

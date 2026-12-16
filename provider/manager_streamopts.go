@@ -21,7 +21,49 @@ func (pm *ProviderManager) BuildStreamOptions() agenticprovider.StreamOptions {
 	if err != nil {
 		mCfg = config.ModelConfig{}
 	}
+	return pm.buildStreamOptions(cfg, pCfg, mCfg)
+}
 
+// BuildStreamOptionsFor resolves the stream options for a specific
+// provider/model pair (sub-agents, companions, orchestrator roles that run on
+// another provider than the active one). Every provider-scoped option — the
+// API key (config or auth store), timeouts, retries, transport, cache
+// retention, codex account, headers — and every model-scoped option
+// (temperature, max_tokens, thinking level) is taken from THAT provider and
+// model, never from the active pair: a role bound to zai must not be sent with
+// the active opencode key, and a kimi role must not inherit the active
+// model's reasoning level.
+//
+// An unknown provider id falls back to the active provider; an unknown model
+// id falls back to the first configured model of that provider, then to none
+// (provider defaults only).
+func (pm *ProviderManager) BuildStreamOptionsFor(providerID, modelID string) agenticprovider.StreamOptions {
+	cfg := pm.cfg.Load()
+	pCfg := cfg.GetProviderByID(providerID)
+	if pCfg == nil {
+		pCfg = cfg.GetActiveProviderConfig()
+	}
+	mCfg := config.ModelConfig{}
+	if modelID != "" {
+		if mc := cfg.GetModelByID(modelID); mc != nil {
+			mCfg = *mc
+		}
+	}
+	if mCfg.ID == "" && pCfg != nil {
+		for i := range cfg.Models {
+			if cfg.Models[i].ProviderID == pCfg.ID {
+				mCfg = cfg.Models[i]
+				break
+			}
+		}
+	}
+	return pm.buildStreamOptions(cfg, pCfg, mCfg)
+}
+
+// buildStreamOptions assembles the fully-resolved options for one
+// provider/model pair: provider-scoped settings first, model-scoped overrides
+// on top, then the execution-level defaults that apply regardless of provider.
+func (pm *ProviderManager) buildStreamOptions(cfg *config.Config, pCfg *config.ProviderConfig, mCfg config.ModelConfig) agenticprovider.StreamOptions {
 	defaultRetries := cfg.Execution.Retries
 	if defaultRetries <= 0 {
 		defaultRetries = 5

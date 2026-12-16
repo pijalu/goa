@@ -54,6 +54,33 @@ type AgentPool struct {
 	// ModelFactory so the role can use a different provider than the main agent.
 	ProviderModelFactory func(providerID, modelName string) (provider.Model, error)
 
+	// StreamOptionsForRole resolves the stream options for a role's provider
+	// and model (both are optional config ids: empty provider = active provider,
+	// empty model = provider defaults). When set, every role agent is built
+	// with the options of ITS OWN provider/model — API key, timeouts, retries,
+	// transport, cache retention, headers, temperature, max_tokens and the
+	// thinking level — instead of inheriting the active pair's options. Without
+	// this hook a role bound to another provider is sent the active provider's
+	// key (401) and the active model's reasoning level.
+	// Nil falls back to defaultOpts (single-provider legacy behaviour).
+	StreamOptionsForRole func(providerID, modelID string) provider.StreamOptions
+
+	// CompressionConfigFor resolves the context-compression policy for a model
+	// id (global context_compression folded with the per-model override,
+	// including idle-summarize, micro compaction, layer strategies, tool-result
+	// pruning and fresh-window). When set, sub-agents get the same policy the
+	// main agent gets for that model, so a specialist that waits longer than
+	// the cache TTL auto-summarises instead of paying a silent cache miss.
+	// Nil falls back to the legacy global-only copy (no idle summarize).
+	CompressionConfigFor func(modelID string) agentic.ContextCompressionConfig
+
+	// ReasoningEffortFor resolves the reasoning-effort label for a model id
+	// (the model's configured thinking_level, falling back to the global
+	// default). It is the displayed level (stats table, status); the wire
+	// level travels in StreamOptionsForRole's result. Nil falls back to the
+	// active model's level (legacy behaviour).
+	ReasoningEffortFor func(modelID string) agentic.ReasoningEffort
+
 	// OnAgentCreated is called for every newly created agent.
 	// Used by ForegroundOrchestrator to wire output observers.
 	OnAgentCreated func(role string, agent *agentic.Agent)
@@ -346,13 +373,14 @@ func (p *AgentPool) buildAgentConfig(role string, mdl provider.Model, cfg AgentC
 // agents pass false so a specialist can return a plain text answer as its
 // delegation result.
 func (p *AgentPool) assembleConfig(mdl provider.Model, cfg AgentConfig, systemPrompt string, tools []agentic.Tool, forceToolUse bool) agentic.Config {
-	opts := p.defaultOpts
-	// Sub-agents are normal agents (spec G6, async-delegation.md): they inherit
-	// the main agent's stream options verbatim. Do NOT inject a MaxTokens floor
-	// here — a forced floor once made the codex transport emit
-	// max_output_tokens, which the ChatGPT Codex subscription backend rejects
-	// with a 400 (silent sub-agent failure; the main agent was unaffected
-	// because BuildStreamOptions leaves MaxTokens = 0 and omits the field).
+	opts := p.streamOptionsFor(cfg)
+	// Sub-agents are normal agents (spec G6, async-delegation.md): their stream
+	// options come from their own provider/model (streamOptionsFor). Do NOT
+	// inject a MaxTokens floor here — a forced floor once made the codex
+	// transport emit max_output_tokens, which the ChatGPT Codex subscription
+	// backend rejects with a 400 (silent sub-agent failure; the main agent was
+	// unaffected because BuildStreamOptions leaves MaxTokens = 0 and omits the
+	// field).
 	if forceToolUse {
 		opts.ToolChoice = "required"
 		systemPrompt = appendToolDirective(systemPrompt, tools)
@@ -371,8 +399,19 @@ func (p *AgentPool) assembleConfig(mdl provider.Model, cfg AgentConfig, systemPr
 	p.mu.Lock()
 	ac.StickyProvider = p.stickyProvider
 	p.mu.Unlock()
-	p.inheritGoaConfig(&ac)
+	p.inheritGoaConfig(&ac, cfg)
 	return ac
+}
+
+// streamOptionsFor returns the stream options a role agent is built with:
+// the role's own provider/model options when a resolver is wired, else the
+// pool defaults (the active pair's options — correct only when every role
+// shares the active provider and model).
+func (p *AgentPool) streamOptionsFor(cfg AgentConfig) provider.StreamOptions {
+	if p.StreamOptionsForRole != nil {
+		return p.StreamOptionsForRole(cfg.ProviderID, cfg.ModelName)
+	}
+	return p.defaultOpts
 }
 
 // appendToolDirective adds the available-tools list and the "you MUST use
@@ -431,7 +470,7 @@ func (p *AgentPool) ToolNames() []string {
 	return names
 }
 
-func (p *AgentPool) inheritGoaConfig(ac *agentic.Config) {
+func (p *AgentPool) inheritGoaConfig(ac *agentic.Config, cfg AgentConfig) {
 	// Safety policy inheritance is independent of p.Config: sub-agents must be
 	// subject to the same autonomy/guard/confirm gating as the main agent even
 	// when no Goa config is set (C2). Only copy a field when the pool has a
@@ -453,6 +492,15 @@ func (p *AgentPool) inheritGoaConfig(ac *agentic.Config) {
 		ac.PluginHookSink = p.pluginHookSink
 	}
 
+	// Per-model policy resolvers are independent of p.Config too (hosts may
+	// wire them without handing the pool the whole Goa config).
+	if ac.ReasoningEffort == "" && p.ReasoningEffortFor != nil {
+		ac.ReasoningEffort = p.ReasoningEffortFor(cfg.ModelName)
+	}
+	if p.CompressionConfigFor != nil {
+		ac.ContextCompression = p.CompressionConfigFor(cfg.ModelName)
+	}
+
 	if p.Config == nil {
 		return
 	}
@@ -467,7 +515,10 @@ func (p *AgentPool) inheritGoaConfig(ac *agentic.Config) {
 	ac.ToolCallLimitResetWindow = p.Config.Execution.ToolCallLimitResetWindow
 	ac.ToolResultAsUser = p.Config.GetToolResultAsUser()
 	ac.SkillExecutionMode = agentic.SkillExecutionMode(p.Config.Skills.ExecutionMode)
-	if p.Config.ContextCompression.EnabledValue() || p.Config.ContextCompression.MaxTokens > 0 {
+	if p.CompressionConfigFor == nil && (p.Config.ContextCompression.EnabledValue() || p.Config.ContextCompression.MaxTokens > 0) {
+		// Legacy single-provider copy: global compression only (no per-model
+		// overlay, no idle summarize). Kept for hosts that do not wire
+		// CompressionConfigFor; production wires it from AgentManager.
 		ac.ContextCompression = agentic.ContextCompressionConfig{
 			MaxTokens: p.Config.ContextCompression.MaxTokens,
 			Thresholds: agentic.CompressionThresholds{
