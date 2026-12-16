@@ -6,7 +6,8 @@ Copyright (C) 2026 Pierre Poissinger
 
 # Orchestration — Review, Multi-Provider Validation & 3-Model E2E Plan
 
-Status: **In execution** (this file is the living checklist; update + commit at every milestone).
+Status: **Complete** (all phases A–F done; see §1 for per-finding status and §2 for e2e evidence).
+This file was the living checklist; it was updated + committed at every milestone.
 
 Branch: `feat/orchestration-multi-provider-e2e`
 
@@ -41,16 +42,18 @@ Validation axes (all mandatory):
 
 ## 1. Review findings (verified against source before any change)
 
-| # | Severity | Finding | Evidence |
-|---|----------|---------|----------|
-| F1 | **P1** | Pool sub-agents inherit the **active provider's** stream options verbatim (`APIKey`, timeouts, retries, cache retention, codex account). A role bound to another provider is sent with the wrong key → 401 / wrong transport. Same for the active **model's** reasoning options. | `multiagent/agent_pool.go:348-376` (`assembleConfig`: `opts := p.defaultOpts`, `APIKey: opts.APIKey`), `internal/app/subsystems_wiring.go:81` (`defaultOpts = providerMgr.BuildStreamOptions()` = active provider/model). |
-| F2 | **P1** | Sub-agents never receive the compression policy the main agent gets: `inheritGoaConfig` hand-copies `MaxTokens/Thresholds/OnContextError/PreserveRecentTurns` only — no `IdleSummarize`, `MicroCompaction`, `Strategies`, `ToolResultPruning`, `FreshWindow`, no per-model overlay. A waiting specialist therefore never auto-summarises (Delay=0) and cannot respect `context_compression.per_model`. | `multiagent/agent_pool.go:470-480` vs the complete builder `core/agentmanager_lifecycle.go:353-416`. |
-| F3 | P2 | Hub specialists run with only the generic fallback system prompt ("You are a reviewer agent. Be concise and thorough.") + the raw orchestrator task; the role prompts under `prompts/orchestrate/*_role.md` are rendered for fanout/pipeline but not for hub delegations. | `core/orchestrator/runtime_record.go:175-176` (`runDelegateTurn` → `h.RunTurn(ctx, task)`), `multiagent/agent_pool.go:282-299`. |
-| F4 | P2 | Role agents ignore the per-model `thinking_level` the user configured; every role agent inherits the **active** model's reasoning effort (`p.Config.GetReasoningEffort()`). The stats table "think" column therefore lies for cross-model roles. | `internal/app/orchestrator_adapter.go:112-119` (no `ReasoningEffort` in `agentConfig`), `multiagent/agent_pool.go:459-461`. |
-| F5 | P2 | The hub orchestrator agent is created **fresh every turn** (`acquire` always ephemeral for the `orchestrator` role), so its `cacheContextID` rotates each turn → every planning/synthesis turn is a cold start (no prefix reuse) even though the design calls for a persistent conversation-style hub. | `internal/app/orchestrator_adapter.go:127-139,148-150`; `internal/agentic/agent_struct_config.go:493`. |
-| F6 | P3 | Streamed tool-call **deltas** (`is_delta=true`) are persisted to `events.jsonl` (one record per chunk) in addition to the final complete call — log bloat; deltas only need the live bus. To be confirmed by measurement on the real run. | `core/orchestrator/runtime_record.go:64-73`, `durable_sink.go` (no filter). |
-| F7 | P3 | Stale comments: `runPipeline` claims "map iteration order is non-deterministic" but `managedRoles()` is sorted; `Runtime.Run` doc says "hub currently falls back to fanout". | `core/orchestrator/runtime.go:221-223,344-347`. |
-| F8 | P3 | `loop_state` (`paused_for_user`) is not translated for the persistent view (only a transient flash through the command forwarder). | `internal/app/orch_view_source.go:20-46`. |
+Status legend: **fixed** = code + regression test + verified in e2e; **n/a** = judged not needed.
+
+| # | Severity | Status | Finding | Evidence |
+|---|----------|--------|---------|----------|
+| F1 | **P1** | **fixed** (6490ab82) — e2e #1/#2: each role authenticated on its own provider | Pool sub-agents inherit the **active provider's** stream options verbatim (`APIKey`, timeouts, retries, cache retention, codex account). A role bound to another provider is sent with the wrong key → 401 / wrong transport. Same for the active **model's** reasoning options. | `multiagent/agent_pool.go:348-376` (`assembleConfig`: `opts := p.defaultOpts`, `APIKey: opts.APIKey`), `internal/app/subsystems_wiring.go:81` (`defaultOpts = providerMgr.BuildStreamOptions()` = active provider/model). |
+| F2 | **P1** | **fixed** (6490ab82) — `CompressionConfigFor` ← `AgentManager.SubAgentCompressionConfig`; `TestAgentPool_SubAgentArmsIdleSummarizeAfterTurn` | Sub-agents never receive the compression policy the main agent gets: `inheritGoaConfig` hand-copies `MaxTokens/Thresholds/OnContextError/PreserveRecentTurns` only — no `IdleSummarize`, `MicroCompaction`, `Strategies`, `ToolResultPruning`, `FreshWindow`, no per-model overlay. A waiting specialist therefore never auto-summarises (Delay=0) and cannot respect `context_compression.per_model`. | `multiagent/agent_pool.go:470-480` vs the complete builder `core/agentmanager_lifecycle.go:353-416`. |
+| F3 | P2 | **fixed** (903ee29f) — `hub_specialist.md` system prompt + `hub_task.md` objective-wrapped task; task shown as `↳ role ← task` | Hub specialists run with only the generic fallback system prompt ("You are a reviewer agent. Be concise and thorough.") + the raw orchestrator task; the role prompts under `prompts/orchestrate/*_role.md` are rendered for fanout/pipeline but not for hub delegations. | `core/orchestrator/runtime_record.go:175-176` (`runDelegateTurn` → `h.RunTurn(ctx, task)`), `multiagent/agent_pool.go:282-299`. |
+| F4 | P2 | **fixed** (6490ab82) — `ReasoningEffortFor` ← `ThinkingLevelForModel`; wire level via `BuildStreamOptionsFor` | Role agents ignore the per-model `thinking_level` the user configured; every role agent inherits the **active** model's reasoning effort (`p.Config.GetReasoningEffort()`). The stats table "think" column therefore lies for cross-model roles. | `internal/app/orchestrator_adapter.go:112-119` (no `ReasoningEffort` in `agentConfig`), `multiagent/agent_pool.go:459-461`. |
+| F5 | P2 | **fixed** (903ee29f) — persistent hub handle; cache_read 4608 → 14.7K → 20.3K across turns | The hub orchestrator agent is created **fresh every turn** (`acquire` always ephemeral for the `orchestrator` role), so its `cacheContextID` rotates each turn → every planning/synthesis turn is a cold start (no prefix reuse) even though the design calls for a persistent conversation-style hub. | `internal/app/orchestrator_adapter.go:127-139,148-150`; `internal/agentic/agent_struct_config.go:493`. |
+| F6 | P3 | **fixed** (05b4e41c) — 171 delta records → 0 in e2e #2; tool_calls counter fixed | Streamed tool-call **deltas** (`is_delta=true`) are persisted to `events.jsonl` (one record per chunk) in addition to the final complete call — log bloat; deltas only need the live bus. To be confirmed by measurement on the real run. | `core/orchestrator/runtime_record.go:64-73`, `durable_sink.go` (no filter). |
+| F7 | P3 | **fixed** (903ee29f) | Stale comments: `runPipeline` claims "map iteration order is non-deterministic" but `managedRoles()` is sorted; `Runtime.Run` doc says "hub currently falls back to fanout". | `core/orchestrator/runtime.go:221-223,344-347`. |
+| F8 | P3 | **n/a** — ask_user/loop_state pause is flashed and the question is displayed; a view status label adds nothing | `loop_state` (`paused_for_user`) is not translated for the persistent view (only a transient flash through the command forwarder). | `internal/app/orch_view_source.go:20-46`. |
 
 Fix policy: F1/F2 are correctness defects for the requested multi-provider scenario → fix
 (refactor, not patch). F3–F5 are design/efficiency defects in the orchestration path → fix.
@@ -82,7 +85,7 @@ F6 → measure, fix if confirmed. F7 → fix (trivial). F8 → fix if cheap (vie
       the wire level via `StreamOptionsForRole`.
 - [x] B4. Tests: `provider/manager_streamopts_for_test.go`, `multiagent/agent_pool_role_options_test.go`,
       `core/agentmanager_subagent_compression_test.go`, `config` `ThinkingLevelForModel` — all green (-race).
-- [ ] B5. Docs update (folded into D3).
+- [x] B5. Docs update (folded into D3).
 
 ### Phase C — Hub orchestration quality (F3, F5)
 
@@ -137,16 +140,21 @@ F6 → measure, fix if confirmed. F7 → fix (trivial). F8 → fix if cheap (vie
       specialist with `CompressionConfigFor` wiring arms exactly one idle timer (1h) after its turn; legacy
       pool (no hook) never arms. `Agent.IdleSummarizeState()` diagnostic. Config-level: per-model overrides
       reach sub-agents (`TestAgentManager_SubAgentCompressionConfig_*`).
-- [ ] E5. Quality gates, run **separately**: `go vet ./...`, `staticcheck ./...`,
-      `gocognit -over 15 .`, `gocyclo -over 12 .`, `go test -count=1 -race -cover ./...`.
-- [ ] E6. Cleanup: kill every goa/pty process started for validation (`ps` + `kill -9`),
-      report pids. Keep `/tmp/goa-orch-e2e` artefacts (logs) for the report.
+- [x] E5. Quality gates, run **separately** (commit 693a3cbe): `go vet ./...` ✓ · `staticcheck ./...` ✓ ·
+      `gocognit -over 15 .` → only pre-existing (`config_repair_test`, `runDoctorConsole`) · `gocyclo -over 12 .` →
+      only pre-existing (same + `handleChatEvent`) · `go test -count=1 -race -cover ./...` exit 0. Coverage
+      (changed pkgs): core/orchestrator 81.8, provider 85.2, config 84.8, tui/orchestrator 86.4, agentic 87.1,
+      multiagent 70.7 (baseline 70.5), internal/app 67.9 (baseline 68.3; the Filmstrip replay is env-gated).
+- [x] E6. Cleanup: both pty drivers exited on their own (proc-4 pid 68339, proc-5 pid 82510; each SIGKILLed +
+      reaped its goa child); `pgrep -fl "goa-orch-e2e/bin/goa"` and `pgrep -fl pty_orchestrate` → none left.
+      Artefacts kept under `/tmp/goa-orch-e2e` (run-e2e-1, run-e2e-2, event logs with filmstrip.txt/final-frame.txt).
 
 ### Phase F — Wrap-up
 
-- [ ] F1. Commit each phase with a descriptive message (plan file updated in the same commit).
-- [ ] F2. Final report: review findings table with status, e2e evidence excerpts, filmstrip
-      transcript, cache numbers, residual risks.
+- [x] F1. Commits: 51a45bd4 (A) · 6490ab82 (B) · 903ee29f (C) · 05b4e41c (D1/D2 + E2) · 0ddadc1e (E1b/E3/E4 + docs)
+      · 693a3cbe (gate refactor) — plan updated in each.
+- [x] F2. Final report delivered in the conversation (findings table, e2e evidence, filmstrip, cache numbers,
+      residual risks).
 
 ## 3. Risks / rollback
 
