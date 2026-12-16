@@ -190,8 +190,9 @@ func TestOrchestratorE2E_FilmstripReplay(t *testing.T) {
 			}
 		}
 		// The orchestrator's final answer is the last thing rendered: its first
-		// line must be inside the visible window, not scrolled away.
-		if role == "orchestrator" && !strings.Contains(chat.Text, lines[0]) {
+		// line must be inside the visible window, not scrolled away. The chat
+		// renders markdown inline code, so compare with backticks stripped.
+		if role == "orchestrator" && !strings.Contains(strings.ReplaceAll(chat.Text, "`", ""), strings.ReplaceAll(lines[0], "`", "")) {
 			t.Errorf("orchestrator final answer %q not visible in the final frame window", lines[0])
 		}
 	}

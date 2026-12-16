@@ -681,28 +681,35 @@ func orchestrateActivityTimeout(ctx core.Context) time.Duration {
 }
 
 func (c *OrchestrateCommand) forwardEvents(ctx core.Context, rt *orchestrator.Runtime) {
-	seen := map[string]bool{}
+	starts := map[string]int{}
 	for ev := range rt.Events() {
-		c.handleOrchEvent(ctx, rt, ev, seen)
+		c.handleOrchEvent(ctx, rt, ev, starts)
 	}
 }
 
 // handleOrchEvent forwards the run's LIFECYCLE to the chat as system lines:
-// agent start (with the delegated task), per-agent outcome, questions and the
-// finish banner. Agent CONTENT is deliberately not forwarded here — the view
-// forwarder (internal/app/orchestrator_view_forwarder.go) already streams
-// every agent message as a labelled block; forwarding it again as
-// InterAgent chat lines rendered each answer twice. Lifecycle markers use the
-// "system" source so they are shown as status lines, not as words put in the
-// role's mouth.
-func (c *OrchestrateCommand) handleOrchEvent(ctx core.Context, rt *orchestrator.Runtime, ev orchestrator.Event, seen map[string]bool) {
+// agent start (first start, then one marker per turn — the hub orchestrator
+// is one persistent agent that starts a new turn per loop iteration),
+// per-turn outcome, questions and the finish banner. Agent CONTENT is
+// deliberately not forwarded here — the view forwarder
+// (internal/app/orchestrator_view_forwarder.go) already streams every agent
+// message as a labelled block; forwarding it again as InterAgent chat lines
+// rendered each answer twice. Lifecycle markers use the "system" source so
+// they are shown as status lines, not as words put in the role's mouth.
+// starts counts agent_started events per AgentID.
+func (c *OrchestrateCommand) handleOrchEvent(ctx core.Context, rt *orchestrator.Runtime, ev orchestrator.Event, starts map[string]int) {
 	switch ev.Type {
 	case orchestrator.EventRunStarted:
 		ctx.Flash(fmt.Sprintf("▷ orchestration %s started", rt.NameOrID()))
 	case orchestrator.EventAgentStarted:
 		// The delegated task itself is displayed by the view forwarder
 		// (applyAgentStarted); here only the start marker.
-		ctx.InterAgent("system", "user", fmt.Sprintf("▶ %s (%s) started", ev.Role, ev.Model))
+		starts[ev.AgentID]++
+		if starts[ev.AgentID] == 1 {
+			ctx.InterAgent("system", "user", fmt.Sprintf("▶ %s (%s) started", ev.Role, ev.Model))
+		} else {
+			ctx.InterAgent("system", "user", fmt.Sprintf("↻ %s · turn %d", ev.Role, starts[ev.AgentID]))
+		}
 	case orchestrator.EventAskUser:
 		// The question itself is displayed by the view forwarder
 		// (displayOrchestratorQuestion); here only the pause notice is flashed.
@@ -712,17 +719,16 @@ func (c *OrchestrateCommand) handleOrchEvent(ctx core.Context, rt *orchestrator.
 			ctx.Flash("⏸ orchestrator is waiting for your answer")
 		}
 	case orchestrator.EventAgentFinished:
-		emitAgentFinished(ctx, ev, seen)
+		emitAgentFinished(ctx, ev)
 	case orchestrator.EventRunFinished:
 		emitRunFinished(ctx, rt, ev)
 	}
 }
 
-func emitAgentFinished(ctx core.Context, ev orchestrator.Event, seen map[string]bool) {
-	if seen[ev.AgentID] {
-		return
-	}
-	seen[ev.AgentID] = true
+// emitAgentFinished marks the end of one turn of the agent. Every turn gets
+// its marker: the hub orchestrator finishes once per loop iteration on the
+// same persistent agent.
+func emitAgentFinished(ctx core.Context, ev orchestrator.Event) {
 	outcome := stringValOr(ev.Payload, "outcome", "done")
 	ctx.InterAgent("system", "user", fmt.Sprintf("■ %s %s", ev.Role, outcome))
 }

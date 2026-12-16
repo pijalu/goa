@@ -5,6 +5,7 @@
 package multiagent
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -158,3 +159,42 @@ func TestAgentPool_ReasoningEffortForIsPerModel(t *testing.T) {
 func boolPtr(b bool) *bool { return &b }
 
 func intPtr(i int) *int { return &i }
+
+// TestAgentPool_SubAgentArmsIdleSummarizeAfterTurn is the E4 proof that the
+// per-model compression policy reaches a POOL-CREATED agent's runtime: with
+// CompressionConfigFor wiring an idle-summarize delay, a specialist that has
+// completed a turn (and is now waiting — e.g. for the orchestrator's next
+// delegation) arms exactly one idle timer with that delay, so it summarises
+// into a fresh window instead of paying a silent cache miss when the wait
+// outlives the provider cache TTL. A new exchange disarms it and the next
+// stop re-arms it.
+func TestAgentPool_SubAgentArmsIdleSummarizeAfterTurn(t *testing.T) {
+	pool := roleOptionsPool()
+	pool.SetGoaConfig(&config.Config{})
+	pool.CompressionConfigFor = func(string) agentic.ContextCompressionConfig {
+		return agentic.ContextCompressionConfig{IdleSummarize: agentic.IdleSummarizeConfig{TriggerPercent: 10, Delay: time.Hour}}
+	}
+	a, err := pool.CreateEphemeralAgent("reviewer", AgentConfig{ProviderID: "kimi-code", ModelName: "k3-1-pro"})
+	require.NoError(t, err)
+	t.Cleanup(a.Stop)
+
+	if delay, armed := a.IdleSummarizeState(); armed {
+		t.Fatalf("idle timer armed before any turn (delay %s)", delay)
+	}
+	require.NoError(t, a.Run(context.Background(), "review the file"))
+	delay, armed := a.IdleSummarizeState()
+	if !armed || delay != time.Hour {
+		t.Fatalf("after a completed turn: armed=%v delay=%s, want armed with 1h", armed, delay)
+	}
+	// A legacy pool (no hook) never arms: the stripped copy dropped idle summarize.
+	legacy := roleOptionsPool()
+	legacy.CompressionConfigFor = nil
+	legacy.SetGoaConfig(&config.Config{})
+	l, err := legacy.CreateEphemeralAgent("reviewer", AgentConfig{ProviderID: "kimi-code", ModelName: "k3-1-pro"})
+	require.NoError(t, err)
+	t.Cleanup(l.Stop)
+	require.NoError(t, l.Run(context.Background(), "review the file"))
+	if _, armed := l.IdleSummarizeState(); armed {
+		t.Fatal("legacy pool armed an idle timer although idle summarize was never configured")
+	}
+}

@@ -108,7 +108,8 @@ F6 → measure, fix if confirmed. F7 → fix (trivial). F8 → fix if cheap (vie
       - delegated task never shown → `AgentViewEvent.Task`, rendered as `↳ role ← task` system card +
         persisted (`TestOrchestratorStarted_ShowsDelegatedTask`);
       - `loop_state` → view status: not needed (ask_user/loop_state pause is flashed; the view shows the question).
-- [ ] D3. `docs/ORCHESTRATOR.md`: multi-provider roles, per-model thinking, cache behaviour, idle-summarize inheritance.
+- [x] D3. `docs/ORCHESTRATOR.md`: per-role provider/model options, thinking per model, compression + idle-summarize inheritance,
+      cache isolation, "the hub is one conversation", lifecycle markers (▶ started / ↻ turn N / ■ outcome), no tab bar (stale text removed).
 
 ### Phase E — Validation (mandatory, in order)
 
@@ -117,17 +118,25 @@ F6 → measure, fix if confirmed. F7 → fix (trivial). F8 → fix if cheap (vie
       verifies `calc.py` (`add(2,3)==5`) → orchestrator turn 2 `delegate(reviewer)` ("No duplicate delegate
       — result pending") → reviewer (k3.1-pro/kimi-code) "**Verdict: correct.**" → orchestrator turn 3
       "Both steps complete." `calc.py` verified independently. `agent_started` carries each role's own
-      `provider`/`model`/`thinking`. No crashed agents. E2e #2 (binary with F6/stats/UI fixes) pending.
+      `provider`/`model`/`thinking`. No crashed agents.
+- [x] E1b. **E2e #2** (binary with every fix; objective: coder creates `greet.py`, reviewer verifies), run
+      `run-1797463061014736000-ae3df4bd`, `run_finished ok=true`: 429 events, **0 delta records** (was 171),
+      `tool_calls` accurate (orchestrator 1→2→2, coder 2, reviewer 1), cache_read 4608 → 14784 → 20288,
+      reviewer "Verdict: correct — greet(name) returns exactly hello + name", orchestrator "Step 1 done …
+      Step 2 done …"; `greet.py` verified (`greet('world') == 'hello world'`). TUI transcript: each answer
+      once, `↳ coder ← …` / `↳ reviewer ← …` task cards, system lifecycle boxes. Filmstrip replay green on
+      BOTH real logs (939-event pre-F6 log and 429-event post-F6 log).
 - [x] E2. **Filmstrip replay** of the real log through the production handler:
       `TestOrchestratorE2E_FilmstripReplay` (`GOA_ORCH_EVENTS=<run>/events.jsonl`), 940 frames; asserts every
       role labelled, each answer line exactly once per role, delegate widget + delegated task visible, footer
       lists every role with provider/model, spinner live mid-run and cleared at finish, view Finished (not
       Failed), orchestrator turns = on-disk turns, no tab bar. Writes `filmstrip.txt` + `final-frame.txt`.
-- [ ] E3. **Cache isolation**: turn 2+ of the orchestrator shows `cache_read > 0` (✓ above); unit test: two
-      agents with identical history produce different cache keys.
-- [ ] E4. **Waiting-agent summarize**: unit test that a pool-created sub-agent with
-      `IdleSummarize.Delay` configured arms the idle timer after a turn and summarises
-      (fake provider); plus config-level test that per-model overrides reach sub-agents.
+- [x] E3. **Cache isolation**: turn 2+ cache_read > 0 ✓ (both runs); `TestAgentCacheKeyIsolatedPerAgent`
+      (identical prompts/history → different keys; append-only turn keeps the key) + `Agent.CacheKey()` accessor.
+- [x] E4. **Waiting-agent summarize**: `TestAgentPool_SubAgentArmsIdleSummarizeAfterTurn` — a pool-created
+      specialist with `CompressionConfigFor` wiring arms exactly one idle timer (1h) after its turn; legacy
+      pool (no hook) never arms. `Agent.IdleSummarizeState()` diagnostic. Config-level: per-model overrides
+      reach sub-agents (`TestAgentManager_SubAgentCompressionConfig_*`).
 - [ ] E5. Quality gates, run **separately**: `go vet ./...`, `staticcheck ./...`,
       `gocognit -over 15 .`, `gocyclo -over 12 .`, `go test -count=1 -race -cover ./...`.
 - [ ] E6. Cleanup: kill every goa/pty process started for validation (`ps` + `kill -9`),

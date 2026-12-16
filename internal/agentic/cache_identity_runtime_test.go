@@ -90,3 +90,34 @@ func TestAgentCacheKeyRotatesOnCeilingDrop(t *testing.T) {
 		t.Fatal("ceiling drop retained cache identity")
 	}
 }
+
+// TestAgentCacheKeyIsolatedPerAgent is the orchestration cache-isolation
+// guarantee: two agents (e.g. an orchestrator and a specialist, or two
+// specialists of the same role/model) built with byte-identical prompts and
+// histories must NOT share a cache identity — a shared id would make one
+// agent's requests evict/miss the other's provider prefix. Within one agent
+// the key is stable across ordinary appends (the hub orchestrator's turns).
+func TestAgentCacheKeyIsolatedPerAgent(t *testing.T) {
+	mdl := provider.Model{ID: "model", Provider: provider.ProviderOpenAI}
+	cfg := Config{Model: mdl, SystemPrompt: "same system prompt"}
+	history := []Message{{Role: User, Content: "same question"}, {Role: Assistant, Content: "same answer"}}
+
+	a := NewAgent(cfg)
+	b := NewAgent(cfg)
+	a.SetHistory(history)
+	b.SetHistory(history)
+
+	ka, kb := a.CacheKey(), b.CacheKey()
+	if ka == "" || kb == "" {
+		t.Fatal("cache key empty")
+	}
+	if ka == kb {
+		t.Fatalf("two agents with identical history share the cache key %q — cache pollution between agents", ka)
+	}
+	// Same agent, append-only turn: identity preserved (prefix reuse).
+	before := a.CacheKey()
+	a.history = append(a.history, Message{Role: User, Content: "next turn"})
+	if got := a.CacheKey(); got != before {
+		t.Fatalf("append-only turn rotated the cache identity: %q -> %q", before, got)
+	}
+}

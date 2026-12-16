@@ -50,19 +50,24 @@ func TestOrchestrateCommand_Completion(t *testing.T) {
 // agent CONTENT (streamed text AND the delegated task) is shown by the view
 // forwarder, so the command forwarder must not forward it again (each answer
 // used to be rendered twice — once as a labelled block, once as "[role] text"
-// lines). Lifecycle markers are system-sourced.
+// lines). Lifecycle markers are system-sourced, one per turn for an agent
+// that spans several turns (the persistent hub orchestrator).
 func TestHandleOrchEvent_ForwardsLifecycleOnly(t *testing.T) {
 	bus := event.MakeBus(8, 8, 64, 8)
 	ctx := core.Context{EventBus: bus}
 	cmd := &OrchestrateCommand{}
-	seen := map[string]bool{}
+	starts := map[string]int{}
 
 	cmd.handleOrchEvent(ctx, nil, orchestrator.Event{Type: orchestrator.EventAgentMessage, Role: "coder",
-		Payload: map[string]any{"text": "Done."}}, seen)
-	cmd.handleOrchEvent(ctx, nil, orchestrator.Event{Type: orchestrator.EventAgentStarted, Role: "coder", Model: "deepseek",
-		Payload: map[string]any{"task": "Create calc.py"}}, seen)
+		Payload: map[string]any{"text": "Done."}}, starts)
+	cmd.handleOrchEvent(ctx, nil, orchestrator.Event{Type: orchestrator.EventAgentStarted, AgentID: "c-1", Role: "coder", Model: "deepseek",
+		Payload: map[string]any{"task": "Create calc.py"}}, starts)
 	cmd.handleOrchEvent(ctx, nil, orchestrator.Event{Type: orchestrator.EventAgentFinished, AgentID: "c-1", Role: "coder",
-		Payload: map[string]any{"outcome": "ok", "text": "Done."}}, seen)
+		Payload: map[string]any{"outcome": "ok", "text": "Done."}}, starts)
+	// Same persistent agent, second turn.
+	cmd.handleOrchEvent(ctx, nil, orchestrator.Event{Type: orchestrator.EventAgentStarted, AgentID: "c-1", Role: "coder", Model: "deepseek"}, starts)
+	cmd.handleOrchEvent(ctx, nil, orchestrator.Event{Type: orchestrator.EventAgentFinished, AgentID: "c-1", Role: "coder",
+		Payload: map[string]any{"outcome": "ok", "text": "Done again."}}, starts)
 
 	var got []event.InterAgent
 drain:
@@ -76,12 +81,16 @@ drain:
 			break drain
 		}
 	}
-	if len(got) != 2 {
-		t.Errorf("InterAgent messages = %+v, want exactly the 2 lifecycle markers (started, finished)", got)
+	want := []string{"▶ coder (deepseek) started", "■ coder ok", "↻ coder · turn 2", "■ coder ok"}
+	if len(got) != len(want) {
+		t.Fatalf("InterAgent messages = %+v, want %v", got, want)
 	}
-	for _, m := range got {
-		if m.Content == "Done." || strings.Contains(m.Content, "Create calc.py") {
-			t.Errorf("agent content/task forwarded by the command forwarder (duplicates the view forwarder): %+v", got)
+	for i, m := range got {
+		if m.Content != want[i] {
+			t.Errorf("marker %d = %q, want %q", i, m.Content, want[i])
+		}
+		if strings.Contains(m.Content, "Done") || strings.Contains(m.Content, "Create calc.py") {
+			t.Errorf("agent content/task forwarded by the command forwarder (duplicates the view forwarder): %q", m.Content)
 		}
 		if m.From != "system" {
 			t.Errorf("lifecycle marker should be system-sourced, got from=%q: %q", m.From, m.Content)

@@ -98,6 +98,40 @@ orchestrator:
     topology: hub                  # hub | fanout | pipeline
 ```
 
+#### Every role runs with ITS provider's and ITS model's options
+
+A role agent is built from its own binding, never from the active pair:
+
+- **provider options** — API key (config or auth store), endpoint, timeouts,
+  retries, transport, headers, cache retention — come from the role's
+  `provider`. A `zai` orchestrator is sent the zai key even when the active
+  session runs on `opencode-go`.
+- **model options** — temperature, `max_tokens`, and the **thinking level**
+  (`thinking_level` on the `models:` entry, else `thinking_levels.default`)
+  come from the role's `model`. Each role shows its own level in the stats
+  footer (`glm-5.2 • high`, `deepseek-v4-flash • xhigh`).
+- **context compression** — the per-model policy the main agent gets
+  (`context_compression` folded with `context_compression.per_model[<id>]`,
+  including idle-summarize, micro compaction and tool-result pruning) is
+  applied to every sub-agent of that model. A specialist that finishes its
+  turn and waits longer than the provider cache TTL auto-summarises into a
+  fresh window instead of paying a silent cache miss on its next delegation.
+- **cache isolation** — every agent owns a fresh cache identity; two agents
+  never share a provider prefix cache even with identical prompts. Within one
+  agent the identity survives ordinary appends and rotates on any rewrite
+  (clear, compaction).
+
+#### The hub is one conversation
+
+In `hub` topology the orchestrator agent is kept for the whole run: planning,
+the specialist results it is handed, and the final synthesis are turns of
+one conversation, so consecutive turns extend the same provider cache prefix
+(`cache_read` grows turn over turn). Each specialist gets a role prompt
+(`prompts/orchestrate/hub_specialist.md`) and a task message that restates
+the team objective (`hub_task.md`); its final message is what the orchestrator
+sees. The chat shows the delegated task as a `↳ role ← task` card before the
+specialist's stream.
+
 ## Topologies
 
 - **hub** — the `orchestrator` role is driven and given a `delegate` tool; it
@@ -110,27 +144,26 @@ orchestrator:
 
 ## Observability
 
-While a run is active, a persistent tab bar appears above the input line with
-two tabs:
+While a run is active the chat viewport streams every agent — the orchestrator
+and each specialist — as labelled, in-place-updating blocks (thinking,
+content, tool calls with their results). A delegated task is shown as a
+`↳ role ← task` card; `▶ role (model) started` opens an agent, `↻ role · turn N`
+marks the next turn of a persistent agent (the hub orchestrator), and a
+`■ role ok` marker closes each turn. The footer below
+the input line carries the live stats table (role / model / provider /
+thinking level / turns / tokens / CH / cache) and aggregate counters.
 
-- **Conversation** (default) — the orchestrator and every specialist agent
-  stream their thinking, content, and tool calls into the main chat viewport as
-  agent-labeled, in-place-updating blocks. This is the same chat viewport used
-  by the main agent, so parallel agents each get their own distinct widget.
-- **Stats** — shows the live agent table (role / model / provider / status /
-turns / tokens / CH) and aggregate counters. Use `Ctrl+x` (or
-`/orchestrate:tab:<n>`) to toggle between the two.
-
-Run events (`run_started`, `agent_started`, `agent_message`, `agent_thinking`,
-`agent_tool_call`, `agent_tool_result`, `agent_stats`, `agent_finished`,
-`run_finished`) are appended to `.goa/orchestrator/<run-id>/events.jsonl`, so
-every run is fully resumable and replayable via `ReplaySnapshot`.
+Run events (`run_started`, `agent_started` (with the delegated `task`),
+`agent_message`, `agent_thinking`, `agent_tool_call` (complete calls only —
+streamed input deltas stay on the live bus), `agent_tool_result`,
+`agent_stats`, `agent_finished`, `run_finished`) are appended to
+`.goa/orchestrator/<run-id>/events.jsonl`, so every run is fully resumable and
+replayable via `ReplaySnapshot`.
 
 ## Steering
 
-On the **Conversation** tab, steering targets the most recently started agent
-(e.g. the currently delegated specialist). On the **Stats** tab, steering
-broadcasts to all live agents. Use `/orchestrate:steer <agent-id|all|orchestrator> <text>`
+Steering targets the most recently started agent (e.g. the currently
+delegated specialist). Use `/orchestrate:steer <agent-id|all|orchestrator> <text>`
 or the input prompt shown in the footer.
 
 ## Goal binding
