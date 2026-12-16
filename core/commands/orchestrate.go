@@ -687,23 +687,28 @@ func (c *OrchestrateCommand) forwardEvents(ctx core.Context, rt *orchestrator.Ru
 	}
 }
 
+// handleOrchEvent forwards the run's LIFECYCLE to the chat as system lines:
+// agent start (with the delegated task), per-agent outcome, questions and the
+// finish banner. Agent CONTENT is deliberately not forwarded here — the view
+// forwarder (internal/app/orchestrator_view_forwarder.go) already streams
+// every agent message as a labelled block; forwarding it again as
+// InterAgent chat lines rendered each answer twice. Lifecycle markers use the
+// "system" source so they are shown as status lines, not as words put in the
+// role's mouth.
 func (c *OrchestrateCommand) handleOrchEvent(ctx core.Context, rt *orchestrator.Runtime, ev orchestrator.Event, seen map[string]bool) {
 	switch ev.Type {
 	case orchestrator.EventRunStarted:
 		ctx.Flash(fmt.Sprintf("▷ orchestration %s started", rt.NameOrID()))
 	case orchestrator.EventAgentStarted:
-		ctx.InterAgent(ev.Role, "user", fmt.Sprintf("▶ %s (%s) started", ev.Role, ev.Model))
-	case orchestrator.EventAgentMessage:
-		if text := stringValOr(ev.Payload, "text", ""); text != "" {
-			ctx.InterAgent(ev.Role, "user", text)
-		}
+		// The delegated task itself is displayed by the view forwarder
+		// (applyAgentStarted); here only the start marker.
+		ctx.InterAgent("system", "user", fmt.Sprintf("▶ %s (%s) started", ev.Role, ev.Model))
 	case orchestrator.EventAskUser:
-		if q := stringValOr(ev.Payload, "question", ""); q != "" {
-			ctx.InterAgent(ev.Role, "user", fmt.Sprintf("? %s", q))
-		}
+		// The question itself is displayed by the view forwarder
+		// (displayOrchestratorQuestion); here only the pause notice is flashed.
+		ctx.Flash("⏸ orchestrator is waiting for your answer")
 	case orchestrator.EventLoopState:
-		state := stringValOr(ev.Payload, "state", "")
-		if state == "paused_for_user" {
+		if stringValOr(ev.Payload, "state", "") == "paused_for_user" {
 			ctx.Flash("⏸ orchestrator is waiting for your answer")
 		}
 	case orchestrator.EventAgentFinished:
@@ -719,7 +724,7 @@ func emitAgentFinished(ctx core.Context, ev orchestrator.Event, seen map[string]
 	}
 	seen[ev.AgentID] = true
 	outcome := stringValOr(ev.Payload, "outcome", "done")
-	ctx.InterAgent(ev.Role, "user", fmt.Sprintf("■ %s %s", ev.Role, outcome))
+	ctx.InterAgent("system", "user", fmt.Sprintf("■ %s %s", ev.Role, outcome))
 }
 
 func emitRunFinished(ctx core.Context, rt *orchestrator.Runtime, ev orchestrator.Event) {

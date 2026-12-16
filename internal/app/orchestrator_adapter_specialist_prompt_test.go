@@ -10,6 +10,7 @@ import (
 
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core/orchestrator"
+	"github.com/pijalu/goa/internal/agentic"
 )
 
 // TestSpecialistSystemPrompt_RendersRole pins C2: a delegated specialist gets
@@ -65,5 +66,19 @@ func TestRuntimeAgentFactory_AgentConfigCarriesRolePromptAndBinding(t *testing.T
 	}
 	if orch.ProviderID != "zai" {
 		t.Errorf("orchestrator provider = %q, want zai", orch.ProviderID)
+	}
+}
+
+// TestApplyToolCall_DeltasDoNotInflateToolCallCount pins the stats fix that
+// accompanied F6: streamed input deltas are chunks of ONE tool call and must
+// not be counted as tool calls (a single delegate call reported 54).
+func TestApplyToolCall_DeltasDoNotInflateToolCallCount(t *testing.T) {
+	h := orchestrator.NewAgentHandle("orchestrator-1", "orchestrator", "m")
+	for _, chunk := range []string{`{"role":"co`, `der","task":"`, `write"}`} {
+		applyToolCall(h, nil, agentic.OutputEvent{Type: agentic.EventToolCall, ToolName: "delegate", ToolInput: chunk, ToolCallID: "c1", IsDelta: true})
+	}
+	applyToolCall(h, nil, agentic.OutputEvent{Type: agentic.EventToolCall, ToolName: "delegate", ToolInput: `{"role":"coder","task":"write"}`, ToolCallID: "c1"})
+	if got := h.Stats.Snapshot().ToolCalls; got != 1 {
+		t.Errorf("ToolCalls = %d, want 1 (deltas are not calls)", got)
 	}
 }

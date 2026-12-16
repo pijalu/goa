@@ -237,7 +237,12 @@ func applyOutputEvent(h *orchestrator.AgentHandle, rt *orchestrator.Runtime, ev 
 }
 
 func applyToolCall(h *orchestrator.AgentHandle, rt *orchestrator.Runtime, ev agentic.OutputEvent) {
-	h.Stats.IncToolCall()
+	// Only the complete (non-delta) call is a tool call: streamed input
+	// deltas are chunks of ONE call and must not inflate the counter (a single
+	// delegate call reported 54 tool calls in a real run).
+	if !ev.IsDelta {
+		h.Stats.IncToolCall()
+	}
 	if rt != nil {
 		rt.RecordAgentToolCall(h, ev.ToolName, ev.ToolInput, ev.ToolCallID, ev.IsDelta)
 	}

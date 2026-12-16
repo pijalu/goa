@@ -63,13 +63,24 @@ func (r *Runtime) RecordAgentThinking(h *AgentHandle, text string) {
 
 // RecordAgentToolCall emits a tool-call event so the TUI can render a running
 // tool widget for the agent. isDelta reports whether input is a partial
-// streaming update for an existing call_id.
+// streaming update for an existing call_id. Deltas go to LIVE subscribers
+// only (the widget streams the input as it arrives) — the durable event log
+// records the single complete call, not one record per streamed chunk (a
+// delegate call alone produced 54 delta records in a real run).
 func (r *Runtime) RecordAgentToolCall(h *AgentHandle, tool, input, callID string, isDelta bool) {
 	if h == nil || tool == "" {
 		return
 	}
-	r.emit(Event{Type: EventAgentToolCall, AgentID: h.ID, Role: h.Role,
-		Payload: map[string]any{"tool": tool, "input": input, "call_id": callID, "is_delta": isDelta}})
+	evt := Event{Type: EventAgentToolCall, AgentID: h.ID, Role: h.Role,
+		Payload: map[string]any{"tool": tool, "input": input, "call_id": callID, "is_delta": isDelta}}
+	if isDelta {
+		if r.runID != "" {
+			evt.RunID = r.runID
+		}
+		r.emitLive(evt)
+		return
+	}
+	r.emit(evt)
 }
 
 // RecordAgentToolCall emits a tool-result event so the TUI can finalize the

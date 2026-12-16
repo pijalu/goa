@@ -83,6 +83,10 @@ type AgentViewEvent struct {
 	OK           bool
 	IsDelta      bool
 	Question     string
-	Stats        *AgentStatsDelta
-	Meta         map[string]string
+	// Task is the delegated task for a specialist's start event (empty for
+	// non-delegated agents); shown next to the start marker so the user sees
+	// WHAT was delegated, not just that a delegate call happened.
+	Task  string
+	Stats *AgentStatsDelta
+	Meta  map[string]string
 }

@@ -92,34 +92,39 @@ F6 → measure, fix if confirmed. F7 → fix (trivial). F8 → fix if cheap (vie
 - [x] C2. Specialists get `orchestrate/hub_specialist.md` as system prompt (adapter) and the task is wrapped
       with the objective (`orchestrate/hub_task.md`, `delegatedTaskPrompt`). Tests in core + app.
 - [x] C3. Tests above; stale comments fixed (F7).
-- [ ] C4. Re-run the e2e; confirm cache reads > 0 on the orchestrator's second turn.
+- [x] C4. E2e #1: orchestrator cache_read 4608 → 14656 → 20096 across turns 1→2→3 (persistent prefix ✓).
 
 ### Phase D — Event-log hygiene + docs (F6, F7, F8)
 
-- [ ] D1. Measure `agent_tool_call` delta records in the baseline/fixed run logs. If deltas
-      dominate, persist only the final (`is_delta=false`) call and stream deltas live-only.
-- [ ] D2. Fix stale comments (F7). Translate `loop_state` into a view status label (F8) if < 30 lines.
-- [ ] D3. Update `docs/ORCHESTRATOR.md`: multi-provider roles, per-model thinking, cache
-      behaviour, idle summarize inheritance.
+- [x] D1. `RecordAgentToolCall` deltas → live subscribers only; the durable log keeps the single complete
+      call (`runtime_tool_call_delta_test.go`). Stats fix: `applyToolCall` counts only non-delta calls (one
+      delegate call reported 54 tool calls). E2e #1 (pre-fix binary) wrote 171 delta records for 5 calls.
+- [x] D2. UI defects found by the Filmstrip replay of the real log (all fixed + unit tests):
+      - answers rendered TWICE: `reconcileAgentContent` replaced the post-tool segment with the WHOLE turn
+        text (pre-tool text duplicated) → per-segment `rendered` tracking; only unstreamed tails are added
+        (`orchestrator_content_dedup_test.go`, RED on old code);
+      - second renderer: `core/commands/orchestrate.go` forwarded every `agent_message` as `[role] text`
+        InterAgent lines → removed; lifecycle markers are system-sourced (`TestHandleOrchEvent_ForwardsLifecycleOnly`);
+      - delegated task never shown → `AgentViewEvent.Task`, rendered as `↳ role ← task` system card +
+        persisted (`TestOrchestratorStarted_ShowsDelegatedTask`);
+      - `loop_state` → view status: not needed (ask_user/loop_state pause is flashed; the view shows the question).
+- [ ] D3. `docs/ORCHESTRATOR.md`: multi-provider roles, per-model thinking, cache behaviour, idle-summarize inheritance.
 
 ### Phase E — Validation (mandatory, in order)
 
-- [ ] E1. **Full e2e** on the dummy project (fixed binary): one hub run. Validate:
-      - event log: `run_started` → orchestrator `agent_tool_call(delegate coder …)` → coder
-        (`deepseek-v4.1-flash`/`opencode`) writes `calc.py` → reviewer (`k3.1-pro`/`kimi-code`)
-        reads + verdict → orchestrator final message → `run_finished ok=true`;
-      - `calc.py` exists and `add()` is correct; reviewer verdict matches the file;
-      - no `agent_finished outcome=crashed`; `agent_started` payload carries the right
-        `provider`/`model`/`thinking` for every role.
-- [ ] E2. **Filmstrip UI validation**: new `internal/app/orchestrator_e2e_filmstrip_test.go` gated by
-      `GOA_ORCH_EVENTS=<path>` (skips when unset): replays the real `events.jsonl` through
-      `handleOrchViewEvent` on the command loop, captures a frame per event, asserts the
-      expected messages/widgets and writes `film.Render()` next to the log for human review.
-- [ ] E3. **Cache isolation**: from the run's token stats, per agent: turn 2+ of the
-      orchestrator shows `cache_read > 0` (C1), specialists show cache_read ≥ 0 with no
-      unexpected misses; confirm each agent's `cacheSeqID` differs (forensics journal or
-      unit test on `cacheKey` for two agents). Unit test: two agents with identical history
-      produce different keys.
+- [x] E1. **E2e #1** (binary at 903ee29f), run `run-1797461378336143000-c5745cfa`, `run_finished ok=true`:
+      orchestrator (glm-5.4/zai) plan → `delegate(coder)` → coder (deepseek-v4.1-flash/opencode) writes +
+      verifies `calc.py` (`add(2,3)==5`) → orchestrator turn 2 `delegate(reviewer)` ("No duplicate delegate
+      — result pending") → reviewer (k3.1-pro/kimi-code) "**Verdict: correct.**" → orchestrator turn 3
+      "Both steps complete." `calc.py` verified independently. `agent_started` carries each role's own
+      `provider`/`model`/`thinking`. No crashed agents. E2e #2 (binary with F6/stats/UI fixes) pending.
+- [x] E2. **Filmstrip replay** of the real log through the production handler:
+      `TestOrchestratorE2E_FilmstripReplay` (`GOA_ORCH_EVENTS=<run>/events.jsonl`), 940 frames; asserts every
+      role labelled, each answer line exactly once per role, delegate widget + delegated task visible, footer
+      lists every role with provider/model, spinner live mid-run and cleared at finish, view Finished (not
+      Failed), orchestrator turns = on-disk turns, no tab bar. Writes `filmstrip.txt` + `final-frame.txt`.
+- [ ] E3. **Cache isolation**: turn 2+ of the orchestrator shows `cache_read > 0` (✓ above); unit test: two
+      agents with identical history produce different cache keys.
 - [ ] E4. **Waiting-agent summarize**: unit test that a pool-created sub-agent with
       `IdleSummarize.Delay` configured arms the idle timer after a turn and summarises
       (fake provider); plus config-level test that per-model overrides reach sub-agents.

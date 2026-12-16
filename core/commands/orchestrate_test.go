@@ -5,10 +5,12 @@
 package commands
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/core/orchestrator"
+	"github.com/pijalu/goa/internal/event"
 )
 
 func TestOrchestrateCommand_Help(t *testing.T) {
@@ -41,5 +43,48 @@ func TestOrchestrateCommand_Completion(t *testing.T) {
 	}
 	if !haveNew {
 		t.Errorf("completion missing 'new'; got %+v", comps)
+	}
+}
+
+// TestHandleOrchEvent_ForwardsLifecycleOnly pins the single-renderer rule:
+// agent CONTENT (streamed text AND the delegated task) is shown by the view
+// forwarder, so the command forwarder must not forward it again (each answer
+// used to be rendered twice — once as a labelled block, once as "[role] text"
+// lines). Lifecycle markers are system-sourced.
+func TestHandleOrchEvent_ForwardsLifecycleOnly(t *testing.T) {
+	bus := event.MakeBus(8, 8, 64, 8)
+	ctx := core.Context{EventBus: bus}
+	cmd := &OrchestrateCommand{}
+	seen := map[string]bool{}
+
+	cmd.handleOrchEvent(ctx, nil, orchestrator.Event{Type: orchestrator.EventAgentMessage, Role: "coder",
+		Payload: map[string]any{"text": "Done."}}, seen)
+	cmd.handleOrchEvent(ctx, nil, orchestrator.Event{Type: orchestrator.EventAgentStarted, Role: "coder", Model: "deepseek",
+		Payload: map[string]any{"task": "Create calc.py"}}, seen)
+	cmd.handleOrchEvent(ctx, nil, orchestrator.Event{Type: orchestrator.EventAgentFinished, AgentID: "c-1", Role: "coder",
+		Payload: map[string]any{"outcome": "ok", "text": "Done."}}, seen)
+
+	var got []event.InterAgent
+drain:
+	for {
+		select {
+		case ce := <-bus.Chat:
+			if ce.InterAgent != nil {
+				got = append(got, *ce.InterAgent)
+			}
+		default:
+			break drain
+		}
+	}
+	if len(got) != 2 {
+		t.Errorf("InterAgent messages = %+v, want exactly the 2 lifecycle markers (started, finished)", got)
+	}
+	for _, m := range got {
+		if m.Content == "Done." || strings.Contains(m.Content, "Create calc.py") {
+			t.Errorf("agent content/task forwarded by the command forwarder (duplicates the view forwarder): %+v", got)
+		}
+		if m.From != "system" {
+			t.Errorf("lifecycle marker should be system-sourced, got from=%q: %q", m.From, m.Content)
+		}
 	}
 }

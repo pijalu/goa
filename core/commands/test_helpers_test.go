@@ -90,6 +90,7 @@ func (p *recordingProviderManager) SetActive(providerID, model string) error {
 type fakeEventSink struct {
 	mu              sync.Mutex
 	flashes         []string
+	interAgent      []interAgentCall
 	clearCalled     bool
 	interruptCalled bool
 	replayed        []agentic.OutputEvent
@@ -116,7 +117,24 @@ func (f *fakeEventSink) InterruptAgent() {
 	defer f.mu.Unlock()
 	f.interruptCalled = true
 }
-func (f *fakeEventSink) InterAgent(from, to, content string) {}
+func (f *fakeEventSink) InterAgent(from, to, content string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.interAgent = append(f.interAgent, interAgentCall{from: from, to: to, content: content})
+}
+
+// InterAgentCalls returns the recorded InterAgent messages.
+func (f *fakeEventSink) InterAgentCalls() []interAgentCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]interAgentCall, len(f.interAgent))
+	copy(out, f.interAgent)
+	return out
+}
+
+type interAgentCall struct {
+	from, to, content string
+}
 
 func (f *fakeEventSink) ReplayAgentEvent(ev agentic.OutputEvent) {
 	if ev.Metadata == nil {

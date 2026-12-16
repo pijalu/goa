@@ -61,6 +61,7 @@ func translateAgentStarted(ev orchestrator.Event) orchpanel.AgentViewEvent {
 		Model:    ev.Model,
 		Provider: orchStr(ev.Payload, "provider"),
 		Thinking: orchStr(ev.Payload, "thinking"),
+		Task:     orchStr(ev.Payload, "task"),
 	}
 }
 
