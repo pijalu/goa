@@ -74,29 +74,24 @@ F6 → measure, fix if confirmed. F7 → fix (trivial). F8 → fix if cheap (vie
 
 ### Phase B — Per-provider / per-model sub-agent wiring (F1, F2, F4)
 
-- [ ] B1. `multiagent.AgentPool`: add `StreamOptionsForProvider func(providerID string) provider.StreamOptions`
-      (nil → `defaultOpts`). `assembleConfig` uses the role's provider options when `cfg.ProviderID` is set.
-- [ ] B2. `multiagent.AgentPool`: add `CompressionConfigFor func(modelID string) agentic.ContextCompressionConfig`
-      (nil → legacy copy). `inheritGoaConfig` delegates to it; delete the stripped hand copy.
-      Wire from `AgentManager.buildCompressionConfig` (already per-model) in `subsystems_wiring.go`.
-- [ ] B3. `internal/app/orchestrator_adapter.go`: resolve `ReasoningEffort` per role from the
-      role's model config (`cfg.GetThinkingLevelFor(modelID)` or equivalent) and set it in
-      `agentConfig`; `h.Thinking` then reflects the real level.
-- [ ] B4. Tests (`multiagent/agent_pool_test.go` additions, `-race`): two providers with distinct
-      keys → each role agent gets its own key/options; compression hook is honoured incl.
-      `IdleSummarize`; per-role reasoning effort.
-- [ ] B5. Update `docs/MULTIAGENT`/`AGENTIC-SDK` notes if they describe option inheritance.
+- [x] B1. `ProviderManager.BuildStreamOptionsFor(providerID, modelID)` + pool hook `StreamOptionsForRole`
+      (`assembleConfig` uses the role's own options). Commit 6490ab82.
+- [x] B2. Pool hook `CompressionConfigFor` wired from `AgentManager.SubAgentCompressionConfig` (the main
+      agent's per-model builder); the stripped hand copy is legacy-only. Same commit.
+- [x] B3. Per-role reasoning: pool hook `ReasoningEffortFor` ← `Config.ThinkingLevelForModel` (display) and
+      the wire level via `StreamOptionsForRole`.
+- [x] B4. Tests: `provider/manager_streamopts_for_test.go`, `multiagent/agent_pool_role_options_test.go`,
+      `core/agentmanager_subagent_compression_test.go`, `config` `ThinkingLevelForModel` — all green (-race).
+- [ ] B5. Docs update (folded into D3).
 
 ### Phase C — Hub orchestration quality (F3, F5)
 
-- [ ] C1. Persistent orchestrator: keep one orchestrator agent per run (pooled like specialists)
-      so its conversation (and cache prefix) continues across turns; `buildSpecialistResultsPrompt`
-      stays self-contained. Verify no duplicate tool injection (`SetTools` idempotent on reuse).
-- [ ] C2. Specialists get a role prompt: render `hub_specialist` (new `prompts/orchestrate/hub_specialist.md`)
-      as the system-prompt role prompt for delegated roles, with the orchestrator task as the
-      user message; keep `fanout_role`/`pipeline_role` unchanged.
-- [ ] C3. Tests in `core/orchestrator` + `internal/app` (fake provider): orchestrator agent reused
-      across ≥2 turns; specialist receives role prompt + task.
+- [x] C1. Persistent orchestrator handle per run (`runOrchestratorLoop` acquires once, `runTurn` per turn,
+      per-turn delta goal billing, `ResetMessage` per turn). TUI: a re-started agent keeps its label
+      (no "orchestrator·2"). Test `TestHubLoop_OrchestratorHandlePersistsAcrossTurns`.
+- [x] C2. Specialists get `orchestrate/hub_specialist.md` as system prompt (adapter) and the task is wrapped
+      with the objective (`orchestrate/hub_task.md`, `delegatedTaskPrompt`). Tests in core + app.
+- [x] C3. Tests above; stale comments fixed (F7).
 - [ ] C4. Re-run the e2e; confirm cache reads > 0 on the orchestrator's second turn.
 
 ### Phase D — Event-log hygiene + docs (F6, F7, F8)

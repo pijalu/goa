@@ -272,6 +272,19 @@ func (h *AgentHandle) Message() string {
 	return string(h.msg)
 }
 
+// ResetMessage clears the per-turn message accumulator. Called by the runtime
+// at the start of every turn on a handle that spans several turns (the hub
+// orchestrator) so Message() — and the agent_finished text derived from it —
+// is exactly the CURRENT turn's answer, not the concatenation of every turn.
+func (h *AgentHandle) ResetMessage() {
+	if h == nil {
+		return
+	}
+	h.msgMu.Lock()
+	h.msg = h.msg[:0]
+	h.msgMu.Unlock()
+}
+
 // markReleased closes the done channel. It is idempotent.
 func (h *AgentHandle) markReleased() {
 	select {

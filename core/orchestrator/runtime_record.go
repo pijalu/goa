@@ -118,7 +118,7 @@ func (r *Runtime) DelegateWith(ctx context.Context, role, task string, opts Acqu
 		return "", err
 	}
 	defer r.pool.Release(h)
-	return r.runDelegateTurn(ctx, h, task)
+	return r.runDelegateTurn(ctx, h, r.delegatedTaskPrompt(task))
 }
 
 // DelegateAsync is the conversation-style hub form of Delegate. It starts the
@@ -144,9 +144,10 @@ func (r *Runtime) DelegateAsync(ctx context.Context, role, task string, opts Acq
 	}
 	r.SetLastAction(actionDelegate)
 	r.trackPending(h.ID)
+	prompt := r.delegatedTaskPrompt(task)
 	go func() {
 		defer r.pool.Release(h)
-		_, _ = r.runDelegateTurn(runCtx, h, task)
+		_, _ = r.runDelegateTurn(runCtx, h, prompt)
 		r.untrackPending(h.ID)
 	}()
 	return fmt.Sprintf("[%s] task delegated; result will be synthesized", role), nil
@@ -154,7 +155,9 @@ func (r *Runtime) DelegateAsync(ctx context.Context, role, task string, opts Acq
 
 // startDelegate acquires a specialist handle and emits its start event. The
 // caller must either run the turn (and release the handle) or start it in a
-// goroutine that releases when finished.
+// goroutine that releases when finished. The task is wrapped with the run
+// objective so a specialist that only sees this one message still knows what
+// the team is working toward.
 func (r *Runtime) startDelegate(ctx context.Context, role, task string, opts AcquireOptions) (*AgentHandle, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -165,9 +168,22 @@ func (r *Runtime) startDelegate(ctx context.Context, role, task string, opts Acq
 	}
 	h.Stats.SetStatus(AgentRunning)
 	r.emit(Event{Type: EventAgentStarted, AgentID: h.ID, Role: h.Role, Model: h.Model,
-		Payload: map[string]any{"delegated": true, "provider": h.Provider, "thinking": h.Thinking}})
+		Payload: map[string]any{"delegated": true, "provider": h.Provider, "thinking": h.Thinking, "task": task}})
 	h.Stats.IncTurn()
 	return h, nil
+}
+
+// delegatedTaskPrompt renders the specialist's user message for a delegation:
+// the team objective next to the concrete task (hub_task template), falling
+// back to the bare task when the template is unavailable.
+func (r *Runtime) delegatedTaskPrompt(task string) string {
+	if r.objective == "" {
+		return task
+	}
+	if p := r.renderPrompt("hub_task", map[string]any{"Objective": r.objective, "Task": task}); p != "" {
+		return p
+	}
+	return task
 }
 
 // runDelegateTurn executes one specialist turn and emits its lifecycle

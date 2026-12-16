@@ -113,3 +113,25 @@ func TestHubLoop_ContinuationTurnCarriesObjective(t *testing.T) {
 		}
 	}
 }
+
+// TestDelegatedTaskPrompt_WrapsObjectiveAndTask pins C2: a specialist's user
+// message carries the team objective next to the concrete task so a
+// specialist that only sees this one message knows what the team is working
+// toward. Without an objective (unit callers) the task is passed through
+// unchanged.
+func TestDelegatedTaskPrompt_WrapsObjectiveAndTask(t *testing.T) {
+	rt := newHubRuntime(t, nopFactory())
+	rt.objective = "OBJ-777 build the parser"
+
+	got := rt.delegatedTaskPrompt("write the tokenizer")
+	for _, want := range []string{"OBJ-777 build the parser", "write the tokenizer", "Your task:"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("delegated prompt missing %q:\n%s", want, got)
+		}
+	}
+
+	rt.objective = ""
+	if got := rt.delegatedTaskPrompt("bare"); got != "bare" {
+		t.Errorf("without objective want bare task, got %q", got)
+	}
+}

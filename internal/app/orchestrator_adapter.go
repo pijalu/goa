@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"text/template"
 	"time"
 
 	"github.com/pijalu/goa/config"
@@ -18,6 +19,7 @@ import (
 	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/telemetry"
 	"github.com/pijalu/goa/multiagent"
+	"github.com/pijalu/goa/prompts"
 )
 
 // OrchestratorAdapter builds an orchestrator.Runtime whose AgentFactory
@@ -115,7 +117,32 @@ func (f *runtimeAgentFactory) agentConfig(role, model string) multiagent.AgentCo
 		ModelName:    model,
 		ProviderID:   rcfg.Provider,
 		AllowedTools: rcfg.AllowedTools,
+		SystemPrompt: specialistSystemPrompt(role, f.adapter.promptDir),
 	}
+}
+
+// specialistSystemPrompt renders the hub specialist role prompt
+// (orchestrate/hub_specialist.md) for a delegated role so the specialist knows
+// it is one member of an orchestrated team and must report self-contained
+// results to the orchestrator. The orchestrator role and an unrenderable
+// template return "" so the pool's own role-prompt resolution applies.
+func specialistSystemPrompt(role, promptDir string) string {
+	if role == "orchestrator" {
+		return ""
+	}
+	tpl, err := prompts.LoadOrchestratePrompt("hub_specialist", promptDir)
+	if err != nil {
+		return ""
+	}
+	t, err := template.New("hub_specialist").Parse(tpl)
+	if err != nil {
+		return ""
+	}
+	var buf strings.Builder
+	if err := t.Execute(&buf, map[string]any{"Role": role}); err != nil {
+		return ""
+	}
+	return buf.String()
 }
 
 // acquire returns the pooled agent for the role — reused WITH its accumulated
@@ -125,6 +152,10 @@ func (f *runtimeAgentFactory) agentConfig(role, model string) multiagent.AgentCo
 // forces a brand-new agent with no prior context, honoring the delegate
 // tool's explicit "new agent" choice.
 func (f *runtimeAgentFactory) acquire(role string, maCfg multiagent.AgentConfig, fresh bool) (*agentic.Agent, error) {
+	// The orchestrator role is NOT pooled here: the runtime now keeps ONE
+	// orchestrator handle for the whole run (core/orchestrator C1), so the
+	// factory builds it once and never sees a second acquisition. Specialists
+	// are pooled for reuse across sequential delegations.
 	if role != "orchestrator" && !fresh {
 		f.mu.Lock()
 		if pool := f.pool[role]; len(pool) > 0 {

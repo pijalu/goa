@@ -25,11 +25,26 @@ func (r *Runtime) runOrchestratorLoop(ctx context.Context, objective string) err
 		r.loopMu.Unlock()
 	}()
 
+	// One orchestrator handle for the whole run (C1): the same agent — hence
+	// the same conversation and the same provider cache namespace — serves
+	// every turn, so the planning → specialist results → synthesis turns are
+	// byte-exact appends of one prefix and hit the provider cache instead of
+	// cold-starting a fresh agent per turn. The pool slot is held for the run's
+	// duration and released on every exit path.
+	h, err := r.acquireRole(ctx, "orchestrator")
+	if err != nil {
+		return err
+	}
+	defer r.pool.Release(h)
+
 	prompt := r.renderRolePrompt("orchestrator", objective)
 	if prompt == "" {
 		prompt = objective
 	}
 
+	// tokensBefore tracks the handle's cumulative usage already billed to the
+	// goal so each turn accrues only its own delta (the handle spans turns).
+	tokensBefore := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -40,7 +55,8 @@ func (r *Runtime) runOrchestratorLoop(ctx context.Context, objective string) err
 		r.lastAction = actionNone
 		r.loopMu.Unlock()
 
-		if err := r.acquireAndRun(ctx, "orchestrator", prompt); err != nil {
+		tokensBefore, err = r.runTurn(ctx, h, prompt, tokensBefore)
+		if err != nil {
 			return err
 		}
 
@@ -49,6 +65,7 @@ func (r *Runtime) runOrchestratorLoop(ctx context.Context, objective string) err
 			if err := r.waitForUserAnswer(ctx); err != nil {
 				return err
 			}
+			r.drainOrchestratorSteering(h)
 			prompt = r.buildSpecialistResultsPrompt()
 			continue
 		}
@@ -227,33 +244,60 @@ func (r *Runtime) renderRolePrompt(role, prompt string) string {
 
 // acquireAndRun acquires a role agent, emits Started, runs one turn with the
 // given (already-rendered) prompt, and emits Stats + Finished. It always
-// releases the handle. Shared by driveOne and the hub conversation loop so both
-// follow the identical lifecycle (goal-token accounting, outcome events).
-// For the orchestrator role, pending user steering is drained into the handle
-// before the turn starts so answers survive across loop iterations.
+// releases the handle. Shared by driveOne (fanout/pipeline) so every topology
+// follows the identical turn lifecycle (goal-token accounting, outcome events).
 func (r *Runtime) acquireAndRun(ctx context.Context, role, renderedPrompt string) error {
+	h, err := r.acquireRole(ctx, role)
+	if err != nil {
+		return err
+	}
+	defer r.pool.Release(h)
+	_, err = r.runTurn(ctx, h, renderedPrompt, 0)
+	return err
+}
+
+// acquireRole reserves a pool slot for the role, drains pending orchestrator
+// steering into the handle, marks it running and emits its Started event. The
+// caller MUST release the handle.
+func (r *Runtime) acquireRole(ctx context.Context, role string) (*AgentHandle, error) {
 	h, err := r.pool.Acquire(ctx, role, AcquireOptions{})
 	if err != nil {
 		r.emit(Event{Type: EventAgentFinished, Role: role,
 			Payload: map[string]any{"outcome": "acquire_failed", "error": err.Error()}})
-		return err
+		return nil, err
 	}
-	defer r.pool.Release(h)
 
 	// For the orchestrator role, drain any pending user steering that arrived
 	// while no handle was live (e.g., during an ask_user pause or between
 	// turns). This keeps the conversation alive across loop iterations.
 	if role == "orchestrator" {
-		r.orchSteerMu.Lock()
-		for _, text := range r.orchSteer {
-			h.Steer(text)
-			r.emit(Event{Type: EventAgentSteered, AgentID: h.ID, Role: h.Role,
-				Payload: map[string]any{"from": "user", "text": text}})
-		}
-		r.orchSteer = nil
-		r.orchSteerMu.Unlock()
+		r.drainOrchestratorSteering(h)
 	}
+	return h, nil
+}
 
+// drainOrchestratorSteering moves buffered user steering for the orchestrator
+// onto the handle (it is consumed by the handle's next turn) and records each
+// message as an AgentSteered event.
+func (r *Runtime) drainOrchestratorSteering(h *AgentHandle) {
+	r.orchSteerMu.Lock()
+	defer r.orchSteerMu.Unlock()
+	for _, text := range r.orchSteer {
+		h.Steer(text)
+		r.emit(Event{Type: EventAgentSteered, AgentID: h.ID, Role: h.Role,
+			Payload: map[string]any{"from": "user", "text": text}})
+	}
+	r.orchSteer = nil
+}
+
+// runTurn drives ONE turn on an already-acquired handle and emits its
+// lifecycle: the per-turn message accumulator is reset, the turn counter is
+// bumped, Stats are emitted after the turn, goal tokens are accrued for the
+// turn's DELTA (tokensBefore is the handle's cumulative usage already billed —
+// 0 for single-turn handles) and Finished carries the turn's outcome and text.
+// The handle stays acquired; the caller owns its release.
+func (r *Runtime) runTurn(ctx context.Context, h *AgentHandle, renderedPrompt string, tokensBefore int) (int, error) {
+	h.ResetMessage()
 	h.Stats.SetStatus(AgentRunning)
 	r.emit(Event{
 		Type:    EventAgentStarted,
@@ -266,37 +310,49 @@ func (r *Runtime) acquireAndRun(ctx context.Context, role, renderedPrompt string
 	h.Stats.IncTurn()
 
 	if renderedPrompt == "" {
-		renderedPrompt = role
+		renderedPrompt = h.Role
 	}
 	runErr := h.RunTurn(ctx, renderedPrompt)
+	return r.runTurnFinished(h, tokensBefore, runErr)
+}
 
+// runTurnFinished emits Stats + Finished for the turn and accrues goal tokens
+// for the turn's delta. It returns the handle's cumulative token usage (the
+// next turn's tokensBefore) and the turn error, if any.
+func (r *Runtime) runTurnFinished(h *AgentHandle, tokensBefore int, runErr error) (int, error) {
 	snap := h.Stats.Snapshot()
 	r.emit(Event{Type: EventAgentStats, AgentID: h.ID, Role: h.Role,
 		Payload: statsPayloadWithMeta(snap, h.Thinking)})
 
-	if over, gerr := r.accrueGoalTokens(snap.TokensIn + snap.TokensOut); gerr != nil {
-		return fmt.Errorf("goal token accounting: %w", gerr)
+	total := snap.TokensIn + snap.TokensOut
+	delta := total - tokensBefore
+	if delta < 0 {
+		delta = total
+	}
+	if over, gerr := r.accrueGoalTokens(delta); gerr != nil {
+		h.Stats.SetStatus(AgentCrashed)
+		r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
+			Payload: map[string]any{"outcome": "blocked", "reason": "goal token accounting: " + gerr.Error()}})
+		return total, fmt.Errorf("goal token accounting: %w", gerr)
 	} else if over {
 		reason := "aggregate token budget exhausted"
 		h.Stats.SetStatus(AgentCrashed)
 		r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
 			Payload: map[string]any{"outcome": "blocked", "reason": reason}})
-		return errors.New(reason)
+		return total, errors.New(reason)
 	}
 
-	outcome := "ok"
 	if runErr != nil {
 		h.Stats.SetStatus(AgentCrashed)
-		outcome = "crashed"
 		r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
-			Payload: map[string]any{"outcome": outcome, "error": runErr.Error()}})
-		return fmt.Errorf("agent %s (%s): %w", h.ID, h.Role, runErr)
+			Payload: map[string]any{"outcome": "crashed", "error": runErr.Error()}})
+		return total, fmt.Errorf("agent %s (%s): %w", h.ID, h.Role, runErr)
 	}
 	h.Stats.SetStatus(AgentFinished)
 	r.setLastMessage(h.Role, h.Message())
 	r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
-		Payload: map[string]any{"outcome": outcome, "text": h.Message()}})
-	return nil
+		Payload: map[string]any{"outcome": "ok", "text": h.Message()}})
+	return total, nil
 }
 
 // EmitLiveStats emits an in-flight EventAgentStats for h from its current

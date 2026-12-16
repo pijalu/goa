@@ -210,6 +210,11 @@ func (v *MultiAgentView) handleAgentStarted(ev AgentViewEvent) {
 	if key == "" {
 		return
 	}
+	if v.logs[key] != nil {
+		// Same agent identity starting a new turn (persistent hub orchestrator):
+		// keep its existing tab/log and label — no "role·2" disambiguation.
+		return
+	}
 	v.order = append(v.order, key)
 	v.ensureLog(key, ev.Role)
 	label := v.DisambiguateLabel(ev.Role)
