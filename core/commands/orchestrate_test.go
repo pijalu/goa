@@ -58,6 +58,7 @@ func TestHandleOrchEvent_ForwardsLifecycleOnly(t *testing.T) {
 	cmd := &OrchestrateCommand{}
 	starts := map[string]int{}
 
+	// Turn 1 of a specialist: content, start with a task, finish.
 	cmd.handleOrchEvent(ctx, nil, orchestrator.Event{Type: orchestrator.EventAgentMessage, Role: "coder",
 		Payload: map[string]any{"text": "Done."}}, starts)
 	cmd.handleOrchEvent(ctx, nil, orchestrator.Event{Type: orchestrator.EventAgentStarted, AgentID: "c-1", Role: "coder", Model: "deepseek",
@@ -69,8 +70,12 @@ func TestHandleOrchEvent_ForwardsLifecycleOnly(t *testing.T) {
 	cmd.handleOrchEvent(ctx, nil, orchestrator.Event{Type: orchestrator.EventAgentFinished, AgentID: "c-1", Role: "coder",
 		Payload: map[string]any{"outcome": "ok", "text": "Done again."}}, starts)
 
+	assertLifecycleMarkers(t, drainInterAgent(bus), []string{"▶ coder (deepseek) started", "■ coder ok", "↻ coder · turn 2", "■ coder ok"})
+}
+
+// drainInterAgent returns every InterAgent message currently on the bus.
+func drainInterAgent(bus *event.Bus) []event.InterAgent {
 	var got []event.InterAgent
-drain:
 	for {
 		select {
 		case ce := <-bus.Chat:
@@ -78,10 +83,16 @@ drain:
 				got = append(got, *ce.InterAgent)
 			}
 		default:
-			break drain
+			return got
 		}
 	}
-	want := []string{"▶ coder (deepseek) started", "■ coder ok", "↻ coder · turn 2", "■ coder ok"}
+}
+
+// assertLifecycleMarkers: exactly the expected markers, in order, all
+// system-sourced, and none of them agent content or a delegated task (those
+// are rendered by the view forwarder).
+func assertLifecycleMarkers(t *testing.T, got []event.InterAgent, want []string) {
+	t.Helper()
 	if len(got) != len(want) {
 		t.Fatalf("InterAgent messages = %+v, want %v", got, want)
 	}

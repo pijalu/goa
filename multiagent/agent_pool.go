@@ -471,11 +471,18 @@ func (p *AgentPool) ToolNames() []string {
 }
 
 func (p *AgentPool) inheritGoaConfig(ac *agentic.Config, cfg AgentConfig) {
-	// Safety policy inheritance is independent of p.Config: sub-agents must be
-	// subject to the same autonomy/guard/confirm gating as the main agent even
-	// when no Goa config is set (C2). Only copy a field when the pool has a
-	// source for it; a nil source leaves the agent's zero value (no gating),
-	// which callers treat as "not configured" rather than "allow all".
+	p.inheritSafetyPolicy(ac)
+	p.inheritPerModelPolicy(ac, cfg)
+	p.inheritGoaExecution(ac)
+}
+
+// inheritSafetyPolicy copies the main agent's safety gating onto a sub-agent.
+// It is independent of p.Config: sub-agents must be subject to the same
+// autonomy/guard/confirm gating as the main agent even when no Goa config is
+// set (C2). Only copy a field when the pool has a source for it; a nil source
+// leaves the agent's zero value (no gating), which callers treat as "not
+// configured" rather than "allow all".
+func (p *AgentPool) inheritSafetyPolicy(ac *agentic.Config) {
 	if p.GetAutonomy != nil {
 		ac.GetAutonomy = p.GetAutonomy
 	}
@@ -491,16 +498,23 @@ func (p *AgentPool) inheritGoaConfig(ac *agentic.Config, cfg AgentConfig) {
 	if p.pluginHookSink != nil {
 		ac.PluginHookSink = p.pluginHookSink
 	}
+}
 
-	// Per-model policy resolvers are independent of p.Config too (hosts may
-	// wire them without handing the pool the whole Goa config).
+// inheritPerModelPolicy resolves the role's reasoning effort and compression
+// policy through the per-model hooks. They are independent of p.Config too
+// (hosts may wire them without handing the pool the whole Goa config).
+func (p *AgentPool) inheritPerModelPolicy(ac *agentic.Config, cfg AgentConfig) {
 	if ac.ReasoningEffort == "" && p.ReasoningEffortFor != nil {
 		ac.ReasoningEffort = p.ReasoningEffortFor(cfg.ModelName)
 	}
 	if p.CompressionConfigFor != nil {
 		ac.ContextCompression = p.CompressionConfigFor(cfg.ModelName)
 	}
+}
 
+// inheritGoaExecution applies the Goa execution limits and, for hosts that do
+// not wire CompressionConfigFor, the legacy global-only compression copy.
+func (p *AgentPool) inheritGoaExecution(ac *agentic.Config) {
 	if p.Config == nil {
 		return
 	}
@@ -516,18 +530,23 @@ func (p *AgentPool) inheritGoaConfig(ac *agentic.Config, cfg AgentConfig) {
 	ac.ToolResultAsUser = p.Config.GetToolResultAsUser()
 	ac.SkillExecutionMode = agentic.SkillExecutionMode(p.Config.Skills.ExecutionMode)
 	if p.CompressionConfigFor == nil && (p.Config.ContextCompression.EnabledValue() || p.Config.ContextCompression.MaxTokens > 0) {
-		// Legacy single-provider copy: global compression only (no per-model
-		// overlay, no idle summarize). Kept for hosts that do not wire
-		// CompressionConfigFor; production wires it from AgentManager.
-		ac.ContextCompression = agentic.ContextCompressionConfig{
-			MaxTokens: p.Config.ContextCompression.MaxTokens,
-			Thresholds: agentic.CompressionThresholds{
-				SoftPercent: p.Config.ContextCompression.Thresholds.SoftPercent,
-				HardPercent: p.Config.ContextCompression.Thresholds.HardPercent,
-			},
-			OnContextError:      p.Config.ContextCompression.OnContextError,
-			PreserveRecentTurns: p.Config.ContextCompression.PreserveRecentTurns,
-		}
+		ac.ContextCompression = legacyGlobalCompression(*p.Config)
+	}
+}
+
+// legacyGlobalCompression is the pre-hook copy of the GLOBAL compression
+// settings only (no per-model overlay, no idle summarize). Kept for hosts
+// that do not wire CompressionConfigFor; production wires it from
+// AgentManager.
+func legacyGlobalCompression(cfg config.Config) agentic.ContextCompressionConfig {
+	return agentic.ContextCompressionConfig{
+		MaxTokens: cfg.ContextCompression.MaxTokens,
+		Thresholds: agentic.CompressionThresholds{
+			SoftPercent: cfg.ContextCompression.Thresholds.SoftPercent,
+			HardPercent: cfg.ContextCompression.Thresholds.HardPercent,
+		},
+		OnContextError:      cfg.ContextCompression.OnContextError,
+		PreserveRecentTurns: cfg.ContextCompression.PreserveRecentTurns,
 	}
 }
 

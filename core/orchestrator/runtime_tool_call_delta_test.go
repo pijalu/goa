@@ -39,6 +39,15 @@ func TestRecordAgentToolCall_DeltasAreLiveOnly(t *testing.T) {
 	rt.RecordAgentToolCall(h, "delegate", `{"role":"coder","task":"write"}`, "call-1", false)
 	rt.Stop() // drains the durable sink
 
+	assertDurableToolCalls(t, store)
+	assertLiveToolCalls(t, live)
+	_ = os.Remove(store.Path())
+}
+
+// assertDurableToolCalls: the event log holds exactly ONE agent_tool_call for
+// the call — the complete, non-delta record with the full input.
+func assertDurableToolCalls(t *testing.T, store *FileEventStore) {
+	t.Helper()
 	events, err := store.Replay()
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
@@ -58,24 +67,27 @@ func TestRecordAgentToolCall_DeltasAreLiveOnly(t *testing.T) {
 	if !strings.Contains(durable[0].Payload["input"].(string), `"task":"write"`) {
 		t.Errorf("durable record should carry the complete input; got %v", durable[0].Payload["input"])
 	}
+}
 
-	// Live subscribers received the three deltas AND the final call.
+// assertLiveToolCalls: live subscribers received the three deltas AND the
+// final call, in order, so the TUI streams the input as it arrives.
+func assertLiveToolCalls(t *testing.T, live <-chan Event) {
+	t.Helper()
 	deadline := time.After(2 * time.Second)
-	var gotLive []Event
-	for len(gotLive) < 4 {
+	var got []Event
+	for len(got) < 4 {
 		select {
 		case ev := <-live:
 			if ev.Type == EventAgentToolCall {
-				gotLive = append(gotLive, ev)
+				got = append(got, ev)
 			}
 		case <-deadline:
-			t.Fatalf("live subscriber received %d tool-call events, want 4 (3 deltas + final)", len(gotLive))
+			t.Fatalf("live subscriber received %d tool-call events, want 4 (3 deltas + final)", len(got))
 		}
 	}
 	for i := 0; i < 3; i++ {
-		if gotLive[i].Payload["is_delta"] != true {
-			t.Errorf("live event %d should be a delta: %+v", i, gotLive[i])
+		if got[i].Payload["is_delta"] != true {
+			t.Errorf("live event %d should be a delta: %+v", i, got[i])
 		}
 	}
-	_ = os.Remove(store.Path())
 }
