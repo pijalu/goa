@@ -51,6 +51,17 @@ type Compositor struct {
 	// steady-scroll geometry check stays correct across a chrome height
 	// change instead of misreading the previous canvas by the chrome delta.
 	prevChromeH int
+	// curOverlay records whether the CURRENT frame composited overlay layers and
+	// prevOverlay whether the PREVIOUS one did (shifted in classifyFrame, like
+	// prevChromeH). Overlay rows are painted on screen but are not transcript
+	// rows: the steady incremental scroll assumes the physical screen holds the
+	// previous canvas's transcript rows and pushes its top rows into scrollback
+	// as-is. After an overlay frame that is false wherever an overlay floated
+	// (the autocomplete popup over the transcript), so a scroll must take the
+	// top-down path, which rewrites every row it commits before scrolling it
+	// (see emitSteadyScroll).
+	curOverlay  bool
+	prevOverlay bool
 	// regionBot is the DECSTBM scroll-region bottom currently in effect on the
 	// terminal (1-indexed; region top is always row 1), or 0 when no region is
 	// set (full-screen scroll). When chromeH > 0 the compositor confines the

@@ -24,6 +24,10 @@ func (c *Compositor) classifyFrame(scene *Scene, width, height int) frameKind {
 	// prevChromeH to map the PREVIOUS canvas's content end ("Slow
 	// performance on very large conversations").
 	c.prevChromeH = c.chromeH
+	// Shift the overlay flag the same way: the scroll emission consults the
+	// PREVIOUS frame's overlays (what is physically painted), not this frame's.
+	c.prevOverlay = c.curOverlay
+	c.curOverlay = c.hasOverlay(scene)
 	// Keep the RAW chrome height for transcript boundaries. Physical painting
 	// clamps it separately through newWindowMapping; conflating the two turns
 	// chrome growth alone into apparent transcript growth.
@@ -46,7 +50,7 @@ func (c *Compositor) classifyFrame(scene *Scene, width, height int) frameKind {
 		// scrollback and re-emitted the ENTIRE transcript per keystroke —
 		// the 100%-CPU-for-seconds hang on very large conversations.
 		return frameGeometryReset
-	case heightChanged || c.hasOverlay(scene):
+	case heightChanged || c.curOverlay:
 		return frameFullRepaint
 	default:
 		return frameDiff
