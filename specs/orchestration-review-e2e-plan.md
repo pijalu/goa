@@ -59,6 +59,19 @@ Fix policy: F1/F2 are correctness defects for the requested multi-provider scena
 (refactor, not patch). F3–F5 are design/efficiency defects in the orchestration path → fix.
 F6 → measure, fix if confirmed. F7 → fix (trivial). F8 → fix if cheap (view status label).
 
+### 1.1 Second review round (inline comments on eed5616a)
+
+| # | Location | Severity | Status | Finding → resolution |
+|---|---|---|---|---|
+| R1 | `config/config_agentic_test.go:270` | low | **fixed** — fixture ids neutralised (`active-fixture`, `model-with-level`, …) | Test does not depend on the model catalog (resolver reads `cfg.Models` only); real-model ids invited future coupling. |
+| R2 | `config/config_methods.go:79` | **high (design)** | **fixed** — `orchestrator.roles.<role>.thinking_level` (validated) overrides the model's level on BOTH paths: wire `BuildStreamOptionsFor(provider, model, roleLevel)` → `StreamOptions.Reasoning`, display `AgentConfig.ReasoningEffort` → `h.Thinking`. Legacy `configureRoleModels` no longer forces `"medium"` (`RoleThinkingLevel`). Tests: `TestBuildStreamOptionsFor_RoleLevelOverridesModel`, `TestAgentPool_RoleReasoningEffortReachesStreamOptions`, `TestRuntimeAgentFactory_AgentConfigCarriesRoleThinkingLevel`, `TestConfigureRoleModels_NoImplicitMedium`, validation cases. | Thinking level was model-only; two roles on one model could not differ (xhigh review / high work). |
+| R3 | `core/agentmanager_subagent_compression_test.go:25` | low | **fixed** — fixture ids `fixture-a/-b` (+ wire names), comment states no catalog lookup | Same as R1. |
+| R4 | `core/commands/orchestrate.go:733` | none | **not a bug** — comment added | `InterAgent("system", …)` is the chat display source (`event.InterAgent.From`); sole consumer `handleInterAgentEvent` → TUI status line. Never reaches history/provider. |
+| R5 | `core/orchestrator/hub_continuation_test.go:122` | none | **not a bug** — comment added | `nopFactory` + embedded prompt FS, `promptDir==""`; no network/disk. Real LLM only behind `GOA_ORCH_EVENTS` / `GOA_ENABLE_LIVE_LM_TESTS` (skip by default). |
+| R6 | `core/orchestrator/hub_persistent_handle_test.go:85` | medium | **fixed** — `orchestrator.roles.<role>.prompt` (inline) or `<prompts>/orchestrate/roles/<role>.md` (traversal-guarded) appended after `hub_specialist` (`{{.Instructions}}`); any role name already works in all topologies. Tests: `TestSpecialistSystemPrompt_RoleInstructions`, `TestRuntimeAgentFactory_AgentConfigCarriesRoleInstructions`, `TestLoadOrchestrateRolePrompt`. | Custom role names were supported; per-role instructions were not (a tester could not be told to run the suite). |
+| A1 | `core/orchestrator/runtime_loop.go:328` | low | **commented** | Negative-delta guard documented (stats reset → bill whole total). |
+| A4 | `core/commands` (-race) | observation | **fixed** — root cause in `internal/auth/store.go` | Not a data race: 1 failure in N runs was `TestLoginDirectOAuth_RunsOffCommandLoop` → `t.TempDir()` cleanup `unlinkat … directory not empty` (reproduced 1/24 under 4-way load, full `-v`). `Store.Set`/`Delete` published `s.creds` under the lock and wrote the file (CreateTemp+Rename in the same dir) *after* releasing it, so the test's `HasAuth` completion signal returned while the atomic write was in flight. Fix: mutations hold the write lock across `saveLocked()`; `HasAuth==true` ⇒ write finished. 40/40 green under the same load. Archived in `docs/archive/bugs.archive.md`. |
+
 ## 2. Work breakdown (micro-tasks, each independently testable + committable)
 
 ### Phase A — Baseline reproduction (before any fix)

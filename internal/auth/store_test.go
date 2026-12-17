@@ -205,6 +205,172 @@ func TestStore_ConcurrentSaveNoRace(t *testing.T) {
 	}
 }
 
+// TestStore_MutationsPublishOnlyAfterDurableWrite pins the contract every
+// consumer of the store relies on: once Get/HasAuth observes a credential (or
+// its removal), the matching file write has completed.
+//
+// Set and Delete used to publish the in-memory map under the lock and write
+// the file only after releasing it, so a concurrent HasAuth could return true
+// while os.CreateTemp/os.Rename were still running in the file's directory.
+// That is the root cause of the intermittent core/commands failure
+// "TempDir RemoveAll cleanup: unlinkat … directory not empty": the login test
+// used HasAuth as its completion signal and t.TempDir()'s RemoveAll raced the
+// in-flight atomic write.
+func TestStore_MutationsPublishOnlyAfterDurableWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "auth.json")
+	store := mustStore(t, path)
+	if err := store.SetAPIKey("seed", "v"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	cases := []struct {
+		name         string
+		mutate       func() error
+		observe      func() bool
+		wantObserved bool // value of observe() once the durable write completed
+	}{
+		{
+			name:         "set",
+			mutate:       func() error { return store.SetAPIKey("new", "v") },
+			observe:      func() bool { return store.HasAuth("new") },
+			wantObserved: true,
+		},
+		{
+			name:         "delete",
+			mutate:       func() error { return store.Delete("seed") },
+			observe:      func() bool { return store.HasAuth("seed") },
+			wantObserved: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parked := parkDurableWrite(t)
+			done := startMutation(t, parked, tc.mutate)
+			parked.waitEntered(t)
+
+			// The durable write is parked. The observation must not come back
+			// while it is pending: the mutation may only become visible once the
+			// file write has completed.
+			observed := assertObservationPends(t, tc.observe)
+
+			parked.release()
+			if err := <-done; err != nil {
+				t.Fatalf("mutate: %v", err)
+			}
+			if got := <-observed; got != tc.wantObserved {
+				t.Fatalf("observe() after durable write = %v, want %v", got, tc.wantObserved)
+			}
+		})
+	}
+}
+
+// parkedWrite holds the store's next durable write open until release is
+// called, so a test can inspect what is observable while the write pends.
+type parkedWrite struct {
+	entered   chan struct{}
+	releaseCh chan struct{}
+	once      sync.Once
+}
+
+// parkDurableWrite swaps writeFileAtomic for a hook that signals entered and
+// blocks until release. Cleanup restores the seam; because cleanups run LIFO
+// it runs after startMutation's, so the parked write has been released and has
+// finished by then (a goroutine parked inside saveLocked holds the store lock).
+func parkDurableWrite(t *testing.T) *parkedWrite {
+	t.Helper()
+	pw := &parkedWrite{entered: make(chan struct{}), releaseCh: make(chan struct{})}
+	orig := writeFileAtomic
+	writeFileAtomic = func(p string, d []byte, m os.FileMode) error {
+		close(pw.entered)
+		<-pw.releaseCh
+		return orig(p, d, m)
+	}
+	t.Cleanup(func() { writeFileAtomic = orig })
+	return pw
+}
+
+func (pw *parkedWrite) release() { pw.once.Do(func() { close(pw.releaseCh) }) }
+
+func (pw *parkedWrite) waitEntered(t *testing.T) {
+	t.Helper()
+	select {
+	case <-pw.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("mutation never reached its file write")
+	}
+}
+
+// startMutation runs mutate on a goroutine and returns its result channel.
+// Cleanup releases the parked write and waits for the goroutine to exit, so a
+// failing assertion mid-way cannot leak the lock-holding goroutine into the
+// next subtest.
+func startMutation(t *testing.T, parked *parkedWrite, mutate func() error) <-chan error {
+	t.Helper()
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		done <- mutate()
+	}()
+	t.Cleanup(func() {
+		parked.release()
+		select {
+		case <-finished:
+		case <-time.After(2 * time.Second):
+		}
+	})
+	return done
+}
+
+// assertObservationPends runs observe and fails if it returns while the
+// durable write is still parked; the observation channel then carries the
+// value observed once the write completed.
+func assertObservationPends(t *testing.T, observe func() bool) <-chan bool {
+	t.Helper()
+	observed := make(chan bool, 1)
+	go func() { observed <- observe() }()
+	select {
+	case got := <-observed:
+		t.Fatalf("observation returned %v while the durable write was still pending", got)
+	case <-time.After(30 * time.Millisecond):
+	}
+	return observed
+}
+
+// TestStore_MutationsStayInMemoryWhenSaveFails pins the failure semantics the
+// token-refresh callers depend on (provider/manager_auth.go, internal/app/plugins.go
+// ignore SetOAuth's error): a credential whose file write failed stays usable
+// for the live session, and Set/Delete still report the error.
+func TestStore_MutationsStayInMemoryWhenSaveFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "auth.json")
+	store := mustStore(t, path)
+	if err := store.SetAPIKey("seed", "v"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	// Replace the directory with a regular file so MkdirAll fails on every
+	// platform, including when running as root (where mode bits do not block).
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.SetAPIKey("refreshed", "v"); err == nil {
+		t.Fatal("SetAPIKey with an unwritable store must fail")
+	}
+	if !store.HasAuth("refreshed") {
+		t.Fatal("credential must stay usable in memory when its file write fails")
+	}
+	if err := store.Delete("seed"); err == nil {
+		t.Fatal("Delete with an unwritable store must fail")
+	}
+	if store.HasAuth("seed") {
+		t.Fatal("deleted credential must stay gone from memory when its file write fails")
+	}
+}
+
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && (s == substr || len(substr) == 0 || findSubstr(s, substr))
 }

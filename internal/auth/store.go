@@ -151,7 +151,13 @@ func (s *Store) loadEncrypted(store map[string]string) error {
 func (s *Store) Save() error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.saveLocked()
+}
 
+// saveLocked persists the current credential map. The caller holds s.mu (read
+// or write) for the whole duration, so the bytes on disk always correspond to
+// one consistent snapshot of s.creds.
+func (s *Store) saveLocked() error {
 	if s.key == nil {
 		return fmt.Errorf("encryption key not loaded")
 	}
@@ -209,11 +215,19 @@ func (s *Store) GetAPIKey(provider string) (string, bool) {
 }
 
 // Set stores a credential for a provider.
+//
+// The write lock is held across the durable write so the credential becomes
+// visible to Get/HasAuth/Providers only once its file write has completed: a
+// reader that observes the credential never races os.CreateTemp/os.Rename in
+// the store directory, and "HasAuth == true" is a valid completion signal for
+// callers that tear a temp store down (the login flow tests). When the write
+// fails the credential still stays in memory for the live session — the
+// token-refresh path relies on that — and the error is returned.
 func (s *Store) Set(provider string, cred Credential) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.creds[provider] = cred
-	s.mu.Unlock()
-	return s.Save()
+	return s.saveLocked()
 }
 
 // SetOAuth stores OAuth tokens for a provider.
@@ -226,12 +240,15 @@ func (s *Store) SetAPIKey(provider, key string) error {
 	return s.Set(provider, NewAPIKeyCredential(provider, key))
 }
 
-// Delete removes the credential for a provider.
+// Delete removes the credential for a provider. Like Set it holds the write
+// lock across the durable write, so the removal is observed only once the file
+// write has completed; on a write failure the removal stays in memory for the
+// live session and the error is returned.
 func (s *Store) Delete(provider string) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	delete(s.creds, provider)
-	s.mu.Unlock()
-	return s.Save()
+	return s.saveLocked()
 }
 
 // Providers returns all stored provider names.
@@ -252,8 +269,10 @@ func (s *Store) HasAuth(provider string) bool {
 }
 
 // writeFileAtomic writes data to path via a temp file + rename so a crash
-// mid-write cannot leave a truncated credentials file.
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+// mid-write cannot leave a truncated credentials file. It is a package-level
+// seam so tests can hold a durable write open and prove readers never observe
+// a mutation before its file write completes (TestStore_MutationsPublishOnlyAfterDurableWrite).
+var writeFileAtomic = func(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {

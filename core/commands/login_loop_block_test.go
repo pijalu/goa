@@ -233,6 +233,12 @@ func TestLoginDirectOAuth_RunsOffCommandLoop(t *testing.T) {
 	if err := <-runDone; err != nil {
 		t.Fatalf("login run: %v", err)
 	}
+	// HasAuth is a valid completion signal for the off-loop flow: Store.Set
+	// holds the write lock across the durable file write, so once the
+	// credential is observable its CreateTemp/Rename has finished and nothing
+	// writes into the TempDir any more (previously the test returned while the
+	// atomic write was still in flight and t.TempDir() cleanup intermittently
+	// failed with "directory not empty" under load).
 	waitForCondition(t, func() bool { return h.store.HasAuth("openai") })
 }
 
