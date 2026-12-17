@@ -131,12 +131,16 @@ func configureRoleModels(pool *multiagent.AgentPool, cfg *config.Config, modeReg
 		}
 		return nil
 	}
+	// Role thinking level: only an EXPLICIT thinking_levels.<role> is a role
+	// override. RoleThinkingLevel returns "" when unset so the pool resolves
+	// the role model's own level (GetThinkingLevel would force "medium" and
+	// shadow every model's thinking_level).
 	if cfg.MultiAgent.CompanionModel != "" {
 		allowed := resolveAllowed(internal.MajorReviewer)
 		pool.SetConfig("companion", multiagent.AgentConfig{
 			ModelName:       cfg.MultiAgent.CompanionModel,
 			ProviderID:      cfg.MultiAgent.CompanionProvider,
-			ReasoningEffort: agentic.ReasoningEffort(cfg.GetThinkingLevel("companion")),
+			ReasoningEffort: agentic.ReasoningEffort(cfg.RoleThinkingLevel("companion")),
 			AllowedTools:    allowed,
 		})
 	}
@@ -144,7 +148,7 @@ func configureRoleModels(pool *multiagent.AgentPool, cfg *config.Config, modeReg
 		allowed := resolveAllowed(internal.MajorPlanner)
 		pool.SetConfig("planner", multiagent.AgentConfig{
 			ModelName:       cfg.MultiAgent.PlannerModel,
-			ReasoningEffort: agentic.ReasoningEffort(cfg.GetThinkingLevel("planner")),
+			ReasoningEffort: agentic.ReasoningEffort(cfg.RoleThinkingLevel("planner")),
 			AllowedTools:    allowed,
 		})
 	}
@@ -152,7 +156,7 @@ func configureRoleModels(pool *multiagent.AgentPool, cfg *config.Config, modeReg
 		allowed := resolveAllowed(internal.MajorCoder)
 		pool.SetConfig("coder", multiagent.AgentConfig{
 			ModelName:       cfg.MultiAgent.CoderModel,
-			ReasoningEffort: agentic.ReasoningEffort(cfg.GetThinkingLevel("coder")),
+			ReasoningEffort: agentic.ReasoningEffort(cfg.RoleThinkingLevel("coder")),
 			AllowedTools:    allowed,
 		})
 	}

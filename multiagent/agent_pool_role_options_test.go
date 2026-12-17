@@ -23,7 +23,7 @@ import (
 func roleOptionsPool() *AgentPool {
 	active := provider.StreamOptions{APIKey: "oc-active-key", Reasoning: "xhigh", MaxRetries: 5}
 	pool := NewAgentPool(testModel("big-pickle"), active, nil)
-	pool.StreamOptionsForRole = func(providerID, modelID string) provider.StreamOptions {
+	pool.StreamOptionsForRole = func(providerID, modelID, _ string) provider.StreamOptions {
 		switch providerID {
 		case "zai":
 			return provider.StreamOptions{APIKey: "zai-key", Reasoning: "high", MaxRetries: 5}
@@ -154,6 +154,43 @@ func TestAgentPool_ReasoningEffortForIsPerModel(t *testing.T) {
 	a, err := legacy.CreateEphemeralAgent("reviewer", AgentConfig{ProviderID: "kimi-code", ModelName: "k3-1-pro"})
 	require.NoError(t, err)
 	assert.Equal(t, agentic.ReasoningEffort(""), a.ReasoningEffort())
+}
+
+// TestAgentPool_RoleReasoningEffortReachesStreamOptions is the review-#2
+// seam test: an explicit role level (AgentConfig.ReasoningEffort, set from
+// orchestrator.roles.<role>.thinking_level) is handed to StreamOptionsForRole
+// as the role level so the WIRE reasoning matches the DISPLAYED one; without
+// a role level the hook gets "" and resolves the model's own level.
+func TestAgentPool_RoleReasoningEffortReachesStreamOptions(t *testing.T) {
+	seen := map[string]string{}
+	pool := NewAgentPool(testModel("big-pickle"), provider.StreamOptions{APIKey: "k"}, nil)
+	pool.StreamOptionsForRole = func(providerID, modelID, roleLevel string) provider.StreamOptions {
+		seen[modelID] = roleLevel
+		reasoning := provider.ThinkingLevel("xhigh") // the model's own level
+		if roleLevel != "" {
+			reasoning = provider.ThinkingLevel(roleLevel)
+		}
+		return provider.StreamOptions{APIKey: "k", Reasoning: reasoning}
+	}
+	pool.ProviderModelFactory = func(providerID, modelName string) (provider.Model, error) {
+		return testModel(modelName), nil
+	}
+
+	// Two roles on the SAME model with different explicit levels.
+	reviewer, err := pool.CreateEphemeralAgent("reviewer", AgentConfig{ModelName: "big-pickle", ReasoningEffort: agentic.ReasoningEffortXHigh})
+	require.NoError(t, err)
+	coder, err := pool.CreateEphemeralAgent("coder", AgentConfig{ModelName: "big-pickle", ReasoningEffort: agentic.ReasoningEffortHigh})
+	require.NoError(t, err)
+	assert.Equal(t, provider.ThinkingLevel("xhigh"), reviewer.StreamOptions().Reasoning, "reviewer wire level")
+	assert.Equal(t, agentic.ReasoningEffortXHigh, reviewer.ReasoningEffort(), "reviewer display level")
+	assert.Equal(t, provider.ThinkingLevel("high"), coder.StreamOptions().Reasoning, "coder wire level (same model, different role)")
+	assert.Equal(t, agentic.ReasoningEffortHigh, coder.ReasoningEffort(), "coder display level")
+
+	// No role level: the hook sees "" and the model's level applies.
+	plain, err := pool.CreateEphemeralAgent("tester", AgentConfig{ModelName: "big-pickle"})
+	require.NoError(t, err)
+	assert.Equal(t, "", seen["big-pickle"], "last resolution must carry no role level")
+	assert.Equal(t, provider.ThinkingLevel("xhigh"), plain.StreamOptions().Reasoning, "model level applies without a role level")
 }
 
 func boolPtr(b bool) *bool { return &b }

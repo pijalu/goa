@@ -728,6 +728,12 @@ func (c *OrchestrateCommand) handleOrchEvent(ctx core.Context, rt *orchestrator.
 // emitAgentFinished marks the end of one turn of the agent. Every turn gets
 // its marker: the hub orchestrator finishes once per loop iteration on the
 // same persistent agent.
+//
+// "system" here is the chat DISPLAY source (event.InterAgent.From), not a
+// wire role: handleInterAgentEvent routes From=="system" to a TUI status line
+// and nothing else consumes the event, so the marker never enters the
+// conversation history or the provider request — no model needs to accept a
+// system-role follow-up for this.
 func emitAgentFinished(ctx core.Context, ev orchestrator.Event) {
 	outcome := stringValOr(ev.Payload, "outcome", "done")
 	ctx.InterAgent("system", "user", fmt.Sprintf("■ %s %s", ev.Role, outcome))

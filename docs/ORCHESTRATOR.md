@@ -23,6 +23,9 @@ orchestrator:
       model: <model-id>
       provider: <provider-id>     # optional per-role provider
       allowed_tools: [bash, edit] # optional tool allowlist
+      thinking_level: high        # optional: overrides the model's level for THIS role
+      prompt: |                   # optional: this role's own instructions
+        Keep changes under 200 lines; run gofmt before reporting.
   pool:
     max_total_agents: 4
     max_agents_per_model:
@@ -107,9 +110,56 @@ A role agent is built from its own binding, never from the active pair:
   `provider`. A `zai` orchestrator is sent the zai key even when the active
   session runs on `opencode-go`.
 - **model options** — temperature, `max_tokens`, and the **thinking level**
-  (`thinking_level` on the `models:` entry, else `thinking_levels.default`)
   come from the role's `model`. Each role shows its own level in the stats
   footer (`glm-5.2 • high`, `deepseek-v4-flash • xhigh`).
+- **thinking level per role** — `thinking_level` on the role itself overrides
+  the model's level for that role only, so two roles bound to the same model
+  can run at different levels (a `reviewer` at `xhigh`, a `coder` at `high`):
+
+  ```yaml
+  orchestrator:
+    roles:
+      reviewer:
+        model: glm-5.2
+        thinking_level: xhigh    # same model as coder, deeper reasoning
+      coder:
+        model: glm-5.2
+        thinking_level: high
+  ```
+
+  Resolution order for a role: `roles.<role>.thinking_level` → the role
+  model's `models[].thinking_level` → `thinking_levels.default`. The override
+  applies on the wire (`reasoning` sent to the provider) and in the stats
+  table, so the displayed level is always the level the model received.
+- **role instructions** — a role is any name under `orchestrator.roles` (only
+  `orchestrator` is reserved), so a custom workflow role needs no Go code.
+  Give it its own instructions with `prompt` (inline) or a file
+  `orchestrate/roles/<role>.md` in the prompts dir (`prompts.dir`, else
+  `<project>/.goa/prompts`); inline wins when both exist. The instructions
+  are appended after the specialist base prompt (team membership + reporting
+  contract), so the orchestrator still gets a self-contained result. Example:
+
+  ```yaml
+  orchestrator:
+    roles:
+      orchestrator: {model: glm-5.2}
+      coder:        {model: deepseek-v4-flash, allowed_tools: [read, write, edit, bash]}
+      tester:                         # a custom role: gates every change on the suite
+        model: glm-5.2
+        thinking_level: high
+        allowed_tools: [bash, read]
+        prompt: |
+          Run `go test -race -count=1 ./...` (with a timeout) for the packages the
+          task touches, then once for the whole module. Report pass/fail per package
+          and paste the first failing test's output. Never edit files.
+  ```
+
+  ```text
+  <project>/.goa/prompts/orchestrate/roles/tester.md   # same content as a file
+  ```
+
+  The delegate tool offers `tester` to the orchestrator next to the built-in
+  roles; `hub`, `fanout` and `pipeline` topologies all honour the role prompt.
 - **context compression** — the per-model policy the main agent gets
   (`context_compression` folded with `context_compression.per_model[<id>]`,
   including idle-summarize, micro compaction and tool-result pruning) is

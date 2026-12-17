@@ -265,25 +265,31 @@ func TestConfig_GetReasoningEffort(t *testing.T) {
 // role bound to model X runs at X's own thinking_level, else the global
 // default — never the active model's level and never the implicit "medium"
 // (so an unknown model leaves the level unspecified for the caller).
+// Fixture ids are opaque config-local strings (no model catalog involved):
+// the resolver only consults cfg.Models, so this test never depends on which
+// models the shipped catalog knows about.
 func TestConfig_ThinkingLevelForModel(t *testing.T) {
 	cfg := &Config{
-		ActiveModel: "big-pickle",
+		ActiveModel: "active-fixture",
 		Models: []ModelConfig{
-			{ID: "big-pickle", ThinkingLevel: "xhigh"},
-			{ID: "k3-1-pro", ThinkingLevel: "low"},
-			{ID: "no-level"},
+			{ID: "active-fixture", ThinkingLevel: "xhigh"},
+			{ID: "model-with-level", ThinkingLevel: "low"},
+			{ID: "model-without-level"},
 		},
 		ThinkingLevels: ThinkingLevelConfig{Default: "medium"},
 	}
-	if got := cfg.ThinkingLevelForModel("k3-1-pro"); got != "low" {
-		t.Errorf("ThinkingLevelForModel(k3-1-pro) = %q, want low (the model's own level)", got)
+	if got := cfg.ThinkingLevelForModel("model-with-level"); got != "low" {
+		t.Errorf("ThinkingLevelForModel(model-with-level) = %q, want low (the model's own level)", got)
 	}
-	if got := cfg.ThinkingLevelForModel("no-level"); got != "medium" {
-		t.Errorf("ThinkingLevelForModel(no-level) = %q, want medium (global default)", got)
+	if got := cfg.ThinkingLevelForModel("model-without-level"); got != "medium" {
+		t.Errorf("ThinkingLevelForModel(model-without-level) = %q, want medium (global default)", got)
+	}
+	if got := cfg.ThinkingLevelForModel("active-fixture"); got != "xhigh" {
+		t.Errorf("explicit lookup of the active model = %q, want xhigh (its own level)", got)
 	}
 	cfg.ThinkingLevels.Default = ""
-	if got := cfg.ThinkingLevelForModel("no-level"); got != "" {
-		t.Errorf("ThinkingLevelForModel(no-level) = %q, want empty (unspecified)", got)
+	if got := cfg.ThinkingLevelForModel("model-without-level"); got != "" {
+		t.Errorf("ThinkingLevelForModel(model-without-level) = %q, want empty (unspecified)", got)
 	}
 }
 

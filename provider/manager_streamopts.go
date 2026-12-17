@@ -34,10 +34,15 @@ func (pm *ProviderManager) BuildStreamOptions() agenticprovider.StreamOptions {
 // the active opencode key, and a kimi role must not inherit the active
 // model's reasoning level.
 //
+// roleThinkingLevel is the role's own thinking level (orchestrator.roles
+// <role>.thinking_level); when non-empty it replaces the model's thinking
+// level on the wire so two roles on the same model can run at different
+// levels (xhigh for review, high for work). Empty keeps the model's level.
+//
 // An unknown provider id falls back to the active provider; an unknown model
 // id falls back to the first configured model of that provider, then to none
 // (provider defaults only).
-func (pm *ProviderManager) BuildStreamOptionsFor(providerID, modelID string) agenticprovider.StreamOptions {
+func (pm *ProviderManager) BuildStreamOptionsFor(providerID, modelID, roleThinkingLevel string) agenticprovider.StreamOptions {
 	cfg := pm.cfg.Load()
 	pCfg := cfg.GetProviderByID(providerID)
 	if pCfg == nil {
@@ -56,6 +61,9 @@ func (pm *ProviderManager) BuildStreamOptionsFor(providerID, modelID string) age
 				break
 			}
 		}
+	}
+	if roleThinkingLevel != "" {
+		mCfg.ThinkingLevel = roleThinkingLevel
 	}
 	return pm.buildStreamOptions(cfg, pCfg, mCfg)
 }

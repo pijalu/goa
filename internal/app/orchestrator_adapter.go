@@ -117,16 +117,24 @@ func (f *runtimeAgentFactory) agentConfig(role, model string) multiagent.AgentCo
 		ModelName:    model,
 		ProviderID:   rcfg.Provider,
 		AllowedTools: rcfg.AllowedTools,
-		SystemPrompt: specialistSystemPrompt(role, f.adapter.promptDir),
+		SystemPrompt: specialistSystemPrompt(role, f.adapter.promptDir, rcfg.Prompt),
+		// A role's explicit thinking_level is a role override: it wins over the
+		// model's own level on the wire (via StreamOptionsForRole) AND on the
+		// display side, so two roles on the same model can run at different
+		// levels. Empty leaves the per-model resolution to the pool.
+		ReasoningEffort: agentic.ReasoningEffort(rcfg.ThinkingLevel),
 	}
 }
 
-// specialistSystemPrompt renders the hub specialist role prompt
-// (orchestrate/hub_specialist.md) for a delegated role so the specialist knows
-// it is one member of an orchestrated team and must report self-contained
-// results to the orchestrator. The orchestrator role and an unrenderable
-// template return "" so the pool's own role-prompt resolution applies.
-func specialistSystemPrompt(role, promptDir string) string {
+// specialistSystemPrompt renders the system prompt of a delegated role: the
+// hub specialist role prompt (orchestrate/hub_specialist.md) so the specialist
+// knows it is one member of an orchestrated team and must report
+// self-contained results to the orchestrator, followed by the role's OWN
+// instructions (roleInstructions) when it has any — a user-defined tester role
+// can be told to run the test suite, a reviewer to gate on a checklist. The
+// orchestrator role and an unrenderable template return "" so the pool's own
+// role-prompt resolution applies.
+func specialistSystemPrompt(role, promptDir, inlinePrompt string) string {
 	if role == "orchestrator" {
 		return ""
 	}
@@ -138,11 +146,29 @@ func specialistSystemPrompt(role, promptDir string) string {
 	if err != nil {
 		return ""
 	}
+	data := map[string]any{"Role": role, "Instructions": roleInstructions(role, promptDir, inlinePrompt)}
 	var buf strings.Builder
-	if err := t.Execute(&buf, map[string]any{"Role": role}); err != nil {
+	if err := t.Execute(&buf, data); err != nil {
 		return ""
 	}
-	return buf.String()
+	return strings.TrimRight(buf.String(), "\n")
+}
+
+// roleInstructions resolves a role's own instructions: the inline
+// orchestrator.roles.<role>.prompt when set, else the user file
+// <promptDir>/orchestrate/roles/<role>.md, else "" (generic specialist).
+func roleInstructions(role, promptDir, inlinePrompt string) string {
+	if inlinePrompt != "" {
+		return inlinePrompt
+	}
+	if promptDir == "" {
+		return ""
+	}
+	fromFile, err := prompts.LoadOrchestrateRolePrompt(role, promptDir)
+	if err != nil {
+		return ""
+	}
+	return fromFile
 }
 
 // acquire returns the pooled agent for the role — reused WITH its accumulated

@@ -41,6 +41,18 @@ type OrchestratorRole struct {
 	AllowedTools  []string `yaml:"allowed_tools,omitempty"`
 	ContextWindow int      `yaml:"context_window,omitempty"` // tokens; 0 = model default
 	MaxTokens     int      `yaml:"max_tokens,omitempty"`     // compression threshold; 0 = default
+	// ThinkingLevel overrides the model's thinking_level for THIS role only
+	// (same vocabulary as models[].thinking_level). Two roles bound to the same
+	// model can run at different levels — xhigh for review, high for work.
+	// Empty: the role runs at its model's level (else thinking_levels.default).
+	ThinkingLevel string `yaml:"thinking_level,omitempty"`
+	// Prompt carries the role's OWN instructions (e.g. a tester that runs the
+	// test suite and reports failing packages). It is appended after the role
+	// system prompt so the team/reporting contract is kept. A user override
+	// file <prompts dir>/orchestrate/roles/<role>.md is used when this is empty
+	// (the inline prompt wins when both exist). Applies to specialist roles;
+	// the reserved "orchestrator" role keeps the hub orchestrator prompt.
+	Prompt string `yaml:"prompt,omitempty"`
 }
 
 // OrchestratorPoolConfig bounds the live agent pool.

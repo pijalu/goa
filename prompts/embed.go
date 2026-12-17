@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/pijalu/goa/internal/embeddoc"
 )
@@ -71,6 +72,40 @@ func LoadOrchestratePrompt(name, userPromptDir string) (string, error) {
 	data, err := embeddedFS.ReadFile(key)
 	if err != nil {
 		return "", fmt.Errorf("orchestrate prompt %s not found: %w", name, err)
+	}
+	return stripLicense(data), nil
+}
+
+// OrchestrateRolePromptPath is the per-role instruction file an orchestrator
+// role picks up from the user prompts dir (prompts.dir, else
+// <project>/.goa/prompts): orchestrate/roles/<role>.md. Role files are
+// user-defined only (no shipped set) — a project adds a role such as a
+// tester by declaring it under orchestrator.roles and, when the inline
+// `prompt` is not enough, dropping its instructions there. The role name is
+// a single path element: separators or ".." are rejected so a config key
+// cannot escape the roles directory.
+func OrchestrateRolePromptPath(role string) (string, error) {
+	if role == "" || role == ".." || strings.ContainsAny(role, "/\\") {
+		return "", fmt.Errorf("invalid orchestrator role name %q", role)
+	}
+	return path.Join("orchestrate", "roles", role+".md"), nil
+}
+
+// LoadOrchestrateRolePrompt loads a per-role instruction file for an
+// orchestrator role (see OrchestrateRolePromptPath) from the user prompts
+// dir. A missing file is an error (no role instructions) so the caller can
+// fall back to the inline orchestrator.roles.<role>.prompt.
+func LoadOrchestrateRolePrompt(role, userPromptDir string) (string, error) {
+	key, err := OrchestrateRolePromptPath(role)
+	if err != nil {
+		return "", err
+	}
+	if userPromptDir == "" {
+		return "", fmt.Errorf("orchestrate role prompt %s: no prompts dir", role)
+	}
+	data, err := os.ReadFile(filepath.Join(userPromptDir, filepath.FromSlash(key)))
+	if err != nil {
+		return "", fmt.Errorf("orchestrate role prompt %s not found: %w", role, err)
 	}
 	return stripLicense(data), nil
 }

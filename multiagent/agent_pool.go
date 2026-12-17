@@ -56,14 +56,16 @@ type AgentPool struct {
 
 	// StreamOptionsForRole resolves the stream options for a role's provider
 	// and model (both are optional config ids: empty provider = active provider,
-	// empty model = provider defaults). When set, every role agent is built
-	// with the options of ITS OWN provider/model — API key, timeouts, retries,
-	// transport, cache retention, headers, temperature, max_tokens and the
-	// thinking level — instead of inheriting the active pair's options. Without
-	// this hook a role bound to another provider is sent the active provider's
-	// key (401) and the active model's reasoning level.
+	// empty model = provider defaults) at the role's own thinking level (the
+	// role's explicit ReasoningEffort, empty = the model's level). When set,
+	// every role agent is built with the options of ITS OWN provider/model — API
+	// key, timeouts, retries, transport, cache retention, headers, temperature,
+	// max_tokens and the thinking level — instead of inheriting the active
+	// pair's options. Without this hook a role bound to another provider is
+	// sent the active provider's key (401) and the active model's reasoning
+	// level.
 	// Nil falls back to defaultOpts (single-provider legacy behaviour).
-	StreamOptionsForRole func(providerID, modelID string) provider.StreamOptions
+	StreamOptionsForRole func(providerID, modelID, roleThinkingLevel string) provider.StreamOptions
 
 	// CompressionConfigFor resolves the context-compression policy for a model
 	// id (global context_compression folded with the per-model override,
@@ -406,10 +408,13 @@ func (p *AgentPool) assembleConfig(mdl provider.Model, cfg AgentConfig, systemPr
 // streamOptionsFor returns the stream options a role agent is built with:
 // the role's own provider/model options when a resolver is wired, else the
 // pool defaults (the active pair's options — correct only when every role
-// shares the active provider and model).
+// shares the active provider and model). The role's explicit ReasoningEffort
+// travels as the role thinking level so the wire reasoning and the displayed
+// level agree (a role level set only on the display side would make the stats
+// table claim a level the model never received).
 func (p *AgentPool) streamOptionsFor(cfg AgentConfig) provider.StreamOptions {
 	if p.StreamOptionsForRole != nil {
-		return p.StreamOptionsForRole(cfg.ProviderID, cfg.ModelName)
+		return p.StreamOptionsForRole(cfg.ProviderID, cfg.ModelName, string(cfg.ReasoningEffort))
 	}
 	return p.defaultOpts
 }

@@ -325,6 +325,10 @@ func (r *Runtime) runTurnFinished(h *AgentHandle, tokensBefore int, runErr error
 		Payload: statsPayloadWithMeta(snap, h.Thinking)})
 
 	total := snap.TokensIn + snap.TokensOut
+	// Bill only THIS turn's usage: the handle spans turns (hub orchestrator),
+	// and Stats is cumulative. A negative delta means the handle's counters
+	// went backwards (stats reset) — bill the whole total rather than nothing,
+	// so the goal ledger never under-counts a turn.
 	delta := total - tokensBefore
 	if delta < 0 {
 		delta = total
