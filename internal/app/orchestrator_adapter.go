@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"text/template"
 	"time"
 
 	"github.com/pijalu/goa/config"
@@ -18,6 +19,7 @@ import (
 	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/telemetry"
 	"github.com/pijalu/goa/multiagent"
+	"github.com/pijalu/goa/prompts"
 )
 
 // OrchestratorAdapter builds an orchestrator.Runtime whose AgentFactory
@@ -115,7 +117,58 @@ func (f *runtimeAgentFactory) agentConfig(role, model string) multiagent.AgentCo
 		ModelName:    model,
 		ProviderID:   rcfg.Provider,
 		AllowedTools: rcfg.AllowedTools,
+		SystemPrompt: specialistSystemPrompt(role, f.adapter.promptDir, rcfg.Prompt),
+		// A role's explicit thinking_level is a role override: it wins over the
+		// model's own level on the wire (via StreamOptionsForRole) AND on the
+		// display side, so two roles on the same model can run at different
+		// levels. Empty leaves the per-model resolution to the pool.
+		ReasoningEffort: agentic.ReasoningEffort(rcfg.ThinkingLevel),
 	}
+}
+
+// specialistSystemPrompt renders the system prompt of a delegated role: the
+// hub specialist role prompt (orchestrate/hub_specialist.md) so the specialist
+// knows it is one member of an orchestrated team and must report
+// self-contained results to the orchestrator, followed by the role's OWN
+// instructions (roleInstructions) when it has any — a user-defined tester role
+// can be told to run the test suite, a reviewer to gate on a checklist. The
+// orchestrator role and an unrenderable template return "" so the pool's own
+// role-prompt resolution applies.
+func specialistSystemPrompt(role, promptDir, inlinePrompt string) string {
+	if role == "orchestrator" {
+		return ""
+	}
+	tpl, err := prompts.LoadOrchestratePrompt("hub_specialist", promptDir)
+	if err != nil {
+		return ""
+	}
+	t, err := template.New("hub_specialist").Parse(tpl)
+	if err != nil {
+		return ""
+	}
+	data := map[string]any{"Role": role, "Instructions": roleInstructions(role, promptDir, inlinePrompt)}
+	var buf strings.Builder
+	if err := t.Execute(&buf, data); err != nil {
+		return ""
+	}
+	return strings.TrimRight(buf.String(), "\n")
+}
+
+// roleInstructions resolves a role's own instructions: the inline
+// orchestrator.roles.<role>.prompt when set, else the user file
+// <promptDir>/orchestrate/roles/<role>.md, else "" (generic specialist).
+func roleInstructions(role, promptDir, inlinePrompt string) string {
+	if inlinePrompt != "" {
+		return inlinePrompt
+	}
+	if promptDir == "" {
+		return ""
+	}
+	fromFile, err := prompts.LoadOrchestrateRolePrompt(role, promptDir)
+	if err != nil {
+		return ""
+	}
+	return fromFile
 }
 
 // acquire returns the pooled agent for the role — reused WITH its accumulated
@@ -125,6 +178,10 @@ func (f *runtimeAgentFactory) agentConfig(role, model string) multiagent.AgentCo
 // forces a brand-new agent with no prior context, honoring the delegate
 // tool's explicit "new agent" choice.
 func (f *runtimeAgentFactory) acquire(role string, maCfg multiagent.AgentConfig, fresh bool) (*agentic.Agent, error) {
+	// The orchestrator role is NOT pooled here: the runtime now keeps ONE
+	// orchestrator handle for the whole run (core/orchestrator C1), so the
+	// factory builds it once and never sees a second acquisition. Specialists
+	// are pooled for reuse across sequential delegations.
 	if role != "orchestrator" && !fresh {
 		f.mu.Lock()
 		if pool := f.pool[role]; len(pool) > 0 {
@@ -206,7 +263,12 @@ func applyOutputEvent(h *orchestrator.AgentHandle, rt *orchestrator.Runtime, ev 
 }
 
 func applyToolCall(h *orchestrator.AgentHandle, rt *orchestrator.Runtime, ev agentic.OutputEvent) {
-	h.Stats.IncToolCall()
+	// Only the complete (non-delta) call is a tool call: streamed input
+	// deltas are chunks of ONE call and must not inflate the counter (a single
+	// delegate call reported 54 tool calls in a real run).
+	if !ev.IsDelta {
+		h.Stats.IncToolCall()
+	}
 	if rt != nil {
 		rt.RecordAgentToolCall(h, ev.ToolName, ev.ToolInput, ev.ToolCallID, ev.IsDelta)
 	}

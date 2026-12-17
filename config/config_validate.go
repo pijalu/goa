@@ -377,7 +377,7 @@ func (c *Config) validateAgenticModels(ve *internal.ValidationError) {
 		if !IsValidAgenticProvider(m.Provider) {
 			ve.Add(fmt.Sprintf("models.%s.provider_name: unknown agentic provider %q", m.ID, m.Provider))
 		}
-		if m.ThinkingLevel != "" && m.ThinkingLevel != AgenticThinkingOff && m.ThinkingLevel != AgenticThinkingMinimal && m.ThinkingLevel != AgenticThinkingLow && m.ThinkingLevel != AgenticThinkingMedium && m.ThinkingLevel != AgenticThinkingHigh && m.ThinkingLevel != AgenticThinkingXHigh {
+		if m.ThinkingLevel != "" && !isValidThinkingLevel(m.ThinkingLevel) {
 			ve.Add(fmt.Sprintf("models.%s.thinking_level: unknown thinking level %q", m.ID, m.ThinkingLevel))
 		}
 	}
@@ -583,6 +583,30 @@ func modelIDs(models []ModelConfig) map[string]struct{} {
 	return ids
 }
 
+// isValidThinkingLevel reports whether level is one of the accepted
+// thinking-level values for models[].thinking_level and
+// orchestrator.roles.<role>.thinking_level (empty is "unset", checked by the
+// caller). It mirrors the models[] vocabulary; "max" is a provider-native
+// level mapped through thinking_level_native_map, not a Goa-level value.
+func isValidThinkingLevel(level string) bool {
+	switch level {
+	case AgenticThinkingOff, AgenticThinkingMinimal, AgenticThinkingLow,
+		AgenticThinkingMedium, AgenticThinkingHigh, AgenticThinkingXHigh:
+		return true
+	}
+	return false
+}
+
+// validateThinkingLevelValue returns a validation error for an unknown
+// thinking level, or nil for a valid or unset one. Shared by every config
+// surface that accepts a thinking level so the vocabulary cannot drift.
+func validateThinkingLevelValue(level string) error {
+	if level == "" || isValidThinkingLevel(level) {
+		return nil
+	}
+	return fmt.Errorf("unknown thinking level %q", level)
+}
+
 func validateRoles(ve *internal.ValidationError, roles map[string]OrchestratorRole, known map[string]struct{}, skipModelCheck bool) {
 	for name, role := range roles {
 		if role.Model == "" {
@@ -599,6 +623,9 @@ func validateRoles(ve *internal.ValidationError, roles map[string]OrchestratorRo
 		}
 		if role.MaxTokens < 0 {
 			ve.Add(fmt.Sprintf("orchestrator.roles.%s.max_tokens: must be >= 0 (got %d)", name, role.MaxTokens))
+		}
+		if err := validateThinkingLevelValue(role.ThinkingLevel); err != nil {
+			ve.Add(fmt.Sprintf("orchestrator.roles.%s.thinking_level: %v", name, err))
 		}
 	}
 }

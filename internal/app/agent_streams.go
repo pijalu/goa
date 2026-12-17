@@ -25,6 +25,13 @@ type agentStreamState struct {
 	kind        tui.ConsoleItemType
 	thinkView   tui.Component
 	contentView tui.Component
+	// rendered accumulates every content segment already shown for this agent
+	// turn (a tool call ends a segment); segStart is len(rendered) when the
+	// current segment began. agent_finished carries the WHOLE turn text, so
+	// reconciliation compares against rendered to add only what was never
+	// streamed — never a second copy of what the user already sees.
+	rendered strings.Builder
+	segStart int
 	// tracker owns this agent's tool widgets (one per logical call, with
 	// late-id adoption). Replaces the per-state tools map + activeTool fallback
 	// that could orphan streaming widgets.
@@ -40,6 +47,7 @@ func (s *agentStreamState) endSegment() {
 	s.content.Reset()
 	s.thinkView = nil
 	s.contentView = nil
+	s.segStart = s.rendered.Len()
 }
 
 // agentStreamRegistry owns per-agent streaming state. It is only non-nil during
@@ -128,12 +136,24 @@ func (r *agentStreamRegistry) end(agentID string) {
 	}
 }
 
-// reconcileAgentContent snaps an agent's displayed content to the
-// authoritative full text. It is called on EvAgentFinished so that any
-// content deltas dropped by the live fanout (a lossy best-effort path) are
-// repaired from the durable source of truth — the handle's accumulated
-// message, carried on the finished event. Thinking is intentionally not
-// reconciled (it is transient and may be lossy by design).
+// reconcileAgentContent snaps an agent's displayed content to the authoritative
+// full turn text. It is called on EvAgentFinished so that any content deltas
+// dropped by the live fanout (a lossy best-effort path) are repaired from the
+// durable source of truth — the handle's accumulated message, carried on the
+// finished event. The final text is the WHOLE turn — every content segment,
+// before and after tool calls — while the viewport already holds the streamed
+// segments, so reconciliation must never add a second copy of what the user
+// already sees. Rules:
+//   - nothing was streamed (provider without content deltas): show the text;
+//   - the streamed segments are an exact prefix of the final text: show only
+//     the unstreamed tail;
+//   - the final text already ends with what was shown: nothing to do;
+//   - the final text diverged from the stream: replace the LAST segment's
+//     entry with the corresponding tail so the answer is the model's final
+//     wording.
+//
+// Thinking is intentionally not reconciled (it is transient and may be lossy
+// by design).
 func (a *App) reconcileAgentContent(agentID, text string) {
 	if a.subs.agentStreams == nil || a.subs.chat == nil || text == "" {
 		return
@@ -142,10 +162,41 @@ func (a *App) reconcileAgentContent(agentID, text string) {
 	if state == nil {
 		return
 	}
-	state.content.Reset()
-	state.content.WriteString(text)
-	if state.contentView != nil {
-		a.subs.chat.UpdateAgentContent(state.label, text)
+	rendered := state.rendered.String()
+	switch {
+	case rendered == "":
+		state.content.Reset()
+		state.content.WriteString(text)
+		state.rendered.WriteString(text)
+		state.contentView = a.subs.chat.AddAgentContent(state.label, text)
+		state.kind = tui.ConsoleAgentMessage
+	case strings.HasSuffix(text, rendered):
+		// Every streamed segment is already on screen, verbatim.
+	case strings.HasPrefix(text, rendered):
+		tail := text[len(rendered):]
+		state.endSegment()
+		state.content.WriteString(tail)
+		state.rendered.WriteString(tail)
+		state.contentView = a.subs.chat.AddAgentContent(state.label, tail)
+		state.kind = tui.ConsoleAgentMessage
+	default:
+		seg := state.content.String()
+		if state.contentView != nil && seg != "" {
+			if i := strings.LastIndex(text, seg); i >= 0 {
+				final := text[i:]
+				state.content.Reset()
+				state.content.WriteString(final)
+				a.subs.chat.UpdateAgentContent(state.label, final)
+				return
+			}
+			a.subs.chat.UpdateAgentContent(state.label, text)
+			return
+		}
+		state.endSegment()
+		state.content.WriteString(text)
+		state.rendered.WriteString(text)
+		state.contentView = a.subs.chat.AddAgentContent(state.label, text)
+		state.kind = tui.ConsoleAgentMessage
 	}
 }
 
@@ -206,11 +257,19 @@ func (a *App) handleAgentContent(agentID, text string, isDelta bool) {
 	if state.kind != tui.ConsoleAgentMessage && state.kind != 0 {
 		state.endSegment()
 	}
+	rendered := state.rendered.String()
 	if isDelta {
 		state.content.WriteString(text)
+		state.rendered.WriteString(text)
 	} else {
+		// Non-delta = the complete text of the CURRENT segment: drop whatever
+		// was streamed for this segment so far and re-add the authoritative
+		// text (earlier segments, before the last tool call, are untouched).
 		state.content.Reset()
 		state.content.WriteString(text)
+		state.rendered.Reset()
+		state.rendered.WriteString(rendered[:state.segStart])
+		state.rendered.WriteString(text)
 	}
 	if state.contentView == nil {
 		state.contentView = a.subs.chat.AddAgentContent(state.label, state.content.String())

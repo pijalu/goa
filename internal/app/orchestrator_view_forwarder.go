@@ -169,6 +169,9 @@ func orchLogText(ne orchpanel.AgentViewEvent) string {
 	case orchpanel.EvAgentToolResult:
 		return fmt.Sprintf("tool result (%s): %s", ne.Tool, truncateOrchLog(ne.Text))
 	case orchpanel.EvAgentStarted:
+		if ne.Task != "" {
+			return fmt.Sprintf("— agent started (model=%s provider=%s) — task: %s", ne.Model, ne.Provider, ne.Task)
+		}
 		return fmt.Sprintf("— agent started (model=%s provider=%s) —", ne.Model, ne.Provider)
 	case orchpanel.EvAgentFinished:
 		return fmt.Sprintf("— agent finished (%s) —", ne.Status)
@@ -205,10 +208,19 @@ func (a *App) displayOrchestratorQuestion(ne orchpanel.AgentViewEvent) {
 	}
 }
 
-// applyAgentStarted begins the agent's stream and forwards the event to the
-// persistent view.
+// applyAgentStarted begins the agent's stream, shows the delegated task (so
+// the user sees what the orchestrator handed to this specialist) and forwards
+// the event to the persistent view.
 func (a *App) applyAgentStarted(ne orchpanel.AgentViewEvent) {
 	a.beginAgentStream(ne.Role, ne.AgentID)
+	if ne.Task != "" {
+		if a.subs.chat != nil {
+			a.subs.chat.AddSystemMessage(fmt.Sprintf("↳ %s ← %s", ne.Role, ne.Task))
+		}
+		if a.subs.tuiEngine != nil {
+			a.subs.tuiEngine.RequestRender()
+		}
+	}
 	a.applyToView(ne)
 }
 

@@ -133,6 +133,24 @@ func TestOrchestratorConfigValidate(t *testing.T) {
 			models: []ModelConfig{{ID: "real"}},
 		},
 		{
+			name: "unknown role thinking_level rejected",
+			cfg: OrchestratorConfig{
+				Roles: map[string]OrchestratorRole{"reviewer": {Model: "real", ThinkingLevel: "ultra"}},
+			},
+			models:  []ModelConfig{{ID: "real"}},
+			wantSub: "orchestrator.roles.reviewer.thinking_level: unknown thinking level \"ultra\"",
+		},
+		{
+			name: "valid role thinking_level accepted (two roles, same model, different levels)",
+			cfg: OrchestratorConfig{
+				Roles: map[string]OrchestratorRole{
+					"reviewer": {Model: "real", ThinkingLevel: AgenticThinkingXHigh},
+					"coder":    {Model: "real", ThinkingLevel: AgenticThinkingHigh},
+				},
+			},
+			models: []ModelConfig{{ID: "real"}},
+		},
+		{
 			name: "negative retention days rejected",
 			cfg: OrchestratorConfig{
 				Retention: OrchestratorRetentionConfig{Enabled: true, Days: -1},

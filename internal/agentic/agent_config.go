@@ -6,6 +6,7 @@ package agentic
 
 import (
 	"strings"
+	"time"
 
 	"github.com/pijalu/goa/internal/agentic/provider"
 )
@@ -369,6 +370,31 @@ func (a *Agent) StreamOptions() provider.StreamOptions {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.cfg.StreamOptions
+}
+
+// ContextCompressionConfig returns the configured context-compression policy
+// (thresholds, strategies, idle-summarize, micro compaction, pruning).
+func (a *Agent) ContextCompressionConfig() ContextCompressionConfig {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.ContextCompression
+}
+
+// IdleSummarizeState reports whether the idle-summarize timer is armed for
+// this agent and with which delay. It is the diagnostic behind "a waiting
+// agent will summarise into a fresh window instead of paying a silent cache
+// miss": after every completed stop the scheduler arms exactly one timer,
+// and any new exchange (turn, steering) disarms it. Read-only.
+func (a *Agent) IdleSummarizeState() (delay time.Duration, armed bool) {
+	a.mu.Lock()
+	s := a.idleSummarize
+	a.mu.Unlock()
+	if s == nil {
+		return 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.config.Delay, s.timer != nil
 }
 
 // SpillPolicy returns the configured tool-result spill policy (nil when the

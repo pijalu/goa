@@ -113,3 +113,30 @@ func TestHubLoop_ContinuationTurnCarriesObjective(t *testing.T) {
 		}
 	}
 }
+
+// TestDelegatedTaskPrompt_WrapsObjectiveAndTask pins C2: a specialist's user
+// message carries the team objective next to the concrete task so a
+// specialist that only sees this one message knows what the team is working
+// toward. Without an objective (unit callers) the task is passed through
+// unchanged.
+//
+// Fully offline: newHubRuntime uses nopFactory (bare handles, no provider) and
+// renderPrompt reads the embedded prompt FS with promptDir=="" — no network,
+// no disk. Real-provider runs live only in the opt-in e2e tests
+// (GOA_ORCH_EVENTS / GOA_ENABLE_LIVE_LM_TESTS), which skip by default.
+func TestDelegatedTaskPrompt_WrapsObjectiveAndTask(t *testing.T) {
+	rt := newHubRuntime(t, nopFactory())
+	rt.objective = "OBJ-777 build the parser"
+
+	got := rt.delegatedTaskPrompt("write the tokenizer")
+	for _, want := range []string{"OBJ-777 build the parser", "write the tokenizer", "Your task:"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("delegated prompt missing %q:\n%s", want, got)
+		}
+	}
+
+	rt.objective = ""
+	if got := rt.delegatedTaskPrompt("bare"); got != "bare" {
+		t.Errorf("without objective want bare task, got %q", got)
+	}
+}

@@ -1639,3 +1639,51 @@ tool; `todo_list`/other gated tools untouched, class-level `*_test.go` entries v
 **Validation:** go vet ./... clean; staticcheck ./... exit 0; gocognit -over 15 . clean;
 gocyclo -over 12 . clean; go test -count=1 -race -cover ./... green (87 packages ok,
 0 FAIL, exit 0).
+
+### BUG: Intermittent `core/commands` failure under `-race` — `TempDir RemoveAll cleanup: unlinkat … directory not empty`
+
+**Status:** IMPLEMENTED — tested, validated, archived (2026-12-17).
+
+**Observed:** `go test -count=1 -race ./core/commands/` failed roughly once per
+17 runs during a full gate; the only unusual stdout line ("Workflow registry not
+available") came from a *passing* test. Running the package 24 times under 4-way
+load with `-test.v` pinned the failure to one test, `TestLoginDirectOAuth_RunsOffCommandLoop`:
+`testing.go: TempDir RemoveAll cleanup: unlinkat …/001: directory not empty`.
+No `DATA RACE` report was ever emitted — the race detector was not the trigger.
+
+**Root cause:** `auth.Store.Set`/`Delete` (`internal/auth/store.go`) updated
+`s.creds` under the write lock, released it, and only then ran `Save()` →
+`writeFileAtomic` (`os.CreateTemp(dir, ".tmp-*")` + `os.Rename`) **in the temp
+dir**. The login test used `store.HasAuth("openai")` as its completion signal for
+the off-loop OAuth goroutine, so the test returned while the atomic write was
+still in flight and `t.TempDir()` cleanup's `RemoveAll` raced `CreateTemp`/`Rename`
+(read dir → unlink entries → rmdir fails on the new entry). Load widened the
+window (marshal + AES-GCM encrypt + create) from ~µs to the observed rate. The
+same window meant `HasAuth` could report a credential before it was durable.
+
+**Resolution:**
+- `internal/auth/store.go`: `Save()` → `RLock` + `saveLocked()`; `Set`/`Delete`
+  hold the **write lock across** `saveLocked()`, so a mutation is observable
+  (`Get`/`HasAuth`/`Providers`) only once its file write completed. Failure
+  semantics preserved: on a write error the in-memory mutation stays (the
+  token-refresh callers `provider/manager_auth.go`, `internal/app/plugins.go`
+  ignore `SetOAuth`'s error and rely on the live-session credential) and the
+  error is returned. `writeFileAtomic` became a package-level seam so the
+  contract can be tested deterministically.
+- `core/commands/login_loop_block_test.go`: comment on why `HasAuth` is now a
+  valid completion signal.
+- Rejected alternative: persist-then-publish (write-ahead) — it would drop a
+  refreshed token from memory on a transient write failure and break the session.
+
+**Tests:** `TestStore_MutationsPublishOnlyAfterDurableWrite` (`set`/`delete`
+subtests: the durable write is parked via the seam; an observer must not return
+while it is pending — RED before the fix on both subtests, GREEN after),
+`TestStore_MutationsStayInMemoryWhenSaveFails` (pins the failure semantics:
+directory replaced by a regular file so `MkdirAll` fails on every platform,
+including as root; `Set`/`Delete` return the error and the in-memory state
+follows the mutation).
+
+**Validation:** `go test -count=5 -race ./internal/auth/` green;
+`core/commands` run 40× (4 parallel workers, `-test.count=1 -test.v`, from the
+package dir) → 40/40 exit 0, zero `TempDir RemoveAll cleanup` lines (before the
+fix the same harness produced 1/24 failures).

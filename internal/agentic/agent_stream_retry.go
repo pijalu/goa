@@ -372,6 +372,17 @@ func (a *Agent) cacheKey(model provider.Model) string {
 	})
 }
 
+// CacheKey returns the agent's current provider cache key for its model —
+// the identity stamped on every request derived from this conversation. It is
+// per agent (fresh context id per agent), so two agents with byte-identical
+// histories never share a prefix cache; it stays stable across ordinary
+// appends (turns of the same conversation) and rotates on any non-append
+// rewrite (clear, compaction, history replacement). Exposed for diagnostics
+// and tests.
+func (a *Agent) CacheKey() string {
+	return a.cacheKey(a.Model())
+}
+
 // cacheSeqID is the conversation-only cache sequence identity: the same
 // components as cacheKey minus the tool-schema hash. prompt_cache_key is a wire
 // affinity hint and may legitimately rotate when the tool array changes; the

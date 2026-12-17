@@ -218,9 +218,10 @@ func (r *Runtime) closeBus() {
 	close(r.bus)
 }
 
-// Run drives the configured topology against the objective. It selects
-// fanout/pipeline directly; hub currently falls back to fanout semantics
-// (full hub needs the DelegateTool, tracked under Phase 3 remainder).
+// Run drives the configured topology against the objective: pipeline runs
+// the managed roles as ordered stages, hub drives the orchestrator role in a
+// persistent conversation loop (falling back to fanout when no orchestrator
+// role is configured), and fanout runs every managed role in parallel.
 func (r *Runtime) Run(ctx context.Context, objective string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -341,10 +342,8 @@ func (r *Runtime) runFanout(ctx context.Context, objective string) error {
 	return nil
 }
 
-// runPipeline runs managed roles in configured-map iteration order, feeding
-// each agent's output as context to the next. (Map order is non-deterministic;
-// callers wanting strict ordering should configure roles via an ordered
-// pipeline — tracked separately. For now stages run sequentially.)
+// runPipeline runs managed roles sequentially in deterministic (sorted) role
+// order, feeding each agent's output as context to the next stage.
 func (r *Runtime) runPipeline(ctx context.Context, objective string) error {
 	roles := r.managedRoles()
 	if len(roles) == 0 {

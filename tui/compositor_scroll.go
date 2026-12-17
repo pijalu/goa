@@ -188,8 +188,18 @@ func (c *Compositor) emitFirstFrameScroll(buf *strings.Builder, canvas []string,
 //     never physically scrolled (lost rows): the streaming-stutter bug.
 //     The top-down path does not depend on physical row identity, so it is
 //     the only sound emission while dipped.
+//
+//   - Previous frame carried an overlay (c.prevOverlay): the screen holds
+//     overlay rows (the autocomplete popup floating over the transcript)
+//     that are NOT the transcript rows prevLines maps them to. Selecting a
+//     popup entry closes it in the same frame its command output scrolls the
+//     transcript; the full-window branch would push the still-painted menu
+//     rows into scrollback before repaintWindow could clear them, and the
+//     shift guards cannot see it (the vanished overlay text exists nowhere in
+//     the canvas, so it reads as a benign in-place edit). The top-down path
+//     rewrites every row of the window from the canvas before any row scrolls.
 func (c *Compositor) emitSteadyScroll(buf *strings.Builder, canvas []string, from, to, windowH, scrollBot, contentEnd, width int) {
-	if !c.prevWindowFull(windowH) || c.vt < c.scrollTop {
+	if c.prevOverlay || !c.prevWindowFull(windowH) || c.vt < c.scrollTop {
 		c.emitTopDownScroll(buf, canvas, from, to, windowH, contentEnd, width)
 		return
 	}
