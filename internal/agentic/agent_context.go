@@ -114,7 +114,7 @@ func (a *Agent) ceilingFallbackDetail(cause compressionCause, res compactionResu
 	var reason string
 	switch cause {
 	case causeSummarizeRan:
-		reason = "summary still exceeds the window"
+		reason = a.postSummarizeOvershoot()
 	case causeSummarizeFailed:
 		reason = "summarize could not complete"
 	default:
@@ -127,6 +127,28 @@ func (a *Agent) ceilingFallbackDetail(cause compressionCause, res compactionResu
 			a.fixedCostTokens())
 	}
 	return detail
+}
+
+// postSummarizeOvershoot names the component that keeps the context over the
+// hard ceiling after a summarize RAN to completion. "summary still exceeds the
+// window" was the wrong culprit by construction: the checkpoint pair is sized to
+// the window by fitSummaryToWindow, so an overshoot after a successful landing
+// means the pair PLUS the fixed per-turn cost (system prompt + tool schemas) is
+// what does not fit — a window/fixed-cost problem, not a summary problem (the
+// 2026-12-18 got export reported "the summary" while the real overshoot was a
+// 791-message continuation tail the landing kept in front of the checkpoint).
+// Measuring both components makes the reported cause match the numbers the
+// operator can see.
+func (a *Agent) postSummarizeOvershoot() string {
+	a.mu.Lock()
+	hist := append([]Message(nil), a.history...)
+	a.mu.Unlock()
+	if len(hist) < 2 || hist[0].Role != User || !strings.HasPrefix(hist[0].Content, compactSummaryPreamble) {
+		return "summary still exceeds the window"
+	}
+	pair := messageTokenCount(&hist[0]) + messageTokenCount(&hist[1])
+	return fmt.Sprintf("checkpoint pair ~%d tokens + fixed per-request cost ~%d tokens still exceed the window",
+		pair, a.fixedCostTokens())
 }
 
 // fixedCostExceedsCeiling reports whether the fixed per-turn cost (system

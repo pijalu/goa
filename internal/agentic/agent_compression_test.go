@@ -357,7 +357,7 @@ func TestCompressHybrid(t *testing.T) {
 
 	// Hybrid should apply at least one strategy
 	before := len(agent.GetHistory())
-	err := agent.compressHybrid(context.Background(), false)
+	err := agent.compressHybrid(context.Background())
 	if err != nil {
 		t.Fatalf("compressHybrid failed: %v", err)
 	}

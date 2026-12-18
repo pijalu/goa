@@ -191,28 +191,24 @@ func TestOverflowRecovery_SummarizeSkipsInMemory(t *testing.T) {
 	a.compressOverflowRecovery(context.Background())
 
 	// Summarize goes straight to Compact: the LLM was used and the history
-	// becomes the [summary-request, summary] pair followed by the in-flight
-	// turn's continuation tail (this is a provider-rejected request being
-	// retried, so the compaction must resume the work — see
-	// agent_compress_continuation.go).
+	// becomes the checkpoint pair alone — the fresh context built from the
+	// summary. The in-flight work is carried by the checkpoint's own ## Next
+	// Step / ## Restart Directive, not by a verbatim copy of the shadowed turn
+	// (landCheckpoint).
 	if !hasStrategy(obs, "summarize") {
 		t.Error("summarize on-error must run the LLM Compact stage")
 	}
-	if n := len(a.history); n < 2 {
-		t.Fatalf("after Compact the history must at least hold the checkpoint pair, got %d (before=%d)", n, before)
+	if n := len(a.history); n != 2 {
+		t.Fatalf("after Compact the history must be the checkpoint pair, got %d messages (before=%d)", n, before)
 	}
 	if a.history[0].Role != User || a.history[1].Role != Assistant {
 		t.Fatalf("history must open with the checkpoint pair, got %v/%v", a.history[0].Role, a.history[1].Role)
 	}
-	tail := a.history[2:]
-	if len(tail) == 0 {
-		t.Fatal("on-error compaction must keep the in-flight turn (continuation tail)")
+	if !strings.Contains(a.history[1].Content, "Summary:") {
+		t.Errorf("landed summary = %q, want the model's summary text", a.history[1].Content)
 	}
-	if last := tail[len(tail)-1]; last.Role != User || last.Content != pre[len(pre)-1].Content {
-		t.Fatalf("continuation tail must end on the in-flight user message, got role=%v content=%q", last.Role, last.Content)
-	}
-	if len(tail) >= len(pre) {
-		t.Errorf("continuation tail must be a suffix, not the whole history: tail=%d history=%d", len(tail), len(pre))
+	if len(a.history) >= len(pre) {
+		t.Errorf("the shadowed history must leave the model context: landed=%d history=%d", len(a.history), len(pre))
 	}
 }
 

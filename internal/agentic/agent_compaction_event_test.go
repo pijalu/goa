@@ -306,7 +306,7 @@ func TestCompressHybrid_EmitsSingleCompactEvent(t *testing.T) {
 	obs := &mockEventObserver{}
 	agent.AddObserver(obs)
 
-	if err := agent.compressHybrid(context.Background(), false); err != nil {
+	if err := agent.compressHybrid(context.Background()); err != nil {
 		t.Fatalf("compressHybrid: %v", err)
 	}
 
