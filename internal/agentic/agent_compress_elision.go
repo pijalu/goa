@@ -32,7 +32,7 @@ func (a *Agent) runSelective() (ContextStats, compactionResult) {
 // free enough, a single "hybrid" event fires; when they escalate to Compact,
 // Compact emits its own "summarize" event and no "hybrid" event fires (the
 // elision/selective work is subsumed by the summarize).
-func (a *Agent) compressHybrid(ctx context.Context, resume bool) error {
+func (a *Agent) compressHybrid(ctx context.Context) error {
 	threshold := a.cfg.ContextCompression.resolveThresholds().effectiveHard()
 
 	a.mu.Lock()
@@ -53,7 +53,7 @@ func (a *Agent) compressHybrid(ctx context.Context, resume bool) error {
 		a.emitCompactionResult(string(CompressionHybrid), before, res, "")
 		return nil
 	}
-	return a.compactOrdered(ctx, a.compactSlotStrategy(), false, resume)
+	return a.compactOrdered(ctx, a.compactSlotStrategy(), false)
 }
 
 // compressToolElision replaces old tool arguments and results with placeholders.
@@ -252,6 +252,27 @@ func (a *Agent) compressSelective() compactionResult {
 		a.cfg.Logger.Log(Info, "Applied selective compression: removed %d messages", removed)
 	}
 	return compactionResult{removed: removed}
+}
+
+// lastUserMessageIndex returns the index of the last user message in history,
+// widened backwards so no tool-call chain is split; len(history) when history
+// carries no user message.
+//
+// It marks the live start of the current turn for the summarize-overflow shrink
+// (shrinkHistoryForSummarizeRetry), which must never drop that span: a retried
+// summarize with nothing left to condense would return a blank summary.
+func lastUserMessageIndex(history []Message) int {
+	if len(history) == 0 {
+		return 0
+	}
+	boundary := findCompressionBoundary(history, 1)
+	if boundary < 0 {
+		return 0
+	}
+	if boundary > len(history) {
+		return len(history)
+	}
+	return boundary
 }
 
 // findCompressionBoundary finds the oldest message index to keep, ensuring

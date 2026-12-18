@@ -85,6 +85,14 @@ type CompactionTx struct {
 	// rebuild the checkpoint pair without re-asking the model.
 	Summary string `json:"summary,omitempty"`
 
+	// Tail is the pending work a completed summarize transaction landed beside
+	// the checkpoint pair (fresh context). The landing writes `nil` today — the
+	// post-compaction model context is the pair alone — and the field exists so
+	// that any landing which keeps live work persists it verbatim: replay then
+	// rebuilds exactly the context the live agent continued from instead of
+	// guessing it from the shadowed transcript.
+	Tail []Message `json:"tail,omitempty"`
+
 	// PreserveTurns is the preservation-tail length a fresh_window
 	// transaction used, so replay can rebuild the identical tail.
 	PreserveTurns int `json:"preserve_turns,omitempty"`

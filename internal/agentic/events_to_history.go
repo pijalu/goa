@@ -74,10 +74,15 @@ func (b *historyBuilder) handleCompactionSummary(ev OutputEvent) {
 	b.flush()
 	switch tx.Strategy {
 	case string(CompressionSummarize):
-		// The checkpoint pair the live compaction landed: the framed summary
-		// as the user continuation point, the raw summary as the assistant
-		// turn. ShadowedStart is always 0 today (whole history shadowed);
-		// anything else is treated as unknown and ignored.
+		// The checkpoint pair the live landing wrote, plus the pending work it
+		// kept beside it (persisted as tx.Tail; nil today, since the landing is
+		// the pair alone). Reading the landing's own payload is what keeps a
+		// restored session on the context the live agent continued from — the
+		// 2026-12-18 got export restored at 1,710 tokens while the live context
+		// sat at 200,207 tokens because the two disagreed about what a
+		// summarize leaves behind.
+		// ShadowedStart is always 0 today (whole history shadowed); anything else
+		// is treated as unknown and ignored.
 		if tx.Summary == "" || tx.ShadowedStart != 0 {
 			return
 		}
@@ -85,6 +90,7 @@ func (b *historyBuilder) handleCompactionSummary(ev OutputEvent) {
 			{Type: Content, Role: User, Content: frameCompactedSummary(tx.Summary)},
 			{Type: Content, Role: Assistant, Content: tx.Summary},
 		}
+		b.messages = append(b.messages, tx.Tail...)
 	case string(CompressionFreshWindow):
 		// The live reset kept the system message plus the chain-safe tail
 		// ending at the last user turn; replay rebuilds the same tail (the

@@ -52,7 +52,13 @@ var compactSummaryInstruction = strings.TrimSpace(
 // it keeps the role sequence valid for strict providers (DeepSeek, some
 // OpenAI deployments) that reject an assistant-first history, and ends on an
 // assistant turn so the next user input alternates correctly.
-const compactSummaryPreamble = "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint."
+//
+// The resume order points at the checkpoint's own ## Next Step / ## Restart
+// Directive: the pair is the ENTIRE post-compaction context (landCheckpoint),
+// so there are no "messages that follow" — the model must act on what the
+// checkpoint's last sections tell it to do (the compaction instruction already
+// requires both to be concrete while work is in flight).
+const compactSummaryPreamble = "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the Next Step and Restart Directive below, without acknowledging this checkpoint."
 
 // frameCompactedSummary wraps a raw model summary in the durable checkpoint
 // framing (dsh compaction-basic frameSummary): preamble + <compacted-summary>
@@ -76,9 +82,8 @@ const elidedToolResultContent = "[tool result elided]"
 func (a *Agent) Compact(ctx context.Context) error {
 	a.lockHistoryActivity()
 	defer a.activityMu.Unlock()
-	// Manual compaction runs at a turn boundary: the user's next message is the
-	// continuation point, so the bare checkpoint pair is the correct landing.
-	return a.compactOrdered(ctx, a.compactSlotStrategy(), false, false)
+	// Manual compaction runs at a turn boundary.
+	return a.compactOrdered(ctx, a.compactSlotStrategy(), false)
 }
 
 // compactSlotStrategy resolves the strategy slot a full-window compaction
@@ -102,17 +107,14 @@ func (a *Agent) compactSlotStrategy() CompressionStrategy {
 // — an explicit summarize must produce an LLM summary — while remote
 // compaction (a server-side summarize) may still serve the request. B44.
 //
-// resume marks a compaction that runs while the turn is IN FLIGHT (prepareTurn
-// before the first request of a user turn, startStreamRound round>0 with tool
-// results pending, on-error recovery). Those callers land the checkpoint pair
-// plus the current turn's continuation tail so the next request still carries
-// the live task instead of ending on the checkpoint echo — see
-// agent_compress_continuation.go.
+// resume ordering and pending work are carried by the checkpoint itself: the
+// summarize prompt requires ## Current Work, ## Next Step and ## Restart
+// Directive, and the landing is the checkpoint pair alone.
 //
 // The prune pass runs AHEAD of the transaction: when it resolves the context
 // pressure on its own, no compaction of any kind is needed and no strategy
 // fires (the pruned history stays as-is).
-func (a *Agent) compactOrdered(ctx context.Context, slot CompressionStrategy, explicitSummarize, resume bool) error {
+func (a *Agent) compactOrdered(ctx context.Context, slot CompressionStrategy, explicitSummarize bool) error {
 	a.mu.Lock()
 	empty := len(a.history) == 0
 	before := a.computeContextStats()
@@ -192,7 +194,7 @@ func (a *Agent) compactOrdered(ctx context.Context, slot CompressionStrategy, ex
 		return err
 	}
 
-	shadowedEnd, summary := a.landCheckpoint(summary, resume)
+	shadowedEnd, summary, tail := a.landCheckpoint(summary)
 	removed := shadowedEnd - 2
 	if removed < 0 {
 		removed = 0
@@ -208,6 +210,7 @@ func (a *Agent) compactOrdered(ctx context.Context, slot CompressionStrategy, ex
 		ID:             txID,
 		Strategy:       string(CompressionSummarize),
 		Summary:        summary,
+		Tail:           tail,
 		ShadowedStart:  0,
 		ShadowedEnd:    shadowedEnd,
 		ShadowedCount:  shadowedEnd,
@@ -251,31 +254,43 @@ func (a *Agent) summarizeForCompaction(ctx context.Context) (string, *provider.U
 	return a.summarizeHistory(ctx)
 }
 
-// landCheckpoint replaces history with the checkpoint pair and returns the end
-// of the shadowed range together with the summary as actually landed.
+// landCheckpoint replaces history with the fresh post-compaction context: the
+// checkpoint pair alone. It returns the end of the shadowed range, the summary
+// as actually landed, and the pending work landed beside the pair (nil — the
+// landing keeps nothing, and the path is kept so a future landing that keeps
+// anything persists it on the compaction_summary event for replay).
 //
-// For an in-flight (automatic) compaction — resume=true — the pair is followed by
-// the current turn's continuation tail; resume=false (manual /compress, idle
-// summarize) keeps the bare pair, because those run at a turn boundary where the
-// user's next message is the continuation point. The tail keeps the live task
-// (the user's request and/or the pending tool results) in context, so the next
-// request does not end on the checkpoint echo — the failure that made an
-// automatically compacted turn restate its own checkpoint and stop
-// (agent_compress_continuation.go).
+// The pair IS the entire model context after a summarize, for manual /compress
+// and for the automatic in-flight callers alike. That is the summarize contract:
+// a complete history is replaced by a fresh context built from the summary, the
+// session/UI transcript keeps the whole conversation (it is event-driven, not
+// read from a.history), and the size checks measure this fresh context.
 //
-// The returned summary is fitted to the window with the tail's tokens reserved: a
-// verbose model can otherwise return a summary large enough to keep the window
-// over the ceiling that fired the compaction (bug-2, output side).
-func (a *Agent) landCheckpoint(summary string, resume bool) (shadowedEnd int, landedSummary string) {
+// The earlier design landed the checkpoint pair PLUS the current turn's
+// continuation tail, so a mid-turn compaction would not end on the checkpoint
+// echo. In a long autonomous turn the tail stopped being a tail: the 2026-12-18
+// got export had one user request followed by 388 tool rounds, and after the
+// first compaction landed its pair in front of that request the request sat at
+// index 2 — so every later summarize shadowed 2 messages (its own predecessor
+// pair, shadowed_end=2 in 47 of 48 transactions) and re-landed the same
+// 791-message / 195,933-token tail. The landed context never dropped below the
+// 200,000 ceiling that fired the compaction, the summary budget computed to
+// 200,000 - 4,134(fixed) - 195,933(tail) = -67 -> 0, a 5,555-token model summary
+// became a 47-char truncation note, the reactive hard fallback dropped 4
+// messages / 252 tokens (20% -> 19%) and the next round compacted again: 48
+// summarize calls over the whole history. Resume ordering must come from the
+// checkpoint itself (the compaction instruction requires ## Current Work, ##
+// Next Step and ## Restart Directive), not from a verbatim copy of the turn.
+//
+// The landed summary is fitted to the window: a summary larger than the window
+// would keep the context over the ceiling that fired the compaction (bug-2,
+// output side).
+func (a *Agent) landCheckpoint(summary string) (shadowedEnd int, landedSummary string, tail []Message) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	tail := []Message(nil)
 	shadowedEnd = len(a.history)
-	if resume {
-		shadowedEnd, tail = a.continuationTail(a.history)
-	}
-	landedSummary = a.fitSummaryToWindow(summary, continuationTailTokens(tail))
+	landedSummary, _ = a.fitSummaryToWindow(summary)
 
 	// Replace history with a valid, cache-stable role sequence. The system
 	// prompt is NOT stored here: buildProviderContext sends it via
@@ -283,16 +298,14 @@ func (a *Agent) landCheckpoint(summary string, resume bool) (shadowedEnd int, la
 	// Previously Compact stored [system, assistant] (assistant-first after the
 	// index-0 system skip, rejected by strict providers) and obliterated the
 	// provider's prompt cache by wholesale prefix replacement.
-	landed := make([]Message, 0, 2+len(tail))
-	landed = append(landed,
-		Message{Type: Content, Role: User, Content: frameCompactedSummary(landedSummary)},
-		Message{Type: Content, Role: Assistant, Content: landedSummary})
-	landed = append(landed, tail...)
-	a.history = landed
+	a.history = []Message{
+		{Type: Content, Role: User, Content: frameCompactedSummary(landedSummary)},
+		{Type: Content, Role: Assistant, Content: landedSummary},
+	}
 	a.cacheGeneration++
 	// History was replaced wholesale: the recorded provider prompt is stale.
 	a.invalidateContextUsageLocked()
-	return shadowedEnd, landedSummary
+	return shadowedEnd, landedSummary, nil
 }
 
 // tryPreferredCompaction runs the Phase 2b.3 preferred strategies — the ones
@@ -465,7 +478,7 @@ func (a *Agent) dropOldestToFitLocked(budget int) compactionResult {
 	// summarize carries real content; if that span alone still exceeds the
 	// window the provider rejects the retry and the caller's ceiling fallback
 	// owns the decision, instead of compaction silently discarding history.
-	keepFrom := continuationTailBoundary(a.history)
+	keepFrom := lastUserMessageIndex(a.history)
 	if keepFrom < 1 {
 		keepFrom = 1
 	}
@@ -492,35 +505,33 @@ func (a *Agent) dropOldestToFitLocked(budget int) compactionResult {
 const summaryTruncationNote = "\n\n[summary truncated to fit the context window]"
 
 // fitSummaryToWindow caps the produced summary so the compacted history (the
-// [summary-request, summary] pair plus any preserved continuation tail) fits
-// the history budget under the hard ceiling. The pair stores the summary TWICE
-// (the framed request message wraps the summary in the preamble + tags, and the
-// assistant reply carries it verbatim), plus per-message overhead — so the
-// budget each copy must fit is roughly half the remaining history budget.
-// reserved is the token cost of content the caller lands verbatim next to the
-// pair (the automatic-compaction continuation tail, 0 for a manual compaction),
-// subtracted up front so the landed context can never sit over the ceiling that
-// fired the compaction. The cap is measured against the real token estimator
-// (not a chars→tokens guess) and trimmed iteratively, so the landed pair is
-// guaranteed under the ceiling. This prevents the next turn from re-firing
-// compression — or the destructive fallback — on a just-compacted conversation
-// (bug-2, output side).
-func (a *Agent) fitSummaryToWindow(summary string, reserved int) string {
+// [summary-request, summary] pair) fits under the hard ceiling. The pair stores
+// the summary TWICE (the framed request message wraps the summary in the
+// preamble + tags, and the assistant reply carries it verbatim), plus
+// per-message overhead — so the budget each copy must fit is roughly half the
+// remaining history budget. The cap is measured against the real token
+// estimator (not a chars→tokens guess) and trimmed iteratively, so the landed
+// pair is guaranteed under the ceiling. This prevents the next turn from
+// re-firing compression — or the destructive fallback — on a just-compacted
+// conversation (bug-2, output side).
+//
+// Returns the summary as landed and whether it had to be truncated. Truncation
+// is a last resort: it means the window could not hold the checkpoint pair at
+// all, never that the model wrote too much — summarize is the strongest layer
+// in the ladder, and "the summary is too big" is not a diagnosis (2026-12-18
+// got export: a 5,555-token summary logged as "oversized" because a
+// 791-message tail had left it a budget of 0).
+func (a *Agent) fitSummaryToWindow(summary string) (string, bool) {
 	maxTokens := a.effectiveMaxTokens()
 	if maxTokens <= 0 {
-		return summary
+		return summary, false
 	}
 	hard := a.cfg.ContextCompression.resolveThresholds().effectiveHard()
-	// Budget for the summary-bearing history (the pair), excluding fixed cost
-	// and anything the caller lands verbatim alongside it.
-	budget := maxTokens*hard/100 - a.fixedCostTokens() - reserved
+	// Budget for the summary-bearing history (the pair), excluding fixed cost.
+	budget := maxTokens*hard/100 - a.fixedCostTokens()
 	if budget < 0 {
 		budget = 0
 	}
-
-	// pairTokens measures the landed pair's real token cost for a given
-	// summary body: the framed user request (preamble + tagged summary) plus
-	// the assistant reply, with per-message overhead.
 	pairTokens := func(body string) int {
 		req := Message{Type: Content, Role: User, Content: frameCompactedSummary(body)}
 		rep := Message{Type: Content, Role: Assistant, Content: body}
@@ -528,7 +539,13 @@ func (a *Agent) fitSummaryToWindow(summary string, reserved int) string {
 	}
 
 	if pairTokens(summary) <= budget {
-		return summary
+		return summary, false
+	}
+
+	if a.cfg.Logger != nil {
+		a.cfg.Logger.Log(Warn,
+			"Checkpoint summary (%d tokens est. for the pair) exceeds the window budget %d; truncating to fit",
+			pairTokens(summary), budget)
 	}
 
 	// Iteratively trim on a rune boundary until the measured pair fits. Start
@@ -537,9 +554,6 @@ func (a *Agent) fitSummaryToWindow(summary string, reserved int) string {
 	// walk. Always appends the truncation note so the model (and the user) can
 	// see the summary was cut.
 	runes := []rune(summary)
-	if a.cfg.Logger != nil {
-		a.cfg.Logger.Log(Warn, "summarize produced an oversized summary (%d tokens est. for the pair); truncating to fit the window budget %d", pairTokens(summary), budget)
-	}
 	// Initial guess: budget tokens ≈ budget*3.3 chars, but the pair doubles
 	// the body, so start near half. Clamp to the current length.
 	guess := budget * 33 / 10 / 2
@@ -549,7 +563,7 @@ func (a *Agent) fitSummaryToWindow(summary string, reserved int) string {
 	for n := guess; n >= 0; {
 		candidate := string(runes[:n]) + summaryTruncationNote
 		if pairTokens(candidate) <= budget {
-			return candidate
+			return candidate, true
 		}
 		// Shrink by 10% of the current length each miss (fast convergence).
 		next := n - (n/10 + 1)
@@ -563,7 +577,7 @@ func (a *Agent) fitSummaryToWindow(summary string, reserved int) string {
 	}
 	// Pathological: even the note alone exceeds the budget (window smaller
 	// than the fixed cost). Return the note only — never an unbounded summary.
-	return summaryTruncationNote
+	return summaryTruncationNote, true
 }
 
 // applyMicroLocked performs the real in-place micro compaction pass under a.mu
