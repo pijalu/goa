@@ -160,10 +160,12 @@ func (c *Compositor) handleMidTranscriptEdit(scene *Scene, canvas []string, widt
 	if kind != frameDiff && kind != frameFullRepaint {
 		return false
 	}
-	// Canvas collapsed below its own scrollback watermark: the clamped window
-	// holds no transcript row at all. See recoverBlackout.
-	blackedOut := c.windowBlackedOut(len(canvas), height)
-	if blackedOut && c.blackoutSettled(canvas) {
+	// Canvas collapsed below the natural bottom anchor of its own scrollback
+	// watermark: the clamp either shortens the transcript phase (blank filler
+	// rows below the surviving content) or empties it entirely. See
+	// windowCollapsed / recoverBlackout.
+	collapsed := c.windowCollapsed(len(canvas), height)
+	if collapsed && c.blackoutSettled(canvas) {
 		return c.recoverBlackout(scene, canvas, width, height)
 	}
 	vt := c.windowTop(len(canvas), height)
@@ -217,10 +219,11 @@ func (c *Compositor) handleMidTranscriptEdit(scene *Scene, canvas []string, widt
 	// A buried in-place edit (no height growth, window unchanged) falls through:
 	// the normal diff path no-ops the unchanged window and does not emit
 	// scrollback, so the stale scrollback is preserved for the later sync.
-	if blackedOut {
-		// First (or still-changing) collapsed frame: painted as an empty window
-		// — a transient shrink must still clear the rows it deleted. Record it
-		// so an IDENTICAL repeat is recognized as settled and recovered.
+	if collapsed {
+		// First (or still-changing) collapsed frame: painted as it stands — a
+		// transient shrink must still clear the rows it deleted, and a clamp
+		// mid-flux is repainted as the ordinary window. Record it so an
+		// IDENTICAL repeat is recognized as settled and recovered.
 		c.armBlackout(canvas)
 	}
 	return false
@@ -289,7 +292,12 @@ func (c *Compositor) drawWindow(canvas []string, cursor *CursorPos, width, heigh
 func (c *Compositor) drawWindowResetScrollback(canvas []string, cursor *CursorPos, width, height int) {
 	c.setTracePath("full-reset")
 	c.fullRedrawCount++
-	vt := max(0, len(canvas)-height)
+	// Anchor at the mapping's NATURAL (bottom) top, not at canvasLen-height: the
+	// repaint below uses newWindowMapping(..., 0), so painting one top and
+	// recording another leaves the watermark out of step with the screen (and
+	// leaves a collapsed sector in the overfull-chrome geometry, where the two
+	// differ, so the collapse would be re-detected every frame).
+	vt := newWindowMapping(len(canvas), height, c.chromeH, 0).top
 
 	var buf strings.Builder
 	buf.WriteString("\x1b[?2026h")
@@ -397,7 +405,7 @@ func (c *Compositor) renderDiff(canvas []string, cursor *CursorPos, width, heigh
 // scrollback rows onto the visible screen (the mascot-redraw bug, see
 // TestCompositor_ShrinkBelowWatermarkDoesNotRedrawScrollbackRows). Such an empty
 // window is instead intercepted by Compositor.handleMidTranscriptEdit, which
-// detects the collapse (windowBlackedOut) and re-syncs the scrollback once the
+// detects the collapse (windowCollapsed) and re-syncs the scrollback once the
 // canvas settles — see compositor_blackout.go.
 //
 // A deliberate transcript reset (/new, session switch) must call Clear first

@@ -597,6 +597,16 @@ func (t *TUI) renderOneFrame() {
 		defer recoverToLog("render")
 		t.compositor.Render(scene)
 		t.publishScrollWatermark()
+		// A collapsed window (the canvas shrank below its scrollback watermark)
+		// is painted as-is on its first frame and re-synced only once the same
+		// canvas repeats. Frames are otherwise produced on mutation, so an app
+		// that goes idle right after the shrink would never take that second
+		// frame and the blank block below the content would survive until a
+		// resize. Ask for it here (bounded: recovery ends the episode and
+		// clears the flag).
+		if t.compositor.RecoveryPending() {
+			t.RequestRender()
+		}
 	}()
 }
 
