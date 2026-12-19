@@ -64,6 +64,10 @@ image request is billed twice. Read the error type:
   the user, do not loop.
 - `content_policy` — reword the prompt once at most.
 - `rate_limit` — wait, then call again.
+- `file_exists` — the destination exists and `overwrite` is `ask` or `never`. The
+  generated image is not lost: the error names a temp copy (with the intended
+  path beside it); copy it to the intended path if you still want it there, or
+  pass a different path.
 - `no_image` — the provider answered without an image; try a plainer prompt or a
   different allowed model.
 - `server` / `network` — the request may or may not have been billed. Call again

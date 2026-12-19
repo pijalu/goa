@@ -13,3 +13,5 @@ verbatim in quotes · what must NOT appear. For an edit, say what to keep as cle
 as what to change.
 
 Every image is billed, so ask for n>1 only when the user asked for variants.
+If saving is refused because the file exists, the error names a temp copy you
+can move into place instead of regenerating.
