@@ -38,6 +38,9 @@ Never present a drawn SVG or CSS shape as generated artwork.
 
 ## Provider differences you must not paper over
 
+- The schema is already filtered to your allowed models: an option no allowed model
+  accepts is omitted, and each option's description names the models that accept
+  and refuse it. Trust those markings over guessing.
 - Shape: some models take `aspect`, some take pixels, some take neither and use
   their own default. The tool lowers `aspect`/`resolution` to a pixel size where it
   can, and reports `unsupported_option` naming the accepted values where it
@@ -60,8 +63,9 @@ image request is billed twice. Read the error type:
 
 - `invalid_input` / `unsupported_option` / `model_not_allowed` — fix the argument
   and call again. Nothing was spent.
-- `auth` / `insufficient_quota` — the credential or the plan is the problem; tell
-  the user, do not loop.
+- `auth` / `insufficient_quota` — the credential or the plan is the problem.
+  The tool already tried the next allowed model before returning this; when it
+  still fails, tell the user, do not loop.
 - `content_policy` — reword the prompt once at most.
 - `rate_limit` — wait, then call again.
 - `file_exists` — the destination exists and `overwrite` is `ask` or `never`. The

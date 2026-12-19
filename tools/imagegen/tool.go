@@ -125,8 +125,9 @@ func (*Tool) Examples() []string {
 	}
 }
 
-// Schema returns the model-facing schema. The model enum and the `n` ceiling come
-// from the live config, so a reload changes what the model may ask for without
+// Schema returns the model-facing schema. The model enum, the optional options
+// and their per-model markings come from the live config and the allowed
+// models' capabilities, so a reload changes what the model may ask for without
 // re-registering the tool (§8, §10.1).
 func (t *Tool) Schema() agentic.ToolSchema {
 	cfg := t.env.config()
@@ -146,87 +147,6 @@ func (t *Tool) Schema() agentic.ToolSchema {
 const toolDescription = "Generate a new raster image from a prompt, or edit/reference existing images. " +
 	"Runs synchronously; writes one file per image and returns their paths. " +
 	"Use only when the user asks for an image."
-
-// schemaProperties builds the parameter map (§8). Optional keys are omitted when
-// the configuration forbids their values, so the model is never offered a choice
-// the providers cannot honour.
-func (t *Tool) schemaProperties(cfg *config.Config) map[string]any {
-	properties := map[string]any{
-		"prompt": map[string]any{
-			"type": "string",
-			"description": "What to create, or what to change when images are given. Be specific " +
-				"about subject, style, composition, and any text that must appear verbatim.",
-		},
-		"images": map[string]any{
-			"type":     "array",
-			"items":    map[string]any{"type": "string"},
-			"maxItems": maxInputImages(cfg),
-			"description": "Input images: project-relative or absolute paths, or http(s) URLs. " +
-				"In order. Used as edit sources, or as style/subject references.",
-		},
-		"path": map[string]any{
-			"type": "string",
-			"description": "Where to save the image (project-relative or absolute). The extension is " +
-				"replaced with the real output format; with n>1 a -<index> suffix is added per file. " +
-				"Defaults to <output_dir>/image_<id>.",
-		},
-		"model": map[string]any{
-			"type": "string",
-			"description": "Optional. One of the image models this workspace allows; omit for the " +
-				"default. Never pick a model the user did not allow, and omit this unless the " +
-				"request needs a specific one.",
-		},
-		"aspect": map[string]any{
-			"type":        "string",
-			"enum":        images.Aspects,
-			"description": "Aspect ratio. Defaults to the configured default (usually 1:1).",
-		},
-		"resolution": map[string]any{
-			"type":        "string",
-			"enum":        images.Resolutions,
-			"description": "Size tier: 1K ≈ 1024×1024 at the requested aspect, 2K ≈ 2048².",
-		},
-		"size": map[string]any{
-			"type": "string",
-			"description": "Native WIDTHxHEIGHT (e.g. 1536x1024) for hosts that require exact pixels. " +
-				"Cannot be combined with aspect/resolution.",
-		},
-		"output_format": map[string]any{
-			"type":        "string",
-			"enum":        images.OutputFormats,
-			"description": "Output format when the provider supports a choice. Defaults to the provider's default.",
-		},
-		"background": map[string]any{
-			"type":        "string",
-			"enum":        images.Backgrounds,
-			"description": "Background mode, provider-dependent. Use transparent for cutouts; do not promise it if the provider ignores it.",
-		},
-		"n": map[string]any{
-			"type":        "integer",
-			"minimum":     1,
-			"maximum":     maxOutputs(cfg),
-			"description": "How many images to generate (each saved as its own file). Keep it small: every image is billed.",
-		},
-	}
-	if models := allowedModels(cfg, t.env.Credentials); len(models) > 0 {
-		properties["model"].(map[string]any)["enum"] = models
-	}
-	return properties
-}
-
-// allowedModels is the model enum: the refs the user allows (§10.1). An empty set
-// leaves the field unconstrained — the tool then refuses with model_not_allowed and
-// names the reason, which is more honest than advertising an empty enum.
-func allowedModels(cfg *config.Config, creds Credentials) []string {
-	if cfg == nil {
-		return nil
-	}
-	set := Evaluate(cfg, creds).Set
-	if set.Empty() {
-		return nil
-	}
-	return set.Names()
-}
 
 // maxOutputs is the advertised `n` ceiling.
 func maxOutputs(cfg *config.Config) int {
@@ -295,11 +215,11 @@ func (t *Tool) ExecuteContextWithResult(ctx context.Context, input string) (agen
 	if available, reason := ImageGenAvailable(cfg, t.env.Credentials); !available {
 		return failed(unavailable(reason))
 	}
-	call, err := t.prepare(cfg, p)
+	refs, err := t.candidateRefs(cfg, p.Model)
 	if err != nil {
 		return failed(err)
 	}
-	return t.run(ctx, cfg, call)
+	return t.run(ctx, cfg, p, refs)
 }
 
 // call is one fully validated request: everything resolved before the first paid
@@ -313,11 +233,19 @@ type call struct {
 }
 
 // prepare resolves the model, the destinations and the inputs (§9 steps 2–5).
+// It is the single-model entry point: the requested model, with no fallback walk.
 func (t *Tool) prepare(cfg *config.Config, p params) (call, *internal.ToolError) {
 	ref, err := t.selectModel(cfg, p.Model)
 	if err != nil {
 		return call{}, err
 	}
+	return t.prepareRef(cfg, p, ref)
+}
+
+// prepareRef builds one attempt for an already selected model: the route's caps
+// decide which defaults are applied and which options validate, so a fallback
+// model is prepared by exactly the rules the requested one obeyed (§7.8).
+func (t *Tool) prepareRef(cfg *config.Config, p params, ref schema.ImageModelRef) (call, *internal.ToolError) {
 	// The route is known before the defaults are applied, so a default the route
 	// cannot honour is never sent (§7.8).
 	caps := images.CapabilitiesFor(ref)
@@ -338,11 +266,28 @@ func (t *Tool) prepare(cfg *config.Config, p params) (call, *internal.ToolError)
 	return call{params: p, ref: ref, request: request, plan: dest, jail: jail}, nil
 }
 
+// candidateRefs is the attempt list for one call: the requested model (the set's
+// default when none was named) followed by the set's remaining models in priority
+// order. Every candidate is one the user allowed — the set is the allow-list.
+func (t *Tool) candidateRefs(cfg *config.Config, model string) ([]schema.ImageModelRef, *internal.ToolError) {
+	set := Evaluate(cfg, t.env.Credentials).Set
+	ref, err := t.resolveModel(set, cfg, model)
+	if err != nil {
+		return nil, err
+	}
+	return set.Candidates(ref), nil
+}
+
 // selectModel resolves the requested model against the user's set (§10.4). A model
 // outside the set is refused rather than silently substituted: the user allowed a
 // list, and a substitution spends against a provider they did not pick.
 func (t *Tool) selectModel(cfg *config.Config, model string) (schema.ImageModelRef, *internal.ToolError) {
-	set := Evaluate(cfg, t.env.Credentials).Set
+	return t.resolveModel(Evaluate(cfg, t.env.Credentials).Set, cfg, model)
+}
+
+// resolveModel is selectModel over an already evaluated set, so a caller that also
+// needs the set (the attempt list) evaluates the gate once.
+func (t *Tool) resolveModel(set ModelSet, cfg *config.Config, model string) (schema.ImageModelRef, *internal.ToolError) {
 	if set.Empty() {
 		return schema.ImageModelRef{}, unavailable(ImageGenAvailability(cfg, t.env.Credentials))
 	}
@@ -381,23 +326,58 @@ func (t *Tool) layout(cfg *config.Config, p params) layout {
 	}
 }
 
-// run performs the paid call and writes the files (§9 steps 6–10).
-func (t *Tool) run(ctx context.Context, cfg *config.Config, c call) (agentic.ToolResult, error) {
+// run walks the attempt list and then writes the files (§9 steps 6–10): the
+// requested model first, then the set's remaining models while the refusal it
+// got cost nothing. A provider that refused the call before any billable work —
+// a spent key, a refused credential, a throttle — is not the end of the
+// request; the next allowed model is asked, and the substitution is named in
+// the result rather than applied silently (§10.1, §7.7).
+//
+// A failure that is not a refusal-before-billing ends the walk where it
+// happened: the prompt or the request is the problem, or the host may already
+// have served the call and another model would bill the same image twice.
+func (t *Tool) run(ctx context.Context, cfg *config.Config, p params, refs []schema.ImageModelRef) (agentic.ToolResult, error) {
+	walked := attempts{}
+	for _, ref := range refs {
+		c, prepErr := t.prepareRef(cfg, p, ref)
+		if prepErr != nil {
+			if walked.empty() {
+				return failed(prepErr) // the requested model's own request error
+			}
+			walked.add(ref, prepErr)
+			continue
+		}
+		response, attemptErr := t.attempt(ctx, cfg, c)
+		if attemptErr == nil {
+			return t.finish(c, response, walked.refused)
+		}
+		if !schema.ImageErrorKind(attemptErr.Type).FallbackEligible() {
+			return failed(attemptErr)
+		}
+		walked.add(ref, attemptErr)
+	}
+	return failed(walked.exhausted())
+}
+
+// attempt performs the paid call for one prepared model (§9 steps 6–7): the
+// endpoint, the codec dispatch and the response post-conditions. No file is
+// written here, so a refusal leaves nothing behind to clean up.
+func (t *Tool) attempt(ctx context.Context, cfg *config.Config, c call) (*schema.ImageResponse, *internal.ToolError) {
 	endpoint, err := EndpointFor(cfg, c.ref, t.env.Credentials)
 	if err != nil {
-		return failed(&internal.ToolError{Tool: ToolImageGen, Type: "unavailable", Detail: err.Error(),
-			HintText: "check that the provider is configured and has a credential"})
+		return nil, &internal.ToolError{Tool: ToolImageGen, Type: "unavailable", Detail: err.Error(),
+			HintText: "check that the provider is configured and has a credential"}
 	}
 	stop := reportProgress(ctx, c.ref)
 	response, genErr := generate(ctx, endpoint, c.ref, c.request)
 	stop()
 	if genErr != nil {
-		return failed(genErr)
+		return nil, genErr
 	}
 	if err := checkResponse(c.request, response); err != nil {
-		return failed(err)
+		return nil, err
 	}
-	return t.finish(c, response)
+	return response, nil
 }
 
 // generate dispatches to the protocol codec. The lookup is by API rather than by
@@ -499,12 +479,12 @@ func savableFormat(mime string) bool {
 }
 
 // finish writes the files and renders the model-facing text (§9 steps 9–10).
-func (t *Tool) finish(c call, response *schema.ImageResponse) (agentic.ToolResult, error) {
+func (t *Tool) finish(c call, response *schema.ImageResponse, refused []refusal) (agentic.ToolResult, error) {
 	saved, err := saveImages(c.plan, response.Images, overwriteFor(c.jail.cfg))
 	if err != nil {
 		return failed(err)
 	}
-	report := render(c, saved, response)
+	report := render(c, saved, response, refused)
 	return agentic.ToolResult{Output: report.text, Images: report.paths}, nil
 }
 
@@ -572,10 +552,16 @@ func imageToolError(imgErr *schema.ImageError) *internal.ToolError {
 	if imgErr == nil {
 		return nil
 	}
+	detail := imgErr.Diagnostic()
+	if detail == "" {
+		// A pre-flight or bare refusal has no host text; the classified summary
+		// (option, accepted domain, kind) is still a usable Detail.
+		detail = imgErr.Error()
+	}
 	return &internal.ToolError{
 		Tool:     ToolImageGen,
 		Type:     string(imgErr.Kind),
-		Detail:   imgErr.Diagnostic(),
+		Detail:   detail,
 		HintText: imgErr.Advice(ToolImageGen),
 	}
 }

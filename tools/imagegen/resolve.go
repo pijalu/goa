@@ -126,6 +126,23 @@ func (s ModelSet) byBareModel(name string) []schema.ImageModelRef {
 	return matches
 }
 
+// Candidates returns the ordered attempt list for a request: the resolved ref
+// first, then every other ref in the set in priority order, never the same ref
+// twice. It turns "the provider refused the call" into "try the next model the
+// user allowed" — the set IS the user's allow-list, so every candidate is one
+// they configured (§10.1).
+func (s ModelSet) Candidates(ref schema.ImageModelRef) []schema.ImageModelRef {
+	out := make([]schema.ImageModelRef, 0, len(s.Refs)+1)
+	out = append(out, ref)
+	chosen := refNames(ref)
+	for _, candidate := range s.Refs {
+		if refNames(candidate) != chosen {
+			out = append(out, candidate)
+		}
+	}
+	return out
+}
+
 // Names lists the refs as the user writes them, for the schema enum.
 func (s ModelSet) Names() []string {
 	names := make([]string, 0, len(s.Refs))

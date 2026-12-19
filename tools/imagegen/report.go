@@ -26,12 +26,15 @@ type report struct {
 //   - dimensions and byte sizes appear only when known;
 //   - no base64 ever: it would double the context for no information;
 //   - the attachment is phrased conditionally, because the tool cannot know
-//     whether the active chat model accepts images.
-func render(c call, saved []saveResult, response *schema.ImageResponse) report {
+//     whether the active chat model accepts images;
+//   - a model that refused the call before this one is named, so the
+//     substitution is never silent.
+func render(c call, saved []saveResult, response *schema.ImageResponse, refused []refusal) report {
 	var b strings.Builder
 	b.WriteString(headline(c, saved, response))
 	b.WriteString("\n")
 	b.WriteString(pathLines(c.jail.projectDir, saved))
+	b.WriteString(fallbackLine(refused, c.ref))
 	if c.plan.note != "" {
 		b.WriteString("Note: " + c.plan.note + "\n")
 	}

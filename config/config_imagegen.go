@@ -73,7 +73,10 @@ type ImageGenConfig struct {
 	// is empty. nil = true.
 	AutoDetect *bool `yaml:"auto_detect,omitempty"`
 	// Models is the optional explicit set of "provider/model" refs. Non-empty
-	// REPLACES detection; entry 0 is the default (§10.1).
+	// REPLACES detection; entry 0 is the default (§10.1), and the order is also
+	// the fallback order: a model that refuses a call before any billable work
+	// (spent key, refused credential, throttle) hands the request to the next
+	// entry, with the substitution named in the result.
 	Models []string `yaml:"models,omitempty"`
 	// DisabledModels subtracts from whatever the set would otherwise be,
 	// including an explicit Models list. Accepts "provider/model", "provider/*"

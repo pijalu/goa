@@ -999,7 +999,9 @@ under that provider can generate, at no extra cost.
 In ask mode each generation is confirmed like a write, because it writes a file
 you often did not name and it spends money; "authorize always" remembers the
 output path, so the same image does not ask twice. Every image in a multi-image
-call is billed, and the tool never retries a paid call on its own.
+call is billed, and the tool never retries a paid call on its own — but a call a
+provider refuses before billing (spent key, bad credential, throttle) moves to
+the next model in your allowed set, and the result says which model refused.
 
 Settings changed from the menu land in your **project** config
 (`.goa/config.yaml`), so they travel with the project rather than the machine.

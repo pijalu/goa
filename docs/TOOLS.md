@@ -732,6 +732,11 @@ setting to the project config file; see
 3. Otherwise the provider's image route (auto-detected from the provider id or
    endpoint host), minus `disabled_models`, which always wins.
 
+A model that refuses the call before any billable work (spent key, refused
+credential, throttle) hands the request to the next model in the set, and the
+result names the substitution. Request problems and host failures that may
+already have been billed never fall back.
+
 A Codex/ChatGPT account is the special case worth knowing: it names no image
 model because the account's own chat model draws the picture, so every model
 configured under that provider is selectable, and generation needs no separate

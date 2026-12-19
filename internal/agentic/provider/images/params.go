@@ -107,23 +107,31 @@ func ValidateOptions(provider string, options []Option, caps schema.ImageCapabil
 		}
 		spec, ok := caps.Params[key]
 		if !ok {
-			return &schema.ImageError{
-				Kind:     schema.ImageErrorUnsupportedOption,
-				Provider: provider,
-				Option:   option.Key,
-				Accepted: describeAlternatives(caps.Params),
-			}
+			return unsupportedOption(provider, option.Key, describeAlternatives(caps.Params))
 		}
 		if !spec.Accepts(option.Value) {
-			return &schema.ImageError{
-				Kind:     schema.ImageErrorUnsupportedOption,
-				Provider: provider,
-				Option:   option.Key,
-				Accepted: spec.Domain(),
-			}
+			return unsupportedOption(provider, option.Key, spec.Domain())
 		}
 	}
 	return nil
+}
+
+// unsupportedOption builds a pre-spend refusal. Pre-flight checks have no host
+// message of their own, so Detail carries the explanation: an empty Detail would
+// reach the model as a bare category and hide which option and accepted domain
+// the request tripped over.
+func unsupportedOption(provider, option, accepted string) *schema.ImageError {
+	detail := fmt.Sprintf("provider %q does not accept option %q", provider, option)
+	if accepted != "" {
+		detail += " (accepted: " + accepted + ")"
+	}
+	return &schema.ImageError{
+		Kind:     schema.ImageErrorUnsupportedOption,
+		Provider: provider,
+		Detail:   detail,
+		Option:   option,
+		Accepted: accepted,
+	}
 }
 
 // describeAlternatives names the options the model does publish, so a rejected
@@ -160,20 +168,10 @@ func ValidateRequest(provider string, req schema.ImageRequest, caps schema.Image
 func validateCount(provider string, req schema.ImageRequest, caps schema.ImageCapabilities) *schema.ImageError {
 	count := req.Count()
 	if count > 1 && !caps.Multi {
-		return &schema.ImageError{
-			Kind:     schema.ImageErrorUnsupportedOption,
-			Provider: provider,
-			Option:   "n",
-			Accepted: "1 (call once per image)",
-		}
+		return unsupportedOption(provider, "n", "1 (call once per image)")
 	}
 	if caps.MaxN > 0 && count > caps.MaxN {
-		return &schema.ImageError{
-			Kind:     schema.ImageErrorUnsupportedOption,
-			Provider: provider,
-			Option:   "n",
-			Accepted: fmt.Sprintf("1–%d", caps.MaxN),
-		}
+		return unsupportedOption(provider, "n", fmt.Sprintf("1–%d", caps.MaxN))
 	}
 	return nil
 }
@@ -183,12 +181,7 @@ func validateFormat(provider string, req schema.ImageRequest, caps schema.ImageC
 	if caps.SupportsFormat(req.OutputFormat) {
 		return nil
 	}
-	return &schema.ImageError{
-		Kind:     schema.ImageErrorUnsupportedOption,
-		Provider: provider,
-		Option:   "output_format",
-		Accepted: "one of {" + strings.Join(caps.Formats, ", ") + "}",
-	}
+	return unsupportedOption(provider, "output_format", "one of {"+strings.Join(caps.Formats, ", ")+"}")
 }
 
 // validateGeometry enforces the size-vs-(aspect,resolution) exclusivity rule and
@@ -202,28 +195,13 @@ func validateGeometry(provider string, req schema.ImageRequest, caps schema.Imag
 		}
 	}
 	if req.Size != "" && !caps.Size {
-		return &schema.ImageError{
-			Kind:     schema.ImageErrorUnsupportedOption,
-			Provider: provider,
-			Option:   "size",
-			Accepted: "aspect/resolution tiers",
-		}
+		return unsupportedOption(provider, "size", "aspect/resolution tiers")
 	}
 	if (req.Aspect != "" || req.Resolution != "") && !caps.Aspect {
-		return &schema.ImageError{
-			Kind:     schema.ImageErrorUnsupportedOption,
-			Provider: provider,
-			Option:   "aspect",
-			Accepted: "size (WIDTHxHEIGHT)",
-		}
+		return unsupportedOption(provider, "aspect", "size (WIDTHxHEIGHT)")
 	}
 	if req.Resolution != "" && !caps.Resolution {
-		return &schema.ImageError{
-			Kind:     schema.ImageErrorUnsupportedOption,
-			Provider: provider,
-			Option:   "resolution",
-			Accepted: "aspect (a ratio such as 1:1, 3:2 or 16:9)",
-		}
+		return unsupportedOption(provider, "resolution", "aspect (a ratio such as 1:1, 3:2 or 16:9)")
 	}
 	return nil
 }
@@ -233,11 +211,7 @@ func validateBackground(provider string, req schema.ImageRequest, caps schema.Im
 	if req.Background == "" || caps.Background {
 		return nil
 	}
-	return &schema.ImageError{
-		Kind:     schema.ImageErrorUnsupportedOption,
-		Provider: provider,
-		Option:   "background",
-	}
+	return unsupportedOption(provider, "background", "")
 }
 
 // validateReferences enforces Edits/MaxReferences.
@@ -246,12 +220,7 @@ func validateReferences(provider string, req schema.ImageRequest, caps schema.Im
 		return nil
 	}
 	if !caps.Edits {
-		return &schema.ImageError{
-			Kind:     schema.ImageErrorUnsupportedOption,
-			Provider: provider,
-			Option:   "images",
-			Accepted: "prompt only (this protocol does not accept input images)",
-		}
+		return unsupportedOption(provider, "images", "prompt only (this protocol does not accept input images)")
 	}
 	if maxRefs := caps.MaxReferences; maxRefs > 0 && len(req.Images) > maxRefs {
 		return &schema.ImageError{

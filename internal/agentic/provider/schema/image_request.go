@@ -210,6 +210,20 @@ func (p ParamSpec) acceptsRange(value string) bool {
 	return true
 }
 
+// AdmitsAny reports whether the described domain accepts at least one value.
+// It is the presence question a schema asks before advertising a knob: a
+// descriptor with an empty enum or an inverted range publishes no usable value.
+func (p ParamSpec) AdmitsAny() bool {
+	switch p.Kind {
+	case ParamEnum:
+		return len(p.Values) > 0
+	case ParamRange:
+		return p.Max == 0 || p.Min == 0 || p.Min <= p.Max
+	default:
+		return true
+	}
+}
+
 func (p ParamSpec) acceptsEnum(value string) bool {
 	for _, allowed := range p.Values {
 		if allowed == value {
@@ -295,6 +309,27 @@ func (c ImageCapabilities) Param(key string) (ParamSpec, bool) {
 	return spec, ok
 }
 
+// ParamSupports reports whether this model publishes a usable domain for key.
+// An unpublished descriptor (nil Params) is unknown and accepts everything,
+// matching ValidateOptions' fail-closed contract.
+func (c ImageCapabilities) ParamSupports(key string) bool {
+	if c.Params == nil {
+		return true
+	}
+	spec, ok := c.Params[key]
+	return ok && spec.AdmitsAny()
+}
+
+// ParamAccepts reports whether the model's published domain for key admits
+// value. Unknown descriptors accept every value.
+func (c ImageCapabilities) ParamAccepts(key, value string) bool {
+	if c.Params == nil {
+		return true
+	}
+	spec, ok := c.Params[key]
+	return ok && spec.Accepts(value)
+}
+
 // SupportsFormat reports whether an explicit output format is acceptable. An
 // empty format is always acceptable: it means "host default".
 func (c ImageCapabilities) SupportsFormat(format string) bool {
@@ -374,6 +409,25 @@ const (
 func (k ImageErrorKind) Retryable() bool {
 	switch k {
 	case ImageErrorRateLimit, ImageErrorServer, ImageErrorNetwork:
+		return true
+	}
+	return false
+}
+
+// FallbackEligible reports whether the host refused the call BEFORE any
+// billable work happened, which is the one case where asking a DIFFERENT model
+// is not a second charge (§7.7). A spent key, a refused credential and a
+// throttle all refuse the request, so the tool may hand the same prompt to the
+// next model in the user's allowed set instead of reporting a dead end.
+//
+// Everything else stays put: a content-policy refusal, a bad option and a
+// malformed request are about the prompt or the request itself, so another
+// host would answer the same way; and server/network/no-image failures may
+// already have been served, where a second model would bill the same image
+// twice.
+func (k ImageErrorKind) FallbackEligible() bool {
+	switch k {
+	case ImageErrorInsufficientQuota, ImageErrorAuth, ImageErrorRateLimit:
 		return true
 	}
 	return false

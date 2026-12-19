@@ -122,6 +122,9 @@ func checkViolation(t *testing.T, err *schema.ImageError, want violation) {
 	if err.Kind != want.wantKind {
 		t.Fatalf("kind = %q, want %q (detail %q)", err.Kind, want.wantKind, err.Detail)
 	}
+	if err.Kind == schema.ImageErrorUnsupportedOption && strings.TrimSpace(err.Detail) == "" {
+		t.Fatalf("pre-flight unsupported_option has an empty Detail (option %q)", err.Option)
+	}
 	if want.wantOpt != "" && err.Option != want.wantOpt {
 		t.Fatalf("option = %q, want %q", err.Option, want.wantOpt)
 	}

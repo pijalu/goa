@@ -124,6 +124,34 @@ func TestImageCapabilitiesParamLookup(t *testing.T) {
 	}
 }
 
+// TestParamSupportQueries pins the generic presence/value questions the schema
+// asks when narrowing options to what a model publishes.
+func TestParamSupportQueries(t *testing.T) {
+	caps := ImageCapabilities{Params: map[string]ParamSpec{
+		"n":            RangeParam(1, 4),
+		"aspect_ratio": EnumParam("1:1", "16:9"),
+		"empty":        EnumParam(),
+		"inverted":     ParamSpec{Kind: ParamRange, Min: 5, Max: 2},
+	}}
+	if !caps.ParamSupports("n") || !caps.ParamSupports("aspect_ratio") {
+		t.Fatal("published parameters must report support")
+	}
+	if caps.ParamSupports("resolution") {
+		t.Fatal("absent parameter must report no support")
+	}
+	if caps.ParamSupports("empty") || caps.ParamSupports("inverted") {
+		t.Fatal("a descriptor with no admissible value must report no support")
+	}
+	if !caps.ParamAccepts("aspect_ratio", "16:9") || caps.ParamAccepts("aspect_ratio", "7:3") {
+		t.Fatal("ParamAccepts must follow the published enum")
+	}
+
+	var unknown ImageCapabilities
+	if !unknown.ParamSupports("anything") || !unknown.ParamAccepts("anything", "value") {
+		t.Fatal("nil Params is unknown and accepts everything")
+	}
+}
+
 func TestImageRequestCount(t *testing.T) {
 	tests := []struct {
 		n    int
@@ -251,6 +279,35 @@ func TestImageErrorKindRetryable(t *testing.T) {
 		t.Run(string(tc.kind), func(t *testing.T) {
 			if got := tc.kind.Retryable(); got != tc.want {
 				t.Fatalf("%q.Retryable() = %v, want %v", tc.kind, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestImageErrorKindFallbackEligible pins which refusals may be handed to
+// another model: only those where the host refused before any billable work.
+// A server/network/no-image failure may already have been served, so another
+// model would bill the same image twice; a prompt or option problem would be
+// refused elsewhere too.
+func TestImageErrorKindFallbackEligible(t *testing.T) {
+	tests := []struct {
+		kind ImageErrorKind
+		want bool
+	}{
+		{ImageErrorAuth, true},
+		{ImageErrorRateLimit, true},
+		{ImageErrorInsufficientQuota, true},
+		{ImageErrorContentPolicy, false},
+		{ImageErrorInvalidRequest, false},
+		{ImageErrorUnsupportedOption, false},
+		{ImageErrorServer, false},
+		{ImageErrorNetwork, false},
+		{ImageErrorNoImage, false},
+	}
+	for _, tc := range tests {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			if got := tc.kind.FallbackEligible(); got != tc.want {
+				t.Fatalf("%q.FallbackEligible() = %v, want %v", tc.kind, got, tc.want)
 			}
 		})
 	}

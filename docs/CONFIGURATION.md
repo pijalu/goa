@@ -332,7 +332,8 @@ tools:
   image_generation:
     enabled: true                    # nil = true; false removes the tool
     auto_detect: true                # nil = true; false = no discovery, only `models`
-    models: []                       # explicit "provider/model" set; entry 0 = default;
+    models: []                       # explicit "provider/model" set; entry 0 = default,
+                                     # the order is also the fallback order;
                                      # a non-empty list REPLACES discovery wholesale
     disabled_models: []              # subtracted last, always wins: "provider/model",
                                      # "provider/*" or "provider"
@@ -722,6 +723,16 @@ agent may pass any entry as its `model` argument and nothing else.
 an explicit allow. Patterns are `provider/model`, `provider/*` or `provider`.
 The three list fields (`models`, `disabled_models`, and a model entry's
 `output_types`) are **YAML only** — the env-var walker has no slice support.
+
+**Fallback on refusal.** The set is also the attempt order. When a provider
+refuses a call *before any billable work* — a spent key (`insufficient_quota`),
+a refused credential (`auth`) or a throttle (`rate_limit`) — the next model in
+the set is asked, and the result names the model that refused and the one that
+answered. Nothing else falls back: a content-policy refusal, a bad option or a
+malformed request would be refused by another host too, and a `server`/`network`
+failure may already have been billed, where a second model would pay for the
+same image twice. When every allowed model refuses, the error reports the first
+model's own diagnosis plus the rest of the attempt list.
 
 ### Making a model discoverable
 
