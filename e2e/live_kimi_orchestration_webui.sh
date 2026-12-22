@@ -307,8 +307,8 @@ def victims():
       # that merely inherited AGENT_BROWSER_SOCKET_DIR in their environment),
       # and skip zombies, which are already dead and cannot be re-killed.
       argv0_base = os.path.basename(parts[1])
-      argv2_base = os.path.basename(parts[2]) if len(parts) > 2 and "=" not in parts[2] else ""
-      if "agent-browser" not in argv0_base and "agent-browser" not in argv2_base:
+      arg2 = parts[2] if len(parts) > 2 and "=" not in parts[2] else ""
+      if "agent-browser" not in argv0_base and "/agent-browser/" not in arg2:
           continue
       if target not in parts[2:]:
           continue
