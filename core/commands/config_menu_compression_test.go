@@ -50,7 +50,7 @@ func TestConfigMenu_CompressionSubmenu(t *testing.T) {
 	for _, tc := range []struct{ value, want string }{
 		{"soft_percent", "0% (disabled)"},
 		{"soft_method", "micro (default)"},
-		{"hard_method", "summarize (default)"},
+		{"hard_method", "micro"}, // legacy Strategy "micro" resolves onto hard layer via shared resolver
 	} {
 		if got := descOf(tc.value); got != tc.want {
 			t.Errorf("%s description = %q, want %q", tc.value, got, tc.want)
@@ -242,7 +242,7 @@ func TestCompressionTriggerValue_LegacyAliasWins(t *testing.T) {
 // trigger_percent clears the deprecated legacy alias so the edit actually takes
 // effect (Issue 2): without the clear, a config still carrying
 // threshold_percent would keep shadowing the new tiered value on display
-// (compressionTriggerValue) and at runtime (resolveAgenticThresholds).
+// (compressionTriggerValue) and at runtime (EffectiveCompressionForModel).
 func TestSetTriggerPercentClearLegacy(t *testing.T) {
 	cfg := &config.Config{
 		ContextCompression: config.ContextCompressionConfig{

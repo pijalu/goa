@@ -585,7 +585,7 @@ func setTimeContextRefreshInterval(cfg *config.Config, value string) error {
 // setTriggerPercentClearLegacy sets the tiered trigger_percent AND clears the
 // deprecated legacy ThresholdPercent alias. The legacy alias otherwise wins over
 // Thresholds.TriggerPercent both in the menu display (compressionTriggerValue)
-// and at runtime (resolveAgenticThresholds), so a config file still carrying
+// and at runtime (EffectiveCompressionForModel), so a config file still carrying
 // `threshold_percent:` would permanently shadow any edit to the tiered field
 // (Issue 2 — trigger threshold changes not reflected). Clearing it on an
 // explicit edit makes the new value take effect while leaving untouched legacy

@@ -47,6 +47,7 @@ func (m *configMenu) settingCompression() {
 // (B56: rebuilt after in-place toggles so descriptions never go stale).
 func (m *configMenu) compressionItems() []tui.SelectorItem {
 	cfg := m.ctx.Config
+	eff := cfg.EffectiveCompressionForModel("")
 	// PreserveOrder pins all 8 rows inside the 8-row selector window, with
 	// Per-model overrides as row 2 right under the master switch.
 	return []tui.SelectorItem{
@@ -58,7 +59,7 @@ func (m *configMenu) compressionItems() []tui.SelectorItem {
 		{Value: "soft_percent", Label: "Soft ceiling %", Description: ceilingPercentLabel(cfg.ContextCompression.Thresholds.SoftPercent), CloseOnSelect: true, PreserveOrder: true},
 		{Value: "soft_method", Label: "Soft ceiling method", Description: layerMethodLabel(cfg.ContextCompression.Strategies.Soft, "micro"), CloseOnSelect: true, PreserveOrder: true},
 		{Value: "hard_percent", Label: "Hard ceiling %", Description: ceilingPercentLabel(cfg.ContextCompression.Thresholds.HardPercent), CloseOnSelect: true, PreserveOrder: true},
-		{Value: "hard_method", Label: "Hard ceiling method", Description: layerMethodLabel(cfg.ContextCompression.Strategies.Hard, "summarize"), CloseOnSelect: true, PreserveOrder: true},
+		{Value: "hard_method", Label: "Hard ceiling method", Description: hardMethodLabel(cfg.ContextCompression, eff.HardStrategy), CloseOnSelect: true, PreserveOrder: true},
 		{Value: "on_error", Label: "On error", Description: onErrorLabel(cfg), CloseOnSelect: true, PreserveOrder: true},
 		{Value: "advanced", Label: "Advanced…", Description: "trigger layer, cache gate, max tokens, micro", CloseOnSelect: true, PreserveOrder: true},
 	}
@@ -229,6 +230,17 @@ func layerMethodLabel(v, def string) string {
 		return def + " (default)"
 	}
 	return v
+}
+
+// hardMethodLabel renders the global Hard ceiling method row from the shared
+// resolver's resolved hard strategy (which honors the legacy strategy fallback
+// that a bare strategies.hard lookup misses), keeping the (default) suffix only
+// when neither strategies.hard nor legacy strategy is set.
+func hardMethodLabel(cc config.ContextCompressionConfig, resolvedHard string) string {
+	if cc.Strategies.Hard == "" && cc.Strategy == "" {
+		return resolvedHard + " (default)"
+	}
+	return resolvedHard
 }
 
 // onErrorLabel renders the On error row: the recovery method, or off.

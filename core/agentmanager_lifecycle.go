@@ -381,46 +381,49 @@ func (am *AgentManager) buildCompressionConfig(cfg *config.Config, modelID strin
 	// the value stale and hide the real capacity in the UI.
 	// provider.Model.ID is the wire/API model name. Per-model compression
 	// overrides, however, are keyed by the stable config model ID; resolve that
-	// key before applying the overlay so an ID/API-name mismatch cannot lose the
-	// configured ceiling.
+	// key before applying the shared resolver so an ID/API-name mismatch cannot
+	// lose the configured ceiling.
 	modelKey := compressionModelConfigID(cfg, modelID)
+	eff := cfg.EffectiveCompressionForModel(modelKey)
 	ov := overlayCompressionForModel(cfg.ContextCompression, modelKey)
 
-	thresholds := am.resolveAgenticThresholds(cfg, ov.thresholds, ov.legacyTrigger)
-	// Honor the enable toggle PER MODEL: the global `enabled: false` disables
-	// every proactive layer — unless this model's per-model override states a
-	// ceiling or an explicit enabled:true (a stated per-model ceiling is an
-	// opt-in the blanket disable must not neutralize, bugs.md 2026-08-26).
-	// An explicit per-model enabled:false force-disables the model. The
-	// reactive safety net (on_context_error / on_error_strategy) is always
-	// carried through below, independent of this toggle.
-	compressionEnabled := cfg.ContextCompression.CompressionEnabledForModel(modelKey)
-	if !compressionEnabled {
-		thresholds = agentic.CompressionThresholds{}
+	if eff.TokenCriticalFallback {
+		am.logTokenCriticalDeprecationOnce()
+	}
+	thresholds := agentic.CompressionThresholds{
+		SoftPercent: eff.SoftPercent,
+		HardPercent: eff.HardPercent,
 	}
 	idleSummarize := agentic.IdleSummarizeConfig{
-		TriggerPercent: ov.idleSummarize.TriggerPercentValue(),
-		Delay:          time.Duration(ov.idleSummarize.DelaySecondsValue()) * time.Second,
+		TriggerPercent: eff.IdleTriggerPercent,
+		Delay:          time.Duration(eff.IdleDelaySeconds) * time.Second,
 	}
-	if !compressionEnabled {
+	// Honor the enable toggle PER MODEL: eff.Enabled resolves the global flag,
+	// explicit per-model enabled, and implicit ceiling opt-in. Disabling zeroes
+	// proactive thresholds and the idle delay, but the reactive safety net
+	// (on_context_error / on_error_strategy) below is always carried through.
+	if !eff.Enabled {
+		thresholds = agentic.CompressionThresholds{}
 		idleSummarize.Delay = 0
 	}
 
-	// The legacy whole-config `strategy` was the main compression strategy; with
-	// the trigger layer gone it maps onto the HARD layer (the ceiling at which
-	// the main strategy fires) when no explicit strategies.hard is set.
+	// Layer strategies come from the merged raw overlay via agenticLayerStrategies
+	// (soft/hard only — never strategies.trigger), preserving empty slots so the
+	// SDK's default and explicit-micro handling apply unchanged. The legacy
+	// whole-config `strategy` still maps onto Hard when strategies.hard is unset,
+	// agreeing with eff.HardStrategy once the SDK's summarize default applies.
 	strategies := agenticLayerStrategies(ov.strategies)
 	if strategies.Hard == "" && ov.strategy != "" {
 		strategies.Hard = agentic.CompressionStrategy(ov.strategy)
 	}
 
 	return agentic.ContextCompressionConfig{
-		MaxTokens:           ov.maxTokens,
+		MaxTokens:           eff.MaxTokens,
 		Thresholds:          thresholds,
 		OnContextError:      cfg.ContextCompression.OnContextError,
 		OnErrorStrategy:     agentic.CompressionStrategy(cfg.ContextCompression.OnErrorStrategy),
 		Strategies:          strategies,
-		DisableCacheGate:    ov.cacheGate == "off",
+		DisableCacheGate:    eff.CacheGate == "off",
 		PreserveRecentTurns: ov.preserveRecentTurns,
 		MicroCompaction:     buildMicroCompactionConfig(cfg.ContextCompression.MicroCompaction),
 		ToolResultPruning:   buildToolResultPruningConfig(cfg.ContextCompression.ToolResultPruning),
@@ -469,118 +472,6 @@ func buildToolResultPruningConfig(s config.ToolResultPruningSettings) agentic.To
 	}
 	if s.TailChars > 0 {
 		out.TailChars = s.TailChars
-	}
-	return out
-}
-
-// agenticLayerStrategies maps the config layer strategies to the SDK type;
-// empty fields stay empty so the SDK defaults (micro/elision-or-legacy/
-// summarize) apply.
-func agenticLayerStrategies(s config.CompressionLayerStrategiesConfig) agentic.CompressionLayerStrategies {
-	return agentic.CompressionLayerStrategies{
-		Soft: agentic.CompressionStrategy(s.Soft),
-		Hard: agentic.CompressionStrategy(s.Hard),
-	}
-}
-
-// compressionOverlay holds the effective compression settings after applying
-// a per-model override on top of the global section.
-type compressionOverlay struct {
-	maxTokens           int
-	strategy            string
-	preserveRecentTurns int
-	thresholds          config.CompressionThresholdsConfig
-	strategies          config.CompressionLayerStrategiesConfig
-	cacheGate           string
-	legacyTrigger       int
-	idleSummarize       config.IdleSummarizeSettings
-}
-
-// compressionModelConfigID maps the runtime/API model name back to the stable
-// config ID used by context_compression.per_model. If no configured model
-// matches, the runtime value is already the best available key.
-func compressionModelConfigID(cfg *config.Config, modelName string) string {
-	if cfg == nil || modelName == "" {
-		return modelName
-	}
-	// A caller may still provide the stable ID directly; preserve that exact
-	// key before searching API names (which can be shared by multiple entries).
-	for i := range cfg.Models {
-		if cfg.Models[i].ID == modelName {
-			return modelName
-		}
-	}
-	for i := range cfg.Models {
-		m := cfg.Models[i]
-		if m.Model == modelName && m.ID != "" {
-			return m.ID
-		}
-	}
-	return modelName
-}
-
-// overlayCompressionForModel resolves the per-model overlay: start from the
-// global section, then apply non-zero fields of the matching per_model entry
-// (keyed by models[].id, which is what provider.Model.ID carries for the
-// resolved active model).
-func overlayCompressionForModel(cc config.ContextCompressionConfig, modelID string) compressionOverlay {
-	ov := compressionOverlay{
-		maxTokens:           cc.MaxTokens,
-		strategy:            cc.Strategy,
-		preserveRecentTurns: cc.PreserveRecentTurns,
-		thresholds:          cc.Thresholds,
-		strategies:          cc.Strategies,
-		cacheGate:           cc.CacheGate,
-		legacyTrigger:       cc.ThresholdPercent,
-		idleSummarize:       cc.IdleSummarize,
-	}
-	if modelID == "" {
-		return ov
-	}
-	o, ok := cc.PerModel[modelID]
-	if !ok {
-		return ov
-	}
-	applyCompressionOverride(&ov, o)
-	mergeModelIdleSummarize(&ov.idleSummarize, o.IdleSummarize)
-	return ov
-}
-
-// mergeModelIdleSummarize applies only fields stated by the model override.
-// Pointer presence distinguishes inheritance from an explicit zero.
-func mergeModelIdleSummarize(dst *config.IdleSummarizeSettings, src config.IdleSummarizeSettings) {
-	if src.TriggerPercent != nil {
-		dst.TriggerPercent = src.TriggerPercent
-	}
-	if src.DelaySeconds != nil {
-		dst.DelaySeconds = src.DelaySeconds
-	}
-}
-
-// resolveAgenticThresholds folds the config-layer thresholds with the legacy
-// threshold_percent alias and the deprecated Execution.TokenCritical fallback,
-// producing the SDK-level (soft/hard) thresholds. The SDK model is exactly
-// soft / hard / on-error — there is no trigger layer — so every legacy
-// "trigger" level (threshold_percent, thresholds.trigger_percent,
-// TokenCritical) maps onto the HARD ceiling: it was the fill level at which
-// the main strategy fired, and the hard ceiling is now that point. Precedence:
-// explicit hard_percent → legacy threshold_percent → trigger_percent →
-// TokenCritical (deprecated, logged once) → SDK default (0 = let the SDK
-// default apply).
-func (am *AgentManager) resolveAgenticThresholds(cfg *config.Config, t config.CompressionThresholdsConfig, legacyTrigger int) agentic.CompressionThresholds {
-	out := agentic.CompressionThresholds{
-		SoftPercent: t.SoftPercent,
-		HardPercent: t.HardPercent,
-	}
-	if out.HardPercent == 0 && legacyTrigger > 0 {
-		out.HardPercent = legacyTrigger
-	}
-	if out.HardPercent == 0 && t.TriggerPercent > 0 {
-		out.HardPercent = t.TriggerPercent
-	}
-	if out.HardPercent == 0 && cfg.Execution.TokenCritical > 0 {
-		am.logTokenCriticalDeprecationOnce()
-		out.HardPercent = cfg.Execution.TokenCritical
 	}
 	return out
 }
