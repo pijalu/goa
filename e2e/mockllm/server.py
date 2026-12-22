@@ -27,6 +27,9 @@ Configuration (environment):
                           SCRIPT_FORMAT below); unset = classic filler mode
     MOCK_SCRIPT_CHUNK     bytes per SSE delta in script mode (default 64, so
                           streaming is observable step by step)
+    MOCK_STREAM_CHUNK_DELAY_MS  optional pause between streamed SSE events in ms
+                          (default 0 = no pause; >0 lets e2e assert multi-step
+                          incremental DOM rendering independent of model speed)
 
 Cache simulation (deterministic, for /stats:cache validation): each request's
 usage reports a simulated prefix cache. The prompt grows per request; the
@@ -62,10 +65,16 @@ anchored response. Without MOCK_SCRIPT the server keeps its previous behavior
 exactly, so the t*.sh suite is unaffected.
 
 `"tool_once": true` turns a rule into one step of a chain: the rule is skipped
-once its tool name already appears in the conversation, so the next matching
-rule fires on the following request. That is how a script drives two dependent
-tool calls (e.g. `tool_search` to load a deferred schema, then the tool
-itself) without `after_tool` ending the turn early.
+once a prior assistant turn already called the same tool with the same
+arguments, so the next matching rule fires on the following request. That is
+how a script drives two dependent tool calls — including two steps through the
+same outer proxy tool (`tool` search with one args dict, then `tool` exec with
+another) — without `after_tool` ending the turn early.
+
+`"not_match": "SUBSTR"` (or a list of substrings) skips a rule when any of
+those substrings appears in the user-visible prompt, in all three rule
+buckets (`match`, context catch-all, `lines`). Use it with multi-turn agent
+loops where earlier prompts remain in the concatenated user history.
 
 Usage:
     MOCK_LLM_PORT=8017 python3 e2e/mockllm/server.py &
@@ -89,6 +98,7 @@ BUST_EVERY = int(os.environ.get("MOCK_BUST_EVERY", "4"))
 ZERO_AT = {int(x) for x in os.environ.get("MOCK_ZERO_AT", "").split(",") if x.strip()}
 SCRIPT_PATH = os.environ.get("MOCK_SCRIPT", "")
 SCRIPT_CHUNK = int(os.environ.get("MOCK_SCRIPT_CHUNK", "64"))
+STREAM_CHUNK_DELAY_MS = float(os.environ.get("MOCK_STREAM_CHUNK_DELAY_MS", "0"))
 
 # Scripted-response rules (MOCK_SCRIPT). Empty in classic mode.
 RULES = []
@@ -243,18 +253,20 @@ def tool_call_chunks(rule, call_id=None, model_id=None):
 
 
 def user_text(messages):
-    """Every user message's text, concatenated.
+    """Every user message's text, concatenated (string or content-part lists).
 
     NOT just the newest one: goa appends system-generated user turns after the
     real prompt (sticky skills, injected context), so the prompt a rule wants
-    to match is rarely the last user message in the history.
+    to match is rarely the last user message in the history. Handles OpenAI
+    content-part lists too, since prompt-cache breakpoints rewrite string
+    content into [{"type": "text", "text": ...}] parts.
     """
     out = []
     for m in messages:
         if isinstance(m, dict) and m.get("role") == "user":
-            content = m.get("content")
-            if isinstance(content, str):
-                out.append(content)
+            text = message_text(m.get("content"))
+            if text:
+                out.append(text)
     return "\n".join(out)
 
 
@@ -263,20 +275,33 @@ def tool_result_seen(messages):
     return any(isinstance(m, dict) and m.get("role") == "tool" for m in messages)
 
 
-def tool_called(messages, name):
+def _parsed_call_args(raw):
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except Exception:
+            return raw
+    return raw
+
+
+def tool_called(messages, name, args=None):
     """True when a prior assistant turn already requested tool `name`.
 
     Used by `tool_once` rules: the marker stays in the prompt for the life of
     the conversation, so a rule keyed on it must be able to say "I already had
     my turn" without relying on the role=tool message (which any tool call
-    produces).
+    produces). When `args` is not None, the call's arguments must also equal
+    `args` so chained steps through the same proxy tool (`tool` search then
+    `tool` exec) are distinct steps rather than colliding on the outer name.
     """
     for m in messages:
         if not isinstance(m, dict) or m.get("role") != "assistant":
             continue
         for call in m.get("tool_calls") or []:
             fn = (call or {}).get("function") or {}
-            if fn.get("name") == name:
+            if fn.get("name") != name:
+                continue
+            if args is None or _parsed_call_args(fn.get("arguments")) == args:
                 return True
     return False
 
@@ -307,33 +332,53 @@ def rule_context_matches(rule, model, system):
     return True
 
 
+def rule_not_excluded(rule, user):
+    """False when any `not_match` substring (string or list) is in `user`."""
+    nm = rule.get("not_match")
+    if not nm:
+        return True
+    needles = [nm] if isinstance(nm, str) else list(nm)
+    return not any(n in user for n in needles if n)
+
+
+def rule_tool_once_fresh(rule, messages):
+    """True unless this is a `tool_once` rule whose call already happened."""
+    if not rule.get("tool_once"):
+        return True
+    tool = rule.get("tool") or {}
+    return not tool_called(messages, tool.get("name"), tool.get("args") or {})
+
+
+def rule_filters_ok(rule, user, messages, model, system):
+    return (rule_context_matches(rule, model, system)
+            and rule_not_excluded(rule, user)
+            and rule_tool_once_fresh(rule, messages))
+
+
 def pick_rule(messages, model=None, system=""):
     """First rule matching prompt + optional model/system, or None.
 
     A `tool_once` rule whose tool has already been called is skipped, so the
     following matching rule answers the next request: that is what lets a
-    script chain tool_search -> the tool it loads.
+    script chain tool_search -> the tool it loads. `not_match` excludes rules
+    when a disqualifying substring is present in the user text.
     """
     if not RULES:
         return None
     user = user_text(messages)
     for rule in RULES:
         marker = rule.get("match")
-        if marker and marker in user and rule_context_matches(rule, model, system):
-            if rule.get("tool_once") and tool_called(messages, rule["tool"]["name"]):
-                continue
+        if marker and marker in user and rule_filters_ok(rule, user, messages, model, system):
             return rule
     for rule in RULES:
         if rule.get("match") or rule.get("lines"):
             continue
         if not (rule.get("model") or rule.get("system")):
             continue
-        if rule_context_matches(rule, model, system):
-            if rule.get("tool_once") and tool_called(messages, rule["tool"]["name"]):
-                continue
+        if rule_filters_ok(rule, user, messages, model, system):
             return rule
     for rule in RULES:
-        if rule.get("lines") and marker_of_lines(rule) in user and rule_context_matches(rule, model, system):
+        if rule.get("lines") and marker_of_lines(rule) in user and rule_filters_ok(rule, user, messages, model, system):
             return rule
     return None
 
@@ -430,7 +475,10 @@ class Handler(BaseHTTPRequestHandler):
     def _stream(self, events, usage, model_id=None):
         """Write pre-built SSE events as HTTP/1.1 chunked, then a usage tail."""
         model_id = model_id or MODEL_ID
-        for ev in events:
+        delay = STREAM_CHUNK_DELAY_MS / 1000.0
+        for i, ev in enumerate(events):
+            if i > 0 and delay > 0:
+                time.sleep(delay)
             data = ("data: " + json.dumps(ev) + "\n\n").encode()
             self.wfile.write(("%x\r\n" % len(data)).encode() + data + b"\r\n")
             self.wfile.flush()
@@ -469,8 +517,6 @@ class Handler(BaseHTTPRequestHandler):
             self._respond_scripted(rule, msgs, payload)
             return
 
-        sys_txt = next(((m.get("content") or "") for m in msgs
-                        if isinstance(m, dict) and m.get("role") == "system"), "")
         is_summarize = sys_txt.strip().lower().startswith("summarize")
         text = SUMMARY if is_summarize else FILLER
 
