@@ -216,6 +216,14 @@ func (h *HeadlessApp) renderAgentBusMessage(ev *agentic.OutputEvent) {
 }
 
 func (h *HeadlessApp) handleToolCallEvent(ev *agentic.OutputEvent) {
+	// Partial streaming previews (IsDelta=true) only drive the TUI's live pending
+	// widget; the canonical call is emitted once with IsDelta=false (already
+	// proxy-projected). Counting deltas too double-counted toolCallsTotal,
+	// printed `-- tool call` twice per call, and overwrote toolCallNames with
+	// the outer proxy name before the result arrived.
+	if ev.IsDelta {
+		return
+	}
 	if h.stream.active() {
 		h.endStream()
 	}

@@ -302,6 +302,56 @@ func TestHeadlessApp_HandleAgentEvent(t *testing.T) {
 	}
 }
 
+func TestHeadlessApp_ToolCallStreamingDeltasNotDoubleCounted(t *testing.T) {
+	rr := &recordingRenderer{}
+	subs := &subsystems{cfg: &config.Config{}}
+	app := NewHeadlessApp(subs, RuntimeOptions{PromptArg: "hi"}, rr, autoConfirmStrategy{})
+
+	// OpenAI-compatible streams emit partial EventToolCall previews (IsDelta=true,
+	// outer proxy name/args) before the single canonical final call (IsDelta=false,
+	// projected inner name/args). Headless must render and count only the final call.
+	app.handleAgentEvent(&agentic.OutputEvent{Type: agentic.EventToolCall, ToolName: "tool", ToolCallID: "c1", ToolInput: `{"operation":"se`, IsDelta: true})
+	app.handleAgentEvent(&agentic.OutputEvent{Type: agentic.EventToolCall, ToolName: "tool", ToolCallID: "c1", ToolInput: `{"operation":"exec"}`, IsDelta: true})
+	app.handleAgentEvent(&agentic.OutputEvent{Type: agentic.EventToolCall, ToolName: "generate_image", ToolCallID: "c1", ToolInput: `{"prompt":"red square"}`})
+	app.handleAgentEvent(&agentic.OutputEvent{Type: agentic.EventToolResult, ToolCallID: "c1", Text: "saved"})
+
+	// Second call without prior deltas (non-streaming path) still counts once.
+	app.handleAgentEvent(&agentic.OutputEvent{Type: agentic.EventToolCall, ToolName: "bash", ToolCallID: "c2", ToolInput: `{"command":"true"}`})
+	app.handleAgentEvent(&agentic.OutputEvent{Type: agentic.EventToolResult, ToolCallID: "c2", Text: "ok"})
+
+	wantCalls := []string{
+		`ToolCall:generate_image|c1|{"prompt":"red square"}`,
+		`ToolCall:bash|c2|{"command":"true"}`,
+	}
+	var gotCalls []string
+	for _, c := range rr.calls {
+		if strings.HasPrefix(c, "ToolCall:") {
+			gotCalls = append(gotCalls, c)
+		}
+	}
+	if strings.Join(gotCalls, "\n") != strings.Join(wantCalls, "\n") {
+		t.Errorf("ToolCall renders = %v, want %v", gotCalls, wantCalls)
+	}
+	app.statsMu.Lock()
+	total := app.toolCallsTotal
+	app.statsMu.Unlock()
+	if total != 2 {
+		t.Errorf("toolCallsTotal = %d, want 2 (one per executed call)", total)
+	}
+	for _, id := range []string{"c1", "c2"} {
+		var resultNames []string
+		for _, c := range rr.calls {
+			if strings.HasPrefix(c, "ToolResult:") && strings.Contains(c, "|"+id+"|") {
+				resultNames = append(resultNames, strings.SplitN(strings.TrimPrefix(c, "ToolResult:"), "|", 3)[0])
+			}
+		}
+		wantName := map[string]string{"c1": "generate_image", "c2": "bash"}[id]
+		if len(resultNames) != 1 || resultNames[0] != wantName {
+			t.Errorf("ToolResult names for %s = %v, want [%s]", id, resultNames, wantName)
+		}
+	}
+}
+
 func TestHeadlessApp_HandleOrchestratorMessage(t *testing.T) {
 	rr := &recordingRenderer{}
 	subs := &subsystems{cfg: &config.Config{}}
