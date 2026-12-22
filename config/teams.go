@@ -558,3 +558,24 @@ func (c *Config) TeamMemberThinking(def TeamDefinition, rm ResolvedMember) strin
 	}
 	return c.resolveTeamMemberThinking(rm.Member, firstReviewer)
 }
+
+// TeamMemberEffectiveThinking resolves the non-empty inherited thinking level
+// a pool member runs with when its own thinking_level is unset. It mirrors the
+// runtime pool chain (MemberConfig ReasoningEffort → pool inheritPerModelPolicy
+// ReasoningEffortFor → inheritGoaExecution GetReasoningEffort):
+//
+//  1. TeamMemberThinking: member override → first-reviewer thinking_levels.companion → model thinking_level
+//  2. ThinkingLevelForModel: adds global thinking_levels.default
+//  3. GetThinkingLevel("main_agent"): main_agent → default → "medium" (never empty)
+//
+// Like TeamMemberThinking, rm.Member.ThinkingLevel (when set) wins; callers
+// previewing what "inherit" would resolve to must clear rm.Member.ThinkingLevel.
+func (c *Config) TeamMemberEffectiveThinking(def TeamDefinition, rm ResolvedMember) string {
+	if level := c.TeamMemberThinking(def, rm); level != "" {
+		return level
+	}
+	if level := c.ThinkingLevelForModel(rm.Member.Model); level != "" {
+		return level
+	}
+	return string(c.GetThinkingLevel("main_agent"))
+}

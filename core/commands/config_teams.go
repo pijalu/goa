@@ -391,10 +391,17 @@ func (m *configMenu) openMemberDetail(teamName, member string) {
 	if role == "" {
 		role = config.TeamRoleWorker
 	}
+	rm := resolvedMemberForEdit(def, member, mem)
+	modelDesc := mem.Model
+	if modelDesc == "" {
+		modelDesc = "required (not set)"
+	}
+	modeDesc, modeCompact := valueHintRow(mem.Mode != "", mem.Mode, m.memberModeInheritValue(cfg, rm), "")
+	thinkDesc, thinkCompact := valueHintRow(mem.ThinkingLevel != "", mem.ThinkingLevel, m.memberThinkingInheritValue(cfg, def, rm), "")
 	items := []tui.SelectorItem{
-		{Value: "model", Label: "Model", Description: orNone(mem.Model)},
-		{Value: "mode", Label: "Mode", Description: orNone(mem.Mode)},
-		{Value: "thinking", Label: "Thinking level", Description: orNone(mem.ThinkingLevel)},
+		{Value: "model", Label: "Model", Description: modelDesc},
+		{Value: "mode", Label: "Mode", Description: modeDesc, CompactDescription: modeCompact},
+		{Value: "thinking", Label: "Thinking level", Description: thinkDesc, CompactDescription: thinkCompact},
 		{Value: "role", Label: "Role", Description: role},
 		{Value: "remove", Label: "Remove member", Description: member},
 	}
@@ -445,9 +452,77 @@ func (m *configMenu) markActiveTeamDrift(teamName string) {
 	}
 }
 
+// resolvedMemberForEdit returns the normalized ResolvedMember for a member in
+// the editor so role checks (main vs pool) and first-reviewer thinking
+// resolution match TeamManager/applyPoolMembersLocked semantics.
+func resolvedMemberForEdit(def config.TeamDefinition, member string, mem config.TeamMember) config.ResolvedMember {
+	if members, err := def.ResolvedMembers(); err == nil {
+		for _, rm := range members {
+			if rm.Name == member {
+				return rm
+			}
+		}
+	}
+	if mem.Role == "" {
+		mem.Role = config.TeamRoleWorker
+		if member == config.TeamRoleMain && def.Main != nil {
+			mem.Role = config.TeamRoleMain
+		}
+	}
+	return config.ResolvedMember{Name: member, Member: mem}
+}
+
+// memberModeInheritValue resolves what an unset member Mode inherits at runtime:
+// main keeps the session's current major mode (cfg.ActiveMajor() fallback, as in
+// showRoot); pool members get no mode tool filter ("all pool tools").
+func (m *configMenu) memberModeInheritValue(cfg *config.Config, rm config.ResolvedMember) string {
+	if rm.Member.Role != config.TeamRoleMain {
+		return "all pool tools"
+	}
+	major := string(m.ctx.CurrentMode().Major)
+	if major == "" {
+		major = cfg.ActiveMajor()
+	}
+	return major
+}
+
+// memberThinkingInheritValue resolves what an unset member ThinkingLevel
+// inherits at runtime: main keeps the model's level (or default) else live
+// session thinking else GetThinkingLevel("main_agent"); pool members follow
+// TeamMemberEffectiveThinking.
+func (m *configMenu) memberThinkingInheritValue(cfg *config.Config, def config.TeamDefinition, rm config.ResolvedMember) string {
+	if rm.Member.Role != config.TeamRoleMain {
+		// Preview what clearing inherits: TeamMemberEffectiveThinking starts at
+		// TeamMemberThinking (which includes rm.Member.ThinkingLevel), so zero
+		// the member override on a local copy while keeping rm.Name/def for
+		// first-reviewer resolution.
+		rm.Member.ThinkingLevel = ""
+		return cfg.TeamMemberEffectiveThinking(def, rm)
+	}
+	if level := cfg.ThinkingLevelForModel(rm.Member.Model); level != "" {
+		return level
+	}
+	if m.ctx.AgentManager != nil {
+		if level := m.ctx.GetThinkingLevel(); level != "" {
+			return level
+		}
+	}
+	return string(cfg.GetThinkingLevel("main_agent"))
+}
+
 // selectMemberMode picks a behavioral mode from the mode registry.
+// The (inherit) row carries inheritClearValue (never "", which production
+// selector delivery treats as Escape) and maps back to "" on select.
 func (m *configMenu) selectMemberMode(teamName, member string, mem config.TeamMember) {
-	items := []tui.SelectorItem{{Value: "", Label: "(inherit)", Description: "no mode override"}}
+	cfg := m.ctx.Config
+	inheritDesc := "inherit: " + m.memberModeInheritValue(cfg, resolvedMemberForEdit(cfg.Teams.Definitions[teamName], member, mem))
+	items := []tui.SelectorItem{{
+		Value:              inheritClearValue,
+		Label:              "(inherit)",
+		Description:        inheritDesc,
+		CompactDescription: inheritDesc,
+		SearchLabel:        "(inherit)",
+	}}
 	if m.ctx.ModeRegistry != nil {
 		majors := m.ctx.ModeRegistry.Majors()
 		sort.Slice(majors, func(i, j int) bool { return majors[i] < majors[j] })
@@ -455,26 +530,49 @@ func (m *configMenu) selectMemberMode(teamName, member string, mem config.TeamMe
 			items = append(items, tui.SelectorItem{Value: string(mj), Label: string(mj)})
 		}
 	}
-	m.ctx.SelectOption("Member mode:", items, mem.Mode, func(v string, ok bool) {
+	current := mem.Mode
+	if current == "" {
+		current = inheritClearValue
+	}
+	m.ctx.SelectOption("Member mode:", items, current, func(v string, ok bool) {
 		if !ok {
 			m.back()
 			return
+		}
+		if v == inheritClearValue {
+			v = ""
 		}
 		mem.Mode = v
 		m.saveMember(teamName, member, mem)
 	})
 }
 
-// selectMemberThinking picks a thinking level (or inherit).
+// selectMemberThinking picks a thinking level (or inherit via inheritClearValue).
 func (m *configMenu) selectMemberThinking(teamName, member string, mem config.TeamMember) {
-	items := []tui.SelectorItem{{Value: "", Label: "(inherit)", Description: "model/role default (§3.6)"}}
+	cfg := m.ctx.Config
+	def := cfg.Teams.Definitions[teamName]
+	inheritDesc := "inherit: " + m.memberThinkingInheritValue(cfg, def, resolvedMemberForEdit(def, member, mem))
+	items := []tui.SelectorItem{{
+		Value:              inheritClearValue,
+		Label:              "(inherit)",
+		Description:        inheritDesc,
+		CompactDescription: inheritDesc,
+		SearchLabel:        "(inherit)",
+	}}
 	for _, lvl := range internal.AllThinkingLevels() {
 		items = append(items, tui.SelectorItem{Value: string(lvl), Label: string(lvl)})
 	}
-	m.ctx.SelectOption("Member thinking level:", items, mem.ThinkingLevel, func(v string, ok bool) {
+	current := mem.ThinkingLevel
+	if current == "" {
+		current = inheritClearValue
+	}
+	m.ctx.SelectOption("Member thinking level:", items, current, func(v string, ok bool) {
 		if !ok {
 			m.back()
 			return
+		}
+		if v == inheritClearValue {
+			v = ""
 		}
 		mem.ThinkingLevel = v
 		m.saveMember(teamName, member, mem)

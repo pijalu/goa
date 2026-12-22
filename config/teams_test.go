@@ -520,6 +520,198 @@ func TestTeamMemberThinking(t *testing.T) {
 	}
 }
 
+func TestTeamMemberEffectiveThinking(t *testing.T) {
+	tests := []struct {
+		name      string
+		mutateCfg func(c *Config)
+		def       TeamDefinition
+		member    string // ResolvedMember.Name to look up ("" = use MainMember)
+		want      string
+	}{
+		{
+			name: "member override wins over first-reviewer companion, model, and default",
+			mutateCfg: func(c *Config) {
+				c.ThinkingLevels.Companion = "low"
+				c.ThinkingLevels.Default = "medium"
+			},
+			def: TeamDefinition{
+				Members: map[string]TeamMember{
+					"a-rev": {Model: "m3", Role: TeamRoleReviewer, ThinkingLevel: "minimal"},
+					"b-rev": {Model: "m3", Role: TeamRoleReviewer},
+				},
+			},
+			member: "a-rev",
+			want:   "minimal",
+		},
+		{
+			name: "first reviewer without member level uses thinking_levels.companion over model",
+			mutateCfg: func(c *Config) {
+				c.ThinkingLevels.Companion = "low"
+			},
+			def: TeamDefinition{
+				Members: map[string]TeamMember{
+					"a-rev": {Model: "m3", Role: TeamRoleReviewer},
+					"b-rev": {Model: "m3", Role: TeamRoleReviewer},
+				},
+			},
+			member: "a-rev",
+			want:   "low",
+		},
+		{
+			name: "second reviewer never uses thinking_levels.companion, uses model level",
+			mutateCfg: func(c *Config) {
+				c.ThinkingLevels.Companion = "low"
+				c.ThinkingLevels.Default = "medium"
+			},
+			def: TeamDefinition{
+				Members: map[string]TeamMember{
+					"a-rev": {Model: "m1", Role: TeamRoleReviewer},
+					"b-rev": {Model: "m3", Role: TeamRoleReviewer},
+				},
+			},
+			member: "b-rev",
+			want:   "high",
+		},
+		{
+			name: "worker without member level uses model thinking_level before default",
+			mutateCfg: func(c *Config) {
+				c.ThinkingLevels.Companion = "low"
+				c.ThinkingLevels.Default = "medium"
+			},
+			def: TeamDefinition{
+				Members: map[string]TeamMember{
+					"w": {Model: "m3", Role: TeamRoleWorker},
+				},
+			},
+			member: "w",
+			want:   "high",
+		},
+		{
+			name: "pool ThinkingLevelForModel uses thinking_levels.default before main_agent chain",
+			mutateCfg: func(c *Config) {
+				c.ThinkingLevels.Default = "low"
+				c.ThinkingLevels.MainAgent = "xhigh"
+				c.ActiveModel = "m3" // active model has "high"; must not win for m1
+			},
+			def: TeamDefinition{
+				Members: map[string]TeamMember{
+					"w": {Model: "m1", Role: TeamRoleWorker},
+				},
+			},
+			member: "w",
+			want:   "low",
+		},
+		{
+			name: "pool model with no level and no default falls to main_agent thinking level",
+			mutateCfg: func(c *Config) {
+				c.ThinkingLevels.MainAgent = "xhigh"
+			},
+			def: TeamDefinition{
+				Members: map[string]TeamMember{
+					"w": {Model: "m1", Role: TeamRoleWorker},
+				},
+			},
+			member: "w",
+			want:   "xhigh",
+		},
+		{
+			name: "pool model with no level/default/main_agent falls to active model via GetThinkingLevel",
+			mutateCfg: func(c *Config) {
+				c.ActiveModel = "m3" // m3 has thinking_level high; main_agent resolves active model first
+			},
+			def: TeamDefinition{
+				Members: map[string]TeamMember{
+					"w": {Model: "m1", Role: TeamRoleWorker},
+				},
+			},
+			member: "w",
+			want:   "high",
+		},
+		{
+			name:      "never empty: bare config falls back to medium",
+			mutateCfg: func(c *Config) {},
+			def: TeamDefinition{
+				Members: map[string]TeamMember{
+					"w": {Model: "m1", Role: TeamRoleWorker},
+				},
+			},
+			member: "w",
+			want:   "medium",
+		},
+		{
+			name: "empty model on pool member still resolves non-empty via default",
+			mutateCfg: func(c *Config) {
+				c.ThinkingLevels.Default = "low"
+			},
+			def: TeamDefinition{
+				Members: map[string]TeamMember{
+					"w": {Model: "", Role: TeamRoleWorker},
+				},
+			},
+			member: "w",
+			want:   "low",
+		},
+		{
+			name: "shorthand main uses main_agent chain while shorthand companion gets companion level",
+			mutateCfg: func(c *Config) {
+				c.ThinkingLevels.Companion = "low"
+				c.ThinkingLevels.MainAgent = "high"
+			},
+			def: TeamDefinition{
+				Main:      &TeamMember{Model: "m1"},
+				Companion: &TeamMember{Model: "m1"},
+			},
+			member: "companion",
+			want:   "low",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := teamTestConfig()
+			tc.mutateCfg(c)
+			members, err := tc.def.ResolvedMembers()
+			if err != nil {
+				t.Fatalf("ResolvedMembers: %v", err)
+			}
+			found := false
+			for _, rm := range members {
+				if rm.Name == tc.member {
+					found = true
+					got := c.TeamMemberEffectiveThinking(tc.def, rm)
+					if got != tc.want {
+						t.Errorf("TeamMemberEffectiveThinking(%q) = %q, want %q", tc.member, got, tc.want)
+					}
+					if got == "" {
+						t.Errorf("TeamMemberEffectiveThinking(%q) = empty, must never be empty", tc.member)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("member %q not found in %v", tc.member, members)
+			}
+			// Every pool member's effective thinking must be non-empty too.
+			for _, rm := range members {
+				if got := c.TeamMemberEffectiveThinking(tc.def, rm); got == "" {
+					t.Errorf("TeamMemberEffectiveThinking(%q) empty", rm.Name)
+				}
+			}
+		})
+	}
+
+	// Shorthand main (Role set to main by ResolvedMembers) does not get companion level.
+	c := teamTestConfig()
+	c.ThinkingLevels.Companion = "low"
+	c.ThinkingLevels.MainAgent = "high"
+	def := TeamDefinition{Main: &TeamMember{Model: "m1"}, Companion: &TeamMember{Model: "m1"}}
+	main, ok := def.MainMember()
+	if !ok {
+		t.Fatal("MainMember not found")
+	}
+	if got := c.TeamMemberEffectiveThinking(def, main); got != "high" {
+		t.Errorf("shorthand main effective thinking = %q, want high (main_agent)", got)
+	}
+}
+
 func TestTeamNames(t *testing.T) {
 	c := &Config{}
 	c.Teams.Definitions = map[string]TeamDefinition{
