@@ -170,17 +170,36 @@ func (m *configMenu) openPerModelCompressionField(modelID, keyPrefix, field stri
 	}
 	cfg := m.ctx.Config
 	ov := cfg.ContextCompression.PerModel[modelID]
-	eff := cfg.EffectiveCompressionForModel(modelID)
 	key := keyPrefix + field
-	title := perModelFieldPickerTitle(spec, modelID, eff)
+	ovCleared, effCleared := perModelClearPreview(cfg, modelID, key)
+	title := perModelFieldPickerTitle(spec, modelID, effCleared)
 
 	if spec.kind == perModelKindMaxTokens || spec.kind == perModelKindPreserveTurns {
 		m.promptPerModelInput(title, key)
 		return
 	}
-	_, _, inheritedValue, _ := perModelFieldHintValues(spec, ov, eff)
+	_, _, inheritedValue, _ := perModelFieldHintValues(spec, ovCleared, effCleared)
+	if inheritedValue == "" {
+		// Only reachable when a different key still overrides the same hint
+		// row (YAML-only threshold_percent alias on trigger_percent): fall back
+		// to the pure global inherit value so the row never reads "inherit: ".
+		_, _, inheritedValue, _ = perModelFieldHintValues(spec, config.ModelCompressionOverride{}, cfg.EffectiveCompressionForModel(""))
+	}
 	items := perModelFieldPickerItems(spec, inheritedValue)
 	m.selectPerModelValue(title, key, items, perModelFieldCurrent(spec, ov))
+}
+
+// perModelClearPreview computes the per-model override and effective settings
+// after clearing one field via the exact production setter on a DeepCopy, with
+// every other per-model override on the model left intact. Inherit-clear and
+// empty-prompt hints must preview this post-clear state rather than the merged
+// state that still contains the override being cleared.
+func perModelClearPreview(cfg *config.Config, modelID, key string) (config.ModelCompressionOverride, config.EffectiveCompression) {
+	candidate := cfg.DeepCopy()
+	if err := setConfigField(candidate, strings.Split(key, "."), ""); err == nil {
+		return candidate.ContextCompression.PerModel[modelID], candidate.EffectiveCompressionForModel(modelID)
+	}
+	return config.ModelCompressionOverride{}, cfg.EffectiveCompressionForModel("")
 }
 
 // selectPerModelValue shows a value picker and applies the choice. Invalid

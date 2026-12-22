@@ -520,14 +520,16 @@ func TestTeamMemberThinking(t *testing.T) {
 	}
 }
 
-func TestTeamMemberEffectiveThinking(t *testing.T) {
-	tests := []struct {
-		name      string
-		mutateCfg func(c *Config)
-		def       TeamDefinition
-		member    string // ResolvedMember.Name to look up ("" = use MainMember)
-		want      string
-	}{
+type teamMemberThinkingCase struct {
+	name      string
+	mutateCfg func(c *Config)
+	def       TeamDefinition
+	member    string // ResolvedMember.Name to look up
+	want      string
+}
+
+func teamMemberThinkingCases() []teamMemberThinkingCase {
+	return []teamMemberThinkingCase{
 		{
 			name: "member override wins over first-reviewer companion, model, and default",
 			mutateCfg: func(c *Config) {
@@ -665,39 +667,54 @@ func TestTeamMemberEffectiveThinking(t *testing.T) {
 			want:   "low",
 		},
 	}
-	for _, tc := range tests {
+}
+
+func TestTeamMemberEffectiveThinking(t *testing.T) {
+	for _, tc := range teamMemberThinkingCases() {
 		t.Run(tc.name, func(t *testing.T) {
-			c := teamTestConfig()
-			tc.mutateCfg(c)
-			members, err := tc.def.ResolvedMembers()
-			if err != nil {
-				t.Fatalf("ResolvedMembers: %v", err)
-			}
-			found := false
-			for _, rm := range members {
-				if rm.Name == tc.member {
-					found = true
-					got := c.TeamMemberEffectiveThinking(tc.def, rm)
-					if got != tc.want {
-						t.Errorf("TeamMemberEffectiveThinking(%q) = %q, want %q", tc.member, got, tc.want)
-					}
-					if got == "" {
-						t.Errorf("TeamMemberEffectiveThinking(%q) = empty, must never be empty", tc.member)
-					}
-				}
-			}
-			if !found {
-				t.Fatalf("member %q not found in %v", tc.member, members)
-			}
-			// Every pool member's effective thinking must be non-empty too.
-			for _, rm := range members {
-				if got := c.TeamMemberEffectiveThinking(tc.def, rm); got == "" {
-					t.Errorf("TeamMemberEffectiveThinking(%q) empty", rm.Name)
-				}
-			}
+			runTeamMemberEffectiveThinkingCase(t, tc)
 		})
 	}
+	assertShorthandMainEffectiveThinking(t)
+}
 
+func runTeamMemberEffectiveThinkingCase(t *testing.T, tc teamMemberThinkingCase) {
+	t.Helper()
+	c := teamTestConfig()
+	tc.mutateCfg(c)
+	members, err := tc.def.ResolvedMembers()
+	if err != nil {
+		t.Fatalf("ResolvedMembers: %v", err)
+	}
+	rm := findResolvedTeamMember(t, members, tc.member)
+	got := c.TeamMemberEffectiveThinking(tc.def, rm)
+	if got != tc.want {
+		t.Errorf("TeamMemberEffectiveThinking(%q) = %q, want %q", tc.member, got, tc.want)
+	}
+	if got == "" {
+		t.Errorf("TeamMemberEffectiveThinking(%q) = empty, must never be empty", tc.member)
+	}
+	// Every pool member's effective thinking must be non-empty too.
+	for _, m := range members {
+		if eff := c.TeamMemberEffectiveThinking(tc.def, m); eff == "" {
+			t.Errorf("TeamMemberEffectiveThinking(%q) empty", m.Name)
+		}
+	}
+}
+
+func findResolvedTeamMember(t *testing.T, members []ResolvedMember, name string) ResolvedMember {
+	t.Helper()
+	for _, rm := range members {
+		if rm.Name == name {
+			return rm
+		}
+	}
+	t.Fatalf("member %q not found in %v", name, members)
+	return ResolvedMember{}
+}
+
+func assertShorthandMainEffectiveThinking(t *testing.T) {
+	t.Helper()
 	// Shorthand main (Role set to main by ResolvedMembers) does not get companion level.
 	c := teamTestConfig()
 	c.ThinkingLevels.Companion = "low"

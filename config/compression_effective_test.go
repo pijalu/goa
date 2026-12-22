@@ -372,19 +372,36 @@ func TestMergeForModel_RawMergeBeforeDefaultFolds(t *testing.T) {
 		}
 	}
 
+	assertRawGlobalMergesUnfolded(t, cc)
+	assertDefaultCompressionFolds(t)
+	assertFirstNonEmptyStringSkipsEmpty(t)
+}
+
+func isRawGlobalMergeUnfolded(raw MergedCompression) bool {
+	return raw.MaxTokens == 65536 && raw.PreserveRecentTurns == 0 && raw.Strategies.Soft == "" && raw.Thresholds.TriggerPercent == 60
+}
+
+func assertRawGlobalMergesUnfolded(t *testing.T, cc ContextCompressionConfig) {
+	t.Helper()
 	for _, raw := range []MergedCompression{cc.MergeForModel(""), cc.MergeForModel("absent-model")} {
-		if raw.MaxTokens != 65536 || raw.PreserveRecentTurns != 0 || raw.Strategies.Soft != "" || raw.Thresholds.TriggerPercent != 60 {
+		if !isRawGlobalMergeUnfolded(raw) {
 			t.Errorf("empty/absent modelID must return raw globals before folds: %+v", raw)
 		}
 	}
+}
 
-	// And EffectiveCompression applies display defaults on the same merges.
+func assertDefaultCompressionFolds(t *testing.T) {
+	t.Helper()
+	// EffectiveCompression applies display defaults on the same merges.
 	cfg := &Config{ContextCompression: ContextCompressionConfig{}}
 	eff := cfg.EffectiveCompressionForModel("m1")
 	if eff.PreserveRecentTurns != 2 || eff.SoftStrategy != AgenticCompressionMicro || eff.CacheGate != "on" {
 		t.Errorf("default folds missing: %+v", eff)
 	}
+}
 
+func assertFirstNonEmptyStringSkipsEmpty(t *testing.T) {
+	t.Helper()
 	if got := firstNonEmptyString("", "", "z"); got != "z" {
 		t.Errorf("firstNonEmptyString skip-empty = %q, want z", got)
 	}
