@@ -223,18 +223,30 @@ func modeDefaultsPath(cfg *config.Config) []string {
 	return []string{"mode", "defaults", string(major)}
 }
 
-func applyConfigSet(ctx core.Context, key, value string) error {
-	path := strings.Split(key, ".")
-	prevProvider := ctx.Config.ActiveProvider
-	// Apply the change to a deep copy first: per-key setters only check their
-	// own range, but cross-field invariants (e.g. compression thresholds
-	// soft ≤ trigger ≤ hard) are enforced by Config.Validate. Without this
-	// gate /config could apply and persist a configuration that fails
-	// validation on the next start.
-	candidate := ctx.Config.DeepCopy()
-	if err := setConfigField(candidate, path, value); err != nil {
-		writeFmt(ctx, "Invalid value for %s: %v\n", key, err)
-		return nil
+// errStallPairRefused is returned by previewConfigSet when an explicitly typed
+// activity_warn_after lead is not shorter than the event stall window.
+var errStallPairRefused = errors.New("the stall warning must be shorter than the auto-retry stall window")
+
+// configSetFieldError marks a setConfigField rejection from previewConfigSet
+// while keeping err.Error() equal to the bare setter reason.
+type configSetFieldError struct{ err error }
+
+func (e *configSetFieldError) Error() string { return e.err.Error() }
+func (e *configSetFieldError) Unwrap() error { return e.err }
+
+// previewConfigSet builds and validates a candidate config for setting key to
+// value without mutating cfg, persisting, printing, or flashing. A nil error
+// means the candidate is valid and would commit; a non-nil error carries the
+// rejection reason for menu pickers/prompts to flash themselves.
+func previewConfigSet(cfg *config.Config, key, value string) (*config.Config, error) {
+	if cfg == nil {
+		return nil, errors.New("config is not initialized")
+	}
+	// Per-key setters only check their own range; cross-field invariants (e.g.
+	// compression thresholds soft ≤ trigger ≤ hard) need Config.Validate.
+	candidate := cfg.DeepCopy()
+	if err := setConfigField(candidate, strings.Split(key, "."), value); err != nil {
+		return nil, &configSetFieldError{err: err}
 	}
 	// execution.mode needs the new-mode-system default updated before we sync
 	// the runtime agent mode, otherwise the agent manager keeps the old autonomy.
@@ -242,20 +254,31 @@ func applyConfigSet(ctx core.Context, key, value string) error {
 		updateModeDefault(candidate, value)
 	}
 	if err := candidate.Validate(); err != nil {
-		refuseInvalidCandidate(ctx, key, value, err)
+		return nil, err
+	}
+	// Stall-timing policy on the candidate only: an explicitly typed warn lead
+	// at or beyond the event stall window is refused, while a window change
+	// that strands the existing lead drops the stale lead on the candidate.
+	if _, bad := config.ActivityPairViolation(candidate.Execution); bad {
+		if key == "execution.activity_warn_after" {
+			return nil, errStallPairRefused
+		}
+		candidate.Execution.ActivityWarnAfter = ""
+	}
+	return candidate, nil
+}
+
+func applyConfigSet(ctx core.Context, key, value string) error {
+	path := strings.Split(key, ".")
+	prevProvider := ctx.Config.ActiveProvider
+	candidate, err := previewConfigSet(ctx.Config, key, value)
+	if err != nil {
+		reportConfigSetPreviewError(ctx, key, value, err)
 		return nil
 	}
-	// A stall-timing change must never leave the contradictory pair the loader
-	// heals at startup (warn >= timeout within one layer): Validate above only
-	// checks parseability so cross-layer combinations stay legal. Two cases:
-	// an explicitly typed warn lead at or beyond the window is REFUSED (the
-	// user chose it — say so instead of second-guessing), while a window
-	// change that strands the existing lead has the stale lead DROPPED so the
-	// runtime derives two thirds of the new window.
-	refused, warnDropped := applyStallPairPolicy(ctx, key, value, candidate)
-	if refused {
-		return nil
-	}
+	// previewConfigSet only clears ActivityWarnAfter when dropping a stranded
+	// lead, and setStallDuration never writes an empty string.
+	warnDropped := ctx.Config.Execution.ActivityWarnAfter != "" && candidate.Execution.ActivityWarnAfter == ""
 	if !commitConfigSet(ctx, key, value, path, warnDropped) {
 		return nil
 	}
@@ -288,12 +311,34 @@ func applyConfigSet(ctx core.Context, key, value string) error {
 // the TUI.
 func refuseInvalidCandidate(ctx core.Context, key, value string, err error) {
 	writeFmt(ctx, "Refusing to set %s = %s: the resulting configuration is invalid (not applied, not saved):\n%v\n", key, value, err)
+	ctx.Flash(configSetRejectedFlash(key, value, err))
+}
+
+// reportConfigSetPreviewError reports a previewConfigSet rejection on the
+// command channels and via ctx.Flash (internal-command router output is not
+// echoed to the chat viewport). Soft rejections always return nil from
+// applyConfigSet so their return contract stays unchanged.
+func reportConfigSetPreviewError(ctx core.Context, key, value string, err error) {
+	var fieldErr *configSetFieldError
+	switch {
+	case errors.As(err, &fieldErr):
+		writeFmt(ctx, "Invalid value for %s: %v\n", key, fieldErr.err)
+		ctx.Flash(configSetRejectedFlash(key, value, fieldErr.err))
+	case errors.Is(err, errStallPairRefused):
+		writeFmt(ctx, "Refusing to set %s = %s: %s (not applied, not saved)\n", key, value, err)
+		ctx.Flash(fmt.Sprintf("Rejected %s = %s: %s", key, value, err))
+	default:
+		refuseInvalidCandidate(ctx, key, value, err)
+	}
+}
+
+func configSetRejectedFlash(key, value string, err error) string {
 	flash := err.Error()
 	var ve *internal.ValidationError
 	if errors.As(err, &ve) {
 		flash = strings.Join(ve.ErrList, "; ")
 	}
-	ctx.Flash(fmt.Sprintf("Rejected %s = %s: %s (not applied, not saved)", key, value, flash))
+	return fmt.Sprintf("Rejected %s = %s: %s (not applied, not saved)", key, value, flash)
 }
 
 // commitConfigSet applies the validated candidate to the live config and
@@ -341,26 +386,6 @@ func persistConfigSet(ctx core.Context, key, value string, path []string, warnDr
 		announceStallLeadDrop(ctx, value)
 	}
 	return true
-}
-
-// applyStallPairPolicy enforces the stall-timing invariant on a /config:set
-// candidate. An explicitly typed warn lead at or beyond the window is refused
-// (the user chose it — say so instead of second-guessing); a window change
-// that strands the existing lead drops it so the runtime derives 2/3 of the
-// new window. Returns (refused, warnDropped); the candidate is normalized in
-// place when the lead is dropped.
-func applyStallPairPolicy(ctx core.Context, key, value string, candidate *config.Config) (refused, warnDropped bool) {
-	desc, bad := config.ActivityPairViolation(candidate.Execution)
-	if !bad {
-		return false, false
-	}
-	if key == "execution.activity_warn_after" {
-		writeFmt(ctx, "Refusing to set %s = %s: %s (not applied, not saved)\n", key, value, desc)
-		ctx.Flash(fmt.Sprintf("Rejected %s = %s: the stall warning must be shorter than the auto-retry stall window", key, value))
-		return true, false
-	}
-	candidate.Execution.ActivityWarnAfter = ""
-	return false, true
 }
 
 // persistedValueForKey returns the value to WRITE TO DISK for a committed

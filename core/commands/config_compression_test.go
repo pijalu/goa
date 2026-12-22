@@ -360,8 +360,8 @@ func TestApplyConfigSet_PerModelKeys(t *testing.T) {
 }
 
 // TestApplyConfigSet_PerModelRejectsInvalid pins validation: bad strategy,
-// out-of-range/bad-step thresholds, soft-layer LLM strategy, and unknown model
-// IDs must all be rejected without mutating the live config.
+// out-of-range/bad-step thresholds, and unknown model IDs must all be rejected
+// without mutating the live config (and with applyConfigSet returning nil).
 func TestApplyConfigSet_PerModelRejectsInvalid(t *testing.T) {
 	cases := []struct {
 		name  string

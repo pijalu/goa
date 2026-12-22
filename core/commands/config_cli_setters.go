@@ -331,13 +331,22 @@ func setOnErrorStrategy(cfg *config.Config, value string) error {
 func setLayerStrategy(field func(cfg *config.Config) *string) func(cfg *config.Config, value string) error {
 	return func(cfg *config.Config, value string) error {
 		v := strings.ToLower(value)
-		switch v {
-		case "", "tool_elision", "selective", "summarize", "hybrid", "micro", "fresh_window":
-			*field(cfg) = v
-			return nil
+		if !isValidLayerStrategy(v) {
+			return fmt.Errorf("strategy must be one of: tool_elision, selective, summarize, hybrid, micro, fresh_window")
 		}
-		return fmt.Errorf("strategy must be one of: tool_elision, selective, summarize, hybrid, micro, fresh_window")
+		*field(cfg) = v
+		return nil
 	}
+}
+
+// isValidLayerStrategy reports whether a lower-cased strategy name is empty
+// (inherit) or one of the six strategies accepted on every compression layer.
+func isValidLayerStrategy(v string) bool {
+	switch v {
+	case "", "tool_elision", "selective", "summarize", "hybrid", "micro", "fresh_window":
+		return true
+	}
+	return false
 }
 
 // setCacheGate validates and sets the prefix-cache gate toggle ("on"|"off").
@@ -371,7 +380,24 @@ func setPerModelCompressionField(cfg *config.Config, modelID, field, value strin
 }
 
 // applyPerModelField validates and writes one per-model override field.
+// Validation runs first on a scratch value so a rejected value never mutates ov.
 func applyPerModelField(ov *config.ModelCompressionOverride, field, value string) error {
+	if err := validatePerModelFieldValue(field, value); err != nil {
+		return err
+	}
+	return writePerModelField(ov, field, value)
+}
+
+// validatePerModelFieldValue validates one per-model override field/value pair
+// without mutating any caller-visible state.
+func validatePerModelFieldValue(field, value string) error {
+	var scratch config.ModelCompressionOverride
+	return writePerModelField(&scratch, field, value)
+}
+
+// writePerModelField applies one already-field-dispatched override value to ov.
+// Each setter still validates its own input for direct callers.
+func writePerModelField(ov *config.ModelCompressionOverride, field, value string) error {
 	switch field {
 	case "enabled":
 		return setPerModelEnabled(ov, value)
@@ -470,19 +496,11 @@ func setPerModelEnabled(ov *config.ModelCompressionOverride, value string) error
 	return fmt.Errorf("per-model enabled must be \"true\" or \"false\" (empty = inherit)")
 }
 
-// setPerModelLayerStrategy validates a per-layer strategy override; the soft
-// layer must stay zero-LLM (micro, tool_elision or fresh_window), mirroring
-// the global rule.
+// setPerModelLayerStrategy validates a per-layer strategy override. Any
+// strategy is allowed on any layer, mirroring the global setLayerStrategy.
 func setPerModelLayerStrategy(ov *config.ModelCompressionOverride, field, value string) error {
 	v := strings.ToLower(value)
-	switch v {
-	case "", "tool_elision", "micro", "fresh_window":
-		// valid for every layer
-	case "selective", "summarize", "hybrid":
-		if field == "strategies.soft" {
-			return fmt.Errorf("soft layer strategy must be zero-LLM (micro, tool_elision or fresh_window)")
-		}
-	default:
+	if !isValidLayerStrategy(v) {
 		return fmt.Errorf("strategy must be one of: tool_elision, selective, summarize, hybrid, micro, fresh_window")
 	}
 	switch field {
@@ -515,7 +533,8 @@ func setPerModelIntRange(dst *int, field, value string, min, max int) error {
 
 // setPerModelLevel parses a threshold-level override, mirroring the global
 // validation (validateCompressionLevel): empty/0 = inherit, -1 = disable (soft
-// layer only), otherwise 10-95 in 5% increments.
+// layer only), otherwise 5-100 in 5% increments. Idle-summarize overrides do not
+// use this setter: their numeric 0 stays an explicit disable.
 func setPerModelLevel(dst *int, field, value string, allowDisable bool) error {
 	if value == "" {
 		*dst = 0
@@ -529,8 +548,8 @@ func setPerModelLevel(dst *int, field, value string, allowDisable bool) error {
 		*dst = v
 		return nil
 	}
-	if v < 10 || v > 95 || v%5 != 0 {
-		return fmt.Errorf("%s must be 10-95 in 5%% increments (got %d)", field, v)
+	if v < 5 || v > 100 || v%5 != 0 {
+		return fmt.Errorf("%s must be 5-100 in 5%% increments (got %d)", field, v)
 	}
 	*dst = v
 	return nil
