@@ -216,8 +216,15 @@ func TestOrchestratePickerPlusNewTemplateFullFlowPreselectsAndWaitsForRun(t *tes
 
 	// Supply valid objective -> run starts with template's exact bindings.
 	ps.ir.onSub("Coordinate and ship the feature", true)
-	if b.rt == nil || c.Active.Get() == nil {
-		t.Fatal("valid template selection and objective did not start run")
+	// The runtime reference is captured synchronously by the builder during
+	// startResolvedNew→NewRuntime (before onSub returns). Reading c.Active.Get()
+	// here instead is racy: the launch goroutine can complete the (instant) fake
+	// run and clear Active before this line runs, flakily returning nil.
+	b.mu.Lock()
+	rt := b.rt
+	b.mu.Unlock()
+	if rt == nil {
+		t.Fatalf("valid template selection and objective did not start run (flashes=%q)", drainFlashes(t, ps.ctx))
 	}
 	if b.cfg.Roles["worker"].Model != "m2" || b.cfg.Roles["worker"].Provider != "p2" ||
 		b.cfg.Roles["worker"].ThinkingLevel != "high" || b.cfg.Roles["orchestrator"].ThinkingLevel != "xhigh" {
