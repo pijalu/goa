@@ -570,6 +570,9 @@ func (c *Config) validateOrchestrator(ve *internal.ValidationError) {
 	if oc.Retention.Days < 0 {
 		ve.Add(fmt.Sprintf("orchestrator.retention.days: must be >= 0 (got %d)", oc.Retention.Days))
 	}
+	if s := oc.Defaults.IdleSummarizeSeconds; s != nil && *s < 0 {
+		ve.Add(fmt.Sprintf("orchestrator.defaults.idle_summarize_seconds: must be >= 0 (got %d; 0 disables)", *s))
+	}
 }
 
 func validateTopology(ve *internal.ValidationError, path, topology string) {

@@ -116,16 +116,50 @@ func (f *runtimeAgentFactory) build(role, model string, opts orchestrator.Acquir
 func (f *runtimeAgentFactory) agentConfig(role, model string) multiagent.AgentConfig {
 	role = config.CanonicalOrchestratorRoleName(role)
 	rcfg := f.oCfg.Roles[role]
+	idle := orchestratorIdleSummarizeConfig(f.oCfg, f.adapter.cfg)
 	return multiagent.AgentConfig{
-		ModelName:    model,
-		ProviderID:   rcfg.Provider,
-		AllowedTools: rcfg.AllowedTools,
-		SystemPrompt: specialistSystemPrompt(role, f.adapter.promptDir, rcfg.Prompt),
+		ModelName:     model,
+		ProviderID:    rcfg.Provider,
+		AllowedTools:  rcfg.AllowedTools,
+		SystemPrompt:  specialistSystemPrompt(role, f.adapter.promptDir, rcfg.Prompt),
+		IdleSummarize: &idle,
 		// A role's explicit thinking_level is a role override: it wins over the
 		// model's own level on the wire (via StreamOptionsForRole) AND on the
 		// display side, so two roles on the same model can run at different
 		// levels. Empty leaves the per-model resolution to the pool.
 		ReasoningEffort: agentic.ReasoningEffort(rcfg.ThinkingLevel),
+	}
+}
+
+// defaultOrchestratorIdleSummarizeSeconds is the orchestration idle-wait
+// threshold (5 minutes): after this much idle time following a turn, a role's
+// model summarizes its history into a fresh compact window before provider
+// context cache TTL expiry causes a cache miss/failure on the next turn.
+const defaultOrchestratorIdleSummarizeSeconds = 300
+
+// orchestratorIdleSummarizeConfig resolves the idle-summarize policy for an
+// orchestration role:
+//   - orchestrator.defaults.idle_summarize_seconds when set (0 disables),
+//   - else explicit global context_compression.idle_summarize.delay_seconds,
+//   - else 300s (5 minutes).
+//
+// TriggerPercent is 0 because provider context cache expiry depends on idle
+// wall-clock time, not on context-window occupancy: any non-empty waiting
+// history must compact.
+func orchestratorIdleSummarizeConfig(oCfg config.OrchestratorConfig, cfg *config.Config) agentic.IdleSummarizeConfig {
+	seconds := defaultOrchestratorIdleSummarizeSeconds
+	switch {
+	case oCfg.Defaults.IdleSummarizeSeconds != nil:
+		seconds = *oCfg.Defaults.IdleSummarizeSeconds
+	case cfg != nil && cfg.ContextCompression.IdleSummarize.DelaySeconds != nil:
+		seconds = *cfg.ContextCompression.IdleSummarize.DelaySeconds
+	}
+	if seconds < 0 {
+		seconds = 0
+	}
+	return agentic.IdleSummarizeConfig{
+		TriggerPercent: 0,
+		Delay:          time.Duration(seconds) * time.Second,
 	}
 }
 

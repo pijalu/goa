@@ -39,6 +39,10 @@ type OrchestratorTemplate struct {
 // and per-model pool maps.
 func (c OrchestratorConfig) Clone() OrchestratorConfig {
 	out := c
+	if c.Defaults.IdleSummarizeSeconds != nil {
+		v := *c.Defaults.IdleSummarizeSeconds
+		out.Defaults.IdleSummarizeSeconds = &v
+	}
 	out.Roles = cloneOrchestratorRoles(c.Roles)
 	out.Templates = make(map[string]OrchestratorTemplate, len(c.Templates))
 	if c.Templates == nil {
@@ -112,9 +116,10 @@ type OrchestratorPoolConfig struct {
 
 // OrchestratorDefaultsConfig holds default topology selection for new runs.
 type OrchestratorDefaultsConfig struct {
-	Topology        string `yaml:"topology" json:"topology"`
-	RunTimeout      string `yaml:"run_timeout,omitempty" json:"run_timeout,omitempty"`           // per-run absolute wall-clock budget, e.g. "1h"; empty/invalid falls back to 1h
-	ActivityTimeout string `yaml:"activity_timeout,omitempty" json:"activity_timeout,omitempty"` // reset while events flow; empty/invalid falls back to 2m
+	Topology             string `yaml:"topology" json:"topology"`
+	RunTimeout           string `yaml:"run_timeout,omitempty" json:"run_timeout,omitempty"`                       // per-run absolute wall-clock budget, e.g. "1h"; empty/invalid falls back to 1h
+	ActivityTimeout      string `yaml:"activity_timeout,omitempty" json:"activity_timeout,omitempty"`             // reset while events flow; empty/invalid falls back to 2m
+	IdleSummarizeSeconds *int   `yaml:"idle_summarize_seconds,omitempty" json:"idle_summarize_seconds,omitempty"` // idle wait before summarize compression (default 300 = 5m; explicit 0 disables)
 }
 
 // GoalsConfig controls the durable goal subsystem.

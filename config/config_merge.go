@@ -401,6 +401,10 @@ func (c *Config) mergeOrchestrator(other *Config) {
 	if other.Orchestrator.Defaults.ActivityTimeout != "" {
 		c.Orchestrator.Defaults.ActivityTimeout = other.Orchestrator.Defaults.ActivityTimeout
 	}
+	if other.Orchestrator.Defaults.IdleSummarizeSeconds != nil {
+		v := *other.Orchestrator.Defaults.IdleSummarizeSeconds
+		c.Orchestrator.Defaults.IdleSummarizeSeconds = &v
+	}
 }
 
 func (c *Config) mergeOrchestratorRoles(src map[string]OrchestratorRole) {

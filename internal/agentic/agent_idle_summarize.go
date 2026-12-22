@@ -178,17 +178,24 @@ func (a *Agent) runIdleSummarize(ctx context.Context) error {
 		a.mu.Unlock()
 		return nil
 	}
-	maxTokens := a.effectiveMaxTokens()
-	if maxTokens <= 0 {
-		a.mu.Unlock()
-		return nil
-	}
 	cfg := a.cfg.ContextCompression.IdleSummarize
-	stats := a.computeContextStatsForMax(maxTokens)
-	a.mu.Unlock()
-	if stats.UsagePercent < cfg.TriggerPercent {
-		return nil
+	// TriggerPercent == 0 means "any non-empty history" (documented on
+	// IdleSummarizeConfig): do not require a known context window, which an
+	// orchestration model may leave on auto (0). Percentage gating only applies
+	// when a positive threshold is configured.
+	if cfg.TriggerPercent > 0 {
+		maxTokens := a.effectiveMaxTokens()
+		if maxTokens <= 0 {
+			a.mu.Unlock()
+			return nil
+		}
+		stats := a.computeContextStatsForMax(maxTokens)
+		if stats.UsagePercent < cfg.TriggerPercent {
+			a.mu.Unlock()
+			return nil
+		}
 	}
+	a.mu.Unlock()
 
 	if err := a.compressHistoryWith(ctx, CompressionSummarize, compressIntent{force: true}); err != nil {
 		if ctx.Err() == nil {

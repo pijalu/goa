@@ -26,6 +26,9 @@ type AgentConfig struct {
 	Temperature     float64
 	ReasoningEffort agentic.ReasoningEffort
 	AllowedTools    []string // if non-empty, restrict available tools to these names
+	// IdleSummarize, when non-nil, overrides the pool's inherited idle-summarize
+	// policy for this role (nil keeps CompressionConfigFor settings).
+	IdleSummarize *agentic.IdleSummarizeConfig
 }
 
 // AgentPool lazily creates and caches agents for different roles.
@@ -402,6 +405,9 @@ func (p *AgentPool) assembleConfig(mdl provider.Model, cfg AgentConfig, systemPr
 	ac.StickyProvider = p.stickyProvider
 	p.mu.Unlock()
 	p.inheritGoaConfig(&ac, cfg)
+	if cfg.IdleSummarize != nil {
+		ac.ContextCompression.IdleSummarize = *cfg.IdleSummarize
+	}
 	return ac
 }
 
