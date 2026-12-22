@@ -28,23 +28,6 @@ per item with a short title, the observed behavior, and the expected behavior.
 
 # To fix
 
-## B1 — `/orchestrate template` completion shows placeholders and `::` separators
-- Observed: `/orchestrate::template:` proposes `/orchestrate::template: select an orchestration template` and `/orchestrate::template:normal ...` (double colon separator + non-template placeholder row).
-- Expected: completions under `template` / `template:` propose only existing template IDs (including built-in `default` unless overridden), with a single `:` separator and no duplicate or bare placeholder rows.
-- Root cause:
-  - `core/commands/orchestrate_template.go` `orchestrateTemplateCompletions`, `orchestrateRootCompletions`, `orchestrateScopedTemplateCompletions` emit bare `{Value: formPrefix}` rows, `:template:<id>` values, and `"template:"` placeholders.
-  - `tui/autocomplete.go` `expandArg` unconditionally prepends `cmdName + ":"` so values starting with `:` become `cmd::...`, and appends nested completions without deduplicating.
-- Plan (SOLID):
-  1. In `tui/autocomplete.go`, join command and arg values with a single colon helper (`joinCommandValue`), trim leading colons from expanded values, and dedupe expanded items by `Value` in `completeArgs`.
-  2. Rewrite orchestrate template/root/scoped completion builders to produce clean relative arg values (`template:<id>`, `new:template:<id>`, `manage`, `list`, `resume`, `delete`, `steer`, `tab`, `browser`, `new`) filtered by user prefix after normalizing leading `:`. Never emit `:template:<id>` or bare `template:` values.
-  3. Source template IDs from `config.EffectiveOrchestratorTemplates(ctx.Config.Orchestrator)` so built-in `default` is proposed once.
-  4. Keep command parser (`Parse` / subcommand resolution) accepting legacy typed forms (`:template:<id>`, `template:<id>`, space-separated).
-- Tests:
-  - Update `TestOrchestrateTemplateCompletions` in `core/commands/orchestrate_template_input_test.go` for user-requested clean values; assert every proposed value has no `::`, does not equal `template:` or `:template:`, and every `template:<id>` references an existing template.
-  - Add `tui/autocomplete_test.go` cases for arg values starting with `:` and nested expansion duplicates.
-  - Verify `/orchestrate template` and `/orchestrate::template:` return only existing template completions.
-- Validation: run `go test -count=1 -race -timeout 90s ./tui ./core/commands`; filmstrip/headless TUI completion check on `/orchestrate::template:` showing one `:` and template names only; run quality tools separately.
-
 ## B7 — `/orchestrator` direct flow, `/orchestrate:manage`, role prompts, `entry_role`, built-in default template
 - Observed: `/orchestrator` unknown; bare `/orchestrate` opens management menu; role-add wizard asks only name/model/thinking (no role prompt); no way to configure which role/model receives user request besides fixed literal `orchestrator`; no built-in `orchestrator–executor–reviewer` template bound to main model.
 - Expected (per user):
