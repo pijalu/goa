@@ -20,7 +20,19 @@
 #   E2E_ROOT=/tmp/my-run GOA_WEB_PORT=8199 e2e/w1_webui_browser.sh
 #
 # Env overrides: GOA_BIN, E2E_ROOT, GOA_WEB_PORT, AGENT_BROWSER_BIN,
-# GOA_WEB_PROVIDER, GOA_WEB_MODEL.
+# GOA_WEB_PROVIDER, GOA_WEB_MODEL, GOA_WEB_WIRE_MODEL.
+#
+# Status-bar pin note: the footer renders the RESOLVED API model name
+# (ProviderManager.ResolveModelName: models[].model for the config ID, else the
+# ID itself), e.g. configured k3-2-flash renders as (kimi-code) k3.2-flash.
+# EXPECTED_MODEL_NAME resolves that wire name the same way (or override with
+# GOA_WEB_WIRE_MODEL).
+#
+# Streaming note: a live model may deliver a short reply in one SSE content
+# delta, so 0 -> 6 line growth without intermediate samples is correct there.
+# This script checks live monotonic growth to the full reply; multi-chunk
+# intermediate paint growth is asserted deterministically with paced SSE
+# chunks by e2e/w4_webui_streaming_mock.sh.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -33,6 +45,31 @@ command -v "$AGENT_BROWSER_BIN" >/dev/null || command -v /opt/homebrew/bin/agent
 # The pinned model. Nothing else may answer during this scenario.
 export GOA_ACTIVE_PROVIDER="${GOA_WEB_PROVIDER:-opencode-go}"
 export GOA_ACTIVE_MODEL="${GOA_WEB_MODEL:-space-bunny-free}"
+
+EXPECTED_MODEL_NAME="${GOA_WEB_WIRE_MODEL:-}"
+if [ -z "$EXPECTED_MODEL_NAME" ]; then
+  EXPECTED_MODEL_NAME="$(ruby -ryaml -e '
+    id = ARGV[0]
+    models = []
+    [File.expand_path("~/.goa/config.yaml"), ".goa/config.yaml", ".goa/config.local.yaml"].each do |p|
+      next unless File.file?(p)
+      cfg = YAML.load_file(p) || {}
+      (cfg["models"] || []).each do |m|
+        idx = models.index { |x| x["id"] == m["id"] }
+        if idx then models[idx] = m else models << m end
+      end
+    end
+    m = models.find { |x| x["id"] == id }
+    puts((m && m["model"] && !m["model"].empty?) ? m["model"] : id)
+  ' "$GOA_ACTIVE_MODEL" 2>/dev/null || printf '%s' "$GOA_ACTIVE_MODEL")"
+fi
+[ -n "$EXPECTED_MODEL_NAME" ] || EXPECTED_MODEL_NAME="$GOA_ACTIVE_MODEL"
+case "$EXPECTED_MODEL_NAME" in
+  "$GOA_ACTIVE_PROVIDER/"*) PIN_TEXT="$EXPECTED_MODEL_NAME" ;;
+  *) PIN_TEXT="($GOA_ACTIVE_PROVIDER) $EXPECTED_MODEL_NAME" ;;
+esac
+export EXPECTED_MODEL_NAME PIN_TEXT
+log "pinned wire model display: $PIN_TEXT"
 
 WEB_PORT="${GOA_WEB_PORT:-8099}"
 SHOT_DIR="$E2E_ROOT/shots"
@@ -107,10 +144,10 @@ wait_for "document.getElementById('status').dataset.state==='live'" 30 \
 record page_live PASS "status live"
 
 # The status bar is the model's own identity line: this is the pin assertion.
-if wait_for "document.getElementById('grid').innerText.indexOf('($GOA_ACTIVE_PROVIDER) $GOA_ACTIVE_MODEL')>=0" 60; then
-  record pinned_model PASS "status bar shows ($GOA_ACTIVE_PROVIDER) $GOA_ACTIVE_MODEL"
+if wait_for "document.getElementById('grid').innerText.indexOf('$PIN_TEXT')>=0" 60; then
+  record pinned_model PASS "status bar shows $PIN_TEXT"
 else
-  record pinned_model FAIL "status bar never showed the pinned model"
+  record pinned_model FAIL "status bar never showed $PIN_TEXT"
 fi
 shot 01-boot
 
@@ -144,13 +181,23 @@ var iv=setInterval(function(){var n=cnt();
 if(seen.length===0||seen[seen.length-1]!==n){seen.push(n)}
 var el=Date.now()-t0;
 if((n>=6&&el>3000)||el>180000){clearInterval(iv);res(JSON.stringify(seen))}},60)})")"
-# `seen` is already deduped by the guard above; a genuine stream shows more
-# than one non-zero level (0 -> mid -> final), never a single jump to final.
-DISTINCT="$(printf '%s' "$STREAM_JSON" | tr -cd ',' | wc -c | tr -d ' ')"
-if [ "${DISTINCT:-0}" -ge 2 ]; then
-  record streaming PASS "grid grew in $((DISTINCT + 1)) steps: $STREAM_JSON"
+# Live providers may deliver all 6 lines in one SSE delta (observed 1x35B on
+# k3.2-flash), which legitimately paints once (0 -> 6). Require growth from a
+# pre-completion level to the complete 6 lines with non-decreasing levels;
+# multi-chunk intermediate paint growth is verified by w4_webui_streaming_mock.sh.
+if python3 - "$STREAM_JSON" <<'PY'
+import json, sys
+s = json.loads(sys.argv[1])
+if isinstance(s, str):
+    s = json.loads(s)
+ok = (isinstance(s, list) and len(s) >= 2 and s[0] < 6 and s[-1] == 6
+      and all(b >= a for a, b in zip(s, s[1:])))
+sys.exit(0 if ok else 1)
+PY
+then
+  record streaming PASS "streamed reply grew monotonically to 6/6 lines: $STREAM_JSON (multi-chunk growth: w4_webui_streaming_mock.sh)"
 else
-  record streaming FAIL "no incremental growth: $STREAM_JSON"
+  record streaming FAIL "reply never reached 6/6 lines monotonically: $STREAM_JSON"
 fi
 shot 04-stream
 
@@ -188,10 +235,10 @@ wait_for "document.getElementById('grid').innerText.indexOf('search>')<0" 15 \
 shot 07-after-escape
 
 # The pin must survive every command above.
-if wait_for "document.getElementById('grid').innerText.indexOf('($GOA_ACTIVE_PROVIDER) $GOA_ACTIVE_MODEL')>=0" 15; then
-  record pin_held PASS "model still pinned after commands"
+if wait_for "document.getElementById('grid').innerText.indexOf('$PIN_TEXT')>=0" 15; then
+  record pin_held PASS "model still pinned after commands ($PIN_TEXT)"
 else
-  record pin_held FAIL "model pin lost"
+  record pin_held FAIL "model pin lost (want $PIN_TEXT)"
 fi
 
 # ---------------------------------------------------------------- page mechanics
@@ -306,8 +353,8 @@ BAND="$(abq "(function(){var s=document.getElementById('screen'),r=document.getE
 var rect=s.getBoundingClientRect(),n=r.children.length,inside=true,overlap=false;
 for(var i=0;i<n;i++){var b=r.children[i].getBoundingClientRect();if(b.top<rect.top-0.5||b.bottom>rect.bottom+0.5){inside=false}}
 if(r.getBoundingClientRect().bottom>st.getBoundingClientRect().top+0.5){overlap=true}
-return JSON.stringify({rows:n,inside:inside,overlap:overlap,model:r.children[n-1].innerText.trim(),status:r.children[n-2].innerText.trim()})})()" || echo '{}')"
-if has "$BAND" '"inside":true' && has "$BAND" '"overlap":false' && has "$BAND" "$GOA_ACTIVE_MODEL"; then
+return JSON.stringify({rows:n,inside:inside,overlap:overlap,pin:r.children[n-1].innerText.indexOf('$PIN_TEXT')>=0,model:r.children[n-1].innerText.trim(),status:r.children[n-2].innerText.trim()})})()" || echo '{}')"
+if has "$BAND" '"inside":true' && has "$BAND" '"overlap":false' && has "$BAND" '"pin":true'; then
   record footer_band PASS "$(jnum "$BAND" rows) rows all inside the viewport, model line last"
 else
   record footer_band FAIL "footer band outside the viewport or clipped: $BAND"

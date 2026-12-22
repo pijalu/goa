@@ -77,7 +77,20 @@ log "starting 'goa server' (blocks plane) on 127.0.0.1:$WEB_PORT"
 "$GOA_BIN" server --server-addr "127.0.0.1:$WEB_PORT" \
   > "$E2E_ROOT/webui-blocks.log" 2>&1 &
 WEB_PID=$!
-cleanup() { kill -9 "$WEB_PID" 2>/dev/null || true; }
+cleanup() {
+  # Close this run's browser session too — otherwise Chrome and the
+  # agent-browser session outlive the server until the daemon's idle timeout.
+  AGENT_BROWSER_SESSION="$SESSION" "$AGENT_BROWSER_BIN" close >/dev/null 2>&1 || true
+  if [ -n "${WEB_PID:-}" ]; then
+    kill "$WEB_PID" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 "$WEB_PID" 2>/dev/null || break
+      sleep 0.2
+    done
+    kill -9 "$WEB_PID" 2>/dev/null || true
+    wait "$WEB_PID" 2>/dev/null || true
+  fi
+}
 trap cleanup EXIT
 
 SESSION_URL=""

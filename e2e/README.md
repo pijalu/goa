@@ -23,6 +23,10 @@ e2e/run_all.sh
 
 # or a single scenario against a fresh fake project
 E2E_ROOT=/tmp/goa-e2e/t1 bash e2e/t1_orchestration.sh
+
+# T1..T4 plumbing/lifecycle checks with NO local model weights (scripted loopback
+# mock LLM via LMS_URL; t1..t4 scripts run unchanged — does NOT test model quality):
+E2E_ROOT=/tmp/goa-e2e/t-mock-1 bash e2e/t_series_mock.sh
 ```
 
 Artifacts (fake projects, configs, `events.jsonl`, headless logs, raw TUI
@@ -56,7 +60,16 @@ MOCK_LLM_PORT=8017 python3 e2e/mockllm/server.py &
 
 Env: `MOCK_LLM_HOST`, `MOCK_LLM_PORT`, `MOCK_MODEL_ID`,
 `MOCK_CONTEXT_LENGTH`, `MOCK_FILLER_KB`, `MOCK_LLM_LOG` (request log path;
-unset = silent). Point a throwaway project at it with
+unset = silent), `MOCK_STREAM_CHUNK_DELAY_MS` (pause between streamed SSE
+chunks, default `0`; >0 produces a paced stream for deterministic multi-step
+rendering checks). Script rules also support `tool_once: true` to chain steps:
+a `tool_once` rule is skipped once a prior assistant turn already called its
+tool **with the same `args`**, so two steps through the same `tool` proxy
+(search, then `exec` with different `args`) chain cleanly. Rules also accept
+`not_match` (a string or list of substrings) to skip a rule when any of those
+substrings appears in the user text — useful for multi-turn loops where an
+objective marker stays in `user_text` on later turns.
+Point a throwaway project at it with
 `providers: [{id: mock, endpoint: http://127.0.0.1:8017/v1}]`.
 
 ## Deterministic orchestration-template suites (no LM Studio, no credentials)
@@ -172,8 +185,16 @@ for WebUI).
 | `t1_orchestration.sh` | Orchestrate: qwen hub, qwythos reviewer, gemma coder | seeded run + `goa --orchestrate <run-id>` headless |
 | `t2_companion.sh` | Companion qwen+qwythos, agent-driven **and** framework-driven | seeded `state.json` headless + `ptydrive` TUI `/companion:framework` |
 | `t3_goals_companion.sh` | Goals + companion | `goa --goal` headless with seeded companion |
-| `t4_all.sh` | Orchestration + goals + companion | `ptydrive` TUI `/orchestrate:new` (binds a goal) with seeded companion |
+| `t4_all.sh` | Orchestration + goals + companion | `ptydrive` TUI `/orchestrate:new` → selects `Legacy roles / active model` in the template picker (binds a goal) with seeded companion |
 | `t5_imagegen.sh` | `generate_image` through a text-only chat model | headless `tool` proxy discovery (`tool` search) + one real generation through `tool` exec (free on a Codex login; `GOA_IMAGE_E2E=1` allows a paid provider) |
+
+`e2e/t_series_mock.sh` runs the `t1`–`t4` scripts directly (each in its own process group,
+with per-script timeout and full teardown) against one loopback `mockllm`
+pointed to by `LMS_URL`. Use it when LM Studio chat weights are not installed:
+it exercises real orchestration, goal binding/lifecycle, agent-driven and
+framework companion review, TUI pickers, and `tool`-proxy `request_review`
+plumbing deterministically. It is **not** a substitute for a real local-model
+run of `run_all.sh`.
 
 ## Live / spend (`imagegen_probe.sh`)
 
@@ -245,20 +266,44 @@ is pinned through the environment only —
 `GOA_ACTIVE_PROVIDER=opencode-go`, `GOA_ACTIVE_MODEL=space-bunny-free`
 (override with `GOA_WEB_PROVIDER` / `GOA_WEB_MODEL`) — because the config
 cascade lets env win over every file layer, so the run cannot silently answer
-with whatever model you last used.
+with whatever model you last used. The status bar shows the **resolved wire
+model name** (`ResolveModelName`: `models[].model` for the configured `id`,
+else the `id`), which `w1` resolves from merged config (`GOA_WEB_WIRE_MODEL`
+overrides).
 
 Assertions (each one is a `PASS`/`FAIL` line in `results.tsv`, with a
 screenshot per stage under `shots/`): page reaches `#status[data-state=live]`,
-the pinned model appears in the status bar, a tool call (`$ echo G7-E2E-OK`) and
-the model's reply are rendered, the grid **grows incrementally** while a turn is
-in flight (sampled from inside the page, not from the shell), `/help` lists
-commands, `/config` opens and its `›` selector moves on `ArrowDown`, the type
-filter narrows the list, `Escape` closes it, and the model pin still holds.
+the pinned model's wire name appears in the status bar, a tool call
+(`$ echo G7-E2E-OK`) and the model's reply are rendered, the streamed reply
+grows monotonically from a pre-completion level to all 6 target lines (a fast
+live model can send all 6 lines in one SSE delta — multi-chunk intermediate
+paint growth is asserted deterministically by `w4_webui_streaming_mock.sh`),
+`/help` lists commands, `/config` opens and its `›` selector moves on
+`ArrowDown`, the type filter narrows the list, `Escape` closes it, and the model
+pin still holds.
 
 Typing note: `agent-browser keyboard type` uses `Input.insertText`, which fires
 no `keydown`, and `internal/webui/assets/app.js` deliberately sends *key
 descriptors* to the server (the server owns the byte table). The script
 therefore types character by character with `press`.
+
+## Paced WebUI streaming growth (`w4_webui_streaming_mock.sh`)
+
+`e2e/w4_webui_streaming_mock.sh` proves incremental DOM rendering during an
+in-flight turn **without any external provider or timing luck**: it runs a
+loopback `mockllm` with `MOCK_STREAM_CHUNK_DELAY_MS=45` and small SSE chunks
+(16 unique line tokens over ~1.5 s), an owned `goa server` on the default
+blocks plane in an isolated `HOME`/`GOA_HOME`/project with dummy `mock-key`, and
+headless Chromium via `agent-browser` on a dedicated short
+`AGENT_BROWSER_SOCKET_DIR`. An in-page 20 ms collector (installed before
+`Enter`) samples assistant block text and asserts `streaming_incremental`
+(≥3 non-decreasing sample levels, 0 → partial → all 16 tokens) and
+`complete_reply_rendered`, then tears down and verifies Chrome, daemons,
+server PID, and mock/web ports.
+
+```bash
+e2e/w4_webui_streaming_mock.sh
+```
 
 ## Attach & multi-project contract (`w3_attach_multiproject.sh`)
 
@@ -312,8 +357,10 @@ Suite hygiene — keep these properties when editing:
 * **Real pids**: children spawn with `exec` so the pidfile records the goa
   process, not a wrapper shell — `stop_supervisor` must kill what is running.
 * **EXIT trap**: every started process is stopped on *any* exit path; the
-  shutdown check is scoped to this run's ports and Unix-socket children (an
-  unrelated goa process elsewhere on the machine is not this suite's leak).
+  shutdown check is scoped to this run's ports and the Unix-socket child
+  processes under socket directories recorded from this run's supervisors
+  (never a machine-wide `pkill`/`ps` match on `unix://`, so an unrelated goa
+  server on the machine is neither killed nor mistaken for this suite's leak).
 * **pipefail discipline**: `grep` exits 1 on no-match — guard counts with
   `|| true`, or the suite dies exactly when the expected outcome (zero
   leftover processes) happens.
