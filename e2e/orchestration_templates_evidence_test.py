@@ -28,6 +28,23 @@ class EvidenceHelperTests(unittest.TestCase):
             line = "\t".join(ev.clean_field(c) for c in rows[1])
             self.assertEqual(len(line.split("\t")), 5)
 
+    def test_write_outputs_results_tsv_headerless_pass_fail_in_col4(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rows = [
+                ("tui", "s1", "a1", "pass", "ok"),
+                ("runner", "cleanup", "c1", "fail", "pid still alive"),
+            ]
+            ev.write_outputs(root, rows, {"ok": False}, {"ok": False})
+            lines = (root / "results.tsv").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), len(rows))
+            for line, row in zip(lines, rows):
+                fields = line.split("\t")
+                self.assertEqual(len(fields), 5)
+                self.assertIn(fields[3], ("pass", "fail"))
+                self.assertEqual(fields, list(row))
+            self.assertIn("Headerless", (root / "README.txt").read_text(encoding="utf-8"))
+
     def test_missing_results_tsv_reports_zero_rows(self):
         with tempfile.TemporaryDirectory() as td:
             rows, passes, fails = ev.merge_subsuite_rows(Path(td), "webui")

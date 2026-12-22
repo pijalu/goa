@@ -11,7 +11,7 @@
 # scrubbed environment, then independently verifies evidence (loopback-only
 # endpoints, dummy mock-key only, no credential patterns, all owned PIDs dead,
 # all test ports free, no leftover agent-browser template sessions) and writes:
-#   $OUT_DIR/results.tsv    — suite<TAB>scenario<TAB>assertion<TAB>pass|fail<TAB>detail
+#   $OUT_DIR/results.tsv    — headerless suite<TAB>scenario<TAB>assertion<TAB>pass|fail<TAB>detail
 #   $OUT_DIR/summary.json   — machine-readable summary and verification facts
 #   $OUT_DIR/verification.json
 #   $OUT_DIR/README.txt

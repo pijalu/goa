@@ -443,8 +443,9 @@ def check_cleanup(out_dir: Path, args, ports: set[int]) -> dict:
 
 
 def write_outputs(out_dir: Path, rows: list[tuple], summary: dict, verification: dict) -> None:
+    # Headerless by contract (see README.txt): col 4 is literally pass|fail on
+    # every line so column-oriented status checks never trip on a header label.
     with (out_dir / "results.tsv").open("w", encoding="utf-8") as f:
-        f.write("suite\tscenario\tassertion\tstatus\tdetail\n")
         for r in rows:
             f.write("\t".join(clean_field(c) for c in r) + "\n")
 
@@ -461,8 +462,8 @@ def write_outputs(out_dir: Path, rows: list[tuple], summary: dict, verification:
         "  - Native PTY TUI:  e2e/template_tui_mock.sh (e2e/ptydrive + mockllm on 127.0.0.1).\n"
         "  - Headless WebUI:  e2e/template_webui_mock.sh (goa server + headless Chromium via agent-browser).\n\n"
         "Files:\n"
-        "  results.tsv        Combined assertions: suite<TAB>scenario<TAB>assertion<TAB>pass|fail<TAB>detail.\n"
-        "                     Status column is lowercase 'pass' or 'fail'.\n"
+        "  results.tsv        Headerless combined assertions: suite<TAB>scenario<TAB>assertion<TAB>pass|fail<TAB>detail.\n"
+        "                     Status column (col 4) is lowercase 'pass' or 'fail' on every line.\n"
         "  summary.json       Aggregate pass/fail counts, exit codes, and environment/cleanup facts.\n"
         "  verification.json  Detailed loopback, credential-scan, PID, port, and browser cleanup checks.\n"
         "  env_audit.json     Names (never values) of environment variables visible in scrubbed child env.\n"
