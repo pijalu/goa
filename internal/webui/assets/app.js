@@ -252,6 +252,13 @@
   // burst of frames produces ONE scroll, and the scrollHeight read that forces
   // layout happens once per painted frame instead of once per message.
   var tailQueued = false;
+  // lastProgrammaticTop is the exact scrollTop our own code last assigned (-1
+  // once the user moves the view or detaches). A programmatic scroll's scroll
+  // event fires on the NEXT frame's scroll steps, BEFORE that frame's rAF
+  // callbacks: if output appended in between, scrollHeight grew while scrollTop
+  // still equals lastProgrammaticTop. Only an offset different from our own
+  // assignment is a user scroll.
+  var lastProgrammaticTop = -1;
 
   function followTail() {
     if (!following || tailQueued) return;
@@ -260,6 +267,7 @@
       tailQueued = false;
       if (!following) return;
       screenEl.scrollTop = screenEl.scrollHeight;
+      lastProgrammaticTop = screenEl.scrollTop;
     });
   }
 
@@ -294,6 +302,7 @@
     if (wasFollowing && screenEl) {
       following = true;
       screenEl.scrollTop = screenEl.scrollHeight;
+      lastProgrammaticTop = screenEl.scrollTop;
     }
   }
 
@@ -1675,7 +1684,19 @@
   // element that actually scrolls — not on the transcript list inside it.
   if (screenEl) {
     screenEl.addEventListener("scroll", function () {
-      following = atBottom();
+      if (atBottom()) {
+        following = true;
+        lastProgrammaticTop = screenEl.scrollTop;
+        return;
+      }
+      if (following && lastProgrammaticTop >= 0 && screenEl.scrollTop === lastProgrammaticTop) {
+        // Late delivery of our own scroll after output grew below: still
+        // following, and the queued (or newly queued) rAF pulls to the bottom.
+        followTail();
+        return;
+      }
+      following = false;
+      lastProgrammaticTop = -1;
     }, { passive: true });
   }
 

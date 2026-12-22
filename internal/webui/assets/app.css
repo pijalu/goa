@@ -68,6 +68,9 @@ body {
   inset: 0 0 var(--status-h, 24px) 0;
   overflow-y: auto;
   overflow-x: hidden;
+  /* app.js owns scroll offset compensation (trimTranscript) and follow-tail;
+     browser scroll anchoring would move scrollTop behind both. */
+  overflow-anchor: none;
   display: flex;
   flex-direction: column;
 }
