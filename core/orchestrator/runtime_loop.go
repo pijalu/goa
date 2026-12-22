@@ -33,13 +33,14 @@ func (r *Runtime) runOrchestratorLoop(ctx context.Context, objective string) err
 	// byte-exact appends of one prefix and hit the provider cache instead of
 	// cold-starting a fresh agent per turn. The pool slot is held for the run's
 	// duration and released on every exit path.
-	h, err := r.acquireRole(ctx, "orchestrator")
+	coord := r.coordinatorRole()
+	h, err := r.acquireRole(ctx, coord)
 	if err != nil {
 		return err
 	}
 	defer r.pool.Release(h)
 
-	prompt := r.renderRolePrompt("orchestrator", objective)
+	prompt := r.renderRolePrompt(coord, objective)
 	if prompt == "" {
 		prompt = objective
 	}
@@ -122,7 +123,7 @@ func (r *Runtime) waitForUserAnswer(ctx context.Context) error {
 	r.orchSteerMu.Unlock()
 	r.loopMu.Unlock()
 
-	r.emit(Event{Type: EventLoopState, Role: "orchestrator",
+	r.emit(Event{Type: EventLoopState, Role: r.coordinatorRole(),
 		Payload: map[string]any{"state": "paused_for_user"}})
 
 	select {
@@ -150,14 +151,16 @@ func (r *Runtime) buildSpecialistResultsPrompt() string {
 	}
 	if p := r.renderPrompt("hub_continuation", map[string]any{
 		"Objective":   r.objective,
+		"Coordinator": r.coordinatorRole(),
+		"Roles":       r.specialistRosterText(),
 		"Specialists": section,
 	}); p != "" {
 		return p
 	}
 	// Inline fallback when the template is unavailable: keep the prompt
-	// self-contained (objective + outputs + guidance).
-	return "Current objective: " + r.objective + "\n\n" + section +
-		"\n\nContinue toward the objective: delegate remaining sub-tasks, rework unsatisfactory output, ask the user, or provide the final answer."
+	// self-contained (objective + outputs + guidance) and the marker literal.
+	return "Current objective: " + r.objective + "\n\nSpecialist outputs:\n" + specialists +
+		"\n\nContinue toward the objective from each report's STATUS: PASS/ISSUES/BLOCKED line: delegate remaining sub-tasks, rework on ISSUES with concrete feedback, ask the user, or provide an honest evidence-based final answer."
 }
 
 // AskUser records that the orchestrator asked the user a question. The loop
@@ -171,7 +174,7 @@ func (r *Runtime) AskUser(question string) {
 		r.resumeCh = make(chan struct{})
 	}
 	r.loopMu.Unlock()
-	r.emit(Event{Type: EventAskUser, Role: "orchestrator",
+	r.emit(Event{Type: EventAskUser, Role: r.coordinatorRole(),
 		Payload: map[string]any{"question": question}})
 }
 
@@ -225,7 +228,7 @@ func (r *Runtime) driveOne(ctx context.Context, role, prompt string) error {
 	// run (fanout/pipeline). The orchestrator role is always re-driven (it is
 	// the hub entry point); hub specialist delegations are dynamic and are
 	// not skipped.
-	if role != "orchestrator" {
+	if role != r.coordinatorRole() {
 		if agentID, msg, ok := r.resumeFinishedRole(role); ok {
 			r.resumeSkip(role, agentID, msg)
 			return nil
@@ -239,8 +242,18 @@ func (r *Runtime) renderRolePrompt(role, prompt string) string {
 	role = config.CanonicalOrchestratorRoleName(role)
 	switch r.topology {
 	case TopologyHub:
-		if role == "orchestrator" {
-			return r.renderPrompt("hub_orchestrator", map[string]any{"Objective": prompt})
+		if role == r.coordinatorRole() {
+			// hub_orchestrator is the coordinator's SYSTEM prompt (see
+			// orchestratorSystemPrompt); the kickoff user turn renders
+			// hub_objective so the workflow is not duplicated or misplaced.
+			if p := r.renderPrompt("hub_objective", map[string]any{
+				"Objective":   prompt,
+				"Coordinator": r.coordinatorRole(),
+				"Roles":       r.specialistRosterText(),
+			}); p != "" {
+				return p
+			}
+			return prompt
 		}
 		return r.renderPrompt("fanout_role", map[string]any{"Objective": prompt})
 	case TopologyPipeline:
@@ -279,10 +292,49 @@ func (r *Runtime) acquireRole(ctx context.Context, role string) (*AgentHandle, e
 	// For the orchestrator role, drain any pending user steering that arrived
 	// while no handle was live (e.g., during an ask_user pause or between
 	// turns). This keeps the conversation alive across loop iterations.
-	if role == "orchestrator" {
+	if role == r.coordinatorRole() {
 		r.drainOrchestratorSteering(h)
 	}
 	return h, nil
+}
+
+// specialistRosterText renders a sorted `- role: summary` list of non-coordinator
+// roles for kickoff and continuation templates.
+func (r *Runtime) specialistRosterText() string {
+	norm := config.NormalizeOrchestratorRoles(r.cfg.Roles)
+	coord := r.coordinatorRole()
+	names := make([]string, 0, len(norm))
+	for name := range norm {
+		if name == coord || name == "orchestrator" {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for i, name := range names {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintf(&b, "- %s: %s", name, rolePromptSummary(norm[name].Prompt))
+	}
+	return b.String()
+}
+
+func rolePromptSummary(prompt string) string {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return "configured specialist role"
+	}
+	line := strings.TrimSpace(strings.TrimLeft(strings.SplitN(prompt, "\n", 2)[0], "#"))
+	runes := []rune(line)
+	if len(runes) > 140 {
+		line = string(runes[:140]) + "…"
+	}
+	if line == "" {
+		return "configured specialist role"
+	}
+	return line
 }
 
 // drainOrchestratorSteering moves buffered user steering for the orchestrator

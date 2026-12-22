@@ -32,10 +32,11 @@ import (
 // agent's output observer is translated into orchestrator AgentStats updates
 // and AgentMessage events, so the runtime and TUI see uniform progress.
 type OrchestratorAdapter struct {
-	pool      *multiagent.AgentPool
-	cfg       *config.Config
-	promptDir string
-	tel       orchestrator.Telemetry
+	pool              *multiagent.AgentPool
+	cfg               *config.Config
+	promptDir         string
+	tel               orchestrator.Telemetry
+	basePromptBuilder func(role string) string
 }
 
 // NewOrchestratorAdapter constructs an adapter over an existing multiagent pool.
@@ -49,6 +50,27 @@ func NewOrchestratorAdapter(pool *multiagent.AgentPool, cfg *config.Config, prom
 
 // SetTelemetry attaches a lifecycle tracker to every Runtime this adapter builds.
 func (a *OrchestratorAdapter) SetTelemetry(t orchestrator.Telemetry) { a.tel = t }
+
+// SetBasePromptBuilder installs a function returning the shared project/tool
+// context (AGENTS.md, tool usage rules, workspace scope) appended to each role's
+// system prompt. Computed once per agent creation so it stays static per agent.
+func (a *OrchestratorAdapter) SetBasePromptBuilder(fn func(role string) string) {
+	a.basePromptBuilder = fn
+}
+
+func (a *OrchestratorAdapter) baseContextForRole(role string) string {
+	if a.basePromptBuilder != nil {
+		return strings.TrimSpace(a.basePromptBuilder(role))
+	}
+	return defaultWorkspaceScope()
+}
+
+func (a *OrchestratorAdapter) poolToolNames() []string {
+	if a.pool == nil {
+		return nil
+	}
+	return a.pool.ToolNames()
+}
 
 // NewRuntime builds a fully-wired orchestrator.Runtime from the orchestrator
 // config section. The event store is rooted at rootDir (typically ".goa/orchestrator").
@@ -113,22 +135,57 @@ func (f *runtimeAgentFactory) build(role, model string, opts orchestrator.Acquir
 	return h, nil
 }
 
+// coordinatorRole returns the canonical request-receiving role for this run.
+func (f *runtimeAgentFactory) coordinatorRole() string {
+	return "orchestrator"
+}
+
 func (f *runtimeAgentFactory) agentConfig(role, model string) multiagent.AgentConfig {
 	role = config.CanonicalOrchestratorRoleName(role)
 	rcfg := f.oCfg.Roles[role]
 	idle := orchestratorIdleSummarizeConfig(f.oCfg, f.adapter.cfg)
+	isCoordinator := role == f.coordinatorRole()
+	baseCtx := f.adapter.baseContextForRole(role)
 	return multiagent.AgentConfig{
-		ModelName:     model,
-		ProviderID:    rcfg.Provider,
-		AllowedTools:  rcfg.AllowedTools,
-		SystemPrompt:  specialistSystemPrompt(role, f.adapter.promptDir, rcfg.Prompt),
-		IdleSummarize: &idle,
+		ModelName:  model,
+		ProviderID: rcfg.Provider,
+		AllowedTools: toolsForRole(
+			rcfg.AllowedTools, f.adapter.poolToolNames(), isCoordinator,
+		),
+		ExactAllowedTools: isCoordinator,
+		SystemPrompt:      f.systemPromptForRole(role, rcfg, baseCtx),
+		IdleSummarize:     &idle,
 		// A role's explicit thinking_level is a role override: it wins over the
 		// model's own level on the wire (via StreamOptionsForRole) AND on the
 		// display side, so two roles on the same model can run at different
 		// levels. Empty leaves the per-model resolution to the pool.
 		ReasoningEffort: agentic.ReasoningEffort(rcfg.ThinkingLevel),
 	}
+}
+
+func (f *runtimeAgentFactory) systemPromptForRole(role string, rcfg config.OrchestratorRole, baseCtx string) string {
+	if role == f.coordinatorRole() {
+		return orchestratorSystemPrompt(coordinatorPromptSpec{
+			Role:         role,
+			PromptDir:    f.adapter.promptDir,
+			InlinePrompt: rcfg.Prompt,
+			Roles:        f.oCfg.Roles,
+			BaseContext:  baseCtx,
+		})
+	}
+	spec := specialistSystemPrompt(role, f.adapter.promptDir, rcfg.Prompt)
+	if spec == "" {
+		// Never fall back to the pool's generic 54-char role prompt: always give
+		// the specialist its role focus and handoff contract.
+		spec = defaultRoleFocus(role) + "\n\nReport to the orchestrator with a self-contained final message."
+		if instr := roleInstructions(role, f.adapter.promptDir, rcfg.Prompt); instr != "" {
+			spec += "\n\nYour role instructions:\n\n" + instr
+		}
+	}
+	if strings.TrimSpace(baseCtx) != "" {
+		return strings.TrimRight(spec, "\n") + "\n\n" + strings.TrimSpace(baseCtx)
+	}
+	return spec
 }
 
 // defaultOrchestratorIdleSummarizeSeconds is the orchestration idle-wait
@@ -169,8 +226,8 @@ func orchestratorIdleSummarizeConfig(oCfg config.OrchestratorConfig, cfg *config
 // self-contained results to the orchestrator, followed by the role's OWN
 // instructions (roleInstructions) when it has any — a user-defined tester role
 // can be told to run the test suite, a reviewer to gate on a checklist. The
-// orchestrator role and an unrenderable template return "" so the pool's own
-// role-prompt resolution applies.
+// orchestrator role and an unrenderable template return "" (the coordinator
+// system prompt is built by orchestratorSystemPrompt instead).
 func specialistSystemPrompt(role, promptDir, inlinePrompt string) string {
 	role = config.CanonicalOrchestratorRoleName(role)
 	if role == "orchestrator" {
@@ -184,7 +241,11 @@ func specialistSystemPrompt(role, promptDir, inlinePrompt string) string {
 	if err != nil {
 		return ""
 	}
-	data := map[string]any{"Role": role, "Instructions": roleInstructions(role, promptDir, inlinePrompt)}
+	data := map[string]any{
+		"Role":         role,
+		"RoleFocus":    defaultRoleFocus(role),
+		"Instructions": roleInstructions(role, promptDir, inlinePrompt),
+	}
 	var buf strings.Builder
 	if err := t.Execute(&buf, data); err != nil {
 		return ""
@@ -221,7 +282,7 @@ func (f *runtimeAgentFactory) acquire(role string, maCfg multiagent.AgentConfig,
 	// orchestrator handle for the whole run (core/orchestrator C1), so the
 	// factory builds it once and never sees a second acquisition. Specialists
 	// are pooled for reuse across sequential delegations.
-	if role != "orchestrator" && !fresh {
+	if role != f.coordinatorRole() && !fresh {
 		f.mu.Lock()
 		if pool := f.pool[role]; len(pool) > 0 {
 			pa := pool[0]
@@ -242,7 +303,7 @@ func (f *runtimeAgentFactory) acquire(role string, maCfg multiagent.AgentConfig,
 
 func (f *runtimeAgentFactory) release(role string, agent *agentic.Agent, maCfg multiagent.AgentConfig) {
 	role = config.CanonicalOrchestratorRoleName(role)
-	if role == "orchestrator" {
+	if role == f.coordinatorRole() {
 		return
 	}
 	pa := pooledAgent{agent: agent, cfg: maCfg}
@@ -267,16 +328,40 @@ func (f *runtimeAgentFactory) newHandle(role, model string, agent *agentic.Agent
 		return agent.Run(ctx, prompt)
 	}
 
-	if role == "orchestrator" {
-		cur := append([]agentic.Tool{}, agent.Tools()...)
-		cur = append(cur,
-			&OrchestratorDelegateTool{Runtime: *f.rt, Roles: delegateRoles(f.oCfg)},
-			&OrchestratorReworkTool{Runtime: *f.rt, Roles: delegateRoles(f.oCfg)},
-			&OrchestratorAskUserTool{Runtime: *f.rt},
-		)
-		agent.SetTools(cur)
+	if role == f.coordinatorRole() {
+		roles := delegateRoles(f.oCfg)
+		summaries := make(map[string]string, len(roles))
+		for _, r := range roles {
+			summaries[r] = roleDescription(r, f.oCfg.Roles[r].Prompt)
+		}
+		agent.SetTools(coordinatorHandleTools(agent.Tools(), *f.rt, roles, summaries))
 	}
 	return h
+}
+
+// coordinatorHandleTools returns the coordinator's pool tools (already filtered
+// to the role's AllowedTools by CreateEphemeralAgent) plus delegate, rework, and
+// ask_user, deduplicated by tool name so reuse never registers duplicates.
+func coordinatorHandleTools(cur []agentic.Tool, rt *orchestrator.Runtime, roles []string, summaries map[string]string) []agentic.Tool {
+	reserved := map[string]bool{"delegate": true, "rework": true, "ask_user": true}
+	seen := map[string]bool{}
+	out := make([]agentic.Tool, 0, len(cur)+3)
+	for _, t := range cur {
+		if t == nil {
+			continue
+		}
+		name := t.Schema().Name
+		if reserved[name] || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, t)
+	}
+	return append(out,
+		&OrchestratorDelegateTool{Runtime: rt, Roles: roles, RoleSummaries: summaries},
+		&OrchestratorReworkTool{Runtime: rt, Roles: roles, RoleSummaries: summaries},
+		&OrchestratorAskUserTool{Runtime: rt},
+	)
 }
 
 // liveStatsInterval bounds how often in-flight token stats reach the TUI
@@ -381,23 +466,29 @@ type OrchestratorDelegateTool struct {
 	// Roles enumerates the roles the orchestrator may delegate to (excludes
 	// "orchestrator" itself), populated from config so the schema enum is exact.
 	Roles []string
+	// RoleSummaries maps role name to a short prompt-based summary so the
+	// model sees what each role does without inspecting code. Optional.
+	RoleSummaries map[string]string
 }
 
 func (t *OrchestratorDelegateTool) Schema() agentic.ToolSchema {
 	return agentic.ToolSchema{
-		Name:        "delegate",
-		Description: "Delegate a sub-task to a specialist agent role. The specialist runs asynchronously; the tool returns immediately so you can end your turn. The specialist's output will be available in your next turn.",
+		Name: "delegate",
+		Description: delegationToolDescription(
+			"Delegate a sub-task to a specialist agent role. The specialist runs asynchronously; the tool returns immediately so you can end your turn. The specialist's output will be available in your next turn. The specialist sees ONLY this task text, so make it self-contained.",
+			t.Roles, t.RoleSummaries,
+		),
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"role": map[string]any{
 					"type":        "string",
-					"description": "The role to delegate to",
+					"description": "The role to delegate to (must be one of the enum values)",
 					"enum":        t.Roles,
 				},
 				"task": map[string]any{
 					"type":        "string",
-					"description": "The concrete task for the sub-agent",
+					"description": "Self-contained brief for the sub-agent: goal, known findings with exact file paths, scope/constraints (what not to touch), deliverables, and verification criteria",
 				},
 				"new_agent": map[string]any{
 					"type":        "boolean",
@@ -468,12 +559,17 @@ type OrchestratorReworkTool struct {
 	Runtime *orchestrator.Runtime
 	// Roles enumerates the roles the orchestrator may ask to rework.
 	Roles []string
+	// RoleSummaries maps role name to a short summary for the tool description.
+	RoleSummaries map[string]string
 }
 
 func (t *OrchestratorReworkTool) Schema() agentic.ToolSchema {
 	return agentic.ToolSchema{
-		Name:        "rework",
-		Description: "Ask a specialist role to revise its previous output based on your feedback. The specialist runs asynchronously and its revised output will be available in the next turn.",
+		Name: "rework",
+		Description: delegationToolDescription(
+			"Ask a specialist role to revise its previous output based on your feedback. The specialist runs asynchronously and its revised output will be available in the next turn. Reference exact issues and file paths.",
+			t.Roles, t.RoleSummaries,
+		),
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -571,6 +667,38 @@ func (t *OrchestratorAskUserTool) ExecuteContext(ctx context.Context, input stri
 
 	t.Runtime.AskUser(params.Question)
 	return "Question sent to user; the conversation will continue after they answer.", nil
+}
+
+// delegationToolDescription appends a deterministic, sorted "Available roles"
+// block to base when role summaries (or roles) are provided. Keeps enum order
+// untouched and output stable across schema serializations.
+func delegationToolDescription(base string, roles []string, summaries map[string]string) string {
+	list := append([]string(nil), roles...)
+	if len(list) == 0 && len(summaries) > 0 {
+		for r := range summaries {
+			list = append(list, r)
+		}
+	}
+	if len(list) == 0 {
+		return base
+	}
+	sort.Strings(list)
+	var b strings.Builder
+	b.WriteString(base)
+	b.WriteString("\n\nAvailable roles:\n")
+	seen := map[string]bool{}
+	for _, r := range list {
+		if seen[r] {
+			continue
+		}
+		seen[r] = true
+		summary := summaries[r]
+		if summary == "" {
+			summary = "specialist role"
+		}
+		fmt.Fprintf(&b, "- %s: %s\n", r, summary)
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // resolveRoleProvider returns the provider id for an orchestrator role. It

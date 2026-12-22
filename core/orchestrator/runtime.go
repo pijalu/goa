@@ -306,17 +306,24 @@ func runFinishReason(err error) string {
 	return "all agents finished"
 }
 
+// coordinatorRole returns the canonical request-receiving role for hub runs.
+func (r *Runtime) coordinatorRole() string {
+	return "orchestrator"
+}
+
 // managedRoles returns the configured roles that should actually run as
-// sub-agents (everything except the reserved "orchestrator" role), in
-// deterministic (sorted) order so pipeline stages and fanout acquisition are
-// reproducible across runs (Go map iteration order is random).
+// sub-agents (everything except the coordinator role), in deterministic
+// (sorted) order so pipeline stages and fanout acquisition are reproducible
+// across runs (Go map iteration order is random).
 func (r *Runtime) managedRoles() []string {
+	coord := r.coordinatorRole()
 	var roles []string
 	for name := range r.cfg.Roles {
-		if config.CanonicalOrchestratorRoleName(name) == "orchestrator" {
+		canon := config.CanonicalOrchestratorRoleName(name)
+		if canon == coord || canon == "orchestrator" {
 			continue
 		}
-		roles = append(roles, config.CanonicalOrchestratorRoleName(name))
+		roles = append(roles, canon)
 	}
 	sort.Strings(roles)
 	return roles
@@ -378,7 +385,7 @@ func (r *Runtime) runPipeline(ctx context.Context, objective string) error {
 // final answer; the loop continues until a final answer is produced. Falls
 // back to fanout when no orchestrator role is configured.
 func (r *Runtime) runHub(ctx context.Context, objective string) error {
-	if _, ok := r.cfg.Roles[config.CanonicalOrchestratorRoleName("orchestrator")]; !ok {
+	if _, ok := r.cfg.Roles[r.coordinatorRole()]; !ok {
 		return r.runFanout(ctx, objective)
 	}
 	return r.runOrchestratorLoop(ctx, objective)

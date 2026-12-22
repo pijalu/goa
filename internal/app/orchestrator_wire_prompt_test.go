@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -51,14 +52,37 @@ func (p *wirePromptProvider) StreamSimple(model provider.Model, ctx provider.Con
 	return p.Stream(model, ctx, provider.StreamOptions{})
 }
 
-// TestWirePromptProbe_OrchestratorAndRolePrompts is an empirical probe of the
-// system prompts and tools reaching the provider for hub roles.
-func TestWirePromptProbe_OrchestratorAndRolePrompts(t *testing.T) {
+func hasToolName(tools []string, name string) bool {
+	for _, t := range tools {
+		if t == name {
+			return true
+		}
+	}
+	return false
+}
+
+func countToolName(tools []string, name string) int {
+	n := 0
+	for _, t := range tools {
+		if t == name {
+			n++
+		}
+	}
+	return n
+}
+
+// TestWirePrompt_OrchestratorAndRolePrompts verifies on the provider wire that
+// the coordinator receives its real workflow system prompt + its own role
+// prompt + base context and read-only + orchestration tools (no bash/edit/write),
+// while specialists receive role contract + focus + their role prompt + base
+// context + full tools.
+func TestWirePrompt_OrchestratorAndRolePrompts(t *testing.T) {
 	wp := &wirePromptProvider{api: provider.Api(fmt.Sprintf("wire-probe-%d", time.Now().UnixNano()))}
 	provider.RegisterApiProvider(wp)
 
 	baseTools := []agentic.Tool{
 		&staticTool{name: "read", result: "ok"}, &staticTool{name: "search", result: "ok"},
+		&staticTool{name: "grep", result: "ok"},
 		&staticTool{name: "edit", result: "ok"}, &staticTool{name: "write", result: "ok"}, &staticTool{name: "bash", result: "ok"},
 	}
 	mdl := provider.Model{ID: "wire-model", Name: "wire-model", Api: wp.API(), Provider: provider.ProviderCustom}
@@ -73,8 +97,19 @@ func TestWirePromptProbe_OrchestratorAndRolePrompts(t *testing.T) {
 		Defaults: config.OrchestratorDefaultsConfig{Topology: "hub"},
 	}
 	cfg := &config.Config{ActiveProvider: "wire", ActiveModel: "wire-model"}
+	adapter := NewOrchestratorAdapter(pool, cfg, "")
+	const baseCtx = "<tool_usage>BASE TOOL USAGE RULES</tool_usage>\n\n<project_context>BASE AGENTS CONTEXT</project_context>"
+	adapter.SetBasePromptBuilder(func(string) string { return baseCtx })
+
 	var rt *orchestrator.Runtime
-	f := newRuntimeAgentFactory(NewOrchestratorAdapter(pool, cfg, ""), oCfg, &rt)
+	f := newRuntimeAgentFactory(adapter, oCfg, &rt)
+
+	// Static across turns / builds: identical system prompt bytes every time.
+	orchSysA := f.agentConfig("orchestrator", "wire-model").SystemPrompt
+	orchSysB := f.agentConfig("orchestrator", "wire-model").SystemPrompt
+	if orchSysA == "" || orchSysA != orchSysB {
+		t.Fatalf("coordinator system prompt must be non-empty and static across builds")
+	}
 
 	for _, role := range []string{"orchestrator", "executor"} {
 		h, err := f.build(role, "wire-model", orchestrator.AcquireOptions{Fresh: true})
@@ -91,8 +126,72 @@ func TestWirePromptProbe_OrchestratorAndRolePrompts(t *testing.T) {
 	if len(wp.prompt) != 2 {
 		t.Fatalf("expected 2 provider calls, got %d", len(wp.prompt))
 	}
-	t.Logf("ORCHESTRATOR wire SystemPrompt (%d chars): %q", len(wp.prompt[0]), wp.prompt[0])
-	t.Logf("ORCHESTRATOR wire tools: %v", wp.tools[0])
-	t.Logf("EXECUTOR wire SystemPrompt (%d chars): %q", len(wp.prompt[1]), wp.prompt[1])
-	t.Logf("EXECUTOR wire tools: %v", wp.tools[1])
+
+	orchPrompt, execPrompt := wp.prompt[0], wp.prompt[1]
+	orchTools, execTools := wp.tools[0], wp.tools[1]
+
+	// Coordinator wire system prompt checks.
+	for _, want := range []string{
+		"ORCH CUSTOM PROMPT",
+		"Workflow stages",
+		"Passing information between agents",
+		"STATUS: PASS", "STATUS: ISSUES", "STATUS: BLOCKED",
+		"- executor:",
+		"BASE TOOL USAGE RULES", "BASE AGENTS CONTEXT",
+	} {
+		if !strings.Contains(orchPrompt, want) {
+			t.Errorf("orchestrator wire SystemPrompt missing %q (len=%d)", want, len(orchPrompt))
+		}
+	}
+	if strings.Contains(orchPrompt, "Your role instructions:\n\nEXEC CUSTOM ROLE PROMPT") {
+		t.Errorf("executor custom role instructions leaked into coordinator role instructions")
+	}
+	if strings.Contains(orchPrompt, "You are a orchestrator agent. Be concise and thorough.") {
+		t.Errorf("orchestrator received generic 54-char pool fallback prompt on wire")
+	}
+	if !strings.Contains(orchPrompt, "Your coordinator role instructions\n\nORCH CUSTOM PROMPT") {
+		t.Errorf("coordinator custom prompt not placed in coordinator instructions section:\n%s", orchPrompt)
+	}
+
+	for _, want := range []string{"delegate", "rework", "ask_user", "read", "search"} {
+		if countToolName(orchTools, want) != 1 {
+			t.Errorf("coordinator wire tools %v: want %q exactly once", orchTools, want)
+		}
+	}
+	for _, forbidden := range []string{"bash", "edit", "write"} {
+		if hasToolName(orchTools, forbidden) {
+			t.Errorf("coordinator default tools must exclude mutating tool %q; got %v", forbidden, orchTools)
+		}
+	}
+
+	// Specialist (executor) wire system prompt checks.
+	for _, want := range []string{
+		`"executor"`, "Role focus", "EXEC CUSTOM ROLE PROMPT",
+		"STATUS: PASS", "STATUS: ISSUES", "STATUS: BLOCKED", "final message",
+		"BASE TOOL USAGE RULES", "BASE AGENTS CONTEXT",
+	} {
+		if !strings.Contains(execPrompt, want) {
+			t.Errorf("executor wire SystemPrompt missing %q; got:\n%s", want, execPrompt)
+		}
+	}
+	if strings.Contains(execPrompt, "ORCH CUSTOM PROMPT") {
+		t.Errorf("coordinator custom prompt leaked into executor prompt")
+	}
+	if strings.Index(execPrompt, "EXEC CUSTOM ROLE PROMPT") < strings.Index(execPrompt, "Handoff report contract") ||
+		strings.Index(execPrompt, "EXEC CUSTOM ROLE PROMPT") > strings.Index(execPrompt, "BASE TOOL USAGE RULES") {
+		t.Errorf("expected order: handoff contract -> role instructions -> base context; got indices %d / %d / %d",
+			strings.Index(execPrompt, "Handoff report contract"),
+			strings.Index(execPrompt, "EXEC CUSTOM ROLE PROMPT"),
+			strings.Index(execPrompt, "BASE TOOL USAGE RULES"))
+	}
+	for _, want := range []string{"bash", "edit", "write", "read", "search"} {
+		if !hasToolName(execTools, want) {
+			t.Errorf("executor wire tools %v: missing expected tool %q", execTools, want)
+		}
+	}
+	for _, forbidden := range []string{"delegate", "rework"} {
+		if hasToolName(execTools, forbidden) {
+			t.Errorf("specialist must not get coordinator orchestration tool %q; got %v", forbidden, execTools)
+		}
+	}
 }

@@ -98,6 +98,12 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 	// applies the team's overlay for its duration). The driver no-ops the
 	// overlay when this is nil.
 	s.goalDriver.TeamOverlay = s.teamManager
+	// Supply shared project/tool context (AGENTS.md, tool usage rules, workdir
+	// scope — never the interactive coder mode prompt) to every orchestration
+	// role's system prompt, static per agent creation.
+	s.orchAdapter.SetBasePromptBuilder(func(_ string) string {
+		return buildOrchestratorBaseContext(s)
+	})
 	// Team visibility (RC-4): every team transition announces itself in chat
 	// and refreshes the footer badge so no team — session-level or goal
 	// overlay — is ever hidden from the user.

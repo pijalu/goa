@@ -4,6 +4,7 @@ package app
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/pijalu/goa/config"
@@ -25,8 +26,8 @@ func TestRuntimeAgentFactory_CapitalizedRoleKeys(t *testing.T) {
 	if orch.ProviderID != "p-orch" || orch.ReasoningEffort != agentic.ReasoningEffortXHigh {
 		t.Fatalf("orchestrator binding not resolved from capitalized key: %+v", orch)
 	}
-	if orch.SystemPrompt != "" {
-		t.Fatalf("orchestrator must not get specialist system prompt, got %q", orch.SystemPrompt)
+	if !strings.Contains(orch.SystemPrompt, "Workflow stages") || strings.Contains(orch.SystemPrompt, "specialist of a multi-agent team") {
+		t.Fatalf("orchestrator must get coordinator system prompt, not specialist prompt, got %q", orch.SystemPrompt)
 	}
 	exec := f.agentConfig("executor", "m-exec")
 	if exec.ProviderID != "p-exec" || len(exec.AllowedTools) != 1 || exec.SystemPrompt == "" {
