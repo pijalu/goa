@@ -110,7 +110,7 @@ func (c *OrchestrateCommand) usage(ctx core.Context) error {
 	writeStr(ctx, "  /orchestrate:resume:id=<run-id>\n")
 	writeStr(ctx, "  /orchestrate:delete:id=<run-id|*>[,confirm=true]\n")
 	writeStr(ctx, "  /orchestrate:steer:id=<agent-id|all|orchestrator>,message=<text>\n")
-	writeStr(ctx, "  /orchestrate:tab:<key|index>      Switch the orchestration view tab (stats/all/<agent>).\n")
+	writeStr(ctx, "  /orchestrate:tab:<stats|conversation|1|2>  Select internal run-view tab (flashes its label).\n")
 	writeStr(ctx, "  /orchestrate:browser            Open the dedicated run browser overlay.\n")
 	return nil
 }

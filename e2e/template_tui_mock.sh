@@ -179,6 +179,7 @@ import json, os, sys
 root, port = sys.argv[1], int(sys.argv[2])
 os.makedirs(root + "/home/.goa", mode=0o755, exist_ok=True)
 os.makedirs(root + "/proj/.goa", mode=0o755, exist_ok=True)
+os.makedirs(root + "/os_home", mode=0o755, exist_ok=True)
 
 def role(model, think):
     return {"model": model, "provider": "mock", "thinking_level": think}
@@ -390,7 +391,7 @@ raw "$CR"
 exp "Orchestration template:"
 raw "$ESC"
 
-if GOA_HOME="$A_ROOT/home" "$PTYDRIVE" --bin "$GOA_BIN" --dir "$A_ROOT/proj" \
+if HOME="$A_ROOT/os_home" GOA_HOME="$A_ROOT/home" "$PTYDRIVE" --bin "$GOA_BIN" --dir "$A_ROOT/proj" \
     --log "$A_ROOT/pty.raw" --timeout 90s --send-delay 400ms --settle 1s "${STEPS[@]}" \
     > "$A_ROOT/ptydrive.out" 2> "$A_ROOT/ptydrive.err"; then
   pass "$CURRENT_SCENARIO" "ptydrive_session_completed"
@@ -549,7 +550,7 @@ exp "Objective"
 RUN1_OBJ="Deterministic mock run for template review ALPHA1"
 typ "$RUN1_OBJ"; raw "$CR"
 
-if GOA_HOME="$B_ROOT/home" "$PTYDRIVE" --bin "$GOA_BIN" --dir "$B_ROOT/proj" \
+if HOME="$B_ROOT/os_home" GOA_HOME="$B_ROOT/home" "$PTYDRIVE" --bin "$GOA_BIN" --dir "$B_ROOT/proj" \
     --log "$B_ROOT/pty.raw" \
     --wait-file "$B_ROOT/proj/.goa/orchestrator/*/events.jsonl" \
     --wait-pattern '"type":"run_finished".*"ok":true' \
@@ -670,7 +671,7 @@ exp "Objective"
 RUN2_OBJ="Deterministic mock run for variant new template gamma-hub GAMMA2"
 typ "$RUN2_OBJ"; raw "$CR"
 
-if GOA_HOME="$C_ROOT/home" "$PTYDRIVE" --bin "$GOA_BIN" --dir "$C_ROOT/proj" \
+if HOME="$C_ROOT/os_home" GOA_HOME="$C_ROOT/home" "$PTYDRIVE" --bin "$GOA_BIN" --dir "$C_ROOT/proj" \
     --log "$C_ROOT/pty.raw" \
     --wait-file "$C_ROOT/proj/.goa/orchestrator/*/events.jsonl" \
     --wait-pattern '"type":"run_finished".*"ok":true' \

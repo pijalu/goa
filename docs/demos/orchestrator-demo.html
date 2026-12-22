@@ -58,7 +58,7 @@
 <h2>Step-by-Step</h2>
 <ol class="steps">
     <li><strong>Create a hub run</strong><br>Give the run a name and objective:<div class="command"><span class="prompt">/orchestrate:new:topology=hub,name=tictactoe,objective=write a html tic-tac-toe game</span></div></li>
-    <li><strong>Watch the orchestrator</strong><br>The orchestrator delegates to the coder, and the TUI shows each agent's tab and activity.</li>
+    <li><strong>Watch the orchestrator</strong><br>The orchestrator delegates to the coder, and the TUI streams agent-labelled blocks with per-role footer stats.</li>
     <li><strong>Review the result</strong><br>When the coder writes the file, the run is complete.</li>
 </ol>
 
@@ -71,7 +71,7 @@
 <div class="command"><span class="prompt">/orchestrate:new:topology=fanout,name=analysis,objective=...</span> <span class="comment"># parallel specialists</span><br><span class="prompt">/orchestrate:new:topology=pipeline,name=build,objective=...</span> <span class="comment"># sequential stages</span></div>
 
 <h2>Resume a Run</h2>
-<div class="command"><span class="prompt">/orchestrate:list</span><br><span class="prompt">/orchestrate:resume:&lt;run-id&gt;</span></div>
+<div class="command"><span class="prompt">/orchestrate:list</span><br><span class="prompt">/orchestrate:resume:id=&lt;run-id&gt;</span></div>
 <h2>Transcript</h2>
 <div class="transcript">
     <details>

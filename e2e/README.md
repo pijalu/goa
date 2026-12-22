@@ -59,6 +59,65 @@ Env: `MOCK_LLM_HOST`, `MOCK_LLM_PORT`, `MOCK_MODEL_ID`,
 unset = silent). Point a throwaway project at it with
 `providers: [{id: mock, endpoint: http://127.0.0.1:8017/v1}]`.
 
+## Deterministic orchestration-template suites (no LM Studio, no credentials)
+
+Three scripts validate orchestration templates deterministically against
+`mockllm/server.py` on `127.0.0.1` — never touching your real `~/.goa` or any
+remote LLM provider:
+
+| Script | What it drives |
+|---|---|
+| `template_tui_mock.sh` | **Native PTY** (`ptydrive`) TUI: `/config → Orchestrator → Templates` CRUD (view, create, edit, set default, delete, invalid-ID rejection, Escape/cancel zero-write guarantees), sorted template picker with default marker / `Legacy roles / active model` / `+ New template`, active session model isolation, literal `/orchestrate :template:review` run, and `new :template:` variant run. Env: `E2E_ROOT`, `GOA_BIN`, `PTYDRIVE`, `SKIP_BUILD`. |
+| `template_webui_mock.sh` | **Headless WebUI**: owned `goa server` on `127.0.0.1`, isolated `HOME` + `GOA_HOME`, and **headless Chromium** via `agent-browser` (`AGENT_BROWSER_SESSION` scoped to the script PID) driven only by page keys. Verifies DOM blocks + virtual grid, screenshots, picker/wizard flow, cancel zero-run/zero-request guarantees, `web-new` and literal `review` runs, and cleanup (own Chrome root `--headless` check, own session close, `goa server` SIGKILL escalation, mock server and ports stopped). Env: `E2E_ROOT`, `GOA_BIN`, `AGENT_BROWSER_BIN`. |
+| `orchestration_templates_deterministic.sh` | **Combined credential-free gate runner** described below. |
+
+Run the combined gate:
+
+```bash
+e2e/orchestration_templates_deterministic.sh
+```
+
+What it does:
+
+- Pre-builds `goa` and `ptydrive` once with `GOPROXY=off`, then runs all suites and
+  the `config` + `core/commands` + `core/commands/help` unit guards under an
+  **`env -i` allowlist environment**: `PATH`, a short scratch `TMPDIR`, an isolated
+  short `AGENT_BROWSER_SOCKET_DIR`, `TERM`, `LANG`, Go cache paths, dummy git
+  identity, and `NO_PROXY` only — **no** `*_API_KEY`, `*_TOKEN`, `*_SECRET`,
+  `*_PASSWORD`, `SSH_AUTH_SOCK`, proxy variables, or user `GOA_*` overrides can
+  be inherited.
+- Short `TMPDIR` and `AGENT_BROWSER_SOCKET_DIR` paths under `/tmp` matter on
+  macOS: Unix socket `sun_path` is capped at 103 bytes and `agent-browser` places
+  `<session>.sock` directly in `AGENT_BROWSER_SOCKET_DIR` (with a long default
+  `HOME`-derived socket dir, `goa-webui-tpl-<pid>` exceeds 103 bytes and
+  `agent-browser` refuses to open). `agent-browser` daemons also keep idling for
+  up to 1h after `close`, so the runner stops every daemon whose environment
+  carries its dedicated `AGENT_BROWSER_SOCKET_DIR` and verifies zero survive.
+- Runs both template suites with scratch `HOME` and `GOA_HOME` directories and
+  dummy provider `api_key: "mock-key"` pointing only at
+  `http://127.0.0.1:<ephemeral-port>/v1`. Your real `~/.goa/config.yaml` sha256 is
+  verified unchanged before and after.
+- Independently re-verifies on-disk evidence via
+  `orchestration_templates_evidence.py`: loopback-only provider endpoints,
+  dummy `mock-key` only, `mock-*` role models only (`mock-chat` never used as an
+  orchestration role model), 4 completed runs with `run_finished` `ok=true` and
+  exact 24-byte `MOCK_WORKER_ARTIFACT_OK\n` artifacts, a byte-level credential
+  pattern scan across every evidence file (including screenshots and raw PTY
+  streams — findings report only file + rule name, never matched text), zero
+  leftover owned PIDs, free test ports, and no leftover `goa-webui-tpl-*`
+  `agent-browser` sessions.
+
+Prerequisites: `go`, `python3` (stdlib only), `ruby` (`-ryaml`), `curl`, `lsof`,
+`shasum`, and `agent-browser` (for the WebUI suite; Chromium runs **headless**
+only). No network access or provider credentials are needed or used.
+
+Evidence is written to `e2e/results/orchestration-templates-deterministic/`
+(gitignored, kept on disk): `results.tsv` (5 columns
+`suite<TAB>scenario<TAB>assertion<TAB>pass|fail<TAB>detail` — **lowercase**
+`pass`/`fail` status in column 4), `summary.json`, `verification.json`,
+`env_audit.json`, `unit_tests.log`, and raw `tui/` and `webui/` subdirectories.
+`OUT_DIR` may override the output root (must stay under `e2e/results/`).
+
 ## Scenarios
 
 | Script | Feature combo | Path |
@@ -256,8 +315,11 @@ never reaches the OS pasteboard, so the copy has to be made `--headed`.
    run. `seed_orch_run` (lib.sh) writes `.goa/orchestrator/<run-id>/events.jsonl`
    with a single `run_started` event (objective+topology); the headless resume
    path (`resumeObjective` → `ReplaySnapshot`) then drives the whole run.
-   NB: the headless path does **not** wire the goal binder (goal binding only
-   happens in the TUI `/orchestrate:new` path) — see bugs.md findings.
+   NB: headless resume (`internal/app/headless.go`) does wire
+   `commands.BindGoalToRuntime` when `goalManager != nil` (it adopts the run's
+   existing `goal_id` when non-empty, or binds a fresh goal). Interactive TUI
+   resume (`doResume` in `core/commands/orchestrate.go`) rebinds only when the
+   snapshot already carries a non-empty `goal_id` and `GoalMode` is active.
 2. **Seeded companion** — writing `.goa/state.json` with
    `minor_mode=companion, agent_driven_enabled=true` restores agent-driven
    companion at startup (re-arms `request_review`/`delegate_to`).

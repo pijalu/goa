@@ -283,11 +283,16 @@ selection**: you choose how agents collaborate (hub, fanout, or pipeline)
 for each run. It sits above the workflow system and provides:
 
 - **Topology selection** per run — hub, fanout, or pipeline
+- **Named orchestration templates** — reusable topology + complete role bindings
+  (`orchestrator.templates`) with an optional `default_template`
 - **Bounded agent pool** with per-model and total concurrency caps
-- **Live TUI observability** with Conversation and Stats tabs
-- **Steering** — inject guidance into running agents
-- **Goal binding** — attach objective tracking with budget enforcement
-- **Event sourcing** — every run is fully resumable
+- **Live TUI observability** — labelled agent streams in the chat, per-role stats
+  in the footer, and per-delegation views
+- **Steering** — inject guidance into running agents via `Ctrl+x` target picker,
+  direct input, or `/orchestrate:steer`
+- **Goal binding** — automatic objective tracking with budget enforcement in
+  goal-enabled hosts
+- **Event sourcing** — every run is persisted and resumable from its snapshot
 
 ### When to Use the Orchestrator
 
@@ -324,8 +329,9 @@ Best for open-ended research or complex tasks with unknown structure.
 
 #### Fanout Topology
 
-Every configured role runs **one turn in parallel** against the objective.
-Fastest topology for independent specialists.
+Every **managed** role (every role other than `orchestrator`) runs **one turn in
+parallel** against the objective (subject to pool caps). Fastest topology for
+independent specialists. Requires at least one managed role.
 
 ```
          ┌──────────────────┐
@@ -345,8 +351,9 @@ simultaneously. Fastest completion time.
 
 #### Pipeline Topology
 
-Roles run **sequentially**; each agent's output is carried forward as context
-to the next stage. Same concept as workflows but configurable per-run.
+Managed roles run **sequentially in lexicographic (sorted role-name) order** (not
+YAML order); each agent's last message plus the original objective is carried
+forward as context to the next stage.
 
 ```
    Agent 1    →    Agent 2    →    Agent 3
@@ -358,128 +365,156 @@ implementation, which must happen after planning.
 
 ### Configuration
 
-Configure orchestrator roles, pool limits, and defaults in your config:
+Configure orchestrator roles, named templates, pool limits, and defaults in your
+config (see [ORCHESTRATOR.md](ORCHESTRATOR.md) and
+[CONFIGURATION.md](CONFIGURATION.md#orchestrator-and-named-templates)):
 
 ```yaml
 orchestrator:
+  # Legacy roles — used by "Legacy roles / active model" in the picker or
+  # noninteractive runs without a template or default_template.
   roles:
     orchestrator:
       model: gpt-4o                    # The planner/delegator
     coder:
       model: claude-sonnet-4-20250514
-      provider: anthropic              # Optional per-role provider
+      provider: anthropic              # Optional for legacy roles
       allowed_tools: [bash, edit]      # Optional tool allowlist
-    planner:
-      model: gpt-4o
     reviewer:
       model: claude-sonnet-4-20250514
+  # Named templates — complete topology + role map. Template roles MUST set
+  # both model and provider, and fanout/pipeline need >=1 non-orchestrator role.
+  default_template: review             # optional: default for noninteractive runs
+  templates:
+    review:
+      topology: hub                    # hub | fanout | pipeline (lowercase, required)
+      roles:
+        orchestrator:
+          provider: anthropic
+          model: claude-sonnet-4-20250514
+          thinking_level: xhigh        # off|minimal|low|medium|high|xhigh (omit = inherit)
+        worker:
+          provider: anthropic
+          model: claude-sonnet-4-20250514
+          allowed_tools: [read, write, edit, bash]
   pool:
-    max_total_agents: 4                # Total concurrent agents
+    max_total_agents: 4                # Total concurrent agents (embedded default 8)
     max_agents_per_model:
-      gpt-4o: 2                        # Per-model concurrency cap
+      gpt-4o: 2                        # Per-model concurrency cap (each >= 1)
   defaults:
-    topology: hub                      # hub | fanout | pipeline
+    topology: hub                      # Default topology (embedded default hub)
 ```
+
+Manage templates interactively under `/config → Orchestrator → Templates` (or
+`+ New template` in the `/orchestrate` picker). Saves write home config on explicit
+`Save template` and update the running session; higher-precedence project/local
+layers still override home values. Hand-edited YAML changes require restarting
+Goa.
 
 ### Command Reference
 
-```
-/orchestrate new hub "Research X and summarize"     → New hub run
-/orchestrate new fanout "Analyze from all angles"   → New fanout run
-/orchestrate new pipeline "Build step by step"      → New pipeline run
-/orchestrate new fanout goal "Implement X"           → Goal-bound run
-/orchestrate list                                     → List all runs
-/orchestrate resume <run-id>                          → Resume a persisted run
-/orchestrate steer all "consider edge cases"          → Broadcast to all agents
-/orchestrate steer orchestrator "stay focused"        → Steer orchestrator only
-/orchestrate steer coder-1 "optimize for readability" → Steer specific agent
-```
-
-Shorthand aliases:
+The slash router is **colon-only** (`:` separates arguments, `,` separates
+`key=value` options on `new`). Space-separated forms like `/orchestrate new hub ...`
+or `/orchestrate steer all ...` are **not** supported.
 
 ```
-/orch new hub "Research X"
-/orch list
-/orch resume run-abc123
+/orchestrate                                                → Action menu (new / resume / delete / list)
+/orchestrate:new                                            → New run (template picker, then objective prompt)
+/orchestrate:new:topology=hub,objective=Research X          → New run with explicit topology + objective
+/orchestrate:new:topology=fanout,objective=Analyze X        → Fanout run (managed roles in parallel)
+/orchestrate:new:topology=pipeline,objective=Build X        → Pipeline run (managed roles in sorted order)
+/orchestrate:template:review                                → Template run using template "review"
+/orchestrate :template:review                               → Same template selection after a space
+/orchestrate new :template:review                           → Same with explicit "new"
+/orchestrate:new:template=review,objective=Review auth      → Template run with inline objective
+/orchestrate:list                                           → Interactive run selector (pick one to resume)
+/orchestrate:resume:id=<run-id>                             → Resume a persisted unfinished run
+/orchestrate:delete:id=<run-id>                             → Delete a run (confirm=true skips prompt)
+/orchestrate:steer:id=all,message=consider edge cases       → Broadcast to all agents
+/orchestrate:steer:id=orchestrator,message=stay focused     → Steer orchestrator (alias id=orch)
+/orchestrate:steer:id=coder-1,message=use func options      → Steer a specific live agent ID
+/orchestrate:tab:stats                                      → Select internal view tab (stats/conversation/1/2)
+/orchestrate:browser                                        → Two-pane run browser overlay
 ```
 
-### Live TUI Tabs
-
-While an orchestrator run is active, a persistent **tab bar** appears above
-the input line with two tabs (navigate with `Ctrl+x` or click on the tab number):
-
-#### Conversation Tab (default)
-
-Shows the orchestrator and every specialist agent streaming their thinking,
-content, and tool calls into the main chat viewport as agent-labeled blocks.
-Parallel agents each get their own distinct widget.
+Shorthand aliases (`/orch` and `/orchestration` both work):
 
 ```
-┌─ Conversation ──┬─ Stats ───────────────────────────────────┐
-│                                                               │
-│  ▸ orchestrator [gpt-4o]: Let me break this down...           │
-│                                                               │
-│  ▸ coder-1 [claude-sonnet]: I'll implement the auth module... │
-│     ┌──────────────────────────────────────────────────┐      │
-│     │ ◉ bash npm install passport                      │      │
-│     │   ← Exit: 0                                      │      │
-│     └──────────────────────────────────────────────────┘      │
-│                                                               │
-│  ▸ planner-1 [gpt-4o]: The architecture should follow...      │
-│                                                               │
-└───────────────────────────────────────────────────────────────┘
+/orch:template:review
+/orch:list
+/orch:resume:id=happy.hare
 ```
 
-#### Stats Tab
+For a new run without an explicit template:
 
-Shows the live agent table with real-time metrics:
+- **Interactive** (native TUI and WebUI both have picker/input callbacks): opens
+  `Orchestration template:` — sorted template IDs (`default_template` labelled
+  `(default)` and initially highlighted when valid), `Legacy roles / active model`,
+  and `+ New template` (always present). Picking `+ New template` saves only on
+  explicit `Save template` and returns to the picker preselecting the new ID
+  **without** starting a run. Cancelling writes nothing and starts nothing.
+- **Noninteractive** (no picker/input callbacks): uses `default_template` when
+  set; uses legacy `orchestrator.roles` (synthesizing `orchestrator`, `coder`,
+  `reviewer` on `active_model` when `roles` is empty and `active_model` is set)
+  when no templates and no `default_template` exist; otherwise fails explicitly
+  asking for `:template:<id>` or a `default_template`.
 
-```
-┌─ Conversation ──┬─ Stats ───────────────────────────────────┐
-│                                                               │
-│  Role         │ Model              │ Turns │ Tokens  │ Status │
-│  ───────────────────────────────────────────────────────────  │
-│  orchestrator │ gpt-4o             │  3    │ 1,234   │ ▶      │
-│  coder-1      │ claude-sonnet      │  2    │ 892     │ ▶      │
-│  planner-1    │ gpt-4o             │  1    │ 456     │ ✓      │
-│  reviewer-1   │ claude-sonnet      │  0    │ 0       │ ⏳     │
-│                                                               │
-│  Aggregate: 6 turns · 2,582 tokens · 78% cache hit            │
-│                                                               │
-└───────────────────────────────────────────────────────────────┘
-```
+Template selection never changes `active_model` or `active_provider` and template
+roles never fall back to the active model. Topology precedence is: explicit run
+`topology` → template `topology` → `orchestrator.defaults.topology` → `hub`.
+
+### Live Run View
+
+While an orchestration run is active, the main chat stays visible and streams the
+orchestrator and every specialist as labelled blocks (thinking, content, tool
+calls with results), with cards such as `▶ role (model) started` and
+`↳ role ← task` and finish markers.
+
+Below the input line, the **footer** shows per-role aggregate orchestration stat
+lines (up to 5 most recent distinct roles, grouped by role) with model/provider,
+thinking level, and token/cache/tool/context counters. Delegations also appear
+on the multi-agent tab strip above the editor:
+
+- `Tab` / `Shift+Tab` (or `Alt+]` / `Alt+[`) — switch multi-agent tab (`Tab`
+  yields to a visible completion popup); `Alt+1`…`Alt+9` jump to a tab.
+- `/agent:tab:<id|label>` — select a delegation tab by ID or label; `/agent:replay`
+  re-emits the active tab's history.
 
 ### Steering
 
 Steering lets you inject guidance into running agents without waiting for a
-turn to finish.
+turn to finish. The steering target is independent of the tab view:
 
-| Tab | Steering target |
-|-----|----------------|
-| **Conversation** | Most recently started agent (e.g., the currently delegated specialist) |
-| **Stats** | Broadcast to all live agents + orchestrator |
+- The target defaults to `all`. Press **`Ctrl+x`** to open the **steering-target
+  picker** (`all` and live agent targets — jump by number or arrow+`Enter`,
+  `Esc` cancels).
+- The input editor's border title shows the target (`┨ steer all ┠` or
+  `┨ steer <role> ┠`). Typing non-slash text and pressing `Enter` steers that
+  target; `/`-prefixed input runs slash commands as usual.
+- Explicit command syntax:
 
 ```
-/orchestrate steer all "double-check error handling"
-/orchestrate steer coder-1 "use functional options pattern"
+/orchestrate:steer:id=all,message=double-check error handling
+/orchestrate:steer:id=orchestrator,message=staying on scope
+/orchestrate:steer:id=coder-1,message=use functional options pattern
 ```
-
-Or type directly in the input prompt shown in the footer when an orchestrator
-run is active.
 
 ### Goal Binding
 
-Add `goal <objective>` to bind a run to a goal:
+In hosts with a goal manager (native TUI and WebUI `goa server`), every new
+`/orchestrate` run automatically binds a fresh goal for its objective — you do
+not pass `goal` on the command line (`goal=<text>` is accepted as a
+forward-compatibility key but does not control binding). On resume:
 
-```
-/orchestrate new fanout goal "Refactor auth module" \
-  "Analyze current auth" "Design new auth" "Implement changes"
-```
+- Interactive `/orchestrate:resume` adopts the run's existing goal if it had one
+  (`snap.GoalID != ""`), otherwise resumes goal-less.
+- Headless `goa --orchestrate <run-id>` adopts an existing goal or creates a fresh
+  one when the goal manager is present.
 
-The run:
-- Accrues aggregate token usage across all agents to the goal budget
-- On budget exhaustion → run aborts, goal marked **blocked**
-- On success → goal marked **complete**
+The run accrues aggregate token usage across its agents to the goal:
+
+- On budget exhaustion, timeout, failure, or abort → goal marked **blocked**
+- On clean completion (`run_finished` `ok=true`) → goal marked **complete**
 
 ### Caps & Backpressure
 
@@ -487,8 +522,8 @@ The bounded agent pool enforces two limits:
 
 | Limit | Description |
 |-------|-------------|
-| `max_total_agents` | Maximum concurrent live agents across all models |
-| `max_agents_per_model` | Maximum concurrent agents per specific model |
+| `max_total_agents` | Maximum concurrent live agents across all models (embedded default `8`; pool treats `0` as unlimited, but layer merge ignores `0` so inherited caps are kept) |
+| `max_agents_per_model` | Maximum concurrent agents per specific model (each configured cap `>= 1`) |
 
 When a cap is saturated, **Acquire blocks** (FIFO, context-cancellable) until
 an agent releases. Caps release on all exit paths (success, crash, context
@@ -496,38 +531,51 @@ cancel).
 
 ### Event Sourcing & Resumability
 
-Every orchestrator run is fully event-sourced:
+Every orchestrator run is persisted as an append-only NDJSON log:
 
 ```
 .goa/orchestrator/<run-id>/
   events.jsonl       → Full event log (NDJSON)
 ```
 
-Event types: `RunStarted`, `AgentStarted`, `AgentMessage`, `AgentThinking`,
-`AgentToolCall`, `AgentToolResult`, `AgentStats`, `AgentFinished`,
-`RunFinished`.
+Event `type` values: `run_started`, `agent_started`, `agent_message`,
+`agent_thinking`, `agent_tool_call`, `agent_tool_result`, `agent_stats`,
+`agent_finished`, `run_finished`.
+
+Each new run's first `run_started` event carries provenance (`config_source`,
+`template` ID for template runs, `snapshot_version: 1`, `config_digest` SHA-256)
+and `resolved_config` — a deep copy of resolved roles and topology, with the
+`templates` catalog and `default_template` omitted and no provider credentials.
 
 To resume a run:
 
 ```
-/orchestrate resume <run-id>
-goa --orchestrate <run-id>          # Headless resume
+/orchestrate:resume:id=<run-id>
+goa --orchestrate <run-id>           # Headless resume
 ```
 
-On resume, Goa replays all events to rebuild agent state, stats, and steering
-queues, then resumes from the last non-terminal event. Crashed mid-flight
-agents are marked `Crashed` and re-acquired.
+Resume continues the **same run ID and event log** and restores role bindings and
+topology from `resolved_config` (falling back to current global `roles` + saved
+topology only for old logs without snapshot data). Later template edits or
+deletion do not change a resumed run's bindings. Fanout and pipeline skip
+non-`orchestrator` roles that already finished in the prior run; the hub
+orchestrator is re-driven. Pool limits, retention, and run/activity timeouts stay
+on current global config.
 
 ### Headless Mode
 
-Run orchestrations without the TUI:
+Resume orchestrations without the TUI:
 
 ```bash
-goa --orchestrate run-abc123 --yes --max-turns 20
-goa --orchestrate run-abc123 --prompt "continue the analysis"
+goa --orchestrate happy.hare --yes
+goa --orchestrate run-abc123 --yes --timeout 30m
 ```
 
-Useful for CI/CD pipelines, overnight batch processing, or server deployments.
+`goa --orchestrate <run-id>` **only resumes** a persisted run (by run ID or
+friendly name) against its recorded objective — it does not start new runs from
+templates and does not replace the run's objective with `--prompt`. `--yes`
+auto-approves tool confirmations for unattended execution. Exit code `6`
+indicates an orchestrator run failure.
 
 ---
 
@@ -746,21 +794,29 @@ Workflows are configured through their `definition.yaml` files. See
 
 ```yaml
 orchestrator:
-  roles:
+  roles:                           # legacy roles (picker Legacy option)
     orchestrator:
       model: <model-id>
-      provider: <provider-id>      # optional
+      provider: <provider-id>      # optional for legacy roles
       allowed_tools: [<names>]     # optional tool allowlist
-    <role-name>:
-      model: <model-id>
-      provider: <provider-id>
-      allowed_tools: [<names>]
+      thinking_level: <level>      # optional: off|minimal|low|medium|high|xhigh
+  default_template: <template-id>  # optional; noninteractive default + picker highlight
+  templates:
+    <template-id>:                 # ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$; whole-template merge per ID
+      topology: hub                # required: hub | fanout | pipeline
+      roles:                       # every role needs model AND provider; fanout/pipeline need a non-orchestrator role
+        orchestrator:
+          provider: <provider-id>  # required for template roles
+          model: <model-id>        # required: models[].id (no active-model fallback)
+          thinking_level: <level>  # optional (omit = inherit model level)
+          allowed_tools: [<names>] # optional
   pool:
-    max_total_agents: <int>
+    max_total_agents: <int>        # embedded default 8
     max_agents_per_model:
-      <model-id>: <int>
+      <model-id>: <int>            # each cap >= 1
   defaults:
-    topology: hub | fanout | pipeline
+    topology: hub                  # embedded default hub
+    run_timeout: 10m               # embedded default 10m (fallback 1h if invalid)
 ```
 
 ### Companion Configuration
@@ -776,8 +832,11 @@ agent:
 
 | Variable | Feature | Description |
 |----------|---------|-------------|
-| `GOA_ORCHESTRATOR_ROLES_*` | Orchestrator | Override role model assignments |
-| `GOA_ORCHESTRATOR_POOL_MAX_TOTAL_AGENTS` | Orchestrator | Override total agent cap |
+| `GOA_ORCHESTRATOR_DEFAULT_TEMPLATE` | Orchestrator | Override `orchestrator.default_template` |
+| `GOA_ORCHESTRATOR_DEFAULTS_TOPOLOGY` | Orchestrator | Override default topology (`hub`/`fanout`/`pipeline`) |
+| `GOA_ORCHESTRATOR_DEFAULTS_RUN_TIMEOUT` | Orchestrator | Override run timeout duration |
+| `GOA_ORCHESTRATOR_DEFAULTS_ACTIVITY_TIMEOUT` | Orchestrator | Override inactivity timeout duration |
+| `GOA_ORCHESTRATOR_POOL_MAX_TOTAL_AGENTS` | Orchestrator | Override total agent cap (maps like `orchestrator.roles`/`templates` cannot be set via `GOA_*` env vars) |
 | `GOA_AGENT_COMPANION_MODEL` | Companion | Override companion model |
 
 ---
