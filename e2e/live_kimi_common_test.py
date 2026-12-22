@@ -70,25 +70,48 @@ class LiveKimiCommonTests(unittest.TestCase):
             with open(os.path.join(root, "run_params.json"), "w") as f:
                 json.dump(params, f)
 
-            def frame(role_think="xhigh"):
-                rows = [
+            def sync(rows, clear=True):
+                prefix = "\x1b[?2026h\x1b[2J\x1b[H" if clear else "\x1b[?2026h"
+                return (prefix + "\n\r".join(rows) + "\x1b[?2026l").encode("utf-8")
+
+            def build_log(role_think="xhigh", foot_think="xhigh", include_footer=True):
+                f1 = [
                     "▶ orchestrator (k3-1-pro) started",
                     "▶ worker (k3-2-flash) started",
-                    "Role: orchestrator    kimi-code/k3-1-pro · " + role_think + " · 1 tools",
-                    "Role: worker        kimi-code/k3-2-flash · xhigh · 2 tools",
+                ]
+                if include_footer:
+                    f1 += [
+                        f"Orchestrator: ↑1.0K ↓500 - (kimi-code) k3-1-pro • {foot_think}",
+                        f"Worker: ↑1.5K ↓305 - (kimi-code) k3-2-flash • {foot_think}",
+                    ]
+                f1.append("(kimi-code) k3-256k")
+                # Frame 2 does not clear the screen: thinking output pushes start
+                # cards above the 50-row viewport, ending with run_finished banner.
+                f2 = [f"thinking output line {i}" for i in range(55)]
+                f2.append("orchestration kimi-tui-live finished")
+                # Frame 3 is the post-run read-only template role detail overlay.
+                f3 = [
+                    "Template kimi-tui-live:",
+                    "Role: orchestrator    kimi-code/k3-1-pro · xhigh · 1 tools",
+                    f"Role: worker        kimi-code/k3-2-flash · {role_think} · 2 tools",
                     "(kimi-code) k3-256k",
                 ]
-                return ("\x1b[?2026h\x1b[2J\x1b[H" + "\n\r".join(rows) + "\x1b[?2026l").encode("utf-8")
+                return sync(f1) + sync(f2, clear=False) + sync(f3)
 
-            good = frame()
+            args = type("A", (), {"root": root})()
+            good = build_log()
             with open(os.path.join(root, "pty.raw"), "wb") as f:
                 f.write(good)
-            args = type("A", (), {"root": root})()
             self.assertEqual(lc.cmd_assert_tui_rendered(args), 0)
             with open(os.path.join(root, "tui_rendered_checks.json"), encoding="utf-8") as f:
                 info = json.load(f)
             self.assertTrue(info["ok"])
             self.assertTrue(info["role_screen_snapshot_found"])
+            self.assertTrue(all(info["snapshots_present"].values()))
+
+            # Start cards must NOT be expected on the post-run roles screen.
+            with open(os.path.join(root, "screen_template_roles.txt"), encoding="utf-8") as f:
+                self.assertNotIn("started", f.read())
 
             # 1. Forbidden fallback session model start card -> must fail.
             with open(os.path.join(root, "pty.raw"), "wb") as f:
@@ -97,9 +120,22 @@ class LiveKimiCommonTests(unittest.TestCase):
 
             # 2. Downgraded thinking rendered on role row -> must fail.
             with open(os.path.join(root, "pty.raw"), "wb") as f:
-                f.write(frame(role_think="high"))
+                f.write(build_log(role_think="high"))
             self.assertEqual(lc.cmd_assert_tui_rendered(args), 1)
 
+            # 3. Downgraded thinking in live footer -> must fail even if role rows ok.
+            with open(os.path.join(root, "pty.raw"), "wb") as f:
+                f.write(build_log(foot_think="high"))
+            self.assertEqual(lc.cmd_assert_tui_rendered(args), 1)
+            with open(os.path.join(root, "tui_rendered_checks.json"), encoding="utf-8") as f:
+                info = json.load(f)
+            self.assertFalse(info["vt_footer_worker_model_thinking"])
+            self.assertTrue(info["vt_worker_role_model_thinking"])
+
+            # 4. Missing live footer stats -> must fail (role rows do not substitute).
+            with open(os.path.join(root, "pty.raw"), "wb") as f:
+                f.write(build_log(include_footer=False))
+            self.assertEqual(lc.cmd_assert_tui_rendered(args), 1)
 
 if __name__ == "__main__":
     unittest.main()

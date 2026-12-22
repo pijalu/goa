@@ -676,9 +676,81 @@ def _strip_ansi_text(text):
     )
 
 
-def cmd_assert_tui_rendered(args):
+def _feed_vt_frames(raw, o_start, w_start, o_think, w_think, o_foot, w_foot):
+    """Feed a PTY byte log through one VT screen at complete sync-frame boundaries.
+
+    Splitting strictly on complete ``ESC[?2026l`` terminators never splits a CSI
+    sequence or a UTF-8 codepoint, so cumulative feeds equal feeding all at once
+    while letting us snapshot the exact screen at each lifecycle phase:
+    - start_cards: pre-completion frame showing both role start cards together
+    - footer_stats: pre-completion frame (after start) showing both role footer
+      lines with their configured model and thinking level
+    - roles_detail: post-completion read-only template detail frame showing both
+      role/model/thinking summary rows
+    - final: screen at end of PTY capture
+    """
     from vtscreen import Screen
 
+    boundary = b"\x1b[?2026l"
+    parts = raw.split(boundary)
+    pieces = [p + boundary for p in parts[:-1]]
+    if parts[-1]:
+        pieces.append(parts[-1])
+
+    scr = Screen(200, 50)
+    start_cards = ""
+    footer_stats = ""
+    roles_detail = ""
+    roles_fallback = ""
+    seen_start = False
+    seen_run_finished = False
+    offsets = {}
+    present = {"start_cards": False, "footer_stats": False, "roles_detail": False}
+    pos = 0
+    fin_re = re.compile(r"orchestration[^\n]* finished")
+
+    for piece in pieces:
+        pos += len(piece)
+        scr.feed(piece.decode("utf-8", "replace"))
+        vt = scr.text()
+        if not seen_run_finished and fin_re.search(vt):
+            seen_run_finished = True
+
+        if re.search(o_start, vt) and re.search(w_start, vt):
+            seen_start = True
+            if not seen_run_finished or not present["start_cards"]:
+                start_cards = vt
+                present["start_cards"] = True
+                offsets["start_cards"] = pos
+
+        if seen_start and not seen_run_finished and re.search(o_foot, vt) and re.search(w_foot, vt):
+            footer_stats = vt
+            present["footer_stats"] = True
+            offsets["footer_stats"] = pos
+
+        if seen_run_finished:
+            if "Role:" in vt:
+                roles_fallback = vt
+                offsets["roles_fallback"] = pos
+            if re.search(o_think, vt) and re.search(w_think, vt):
+                roles_detail = vt
+                present["roles_detail"] = True
+                offsets["roles_detail"] = pos
+
+    if not roles_detail and roles_fallback:
+        roles_detail = roles_fallback
+
+    return {
+        "start_cards": start_cards,
+        "footer_stats": footer_stats,
+        "roles_detail": roles_detail,
+        "final": scr.text(),
+        "offsets": offsets,
+        "present": present,
+    }
+
+
+def cmd_assert_tui_rendered(args):
     root = os.path.abspath(args.root)
     params = load_params(root)
     raw_path = os.path.join(root, "pty.raw")
@@ -688,41 +760,43 @@ def cmd_assert_tui_rendered(args):
     with open(os.path.join(root, "pty.stripped.txt"), "w", encoding="utf-8") as f:
         f.write(s)
 
-    scr_final = Screen(200, 50)
-    scr_final.feed(raw.decode("utf-8", "replace"))
-    vt_final = scr_final.text()
-    with open(os.path.join(root, "screen_final.txt"), "w", encoding="utf-8") as f:
-        f.write(vt_final + "\n")
-
-    # Reconstruct the exact VT screen at the template detail overlay where both
-    # role/model/thinking rows were rendered together.
     om, wm, sm = params["orch_model"], params["worker_model"], params["session_model"]
-    role_model_frag = f"{params['provider_id']}/{wm} · {params['worker_thinking']}".encode("utf-8")
-    w_idx = raw.rfind(role_model_frag)
-    cut = len(raw)
-    if w_idx != -1:
-        frame_end = raw.find(b"\x1b[?2026l", w_idx)
-        cut = (frame_end + len(b"\x1b[?2026l")) if frame_end != -1 else min(len(raw), w_idx + 4000)
-    scr_roles = Screen(200, 50)
-    scr_roles.feed(raw[:cut].decode("utf-8", "replace"))
-    vt_roles = scr_roles.text()
-    with open(os.path.join(root, "screen_template_roles.txt"), "w", encoding="utf-8") as f:
-        f.write(vt_roles + "\n")
+    pid = re.escape(params["provider_id"])
+    oth, wth = params["orch_thinking"], params["worker_thinking"]
 
     o_start = rf"orchestrator\s*\({re.escape(om)}\)\s*started"
     w_start = rf"worker\s*\({re.escape(wm)}\)\s*started"
-    o_think = rf"Role:\s*orchestrator[^\n]{{0,200}}{re.escape(params['provider_id'])}/{re.escape(om)}[^\n]{{0,40}}{re.escape(params['orch_thinking'])}"
-    w_think = rf"Role:\s*worker[^\n]{{0,200}}{re.escape(params['provider_id'])}/{re.escape(wm)}[^\n]{{0,40}}{re.escape(params['worker_thinking'])}"
+    o_think = rf"Role:\s*orchestrator[^\n]{{0,200}}{pid}/{re.escape(om)}[^\n]{{0,40}}{re.escape(oth)}"
+    w_think = rf"Role:\s*worker[^\n]{{0,200}}{pid}/{re.escape(wm)}[^\n]{{0,40}}{re.escape(wth)}"
+    o_foot = rf"Orchestrator:[^\n]{{0,200}}{re.escape(om)}[^\n]{{0,40}}{re.escape(oth)}"
+    w_foot = rf"Worker:[^\n]{{0,200}}{re.escape(wm)}[^\n]{{0,40}}{re.escape(wth)}"
+
+    frames = _feed_vt_frames(raw, o_start, w_start, o_think, w_think, o_foot, w_foot)
+    vt_start = frames["start_cards"]
+    vt_foot = frames["footer_stats"]
+    vt_roles = frames["roles_detail"]
+    vt_final = frames["final"]
+
+    for fname, content in (
+        ("screen_start_cards.txt", vt_start),
+        ("screen_footer_stats.txt", vt_foot),
+        ("screen_template_roles.txt", vt_roles),
+        ("screen_final.txt", vt_final),
+    ):
+        with open(os.path.join(root, fname), "w", encoding="utf-8") as f:
+            f.write(content + "\n")
 
     checks = {
         "rendered_orchestrator_start_card_model": bool(re.search(o_start, s)),
         "rendered_worker_start_card_model": bool(re.search(w_start, s)),
+        "vt_orchestrator_start_card": bool(re.search(o_start, vt_start)),
+        "vt_worker_start_card": bool(re.search(w_start, vt_start)),
         "rendered_orchestrator_role_model_thinking": bool(re.search(o_think, s)),
         "rendered_worker_role_model_thinking": bool(re.search(w_think, s)),
         "vt_orchestrator_role_model_thinking": bool(re.search(o_think, vt_roles)),
         "vt_worker_role_model_thinking": bool(re.search(w_think, vt_roles)),
-        "vt_orchestrator_start_card": bool(re.search(o_start, vt_roles)),
-        "vt_worker_start_card": bool(re.search(w_start, vt_roles)),
+        "vt_footer_orchestrator_model_thinking": bool(re.search(o_foot, vt_foot)),
+        "vt_footer_worker_model_thinking": bool(re.search(w_foot, vt_foot)),
         "rendered_active_session_model_not_a_role": (
             re.search(rf"{re.escape(sm)}\)\s*started", s) is None
             and re.search(rf"{re.escape(sm)}\)\s*started", vt_final) is None
@@ -737,7 +811,9 @@ def cmd_assert_tui_rendered(args):
     info["session_model"] = sm
     info["orch_thinking"] = params["orch_thinking"]
     info["worker_thinking"] = params["worker_thinking"]
-    info["role_screen_snapshot_found"] = w_idx != -1
+    info["role_screen_snapshot_found"] = frames["present"]["roles_detail"]
+    info["snapshot_offsets"] = frames["offsets"]
+    info["snapshots_present"] = frames["present"]
     info["ok"] = all(checks.values())
     with open(os.path.join(root, "tui_rendered_checks.json"), "w", encoding="utf-8") as f:
         json.dump(info, f, indent=2)

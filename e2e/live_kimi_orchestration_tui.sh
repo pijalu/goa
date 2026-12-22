@@ -335,12 +335,14 @@ p = sys.argv[1]
 names = [
     "rendered_orchestrator_start_card_model",
     "rendered_worker_start_card_model",
+    "vt_orchestrator_start_card",
+    "vt_worker_start_card",
     "rendered_orchestrator_role_model_thinking",
     "rendered_worker_role_model_thinking",
     "vt_orchestrator_role_model_thinking",
     "vt_worker_role_model_thinking",
-    "vt_orchestrator_start_card",
-    "vt_worker_start_card",
+    "vt_footer_orchestrator_model_thinking",
+    "vt_footer_worker_model_thinking",
     "rendered_active_session_model_not_a_role",
     "vt_active_session_model_in_status_bar",
 ]
