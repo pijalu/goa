@@ -39,6 +39,8 @@ SCRIPT_FORMAT (MOCK_SCRIPT): a JSON file shaped like
 
     {"rules": [
       {"match": "MARKER",
+       "model": "optional-wire-model-id",
+       "system": "optional system prompt substring",
        "reply": "text streamed when the prompt contains MARKER",
        "tool":  {"name": "bash", "args": {"command": "echo W2-OK"}},
        "after_tool": "text streamed on the follow-up request, i.e. once a
@@ -48,7 +50,10 @@ SCRIPT_FORMAT (MOCK_SCRIPT): a JSON file shaped like
 
 Rules are tried in order; the first rule whose `match` appears anywhere in the
 user-visible prompt wins (goa appends system-generated user turns after the
-real prompt, so the newest user message is not necessarily yours). A rule with
+real prompt, so the newest user message is not necessarily yours). Optional
+`model` (request `model` field) and `system` (substring of system messages)
+restrict a rule to one agent role. A rule with neither `match` nor `lines` but
+with `model` or `system` is a context catch-all tried after `match` rules. A rule with
 a `tool` emits a streaming tool_calls delta, then — because goa executes the
 tool and sends the result back as a role=tool message — the same rule's
 `after_tool` text answers that follow-up. A rule whose `lines` list is set
@@ -203,7 +208,11 @@ def sse_chunks(text, chunk=None):
     }
 
 
-def tool_call_chunks(rule, call_id="call_mock_1"):
+def tool_call_id(rule):
+    return (rule.get("tool") or {}).get("id") or "call_mock_1"
+
+
+def tool_call_chunks(rule, call_id=None, model_id=None):
     """Yield OpenAI streaming chunks for one tool call, in the delta shape.
 
     goa's parser (protocol/openai_completions.go parseToolCalls) reads
@@ -211,9 +220,10 @@ def tool_call_chunks(rule, call_id="call_mock_1"):
     are streamed as JSON string fragments exactly like a real provider does.
     """
     tool = rule["tool"]
+    call_id = call_id or tool_call_id(rule)
     args = json.dumps(tool.get("args") or {})
     base = {"id": "chatcmpl-mock", "object": "chat.completion.chunk",
-            "created": int(time.time()), "model": MODEL_ID}
+            "created": int(time.time()), "model": model_id or MODEL_ID}
 
     def frame(delta, finish=None):
         ev = dict(base)
@@ -276,8 +286,29 @@ def marker_of_lines(rule):
     return rule.get("marker") or (rule.get("lines") or [""])[0]
 
 
-def pick_rule(messages):
-    """First rule matching the user prompt, or None in classic mode.
+def message_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return ""
+
+
+def system_text(messages):
+    return "\n".join(message_text(m.get("content")) for m in messages
+                     if isinstance(m, dict) and m.get("role") == "system")
+
+
+def rule_context_matches(rule, model, system):
+    if rule.get("model") and rule["model"] != model:
+        return False
+    if rule.get("system") and rule["system"] not in (system or ""):
+        return False
+    return True
+
+
+def pick_rule(messages, model=None, system=""):
+    """First rule matching prompt + optional model/system, or None.
 
     A `tool_once` rule whose tool has already been called is skipped, so the
     following matching rule answers the next request: that is what lets a
@@ -288,12 +319,21 @@ def pick_rule(messages):
     user = user_text(messages)
     for rule in RULES:
         marker = rule.get("match")
-        if marker and marker in user:
+        if marker and marker in user and rule_context_matches(rule, model, system):
             if rule.get("tool_once") and tool_called(messages, rule["tool"]["name"]):
                 continue
             return rule
     for rule in RULES:
-        if rule.get("lines") and marker_of_lines(rule) in user:
+        if rule.get("match") or rule.get("lines"):
+            continue
+        if not (rule.get("model") or rule.get("system")):
+            continue
+        if rule_context_matches(rule, model, system):
+            if rule.get("tool_once") and tool_called(messages, rule["tool"]["name"]):
+                continue
+            return rule
+    for rule in RULES:
+        if rule.get("lines") and marker_of_lines(rule) in user and rule_context_matches(rule, model, system):
             return rule
     return None
 
@@ -345,10 +385,11 @@ class Handler(BaseHTTPRequestHandler):
 
         # The follow-up turn: goa has already executed the tool and put the
         # result in the history as a role=tool message.
+        model_id = payload.get("model") or MODEL_ID
         if tool_result_seen(msgs) and rule.get("after_tool"):
             text, chunks, finish = rule["after_tool"], None, "stop"
         elif rule.get("tool") and (rule.get("tool_once") or not tool_result_seen(msgs)):
-            text, chunks, finish = "", tool_call_chunks(rule), "tool_calls"
+            text, chunks, finish = "", tool_call_chunks(rule, model_id=model_id), "tool_calls"
         else:
             text = scripted_text(rule)
             chunks, finish = None, "stop"
@@ -357,14 +398,14 @@ class Handler(BaseHTTPRequestHandler):
             message = {"role": "assistant", "content": text}
             if finish == "tool_calls":
                 message["tool_calls"] = [{
-                    "id": "call_mock_1", "type": "function",
+                    "id": tool_call_id(rule), "type": "function",
                     "function": {"name": rule["tool"]["name"],
                                  "arguments": json.dumps(rule["tool"].get("args") or {})},
                 }]
                 message["content"] = None
             self._send_json(200, {
                 "id": "chatcmpl-mock", "object": "chat.completion",
-                "created": int(time.time()), "model": MODEL_ID,
+                "created": int(time.time()), "model": model_id,
                 "choices": [{"index": 0, "message": message, "finish_reason": finish}],
                 "usage": usage,
             })
@@ -377,11 +418,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         # Small deltas by default so "the screen grew in N steps" is a real
         # streaming signal rather than one burst.
-        events = chunks if chunks is not None else sse_chunks(text, rule.get("chunk"))
-        self._stream(events, usage)
+        if chunks is None:
+            events = []
+            for ev in sse_chunks(text, rule.get("chunk")):
+                ev["model"] = model_id
+                events.append(ev)
+        else:
+            events = chunks
+        self._stream(events, usage, model_id)
 
-    def _stream(self, events, usage):
+    def _stream(self, events, usage, model_id=None):
         """Write pre-built SSE events as HTTP/1.1 chunked, then a usage tail."""
+        model_id = model_id or MODEL_ID
         for ev in events:
             data = ("data: " + json.dumps(ev) + "\n\n").encode()
             self.wfile.write(("%x\r\n" % len(data)).encode() + data + b"\r\n")
@@ -389,7 +437,7 @@ class Handler(BaseHTTPRequestHandler):
         # Terminal usage chunk (empty choices): the OpenAI-compatible signal
         # goa's parser reads for token/cache stats.
         tail_event = {"id": "chatcmpl-mock", "object": "chat.completion.chunk",
-                      "created": int(time.time()), "model": MODEL_ID,
+                      "created": int(time.time()), "model": model_id,
                       "choices": [], "usage": usage}
         tail = ("data: " + json.dumps(tail_event) + "\n\ndata: [DONE]\n\n").encode()
         self.wfile.write(("%x\r\n" % len(tail)).encode() + tail + b"\r\n")
@@ -415,7 +463,8 @@ class Handler(BaseHTTPRequestHandler):
         # Script mode takes precedence when a rule matches the user's prompt;
         # otherwise the classic filler/summarize behavior applies, so the
         # t*.sh suite is byte-for-byte unaffected.
-        rule = pick_rule(msgs)
+        sys_txt = system_text(msgs)
+        rule = pick_rule(msgs, payload.get("model"), sys_txt)
         if rule is not None:
             self._respond_scripted(rule, msgs, payload)
             return
