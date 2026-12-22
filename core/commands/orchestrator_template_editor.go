@@ -61,22 +61,11 @@ func (e *templateEditor) finish(saved bool) {
 	e.m.back()
 }
 
-// popChild returns from a child page opened with m.open back to its parent
-// editor page without corrupting the history stack.
-func (e *templateEditor) popChild() {
-	if len(e.m.history) > e.baseLen {
-		e.m.back()
-		return
-	}
-	e.showHub()
-}
-
-func (e *templateEditor) backToHub() {
-	if len(e.m.history) >= e.baseLen {
-		e.m.history = e.m.history[:e.baseLen]
-	}
-	e.showHub()
-}
+// popChild and backToHub are intentionally absent: child pages are rendered
+// directly inside selector/input callbacks (which run after the selector
+// overlay has already closed). Pushing child pages with m.open or returning
+// with m.back()/m.returnTo() renders a parent selector before the child result
+// runs, stacking multiple capturing overlays on the TUI overlay stack.
 
 func (e *templateEditor) flashErr(prefix string, err error) {
 	e.m.flash(prefix + ": " + err.Error())
@@ -182,17 +171,17 @@ func (e *templateEditor) onHubSelected(v string, ok bool) {
 	}
 	switch v {
 	case "topology":
-		e.m.open(e.pickTopologyField)
+		e.pickTopologyField()
 	case "__add_role__":
-		e.m.open(e.promptAddRoleName)
+		e.promptAddRoleName()
 	case "__default__":
-		e.m.open(e.pickDefaultMode)
+		e.pickDefaultMode()
 	case "__save__":
 		e.saveDraft()
 	default:
 		if strings.HasPrefix(v, "role:") {
 			name := strings.TrimPrefix(v, "role:")
-			e.m.open(func() { e.showRoleEditor(name) })
+			e.showRoleEditor(name)
 		}
 	}
 }
@@ -227,7 +216,7 @@ func (e *templateEditor) pickTopologyField() {
 		if ok && v != "" {
 			e.draft.Topology = v
 		}
-		e.popChild()
+		e.showHub()
 	})
 }
 
@@ -256,7 +245,7 @@ func (e *templateEditor) pickDefaultMode() {
 				e.draft.DefaultMode = templateDefaultClear
 			}
 		}
-		e.popChild()
+		e.showHub()
 	})
 }
 

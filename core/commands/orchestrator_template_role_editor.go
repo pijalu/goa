@@ -15,7 +15,7 @@ import (
 
 // orchestrator_template_role_editor.go — draft role add/edit/remove pages.
 // Every operation mutates only e.draft.Roles. Provider and model are always
-// chosen together via selectModelPageFull; unknown models are never added to
+// chosen together via selectModelPageFullCallback; unknown models are never added to
 // the model catalog and never saved into a partial role.
 
 // --- add new role: name -> atomic model -> thinking ----------------------------
@@ -24,12 +24,12 @@ func (e *templateEditor) promptAddRoleName() {
 	e.m.current = e.promptAddRoleName
 	e.m.ctx.ShowInput("Role name:", "", func(value string, ok bool) {
 		if !ok {
-			e.popChild()
+			e.showHub()
 			return
 		}
 		if err := e.checkNewRoleName(value); err != nil {
 			e.flashErr("Invalid role name", err)
-			e.popChild()
+			e.showHub()
 			return
 		}
 		e.pickNewRoleModel(value)
@@ -46,18 +46,21 @@ func (e *templateEditor) checkNewRoleName(name string) error {
 	return nil
 }
 
-// pickNewRoleModel is called from the role-name input callback, where m.history
-// has the hub closure at index e.baseLen. Calling selectModelPageFull directly
-// here makes both cancel (m.back) and confirm (m.returnTo) return to that depth.
+// pickNewRoleModel uses the callback-only model picker so confirming or
+// cancelling never re-renders the hub selector before this callback runs.
 func (e *templateEditor) pickNewRoleModel(name string) {
-	m := e.m
-	m.selectModelPageFull("Role model ("+name+"):", "", func(modelID, providerID string) {
-		role, ok := e.resolveConfiguredModel(modelID, providerID)
+	e.m.current = func() { e.pickNewRoleModel(name) }
+	e.m.selectModelPageFullCallback("Role model ("+name+"):", "", func(modelID, providerID string, ok bool) {
 		if !ok {
 			e.showHub()
 			return
 		}
-		m.open(func() { e.pickNewRoleThinking(name, role) })
+		role, valid := e.resolveConfiguredModel(modelID, providerID)
+		if !valid {
+			e.showHub()
+			return
+		}
+		e.pickNewRoleThinking(name, role)
 	})
 }
 
@@ -66,7 +69,7 @@ func (e *templateEditor) pickNewRoleThinking(name string, pending config.Orchest
 	items, cur := templateThinkingItems()
 	e.m.ctx.SelectOption("Role thinking level ("+name+"):", items, cur, func(v string, ok bool) {
 		if !ok || v == "" {
-			e.popChild()
+			e.showHub()
 			return
 		}
 		pending.ThinkingLevel = normalizeThinkingSelection(v)
@@ -74,7 +77,7 @@ func (e *templateEditor) pickNewRoleThinking(name string, pending config.Orchest
 			e.draft.Roles = make(map[string]config.OrchestratorRole)
 		}
 		e.draft.Roles[name] = pending
-		e.popChild()
+		e.showHub()
 	})
 }
 
@@ -99,7 +102,7 @@ func (e *templateEditor) showRoleEditor(name string) {
 	role, exists := e.draft.Roles[name]
 	if !exists {
 		e.m.flash(fmt.Sprintf("Role %q not found in template draft.", name))
-		e.backToHub()
+		e.showHub()
 		return
 	}
 	page := func() { e.showRoleEditor(name) }
@@ -121,54 +124,47 @@ func (e *templateEditor) showRoleEditor(name string) {
 
 func (e *templateEditor) onRoleEditorField(name string, role config.OrchestratorRole, field string, ok bool) {
 	if !ok || field == "" || field == "back" {
-		e.popChild()
+		e.showHub()
 		return
 	}
+	m := e.m
 	switch field {
 	case "model":
-		m := e.m
-		m.open(func() {
-			m.selectModelPageFull("Role model ("+name+"):", role.Model, func(modelID, providerID string) {
+		m.selectModelPageFullCallback("Role model ("+name+"):", role.Model, func(modelID, providerID string, ok bool) {
+			if ok {
 				e.applyExistingRoleModel(name, modelID, providerID)
-			})
+			}
+			e.showRoleEditor(name)
 		})
 	case "thinking":
-		e.m.open(func() { e.pickExistingRoleThinking(name) })
+		e.pickExistingRoleThinking(name)
 	case "prompt":
-		e.m.open(func() {
-			e.promptRoleText(name, "Role instructions / prompt:", role.Prompt, func(r *config.OrchestratorRole, v string) { r.Prompt = v })
-		})
+		e.promptRoleText(name, "Role instructions / prompt:", role.Prompt, func(r *config.OrchestratorRole, v string) { r.Prompt = v })
 	case "tools":
-		e.m.open(func() {
-			e.promptRoleText(name, "Allowed tools (comma-separated, empty = default):", strings.Join(role.AllowedTools, ", "), func(r *config.OrchestratorRole, v string) {
-				r.AllowedTools = splitTrim(v, ",")
-			})
+		e.promptRoleText(name, "Allowed tools (comma-separated, empty = default):", strings.Join(role.AllowedTools, ", "), func(r *config.OrchestratorRole, v string) {
+			r.AllowedTools = splitTrim(v, ",")
 		})
 	case "context_window":
-		e.m.open(func() {
-			e.promptRoleIntDraft(name, "Context window (tokens, 0 = model default):", role.ContextWindow, func(r *config.OrchestratorRole, n int) { r.ContextWindow = n })
-		})
+		e.promptRoleIntDraft(name, "Context window (tokens, 0 = model default):", role.ContextWindow, func(r *config.OrchestratorRole, n int) { r.ContextWindow = n })
 	case "max_tokens":
-		e.m.open(func() {
-			e.promptRoleIntDraft(name, "Max tokens (0 = model default):", role.MaxTokens, func(r *config.OrchestratorRole, n int) { r.MaxTokens = n })
-		})
+		e.promptRoleIntDraft(name, "Max tokens (0 = model default):", role.MaxTokens, func(r *config.OrchestratorRole, n int) { r.MaxTokens = n })
 	case "remove":
-		e.m.open(func() { e.confirmRemoveDraftRole(name) })
+		e.confirmRemoveDraftRole(name)
 	}
 }
 
+// applyExistingRoleModel mutates only the draft role binding. Callers render
+// the next screen exactly once after it returns.
 func (e *templateEditor) applyExistingRoleModel(name, modelID, providerID string) {
 	resolved, ok := e.resolveConfiguredModel(modelID, providerID)
 	if !ok {
 		// Draft role's previous model/provider binding is left untouched.
-		e.showRoleEditor(name)
 		return
 	}
 	role := e.draft.Roles[name]
 	role.Model = resolved.Model
 	role.Provider = resolved.Provider
 	e.draft.Roles[name] = role
-	e.showRoleEditor(name)
 }
 
 func (e *templateEditor) pickExistingRoleThinking(name string) {
@@ -180,7 +176,7 @@ func (e *templateEditor) pickExistingRoleThinking(name string) {
 			role.ThinkingLevel = normalizeThinkingSelection(v)
 			e.draft.Roles[name] = role
 		}
-		e.popChild()
+		e.showRoleEditor(name)
 	})
 }
 
@@ -193,7 +189,7 @@ func (e *templateEditor) promptRoleText(name, title, current string, set func(*c
 				e.draft.Roles[name] = r
 			}
 		}
-		e.popChild()
+		e.showRoleEditor(name)
 	})
 }
 
@@ -209,7 +205,7 @@ func (e *templateEditor) promptRoleIntDraft(name, title string, current int, set
 				e.draft.Roles[name] = r
 			}
 		}
-		e.popChild()
+		e.showRoleEditor(name)
 	})
 }
 
@@ -222,10 +218,10 @@ func (e *templateEditor) confirmRemoveDraftRole(name string) {
 	e.m.ctx.SelectOption("Remove role "+name+" from draft?", items, "no", func(v string, ok bool) {
 		if ok && v == "yes" {
 			delete(e.draft.Roles, name)
-			e.backToHub()
+			e.showHub()
 			return
 		}
-		e.popChild()
+		e.showRoleEditor(name)
 	})
 }
 

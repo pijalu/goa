@@ -79,14 +79,14 @@ func (r *CommandRouter) Parse(input string) *RouteResult {
 	// since args like "cmd:test" end in actual content, not ?/??)
 	rest, docLevel := splitDocSuffix(rest)
 
-	// Split by colon only. First element is the command name.
+	// Split by colon only. First element is the command name (plus any
+	// space-separated leading tokens before the first colon).
 	parts := strings.Split(rest, ":")
 	if len(parts) == 0 || parts[0] == "" {
 		return nil
 	}
 
-	cmdName := parts[0]
-	args := parts[1:]
+	cmdName, args := splitColonHead(parts[0], parts[1:], len(parts) > 1)
 
 	// Resolve user-defined aliases before registry lookup.
 	if r.aliases != nil {
@@ -116,6 +116,25 @@ func (r *CommandRouter) Parse(input string) *RouteResult {
 		IsHelp:   docLevel != DocSuffixNone,
 		CmdName:  cmdName,
 	}
+}
+
+// splitColonHead separates the command token and any space-separated leading
+// argument tokens that appear before the first ':' (for example
+// "/orchestrate new :template:xyz" → cmd="orchestrate", args=["new","template","xyz"]).
+// Lines without a colon ("/mode confirm") are left untouched so legacy
+// space-only command syntax stays unsupported.
+func splitColonHead(head string, tail []string, hasColon bool) (string, []string) {
+	if !hasColon || !strings.ContainsAny(head, " \t") {
+		return head, tail
+	}
+	fields := strings.Fields(head)
+	if len(fields) == 0 {
+		return head, tail
+	}
+	args := make([]string, 0, len(fields)-1+len(tail))
+	args = append(args, fields[1:]...)
+	args = append(args, tail...)
+	return fields[0], args
 }
 
 // splitDocSuffix separates the trailing documentation suffix ('??' = long,
