@@ -115,6 +115,29 @@ type BashTool struct {
 	LSPSyncer ExternalLSPSyncer
 }
 
+// BashJailEnabled reports the live bash jail flag from a tool registry and
+// whether a registered *BashTool was found. The narrow Get interface is satisfied
+// by both core.ToolRegistry and *tools.ToolRegistry without adapters, so callers
+// that must follow runtime flips (e.g. SOLO autonomy) never read stale config.
+// A nil registry, a missing "bash" entry, or a non-*BashTool value yields ok=false
+// so the caller can fall back to its configured value.
+func BashJailEnabled(reg interface {
+	Get(string) (agentic.Tool, bool)
+}) (bool, bool) {
+	if reg == nil {
+		return false, false
+	}
+	tool, ok := reg.Get("bash")
+	if !ok {
+		return false, false
+	}
+	bash, ok := tool.(*BashTool)
+	if !ok || bash == nil {
+		return false, false
+	}
+	return bash.Jail, true
+}
+
 // Bash timeout defaults.
 const (
 	// DefaultBashTimeoutS is the foreground timeout when none is specified.

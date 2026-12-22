@@ -212,6 +212,21 @@ func TestImageGenJailFollowsBashTool(t *testing.T) {
 	if !s.imageGenJail() {
 		t.Fatal("imageGenJail() = false, want the configured fallback when no bash tool is registered")
 	}
+
+	// A nil tool registry also falls back to liveConfig, never panicking.
+	s.toolRegistry = nil
+	if !s.imageGenJail() {
+		t.Fatal("imageGenJail() = false, want liveConfig fallback when toolRegistry is nil")
+	}
+	s.providerMgr.SetConfig(&config.Config{Tools: config.ToolsConfig{Bash: config.BashConfig{Jail: false}}})
+	if s.imageGenJail() {
+		t.Fatal("imageGenJail() = true, want false from liveConfig fallback")
+	}
+
+	var nilSubs *subsystems
+	if nilSubs.imageGenJail() {
+		t.Fatal("nil subsystems imageGenJail() = true, want false")
+	}
 }
 
 // TestRefreshImageGenToolToleratesMissingParts keeps the hook total: it runs from the

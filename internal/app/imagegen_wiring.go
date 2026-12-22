@@ -104,11 +104,12 @@ func (s *subsystems) currentSessionID() string {
 // config, and every later mode change mutates the field. Reading config would report
 // the boot value and let an image write escape a jail the user turned on mid-session.
 func (s *subsystems) imageGenJail() bool {
-	if s != nil && s.toolRegistry != nil {
-		if tool, ok := s.toolRegistry.Get("bash"); ok {
-			if bash, ok := tool.(*tools.BashTool); ok {
-				return bash.Jail
-			}
+	if s == nil {
+		return false
+	}
+	if s.toolRegistry != nil {
+		if enabled, ok := tools.BashJailEnabled(s.toolRegistry); ok {
+			return enabled
 		}
 	}
 	cfg := s.liveConfig()

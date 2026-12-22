@@ -11,6 +11,7 @@ import (
 
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
+	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/sandbox"
 	"github.com/pijalu/goa/tools"
 	"github.com/pijalu/goa/tui"
@@ -42,7 +43,7 @@ func (m *configMenu) settingSandbox() {
 	cfg := m.ctx.Config
 	items := []tui.SelectorItem{
 		{Value: "bash_complexity", Label: "Bash complexity analysis", Description: boolLabel(cfg.Tools.Bash.EnableComplexityAnalysis)},
-		{Value: "bash_jail", Label: "Bash jail", Description: boolLabel(cfg.Tools.Bash.Jail)},
+		{Value: "bash_jail", Label: "Bash jail", Description: boolLabel(liveBashJailEnabled(m.ctx.ToolRegistry, cfg.Tools.Bash.Jail))},
 		{Value: "bash_max_score", Label: "Bash max complexity score", Description: intLabel(cfg.Tools.Bash.MaxComplexityScore)},
 		{Value: "terminal_sandbox", Label: "Terminal sandbox", Description: boolLabel(cfg.Tools.Terminal.Sandbox.Enabled)},
 		{Value: "bash_blocked", Label: "Bash blocked commands", Description: fmt.Sprintf("%d items", len(cfg.Tools.Bash.BlockedCommands))},
@@ -67,7 +68,7 @@ func (m *configMenu) handleSandboxSetting(selected string) {
 		m.flash(fmt.Sprintf("Bash complexity analysis %s", toggleNextLabel(!newVal)))
 		m.settingSandbox()
 	case "bash_jail":
-		newVal := !cfg.Tools.Bash.Jail
+		newVal := !liveBashJailEnabled(m.ctx.ToolRegistry, cfg.Tools.Bash.Jail)
 		m.applySet("tools.bash.jail", boolToString(newVal))
 		applyBashJailToggle(m.ctx, newVal)
 		m.flash(fmt.Sprintf("Bash jail %s", toggleNextLabel(!newVal)))
@@ -136,6 +137,20 @@ func applyBashComplexityToggle(ctx core.Context, enabled bool) {
 	if enabled {
 		_ = ctx.AgentManager.InjectSystemMessage(bashTool.ComplexityNotice())
 	}
+}
+
+// liveBashJailEnabled reads the running bash tool's jail flag through the shared
+// narrow-interface helper, falling back to the configured value when no
+// *tools.BashTool is registered. Both /config hints and toggles read this rather
+// than cfg.Tools.Bash.Jail alone because SOLO autonomy flips the live tool without
+// rewriting config.
+func liveBashJailEnabled(reg interface {
+	Get(string) (agentic.Tool, bool)
+}, fallback bool) bool {
+	if enabled, ok := tools.BashJailEnabled(reg); ok {
+		return enabled
+	}
+	return fallback
 }
 
 // applyBashJailToggle updates the running bash tool's jail flag.

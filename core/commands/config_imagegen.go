@@ -525,15 +525,17 @@ func imageGenTimeoutDesc(ctx core.Context) string {
 		int(config.DefaultImageGenTimeout/time.Second))
 }
 
-// imageGenJailDesc renders the image-path jail: an unset value inherits the bash
-// jail, which is a third state and must not read as "off".
+// imageGenJailDesc renders the image-path jail: an unset value inherits the live
+// bash jail state ("on (inherit: bash jail)" / "off (inherit: bash jail)"), which
+// is a third state and must not read as "off".
 func imageGenJailDesc(ctx core.Context) string {
 	if ctx.Config == nil {
 		return "unknown"
 	}
 	switch imageGenJailValue(ctx.Config.Tools.ImageGeneration.Jail) {
 	case "inherit":
-		return "inherit (bash jail decides)"
+		live := liveBashJailEnabled(ctx.ToolRegistry, ctx.Config.Tools.Bash.Jail)
+		return boolLabel(live) + " (inherit: bash jail)"
 	case "on":
 		return "on (image paths confined)"
 	default:
@@ -593,11 +595,17 @@ func (m *configMenu) settingImageGen() {
 	})
 }
 
-// imageGenItems renders the page from imageGenRows.
+// imageGenItems renders the page from imageGenRows. An inherited jail row also
+// carries the bare "on"/"off" CompactDescription so narrow selectors keep the
+// live value instead of truncating the inherit suffix.
 func imageGenItems(ctx core.Context) []tui.SelectorItem {
 	out := make([]tui.SelectorItem, 0, len(imageGenRows))
 	for _, row := range imageGenRows {
-		out = append(out, tui.SelectorItem{Value: row.value, Label: row.label, Description: row.desc(ctx)})
+		item := tui.SelectorItem{Value: row.value, Label: row.label, Description: row.desc(ctx)}
+		if row.value == "jail" && ctx.Config != nil && imageGenJailValue(ctx.Config.Tools.ImageGeneration.Jail) == "inherit" {
+			item.CompactDescription = boolLabel(liveBashJailEnabled(ctx.ToolRegistry, ctx.Config.Tools.Bash.Jail))
+		}
+		out = append(out, item)
 	}
 	return out
 }

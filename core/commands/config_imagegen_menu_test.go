@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/pijalu/goa/config"
+	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/internal/agentic"
+	"github.com/pijalu/goa/internal/ansi"
 	"github.com/pijalu/goa/tools"
 	"github.com/pijalu/goa/tools/imagegen"
 	"github.com/pijalu/goa/tui"
@@ -433,4 +435,167 @@ func TestImageGenJailIsTriState(t *testing.T) {
 	if cfg.Tools.ImageGeneration.Jail != nil {
 		t.Fatal("jail inherit must clear the override")
 	}
+
+	// After clearing to inherit, the desc must still contain "inherit" AND carry
+	// the live bash jail value rather than the stale config flag.
+	cfg.Tools.Bash.Jail = false
+	ctx.ToolRegistry = newFakeJailToolRegistry(map[string]agentic.Tool{"bash": &tools.BashTool{Jail: true}})
+	got := imageGenJailDesc(*ctx)
+	if !strings.Contains(got, "inherit") || got != "on (inherit: bash jail)" {
+		t.Fatalf("unset jail desc with live bash jail on / cfg off = %q, want %q", got, "on (inherit: bash jail)")
+	}
+}
+
+func TestImageGenJailLiveInheritHints(t *testing.T) {
+	on := true
+	off := false
+
+	cases := []struct {
+		name        string
+		jail        *bool
+		cfgBashJail bool
+		registry    core.ToolRegistry
+		wantDesc    string
+		wantCompact string
+	}{
+		{
+			name: "inherit live on beats cfg off", jail: nil, cfgBashJail: false,
+			registry: fakeBashJailRegistry(true),
+			wantDesc: "on (inherit: bash jail)", wantCompact: "on",
+		},
+		{
+			name: "inherit live off beats cfg on", jail: nil, cfgBashJail: true,
+			registry: fakeBashJailRegistry(false),
+			wantDesc: "off (inherit: bash jail)", wantCompact: "off",
+		},
+		{
+			name: "inherit nil registry falls back to cfg on", jail: nil, cfgBashJail: true,
+			registry: nil,
+			wantDesc: "on (inherit: bash jail)", wantCompact: "on",
+		},
+		{
+			name: "inherit nil registry falls back to cfg off", jail: nil, cfgBashJail: false,
+			registry: nil,
+			wantDesc: "off (inherit: bash jail)", wantCompact: "off",
+		},
+		{
+			name: "inherit missing bash tool falls back to cfg on", jail: nil, cfgBashJail: true,
+			registry: newFakeJailToolRegistry(nil),
+			wantDesc: "on (inherit: bash jail)", wantCompact: "on",
+		},
+		{
+			name: "inherit missing bash tool falls back to cfg off", jail: nil, cfgBashJail: false,
+			registry: newFakeJailToolRegistry(nil),
+			wantDesc: "off (inherit: bash jail)", wantCompact: "off",
+		},
+		{
+			name: "inherit non-BashTool under bash falls back to cfg off", jail: nil, cfgBashJail: false,
+			registry: newFakeJailToolRegistry(map[string]agentic.Tool{"bash": &tools.TerminalsTool{}}),
+			wantDesc: "off (inherit: bash jail)", wantCompact: "off",
+		},
+		{
+			name: "explicit on ignores live bash jail", jail: &on, cfgBashJail: false,
+			registry: fakeBashJailRegistry(false),
+			wantDesc: "on (image paths confined)", wantCompact: "",
+		},
+		{
+			name: "explicit off ignores live bash jail", jail: &off, cfgBashJail: true,
+			registry: fakeBashJailRegistry(true),
+			wantDesc: "off (image paths unconfined)", wantCompact: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Tools.Bash.Jail = tc.cfgBashJail
+			cfg.Tools.ImageGeneration.Jail = tc.jail
+			ctx, _, _, _ := newMenuTestContext(t, cfg)
+			ctx.Config = cfg
+			ctx.ToolRegistry = tc.registry
+
+			assertImageGenJailHints(t, *ctx, tc.wantDesc, tc.wantCompact, tc.jail == nil)
+		})
+	}
+
+	ctx, _, _, _ := newMenuTestContext(t, &config.Config{})
+	ctx.Config = nil
+	if got := imageGenJailDesc(*ctx); got != "unknown" {
+		t.Fatalf("nil config imageGenJailDesc() = %q, want unknown", got)
+	}
+}
+
+func fakeBashJailRegistry(jail bool) core.ToolRegistry {
+	return newFakeJailToolRegistry(map[string]agentic.Tool{"bash": &tools.BashTool{Jail: jail}})
+}
+
+func assertImageGenJailHints(t *testing.T, ctx core.Context, wantDesc, wantCompact string, wantInherit bool) {
+	t.Helper()
+	gotDesc := imageGenJailDesc(ctx)
+	if gotDesc != wantDesc {
+		t.Errorf("imageGenJailDesc() = %q, want %q", gotDesc, wantDesc)
+	}
+	if hasInherit := strings.Contains(gotDesc, "inherit"); hasInherit != wantInherit {
+		t.Errorf("imageGenJailDesc() = %q, want 'inherit' presence = %v", gotDesc, wantInherit)
+	}
+	for _, it := range imageGenItems(ctx) {
+		if it.Value != "jail" {
+			continue
+		}
+		if it.Description != wantDesc || it.CompactDescription != wantCompact {
+			t.Errorf("jail row hints = (%q, %q), want (%q, %q)", it.Description, it.CompactDescription, wantDesc, wantCompact)
+		}
+		return
+	}
+	t.Fatal("jail row missing from imageGenItems")
+}
+
+// TestImageGenJailRenderedSelectorHints verifies through real tui.Selector
+// rendering that wide terminals show "<state> (inherit: bash jail)" and narrow
+// terminals fall back to CompactDescription ("on"/"off") rather than mangling
+// the value with a mid-hint ellipsis.
+func TestImageGenJailRenderedSelectorHints(t *testing.T) {
+	for _, tc := range []struct {
+		liveJail bool
+		wantFull string
+		wantMini string
+	}{
+		{liveJail: true, wantFull: "on (inherit: bash jail)", wantMini: "on"},
+		{liveJail: false, wantFull: "off (inherit: bash jail)", wantMini: "off"},
+	} {
+		cfg := &config.Config{}
+		cfg.Tools.Bash.Jail = !tc.liveJail // deliberately opposite the live tool
+		ctx, _, _, _ := newMenuTestContext(t, cfg)
+		ctx.ToolRegistry = newFakeJailToolRegistry(map[string]agentic.Tool{"bash": &tools.BashTool{Jail: tc.liveJail}})
+
+		var jailItem tui.SelectorItem
+		for _, it := range imageGenItems(*ctx) {
+			if it.Value == "jail" {
+				jailItem = it
+			}
+		}
+		sel := tui.NewSelector("Image generation:", []tui.SelectorItem{jailItem}, "", make(chan string, 1))
+		wideRow := renderedJailRow(t, sel.Render(80))
+		narrowRow := renderedJailRow(t, sel.Render(30))
+		t.Logf("liveJail=%v wide(80)=%q narrow(30)=%q", tc.liveJail, wideRow, narrowRow)
+
+		if !strings.Contains(wideRow, tc.wantFull) || strings.Contains(wideRow, "…") {
+			t.Errorf("wide(80) jail row = %q, want clean %q", wideRow, tc.wantFull)
+		}
+		if !strings.Contains(narrowRow, tc.wantMini) || strings.Contains(narrowRow, "…") || strings.Contains(narrowRow, "inherit") {
+			t.Errorf("narrow(30) jail row = %q, want compact %q without ellipsis/inherit", narrowRow, tc.wantMini)
+		}
+	}
+}
+
+func renderedJailRow(t *testing.T, lines []string) string {
+	t.Helper()
+	for _, line := range lines {
+		plain := ansi.Strip(line)
+		if strings.Contains(plain, "Path jail") {
+			return strings.TrimSpace(plain)
+		}
+	}
+	t.Fatalf("Path jail row not found in rendered selector: %v", lines)
+	return ""
 }
