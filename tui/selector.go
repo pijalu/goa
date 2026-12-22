@@ -50,6 +50,11 @@ type SelectorItem struct {
 	// open a submenu) set it, and plain (non-sticky) selectors close on every
 	// Enter regardless of this flag.
 	CloseOnSelect bool
+	// NonDeletable marks a row that must never emit a delete request via '-'
+	// or the Delete key: both keys are consumed without emitting or closing
+	// the selector, and the row does not count toward the "- delete" hint.
+	// Use for action rows, sentinel rows, and built-in entries.
+	NonDeletable bool
 }
 
 // SelectorKeymap configures what a Selector instance's hotkeys emit. The
@@ -314,15 +319,26 @@ func (s *Selector) handleDelete(data string) *string {
 	if !matchesKey(data, KeyDelete) {
 		return nil
 	}
-	if len(s.filtered) == 0 {
+	v, ok := s.deleteTargetValue()
+	if !ok {
 		return nil
+	}
+	emit := "__delete__" + v
+	return &emit
+}
+
+// deleteTargetValue returns the highlighted item's Value when it may be
+// deleted. NonDeletable rows and sentinel action rows are never delete targets,
+// so the caller consumes the key without emitting or closing the picker.
+func (s *Selector) deleteTargetValue() (string, bool) {
+	if len(s.filtered) == 0 || s.selected < 0 || s.selected >= len(s.filtered) {
+		return "", false
 	}
 	item := s.filtered[s.selected]
-	if isSelectorSentinel(item.Value) {
-		return nil
+	if item.NonDeletable || isSelectorSentinel(item.Value) {
+		return "", false
 	}
-	v := "__delete__" + item.Value
-	return &v
+	return item.Value, true
 }
 
 // isSelectorSentinel reports whether v is a selector action row rather than a
@@ -400,11 +416,12 @@ func (s *Selector) moveHotkey(prefix string) *string {
 // deleteHotkey implements the '-' hotkey: emit "__delete__"+value for the
 // highlighted item, unless it is a sentinel action row or the list is empty.
 func (s *Selector) deleteHotkey() *string {
-	if len(s.filtered) == 0 || isSelectorSentinel(s.filtered[s.selected].Value) {
+	v, ok := s.deleteTargetValue()
+	if !ok {
 		return nil
 	}
-	v := "__delete__" + s.filtered[s.selected].Value
-	return &v
+	emit := "__delete__" + v
+	return &emit
 }
 
 // editHotkey implements the 'e' hotkey: emit "__edit__"+value when the
@@ -686,7 +703,7 @@ func (s *Selector) renderHint(c selectorColors) string {
 
 func hasDeletableItems(items []SelectorItem) bool {
 	for _, item := range items {
-		if !strings.HasPrefix(item.Value, "__") {
+		if !item.NonDeletable && !strings.HasPrefix(item.Value, "__") {
 			return true
 		}
 	}
