@@ -403,10 +403,6 @@ func globAnyContains(glob string, re *regexp.Regexp) (bool, error) {
 	return false, nil
 }
 
-func sleepOrDeadline(d time.Duration, deadline time.Time) bool {
-	return waitOrDeadline(d, nil, deadline)
-}
-
 func waitOrDeadline(d time.Duration, exited *atomic.Bool, deadline time.Time) bool {
 	end := time.Now().Add(d)
 	for time.Now().Before(end) {
