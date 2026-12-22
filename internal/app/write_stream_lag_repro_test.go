@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"testing"
 	"time"
 
@@ -66,11 +67,72 @@ func TestWriteStreamingLagRepro(t *testing.T) {
 	}
 }
 
-// maxPerDeltaGrowth bounds the algorithmic blowup: tail per-delta cost must
-// not exceed this multiple of head per-delta cost. The O(n^2) bug grew ~10x
+func TestExceedsPerDeltaGrowth(t *testing.T) {
+	gcSpikeTail := append(constDurations(40*time.Microsecond, 110), 12_600*time.Microsecond)
+	noisyHead := constDurations(40*time.Microsecond, 128)
+	noisyHead[0] = 50 * time.Millisecond
+	rampedTail := make([]time.Duration, 111)
+	for i := range rampedTail {
+		rampedTail[i] = time.Duration(200+i) * time.Microsecond // 200..310 µs, median 255 µs
+	}
+
+	cases := []struct {
+		name             string
+		head, tail       []time.Duration
+		wantExceeded     bool
+		wantOldMeanFails bool // fixture also trips the old mean-based rule
+	}{
+		{
+			name: "isolated_12.6ms_gc_pause_in_tail_ignored",
+			// Exact CI failure shape on a flat O(1) path: head mean ~33 µs,
+			// tail 110 deltas at ~40 µs plus ONE 12.6 ms GC/scheduler pause
+			// (old mean rule saw 153.15 µs tail mean = 4.65x head > 4x).
+			head: constDurations(33*time.Microsecond, 128), tail: gcSpikeTail,
+			wantExceeded: false, wantOldMeanFails: true,
+		},
+		{
+			name: "true_tail_blowup_caught_even_with_head_gc_pause",
+			head: noisyHead, tail: rampedTail, // tail median 255 µs vs head median 40 µs
+			wantExceeded: true,
+		},
+		{
+			name: "growth_within_4x_budget_passes",
+			head: constDurations(40*time.Microsecond, 128), tail: constDurations(70*time.Microsecond, 111),
+			wantExceeded: false,
+		},
+		{
+			name: "empty_head_never_exceeds",
+			head: nil, tail: constDurations(time.Millisecond, 4),
+			wantExceeded: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			medHead, medTail, got := exceedsPerDeltaGrowth(tc.head, tc.tail, maxPerDeltaGrowth)
+			if got != tc.wantExceeded {
+				t.Errorf("exceedsPerDeltaGrowth(headMed=%v, tailMed=%v) = %v, want %v", medHead, medTail, got, tc.wantExceeded)
+			}
+			oldMeanFails := meanDuration(tc.head) > 0 && float64(meanDuration(tc.tail)) > maxPerDeltaGrowth*float64(meanDuration(tc.head))
+			if oldMeanFails != tc.wantOldMeanFails {
+				t.Errorf("old mean-rule comparison = %v (tail mean %v vs head mean %v), want %v", oldMeanFails, meanDuration(tc.tail), meanDuration(tc.head), tc.wantOldMeanFails)
+			}
+		})
+	}
+}
+
+// maxPerDeltaGrowth bounds the algorithmic blowup: tail median per-delta cost must
+// not exceed this multiple of head median per-delta cost. The O(n^2) bug grew ~10x
 // across the buckets (1.3→2.3 ms head-to-tail was only the visible window; the
-// full regex path grew without bound with args size). A flat O(1)-per-delta
-// path stays near 1x; allow 4x for allocator/GC noise. Robust to -race.
+// full regex path grew without bound with args size). A flat O(1)-per-delta path
+// stays near 1x; allow 4x for allocator noise.
+//
+// The ratio is measured on bucket MEDIANS, not means: wall-clock means of
+// microsecond-scale buckets are corrupted by a single multi-millisecond GC pause
+// or OS CPU steal (one 12.6 ms pause in a 111-sample tail bucket of 40 µs deltas
+// lifts its mean to 153 µs — 4.6x head — while leaving the median at 40 µs).
+// An O(n^2) regression slows EVERY delta in the tail bucket, so its median
+// still grows with args size and is caught here. Uniformly-slow regressions are
+// caught by the absolute per-content-byte backstop below.
 const maxPerDeltaGrowth = 4.0
 
 // maxEngineNsPerContentByte is an absolute backstop on total engine-loop work
@@ -80,6 +142,44 @@ const maxPerDeltaGrowth = 4.0
 // growth-ratio assertion above is the primary gate; this only catches a
 // uniformly-slow regression.
 const maxEngineNsPerContentByte = 300_000
+
+func constDurations(d time.Duration, n int) []time.Duration {
+	out := make([]time.Duration, n)
+	for i := range out {
+		out[i] = d
+	}
+	return out
+}
+
+func meanDuration(samples []time.Duration) time.Duration {
+	if len(samples) == 0 {
+		return 0
+	}
+	var sum time.Duration
+	for _, d := range samples {
+		sum += d
+	}
+	return sum / time.Duration(len(samples))
+}
+
+// medianDuration returns the median of samples (middle element after sorting a
+// copy), or 0 for an empty slice. Never mutates the caller's slice.
+func medianDuration(samples []time.Duration) time.Duration {
+	if len(samples) == 0 {
+		return 0
+	}
+	s := append([]time.Duration(nil), samples...)
+	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
+	return s[len(s)/2]
+}
+
+// exceedsPerDeltaGrowth reports whether tail median per-delta latency exceeds
+// maxGrowth times head median per-delta latency (head median 0 never exceeds).
+func exceedsPerDeltaGrowth(head, tail []time.Duration, maxGrowth float64) (medHead, medTail time.Duration, exceeded bool) {
+	medHead, medTail = medianDuration(head), medianDuration(tail)
+	exceeded = medHead > 0 && float64(medTail) > maxGrowth*float64(medHead)
+	return medHead, medTail, exceeded
+}
 
 // replayWriteStream drives one full streaming write through the app pipeline
 // at the given delta granularity and asserts the engine keeps real time.
@@ -91,8 +191,8 @@ func replayWriteStream(t *testing.T, raw, path, content string, step int) {
 	const bucketSize = 8192
 	type bucket struct {
 		lo, hi  int
-		n       int
 		elapsed time.Duration
+		samples []time.Duration
 	}
 	var buckets []bucket
 
@@ -116,13 +216,14 @@ func replayWriteStream(t *testing.T, raw, path, content string, step int) {
 		sc.engine.ApplySync(func() { sc.app.handleAgentOutputEvent(ev) })
 		d := time.Since(t0)
 		total++
-		if len(buckets) == 0 || end-buckets[len(buckets)-1].lo >= bucketSize {
-			buckets = append(buckets, bucket{lo: end})
+		bin := (end - 1) / bucketSize
+		for len(buckets) <= bin {
+			buckets = append(buckets, bucket{lo: len(buckets) * bucketSize})
 		}
-		b := &buckets[len(buckets)-1]
+		b := &buckets[bin]
 		b.hi = end
-		b.n++
 		b.elapsed += d
+		b.samples = append(b.samples, d)
 	}
 	streamElapsed := time.Since(start)
 
@@ -138,27 +239,25 @@ func replayWriteStream(t *testing.T, raw, path, content string, step int) {
 	})
 
 	first, last := buckets[0], buckets[len(buckets)-1]
-	avgFirst := first.elapsed / time.Duration(first.n)
-	avgLast := last.elapsed / time.Duration(last.n)
 	perByte := streamElapsed.Nanoseconds() / int64(len(content))
-	t.Logf("rawArgs=%d B  deltas=%d  wall=%v (%.2f ms/delta avg, %.2f ms/delta tail)  %d ns/content-byte",
+	t.Logf("rawArgs=%d B  deltas=%d  wall=%v (%.3f ms/delta avg)  %d ns/content-byte",
 		len(raw), total, streamElapsed,
-		float64(streamElapsed.Microseconds())/1000/float64(total),
-		float64(avgLast.Microseconds())/1000, perByte)
+		float64(streamElapsed.Microseconds())/1000/float64(total), perByte)
 	for _, b := range buckets {
-		t.Logf("  args %6d-%6d B: %4d deltas  avg %7.2f ms/delta",
-			b.lo-bucketSize, b.hi, b.n,
-			float64(b.elapsed.Microseconds())/1000/float64(b.n))
+		t.Logf("  args %6d-%6d B: %4d deltas  mean %8.2f µs/delta  median %8.2f µs/delta",
+			b.lo, b.hi, len(b.samples),
+			float64(b.elapsed.Nanoseconds())/1000/float64(len(b.samples)),
+			float64(medianDuration(b.samples).Nanoseconds())/1000)
 	}
 
 	// The bug was O(n^2): per-delta cost grew ~linearly with accumulated args
-	// size. Assert the algorithmic shape — tail per-delta cost must not blow up
-	// relative to head — which is robust to -race and slow CI (both scale all
-	// buckets together), unlike an absolute wall-clock budget.
-	if avgFirst > 0 && avgLast > maxPerDeltaGrowth*avgFirst {
-		t.Errorf("per-delta cost grew from %v (head) to %v (tail), >%.0fx growth → "+
+	// size. Assert the algorithmic shape on bucket medians so isolated GC or
+	// scheduler pauses in one bucket cannot masquerade as O(n^2) growth.
+	medHead, medTail, exceeded := exceedsPerDeltaGrowth(first.samples, last.samples, maxPerDeltaGrowth)
+	if exceeded {
+		t.Errorf("per-delta median cost grew from %v (head) to %v (tail), >%.0fx growth → "+
 			"O(n^2) streaming render regression (per-delta full-args regex/scan)",
-			avgFirst, avgLast, maxPerDeltaGrowth)
+			medHead, medTail, maxPerDeltaGrowth)
 	}
 	// Absolute backstop, generous enough for -race: the whole stream's engine
 	// work must stay a small fraction of the real-time stream duration.
