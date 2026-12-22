@@ -30,6 +30,9 @@ const (
 	AgentFinished AgentStatus = "finished"
 	// AgentCrashed means the agent panicked or its turn failed terminally.
 	AgentCrashed AgentStatus = "crashed"
+	// AgentCancelled means the turn was interrupted by user/run cancellation
+	// before completion (not a model or runtime crash).
+	AgentCancelled AgentStatus = "cancelled"
 )
 
 // AgentStats holds live, lock-protected counters for a managed agent. All

@@ -275,7 +275,7 @@ func (r *Runtime) Run(ctx context.Context, objective string) error {
 	var err error
 	switch r.topology {
 	case TopologyPipeline:
-		err = r.runPipeline(ctx, objective)
+		err = r.runPipeline(runCtx, objective)
 	case TopologyHub:
 		// Hub without DelegateTool behaves like fanout over the non-orchestrator
 		// roles; the orchestrator role (if any) runs first to "plan".
@@ -284,9 +284,10 @@ func (r *Runtime) Run(ctx context.Context, objective string) error {
 		err = r.runFanout(runCtx, objective)
 	}
 
-	r.emit(Event{Type: EventRunFinished, Payload: map[string]any{"ok": err == nil}})
-	r.telemetry.Track(TelemetryRunFinished, map[string]any{"ok": err == nil})
-	r.finalizeGoal(err == nil, runFinishReason(err))
+	cancelled := errors.Is(runCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled)
+	r.emit(Event{Type: EventRunFinished, Payload: map[string]any{"ok": err == nil && !cancelled, "cancelled": cancelled}})
+	r.telemetry.Track(TelemetryRunFinished, map[string]any{"ok": err == nil && !cancelled, "cancelled": cancelled})
+	r.finalizeGoal(err == nil && !cancelled, runFinishReason(err))
 	r.closeBus()
 	// Drain the durable sink so the on-disk event log is complete (including
 	// the run_finished event) before callers snapshot/replay/export it.
@@ -296,6 +297,9 @@ func (r *Runtime) Run(ctx context.Context, objective string) error {
 }
 
 func runFinishReason(err error) string {
+	if errors.Is(err, context.Canceled) {
+		return "cancelled by user"
+	}
 	if err != nil {
 		return "run failed: " + err.Error()
 	}

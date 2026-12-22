@@ -152,6 +152,9 @@ func (r *Runtime) DelegateAsync(ctx context.Context, role, task string, opts Acq
 		runCtx = ctx
 	}
 	if err := runCtx.Err(); err != nil {
+		h.Stats.SetStatus(AgentCancelled)
+		r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
+			Payload: map[string]any{"outcome": "cancelled", "reason": "stopped by user"}})
 		r.pool.Release(h)
 		return "", err
 	}
@@ -221,6 +224,12 @@ func (r *Runtime) runDelegateTurn(ctx context.Context, h *AgentHandle, task stri
 	}
 
 	if runErr != nil {
+		if isContextCancelled(ctx, runErr) {
+			h.Stats.SetStatus(AgentCancelled)
+			r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
+				Payload: map[string]any{"outcome": "cancelled", "reason": "stopped by user"}})
+			return "", fmt.Errorf("delegate %s: %w", h.Role, context.Canceled)
+		}
 		h.Stats.SetStatus(AgentCrashed)
 		// Record the failure as this role's latest report so the hub loop's
 		// next turn sees WHY the delegation produced no answer and can retry,
@@ -263,16 +272,38 @@ func (r *Runtime) untrackPending(id string) {
 	r.pendingMu.Unlock()
 }
 
+// isContextCancelled reports whether an error / context pair represents user
+// or run cancellation (context.Canceled), distinct from model crashes and
+// deadline-exceeded timeouts.
+func isContextCancelled(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled))
+}
+
 // WaitForDelegations blocks until all async delegations started in this
 // runtime have finished. It is safe to call when no delegations are pending.
 func (r *Runtime) WaitForDelegations() {
+	_ = r.WaitForDelegationsContext(context.Background())
+}
+
+// WaitForDelegationsContext waits for in-flight delegations or ctx cancellation,
+// whichever happens first.
+func (r *Runtime) WaitForDelegationsContext(ctx context.Context) error {
 	r.pendingMu.Lock()
 	done := r.pendingDone
 	r.pendingMu.Unlock()
 	if done == nil {
-		return
+		return nil
 	}
-	<-done
+	if ctx == nil {
+		<-done
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Pool exposes the bounded pool so adapters can build tools (e.g. DelegateTool)

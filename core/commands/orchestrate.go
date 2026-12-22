@@ -792,6 +792,10 @@ func (c *OrchestrateCommand) handleOrchEvent(ctx core.Context, rt *orchestrator.
 // system-role follow-up for this.
 func emitAgentFinished(ctx core.Context, ev orchestrator.Event) {
 	outcome := stringValOr(ev.Payload, "outcome", "done")
+	if outcome == "cancelled" {
+		ctx.InterAgent("system", "user", fmt.Sprintf("■ %s cancelled", ev.Role))
+		return
+	}
 	msg := fmt.Sprintf("■ %s %s", ev.Role, outcome)
 	if outcome != "ok" {
 		if reason := agentFailureReason(ev.Payload); reason != "" {
@@ -818,6 +822,9 @@ func emitRunFinished(ctx core.Context, rt *orchestrator.Runtime, ev orchestrator
 	status := "finished"
 	if !ok {
 		status = "finished with errors"
+	}
+	if boolValOr(ev.Payload, "cancelled", false) {
+		status = "cancelled"
 	}
 	ctx.Flash("■ orchestration " + rt.NameOrID() + " " + status)
 	for _, r := range rt.Snapshot() {

@@ -282,7 +282,16 @@ func (o *ForegroundOrchestrator) Cancel() {
 	o.runMu.Unlock()
 	if rc != nil {
 		rc.cancel()
+		o.cancelStage()
 	}
+}
+
+// Running reports whether a foreground workflow, pipeline, pair, or review run
+// currently has an armed run context.
+func (o *ForegroundOrchestrator) Running() bool {
+	o.runMu.Lock()
+	defer o.runMu.Unlock()
+	return o.runCtx != nil
 }
 
 func (o *ForegroundOrchestrator) makeAgentCreatedHook() func(string, *agentic.Agent) {

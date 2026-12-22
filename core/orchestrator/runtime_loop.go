@@ -73,8 +73,12 @@ func (r *Runtime) runOrchestratorLoop(ctx context.Context, objective string) err
 		}
 
 		if action == actionDelegate || action == actionRework {
-			// Wait for all async specialists to finish before the next turn.
-			r.WaitForDelegations()
+			// Wait for all async specialists to finish before the next turn,
+			// unless the run context is cancelled (ESC must never stay blocked
+			// on a specialist that ignores cancellation).
+			if err := r.WaitForDelegationsContext(ctx); err != nil {
+				return err
+			}
 			prompt = r.buildSpecialistResultsPrompt()
 			continue
 		}
@@ -318,13 +322,13 @@ func (r *Runtime) runTurn(ctx context.Context, h *AgentHandle, renderedPrompt st
 		renderedPrompt = h.Role
 	}
 	runErr := h.RunTurn(ctx, renderedPrompt)
-	return r.runTurnFinished(h, tokensBefore, runErr)
+	return r.runTurnFinished(ctx, h, tokensBefore, runErr)
 }
 
 // runTurnFinished emits Stats + Finished for the turn and accrues goal tokens
 // for the turn's delta. It returns the handle's cumulative token usage (the
 // next turn's tokensBefore) and the turn error, if any.
-func (r *Runtime) runTurnFinished(h *AgentHandle, tokensBefore int, runErr error) (int, error) {
+func (r *Runtime) runTurnFinished(ctx context.Context, h *AgentHandle, tokensBefore int, runErr error) (int, error) {
 	snap := h.Stats.Snapshot()
 	r.emit(Event{Type: EventAgentStats, AgentID: h.ID, Role: h.Role,
 		Payload: statsPayloadWithMeta(snap, h.Thinking)})
@@ -352,6 +356,12 @@ func (r *Runtime) runTurnFinished(h *AgentHandle, tokensBefore int, runErr error
 	}
 
 	if runErr != nil {
+		if isContextCancelled(ctx, runErr) {
+			h.Stats.SetStatus(AgentCancelled)
+			r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
+				Payload: map[string]any{"outcome": "cancelled", "text": h.Message(), "reason": "stopped by user"}})
+			return total, fmt.Errorf("agent %s (%s): %w", h.ID, h.Role, context.Canceled)
+		}
 		h.Stats.SetStatus(AgentCrashed)
 		r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
 			Payload: map[string]any{"outcome": "crashed", "error": runErr.Error()}})
