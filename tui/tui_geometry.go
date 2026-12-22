@@ -10,6 +10,10 @@ import (
 )
 
 func extractCursorMarker(scene *Scene) {
+	// Every layer's marker must be removed before composition, even when an
+	// overlay owns the cursor (or hides it): otherwise the base editor's marker
+	// survives into canvas rows underneath an overlay and leaks to terminals.
+	defer stripAllCursorMarkers(scene.Layers)
 	canvasHeight := max(1, baseCanvasHeight(scene.Layers))
 	canvasHeight = scene.screenPaddedHeight(canvasHeight)
 	if row, col, found := findOverlayCursor(scene.Layers, scene.mapping(canvasHeight)); found {
@@ -59,6 +63,17 @@ func findCursorInLayers(layers []Layer, kind LayerKind, yOffset int) (int, int, 
 		}
 	}
 	return 0, 0, false
+}
+
+func stripAllCursorMarkers(layers []Layer) {
+	for li := range layers {
+		content := layers[li].Content
+		for ri, line := range content {
+			if strings.Contains(line, CURSOR_MARKER) {
+				content[ri] = strings.ReplaceAll(line, CURSOR_MARKER, "")
+			}
+		}
+	}
 }
 
 func findCursorInLayer(l *Layer, rowOffset int) (int, int, bool) {

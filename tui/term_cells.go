@@ -222,7 +222,8 @@ func (e *TermEmulator) Reset() {
 	e.scrollbackAttrs = nil
 	e.scrollbackBase = 0
 	e.row, e.col, e.pendingWrap = 0, 0, false
-	e.oscBuf = ""
+	e.escBuf = ""
+	e.dropCtrlStr = false
 	e.curFg, e.curBg, e.curFlags, e.curLink = "", "", 0, ""
 	e.scrollTop, e.scrollBot = 0, e.h-1
 	e.cursorVisible = true
@@ -350,10 +351,10 @@ func (f AttrFlags) String() string {
 	return strings.Join(parts, "+")
 }
 
-// maxOSCBuffer caps how many bytes of an unterminated OSC the emulator holds
-// between writes. A real OSC 8 URI is far shorter; anything longer is junk, and
-// buffering it forever would grow without bound.
-const maxOSCBuffer = 4096
+// maxEscBuffer caps how many bytes of an unterminated escape sequence the
+// emulator holds between writes. Oversized control strings (e.g. huge Kitty
+// graphics APC frames) are dropped up to their terminator instead.
+const maxEscBuffer = 256 * 1024
 
 // cellFlags is the attribute set a freshly written cell carries: the current
 // SGR flags plus the link bit while an OSC-8 hyperlink is open. A closing
@@ -365,19 +366,21 @@ func (e *TermEmulator) cellFlags() AttrFlags {
 	return e.curFlags
 }
 
-// oscPayload splits a leading "\x1b]" sequence into its body (the bytes after
-// the introducer, terminator excluded) and the total bytes consumed. Both OSC
-// terminators are accepted: BEL (\a, what most software emits) and ST
-// (ESC \). ok is false when no terminator is present yet — the caller must wait
-// for more bytes rather than swallowing the rest of the stream.
-func oscPayload(s string) (body string, consumed int, ok bool) {
-	if idx := strings.IndexByte(s, '\a'); idx >= 0 {
-		return s[2:idx], idx + 1, true
+// controlStringPayload splits a leading control string (OSC, APC, DCS, SOS,
+// PM) into its body and total bytes consumed at whichever terminator comes
+// first: BEL (\a) or ST (ESC \). ok is false when no terminator is present yet
+// — the caller must wait for more bytes rather than swallowing the rest.
+func controlStringPayload(s string) (body string, consumed int, ok bool) {
+	bel := strings.IndexByte(s, '\a')
+	st := strings.Index(s, "\x1b\\")
+	switch {
+	case bel < 0 && st < 0:
+		return "", 0, false
+	case bel >= 0 && (st < 0 || bel < st):
+		return s[2:bel], bel + 1, true
+	default:
+		return s[2:st], st + 2, true
 	}
-	if idx := strings.Index(s, "\x1b\\"); idx >= 0 {
-		return s[2:idx], idx + 2, true
-	}
-	return "", 0, false
 }
 
 // applyOSC applies one OSC sequence's effect. Only OSC 8 (hyperlinks) is
