@@ -13,6 +13,7 @@ import (
 func (m *configMenu) settingCompression() {
 	m.current = m.settingCompression
 	openers := map[string]func(){
+		"per_model":    m.settingCompressionPerModel,
 		"soft_percent": func() { m.settingCompressionCeiling("soft") },
 		"soft_method":  func() { m.settingCompressionMethod("soft") },
 		"hard_percent": func() { m.settingCompressionCeiling("hard") },
@@ -46,17 +47,20 @@ func (m *configMenu) settingCompression() {
 // (B56: rebuilt after in-place toggles so descriptions never go stale).
 func (m *configMenu) compressionItems() []tui.SelectorItem {
 	cfg := m.ctx.Config
+	// PreserveOrder pins all 8 rows inside the 8-row selector window, with
+	// Per-model overrides as row 2 right under the master switch.
 	return []tui.SelectorItem{
 		// The master switch is a first-class row: a stale higher-layer
 		// `enabled: false` once silently disabled compression with no visible
 		// surface (bugs.md 2026-08-26). Toggling flips it inline.
-		{Value: "enabled", Label: "Enabled", Description: boolLabel(cfg.ContextCompression.EnabledValue())},
-		{Value: "soft_percent", Label: "Soft ceiling %", Description: ceilingPercentLabel(cfg.ContextCompression.Thresholds.SoftPercent), CloseOnSelect: true},
-		{Value: "soft_method", Label: "Soft ceiling method", Description: layerMethodLabel(cfg.ContextCompression.Strategies.Soft, "micro"), CloseOnSelect: true},
-		{Value: "hard_percent", Label: "Hard ceiling %", Description: ceilingPercentLabel(cfg.ContextCompression.Thresholds.HardPercent), CloseOnSelect: true},
-		{Value: "hard_method", Label: "Hard ceiling method", Description: layerMethodLabel(cfg.ContextCompression.Strategies.Hard, "summarize"), CloseOnSelect: true},
-		{Value: "on_error", Label: "On error", Description: onErrorLabel(cfg), CloseOnSelect: true},
-		{Value: "advanced", Label: "Advanced…", Description: "trigger layer, cache gate, max tokens, micro, per-model", CloseOnSelect: true},
+		{Value: "enabled", Label: "Enabled", Description: boolLabel(cfg.ContextCompression.EnabledValue()), PreserveOrder: true},
+		{Value: "per_model", Label: "Per-model overrides", Description: perModelCompressionLabel(cfg), CloseOnSelect: true, PreserveOrder: true},
+		{Value: "soft_percent", Label: "Soft ceiling %", Description: ceilingPercentLabel(cfg.ContextCompression.Thresholds.SoftPercent), CloseOnSelect: true, PreserveOrder: true},
+		{Value: "soft_method", Label: "Soft ceiling method", Description: layerMethodLabel(cfg.ContextCompression.Strategies.Soft, "micro"), CloseOnSelect: true, PreserveOrder: true},
+		{Value: "hard_percent", Label: "Hard ceiling %", Description: ceilingPercentLabel(cfg.ContextCompression.Thresholds.HardPercent), CloseOnSelect: true, PreserveOrder: true},
+		{Value: "hard_method", Label: "Hard ceiling method", Description: layerMethodLabel(cfg.ContextCompression.Strategies.Hard, "summarize"), CloseOnSelect: true, PreserveOrder: true},
+		{Value: "on_error", Label: "On error", Description: onErrorLabel(cfg), CloseOnSelect: true, PreserveOrder: true},
+		{Value: "advanced", Label: "Advanced…", Description: "trigger layer, cache gate, max tokens, micro", CloseOnSelect: true, PreserveOrder: true},
 	}
 }
 
@@ -142,14 +146,13 @@ func (m *configMenu) settingCompressionOnError() {
 	})
 }
 
-// settingCompressionAdvanced hosts the knobs that do not fit the 5 main
+// settingCompressionAdvanced hosts the knobs beyond the main Compression
 // rows: trigger-layer settings, cache gate, max tokens, preserve window,
-// micro compaction, per-model overrides and the master enable. Every row is
-// actionable (opener or inline toggle) — no derived/read-only rows.
+// micro compaction and idle summarize. Every row is actionable (opener or
+// inline toggle) — no derived/read-only rows.
 func (m *configMenu) settingCompressionAdvanced() {
 	m.current = m.settingCompressionAdvanced
 	openers := map[string]func(){
-		"per_model":                  m.settingCompressionPerModel,
 		"strategy":                   m.settingCompressionStrategy,
 		"threshold":                  m.settingCompressionThreshold,
 		"max_tokens":                 m.settingCompressionMaxTokens,
@@ -208,7 +211,6 @@ func (m *configMenu) compressionAdvancedItems() []tui.SelectorItem {
 		{Value: "micro_truncated_marker", Label: "Micro: truncation marker", Description: microTruncatedMarkerLabel(cfg), CloseOnSelect: true},
 		{Value: "idle_trigger", Label: "Idle summarize: minimum context %", Description: fmt.Sprintf("%d%%", cfg.ContextCompression.IdleSummarize.TriggerPercentValue()), CloseOnSelect: true},
 		{Value: "idle_delay", Label: "Idle summarize: delay seconds", Description: idleSummarizeDelayLabel(cfg.ContextCompression.IdleSummarize.DelaySecondsValue()), CloseOnSelect: true},
-		{Value: "per_model", Label: "Per-model overrides", Description: perModelCompressionLabel(cfg), CloseOnSelect: true},
 	}
 }
 
@@ -613,7 +615,7 @@ func maxTokensLabel(v int) string {
 const perModelInheritValue = "__inherit__"
 
 // perModelCompressionLabel summarizes how many models carry a compression
-// override for the top-level menu row.
+// override for the Compression menu row.
 func perModelCompressionLabel(cfg *config.Config) string {
 	n := len(cfg.ContextCompression.PerModel)
 	if n == 0 {

@@ -138,7 +138,7 @@ can run once after a completed turn remains idle. Defaults: 240 seconds and
 work; `delay_seconds: 0` disables the timer. Both values can be overridden per
 configured model under `context_compression.per_model.<model-id>.idle_summarize`;
 omitted fields inherit the global values, while explicit zeroes remain
-model-specific. Edit them under `/config → Compression → Advanced → Per-model
+model-specific. Edit them under `/config → Compression → Per-model
 overrides`. See CONFIGURATION.md.
 
 Manual and idle summarization land the bare checkpoint pair (the framed request

@@ -86,16 +86,35 @@ func TestConfigCompressionMenu_Filmstrip(t *testing.T) {
 	film.Capture("config/compression-menu", sc.engine.AgentFrame(), "")
 
 	frame := sc.engine.AgentFrame()
-	// Exactly the 5 main rows + Advanced…, in order.
-	rows := []string{"Soft ceiling %", "Soft ceiling method", "Hard ceiling %", "Hard ceiling method", "On error", "Advanced"}
+	// All 8 rows fit the initial 8-row window without scrolling or filtering.
+	rows := []string{"Enabled", "Per-model overrides", "Soft ceiling %", "Soft ceiling method", "Hard ceiling %", "Hard ceiling method", "On error", "Advanced"}
 	for _, row := range rows {
 		if !frameContains(frame, row) {
 			t.Errorf("compression menu missing row %q\n%s", row, frame.Dump())
 		}
 	}
+	if frameContains(frame, "more)") {
+		t.Errorf("Compression: menu must not have overflow (N more) rows\n%s", frame.Dump())
+	}
 	if frameContains(frame, "Effective hard ceiling") || frameContains(frame, "Escalation level") {
 		t.Errorf("derived (dead) rows must not appear in the reworked menu\n%s", frame.Dump())
 	}
+
+	// Top-level Per-model overrides leg: opens model picker directly, one
+	// Escape returns to Compression: (not Settings: or Advanced), second
+	// Escape returns to Settings:.
+	pick("Per-model overrides")
+	waitForFrame(t, sc, "Per-model compression overrides")
+	film.Capture("config/per-model-picker", sc.engine.AgentFrame(), "")
+	esc()
+	waitForFrame(t, sc, "Compression:")
+	mustContainAll(t, sc, "back on Compression after one Escape", "Per-model overrides")
+	film.Capture("config/back-on-compression", sc.engine.AgentFrame(), "")
+	esc()
+	waitForFrame(t, sc, "Settings:")
+	film.Capture("config/back-on-settings", sc.engine.AgentFrame(), "")
+	pick("Compression")
+	waitForFrame(t, sc, "Compression:")
 
 	// Row 1: Soft ceiling % → ceiling picker (0 + 5..100).
 	pick("Soft ceiling %")
@@ -147,6 +166,9 @@ func TestConfigCompressionMenu_Filmstrip(t *testing.T) {
 	mustContainAll(t, sc, "advanced menu", "Cache gate", "Max tokens")
 	if frameContains(sc.engine.AgentFrame(), "On error") {
 		t.Errorf("on-error belongs to the main menu, not Advanced\n%s", sc.engine.AgentFrame().Dump())
+	}
+	if frameContains(sc.engine.AgentFrame(), "Per-model overrides") {
+		t.Errorf("per-model overrides moved to Compression:, must not appear in Advanced\n%s", sc.engine.AgentFrame().Dump())
 	}
 
 	// Selecting 60 in the hard ceiling picker persists it (opt-in write path).
@@ -223,8 +245,6 @@ func TestConfigCompressionPerModelIdleSummarize_Filmstrip(t *testing.T) {
 	film := sc.filmstrip()
 	pick("Compression")
 	waitForFrame(t, sc, "Compression:")
-	pick("Advanced")
-	waitForFrame(t, sc, "Compression — advanced:")
 	pick("Per-model overrides")
 	waitForFrame(t, sc, "Per-model compression overrides")
 	pick("qwen")

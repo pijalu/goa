@@ -417,7 +417,6 @@ func TestConfigMenu_CompressionShowsPerModelEntry(t *testing.T) {
 	ctx, sr, _, _ := newMenuTestContext(t, cfg)
 	menu := newConfigMenu(*ctx)
 	menu.settingCompression()
-	sr.onSel("advanced", true)
 	found := false
 	for _, it := range sr.options {
 		if it.Value == "per_model" {
@@ -425,7 +424,44 @@ func TestConfigMenu_CompressionShowsPerModelEntry(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("advanced compression menu missing per_model entry, got %v", sr.options)
+		t.Fatalf("main compression menu missing direct per_model entry, got %v", sr.options)
+	}
+
+	sr.onSel("per_model", true)
+	if sr.title != "Per-model compression overrides — pick a model:" {
+		t.Fatalf("after per_model select title = %q, want model picker", sr.title)
+	}
+	// Escape from the model picker returns to Compression: (its real parent).
+	sr.onSel("", false)
+	if sr.title != "Compression:" {
+		t.Fatalf("after Escape from model picker title = %q, want Compression:", sr.title)
+	}
+
+	assertPerModelRemovedFromAdvanced(t, menu, sr)
+}
+
+func assertPerModelRemovedFromAdvanced(t *testing.T, menu *configMenu, sr *selectRecorder) {
+	t.Helper()
+	advItems := menu.compressionAdvancedItems()
+	if len(advItems) != 14 {
+		t.Errorf("compressionAdvancedItems len = %d, want 14", len(advItems))
+	}
+	for _, it := range advItems {
+		if it.Value == "per_model" {
+			t.Errorf("unexpected per_model remnant in compressionAdvancedItems: %+v", it)
+		}
+	}
+	menu.settingCompressionAdvanced()
+	for _, it := range sr.options {
+		if it.Value == "per_model" {
+			t.Errorf("advanced selector still offers per_model: %+v", it)
+		}
+	}
+	menu.settingCompression()
+	for _, it := range sr.options {
+		if it.Value == "advanced" && strings.Contains(strings.ToLower(it.Description), "per-model") {
+			t.Errorf("advanced row description still mentions per-model: %q", it.Description)
+		}
 	}
 }
 

@@ -611,7 +611,7 @@ Absent per-model fields inherit the global values. Explicit
 `delay_seconds: 0` disables idle summarization only for that model; explicit
 `trigger_percent: 0` means any non-empty history, not inheritance. Compression
 enablement is still resolved per model and gates the timer. The same settings
-are available under `/config → Compression → Advanced → Per-model overrides`,
+are available under `/config → Compression → Per-model overrides`,
 including **inherit (clear)** choices, or through `/config:set`:
 
 ```text

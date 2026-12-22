@@ -14,6 +14,7 @@ import (
 	"github.com/pijalu/goa/config"
 	agenticprovider "github.com/pijalu/goa/internal/agentic/provider"
 	"github.com/pijalu/goa/multiagent"
+	"github.com/pijalu/goa/tui"
 )
 
 func TestConfigMenu_CompressionSubmenu(t *testing.T) {
@@ -34,18 +35,9 @@ func TestConfigMenu_CompressionSubmenu(t *testing.T) {
 	if sr.title != "Compression:" {
 		t.Fatalf("title = %q, want Compression:", sr.title)
 	}
-	// Master switch + 5 main rows + Advanced… — no derived/read-only rows.
-	// The enabled row is first-class since bugs.md 2026-08-26 (the session
-	// once ran with compression disabled and no visible surface for it).
-	want := []string{"enabled", "soft_percent", "soft_method", "hard_percent", "hard_method", "on_error", "advanced"}
-	if len(sr.options) != len(want) {
-		t.Fatalf("expected %d compression items, got %d: %+v", len(want), len(sr.options), sr.options)
-	}
-	for i, w := range want {
-		if sr.options[i].Value != w {
-			t.Errorf("item[%d].Value = %q, want %q", i, sr.options[i].Value, w)
-		}
-	}
+	assertCompressionMainOrder(t, sr.options)
+	assertPerModelMainRow(t, menu, cfg)
+
 	// Effective values must be visible on the main rows.
 	descOf := func(v string) string {
 		for _, o := range sr.options {
@@ -55,14 +47,44 @@ func TestConfigMenu_CompressionSubmenu(t *testing.T) {
 		}
 		return ""
 	}
-	if got := descOf("soft_percent"); got != "0% (disabled)" {
-		t.Errorf("soft_percent description = %q, want 0%% (disabled)", got)
+	for _, tc := range []struct{ value, want string }{
+		{"soft_percent", "0% (disabled)"},
+		{"soft_method", "micro (default)"},
+		{"hard_method", "summarize (default)"},
+	} {
+		if got := descOf(tc.value); got != tc.want {
+			t.Errorf("%s description = %q, want %q", tc.value, got, tc.want)
+		}
 	}
-	if got := descOf("soft_method"); got != "micro (default)" {
-		t.Errorf("soft_method description = %q, want micro (default)", got)
+}
+
+func assertCompressionMainOrder(t *testing.T, opts []tui.SelectorItem) {
+	t.Helper()
+	// Master switch + Per-model overrides + 5 main rows + Advanced… — all 8
+	// visible in the initial 8-row selector window, in this exact order.
+	want := []string{"enabled", "per_model", "soft_percent", "soft_method", "hard_percent", "hard_method", "on_error", "advanced"}
+	if len(opts) != len(want) {
+		t.Fatalf("expected %d compression items, got %d: %+v", len(want), len(opts), opts)
 	}
-	if got := descOf("hard_method"); got != "summarize (default)" {
-		t.Errorf("hard_method description = %q, want summarize (default)", got)
+	for i, w := range want {
+		if opts[i].Value != w || !opts[i].PreserveOrder {
+			t.Errorf("item[%d] = (%q, PreserveOrder=%v), want (%q, true)", i, opts[i].Value, opts[i].PreserveOrder, w)
+		}
+	}
+}
+
+func assertPerModelMainRow(t *testing.T, menu *configMenu, cfg *config.Config) {
+	t.Helper()
+	items := menu.compressionItems()
+	pm := items[1]
+	if pm.Label != "Per-model overrides" || !pm.CloseOnSelect || pm.Description != "none (global only)" {
+		t.Errorf("per_model row = %+v, want Per-model overrides CloseOnSelect 'none (global only)'", pm)
+	}
+	cfg.ContextCompression.PerModel = map[string]config.ModelCompressionOverride{
+		"qwen": {Strategies: config.CompressionLayerStrategiesConfig{Hard: "summarize"}},
+	}
+	if got := menu.compressionItems()[1].Description; got != "1 model(s) overridden" || got != perModelCompressionLabel(cfg) {
+		t.Errorf("per_model live description = %q, want 1 model(s) overridden", got)
 	}
 }
 
