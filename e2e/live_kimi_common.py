@@ -193,12 +193,12 @@ def preflight_one(endpoint, key, cfg_id, wire_model, thinking):
     body = {
         "model": wire_model,
         "messages": [{"role": "user", "content": "Reply with the single word OK."}],
-        "max_tokens": 2048,
+        "max_tokens": 8192,
         "stream": True,
     }
     if wire_effort:
         body["reasoning_effort"] = wire_effort
-    res = http_request_json_or_sse("POST", f"{endpoint}/chat/completions", key, body=body, timeout=90, sse=True)
+    res = http_request_json_or_sse("POST", f"{endpoint}/chat/completions", key, body=body, timeout=120, sse=True)
     ok = (
         res.get("status") == 200
         and wire_model in (res.get("model_echoes") or [])
@@ -249,7 +249,7 @@ def build_home_config(endpoint, ids, preseed_template_id=None):
             "model": wire_name,
             "thinking_level": think,
             "max_tokens": 32768,
-            "context_window": 200000,
+            "context_window": 0,
         }
 
     roles = {
@@ -532,6 +532,11 @@ def cmd_verify(args):
     root = os.path.abspath(args.root)
     params = load_params(root)
     key = os.environ.get("KIMI_CODE_API_KEY") or ""
+    if not key:
+        try:
+            key = load_real_kimi(params["real_user_cfg_path"])["api_key"]
+        except Exception:
+            key = ""
     runs_dir = os.path.join(params["proj_dir"], ".goa", "orchestrator")
     artifact = os.path.join(params["proj_dir"], params["filename"])
     ev_copy = os.path.join(root, "events.jsonl")
@@ -603,14 +608,32 @@ def cmd_verify(args):
             if o_mut:
                 extra_errors.append(f"orchestrator called file-mutating tools: {o_mut}")
 
-            synth = [
+            last_worker_fin_seq = max(
+                (e.get("seq", 0) for e in events
+                 if e.get("type") == "agent_finished" and e.get("role") == "worker"),
+                default=0,
+            )
+            synth_after = [
                 (e.get("payload") or {}).get("text", "")
-                for e in events if e.get("type") == "agent_finished" and e.get("role") == "orchestrator"
+                for e in events
+                if e.get("type") == "agent_finished" and e.get("role") == "orchestrator"
+                and e.get("seq", 0) > last_worker_fin_seq
             ]
-            extra["orchestrator_synthesis_preview"] = [s[:240] for s in synth[-1:]]
-            extra["orchestrator_has_synthesis_text"] = any(s.strip() for s in synth)
+            worker_msgs = [
+                e for e in events if e.get("type") == "agent_message" and e.get("role") == "worker"
+            ]
+            extra["worker_message_events"] = len(worker_msgs)
+            extra["orchestrator_synthesis_preview"] = [s[:240] for s in synth_after[-1:]]
+            extra["orchestrator_has_synthesis_text"] = (
+                last_worker_fin_seq > 0 and any(s.strip() for s in synth_after)
+            )
             if not extra["orchestrator_has_synthesis_text"]:
-                extra_errors.append("orchestrator produced no synthesis text after worker")
+                extra_errors.append("orchestrator produced no non-empty agent_finished text after worker completion")
+
+        sha_now = sha256_file(params["real_user_cfg_path"])
+        extra["real_home_config_unchanged"] = sha_now == params["real_user_cfg_sha256_before"]
+        if not extra["real_home_config_unchanged"]:
+            extra_errors.append("real user ~/.goa/config.yaml sha256 changed during run")
     except Exception as exc:
         extra_errors.append(f"post-verify check exception: {type(exc).__name__}: {redact(exc, key)}")
 
@@ -639,37 +662,82 @@ def cmd_verify(args):
     return 0
 
 
+def _strip_ansi_text(text):
+    # Strip CSI, ST/BEL-terminated OSC and APC control strings, and charset shifts.
+    return re.sub(
+        r"\x1b\[[0-9;?<>=!]*[a-zA-Z]"
+        r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+        r"|\x1b_[^\x07\x1b]*(?:\x07|\x1b\\)"
+        r"|\x1b[()][0-9A-Z]"
+        r"|\x1b[=>]"
+        r"|\r",
+        "",
+        text,
+    )
+
+
 def cmd_assert_tui_rendered(args):
+    from vtscreen import Screen
+
     root = os.path.abspath(args.root)
     params = load_params(root)
-    stripped_path = os.path.join(root, "pty.stripped.txt")
-    vt_path = os.path.join(root, "screen_final.txt")
-    with open(stripped_path, "r", encoding="utf-8", errors="replace") as f:
-        s = f.read()
-    with open(vt_path, "r", encoding="utf-8", errors="replace") as f:
-        vt = f.read()
+    raw_path = os.path.join(root, "pty.raw")
+    with open(raw_path, "rb") as f:
+        raw = f.read()
+    s = _strip_ansi_text(raw.decode("utf-8", "replace"))
+    with open(os.path.join(root, "pty.stripped.txt"), "w", encoding="utf-8") as f:
+        f.write(s)
 
+    scr_final = Screen(200, 50)
+    scr_final.feed(raw.decode("utf-8", "replace"))
+    vt_final = scr_final.text()
+    with open(os.path.join(root, "screen_final.txt"), "w", encoding="utf-8") as f:
+        f.write(vt_final + "\n")
+
+    # Reconstruct the exact VT screen at the template detail overlay where both
+    # role/model/thinking rows were rendered together.
     om, wm, sm = params["orch_model"], params["worker_model"], params["session_model"]
+    role_model_frag = f"{params['provider_id']}/{wm} · {params['worker_thinking']}".encode("utf-8")
+    w_idx = raw.rfind(role_model_frag)
+    cut = len(raw)
+    if w_idx != -1:
+        frame_end = raw.find(b"\x1b[?2026l", w_idx)
+        cut = (frame_end + len(b"\x1b[?2026l")) if frame_end != -1 else min(len(raw), w_idx + 4000)
+    scr_roles = Screen(200, 50)
+    scr_roles.feed(raw[:cut].decode("utf-8", "replace"))
+    vt_roles = scr_roles.text()
+    with open(os.path.join(root, "screen_template_roles.txt"), "w", encoding="utf-8") as f:
+        f.write(vt_roles + "\n")
+
     o_start = rf"orchestrator\s*\({re.escape(om)}\)\s*started"
     w_start = rf"worker\s*\({re.escape(wm)}\)\s*started"
-    o_think = rf"{re.escape(om)}[^\n]{{0,120}}{re.escape(params['orch_thinking'])}"
-    w_think = rf"{re.escape(wm)}[^\n]{{0,120}}{re.escape(params['worker_thinking'])}"
+    o_think = rf"Role:\s*orchestrator[^\n]{{0,200}}{re.escape(params['provider_id'])}/{re.escape(om)}[^\n]{{0,40}}{re.escape(params['orch_thinking'])}"
+    w_think = rf"Role:\s*worker[^\n]{{0,200}}{re.escape(params['provider_id'])}/{re.escape(wm)}[^\n]{{0,40}}{re.escape(params['worker_thinking'])}"
 
     checks = {
-        "pty_orch_start_card": bool(re.search(o_start, s)),
-        "pty_worker_start_card": bool(re.search(w_start, s)),
-        "vt_orch_start_card": bool(re.search(o_start, vt)),
-        "vt_worker_start_card": bool(re.search(w_start, vt)),
-        "pty_orch_model_thinking": bool(re.search(o_think, s)),
-        "pty_worker_model_thinking": bool(re.search(w_think, s)),
-        "no_session_model_start_card": (re.search(rf"{re.escape(sm)}\)\s*started", s) is None),
+        "rendered_orchestrator_start_card_model": bool(re.search(o_start, s)),
+        "rendered_worker_start_card_model": bool(re.search(w_start, s)),
+        "rendered_orchestrator_role_model_thinking": bool(re.search(o_think, s)),
+        "rendered_worker_role_model_thinking": bool(re.search(w_think, s)),
+        "vt_orchestrator_role_model_thinking": bool(re.search(o_think, vt_roles)),
+        "vt_worker_role_model_thinking": bool(re.search(w_think, vt_roles)),
+        "vt_orchestrator_start_card": bool(re.search(o_start, vt_roles)),
+        "vt_worker_start_card": bool(re.search(w_start, vt_roles)),
+        "rendered_active_session_model_not_a_role": (
+            re.search(rf"{re.escape(sm)}\)\s*started", s) is None
+            and re.search(rf"{re.escape(sm)}\)\s*started", vt_final) is None
+        ),
+        "vt_active_session_model_in_status_bar": (
+            f"({params['provider_id']}) {sm}" in vt_final and f"({params['provider_id']}) {sm}" in vt_roles
+        ),
     }
     info = dict(checks)
     info["orch_model"] = om
     info["worker_model"] = wm
     info["session_model"] = sm
-    info["orch_model_in_vt"] = om in vt
-    info["worker_model_in_vt"] = wm in vt
+    info["orch_thinking"] = params["orch_thinking"]
+    info["worker_thinking"] = params["worker_thinking"]
+    info["role_screen_snapshot_found"] = w_idx != -1
     info["ok"] = all(checks.values())
     with open(os.path.join(root, "tui_rendered_checks.json"), "w", encoding="utf-8") as f:
         json.dump(info, f, indent=2)

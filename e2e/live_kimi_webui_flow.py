@@ -171,6 +171,12 @@ def emit_verification_rows(d, root):
     d.check("orchestrator_did_not_write_or_edit_files",
             ev.get("orchestrator_file_mutating_calls") == [],
             f"orchestrator calls by tool={ev.get('tool_calls_by_role', {}).get('orchestrator')}")
+    d.check("resolved_allowed_tools_bindings",
+            ev.get("resolved_allowed_tools") == {"orchestrator": ["read"], "worker": ["read", "write"]},
+            json.dumps(ev.get("resolved_allowed_tools")))
+    d.check("real_home_config_unchanged_during_run",
+            ev.get("real_home_config_unchanged") is True,
+            f"real_home_config_unchanged={ev.get('real_home_config_unchanged')}")
 
 
 def main():
@@ -248,8 +254,8 @@ def main():
                                       "03_configured_role_worker")
 
         st, _ = d.wait_for(re.escape("New template " + tid + ":"), timeout=15, desc="hub_before_save")
-        d.wait_for("k3-1-pro", timeout=10, desc="hub_summary_orch_model")
-        st, _ = d.wait_for("k3-2-flash", timeout=10, desc="hub_summary_worker_model")
+        d.wait_for(re.escape(om), timeout=10, desc="hub_summary_orch_model")
+        st, _ = d.wait_for(re.escape(wm), timeout=10, desc="hub_summary_worker_model")
         d.check("hub_summaries_show_role_models_and_xhigh",
                 om in st["grid"] and wm in st["grid"] and st["grid"].count("xhigh") >= 2,
                 f"om={om} wm={wm} xhigh_count={st['grid'].count('xhigh')}")

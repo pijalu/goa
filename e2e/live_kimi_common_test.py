@@ -53,6 +53,10 @@ class LiveKimiCommonTests(unittest.TestCase):
         self.assertNotIn(secret, out)
         self.assertIn("<REDACTED>", out)
 
+    def test_strip_ansi_handles_st_terminated_strings(self):
+        s = "start\x1b_\x1b\\mid\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\\x1b[31mred\x1b[0m"
+        self.assertEqual(lc._strip_ansi_text(s), "startmidlinkred")
+
     def test_assert_tui_rendered_logic(self):
         with tempfile.TemporaryDirectory() as root:
             params = {
@@ -61,24 +65,39 @@ class LiveKimiCommonTests(unittest.TestCase):
                 "session_model": "k3-256k",
                 "orch_thinking": "xhigh",
                 "worker_thinking": "xhigh",
+                "provider_id": "kimi-code",
             }
             with open(os.path.join(root, "run_params.json"), "w") as f:
                 json.dump(params, f)
-            stripped = (
-                "▶ orchestrator (k3-1-pro) started\n"
-                "▶ worker (k3-2-flash) started\n"
-                "orchestrator: ... - (kimi-code) k3-1-pro • xhigh\n"
-                "worker: ... - (kimi-code) k3-2-flash • xhigh\n"
-            )
-            with open(os.path.join(root, "pty.stripped.txt"), "w") as f:
-                f.write(stripped)
-            with open(os.path.join(root, "screen_final.txt"), "w") as f:
-                f.write(stripped)
+
+            def frame(role_think="xhigh"):
+                rows = [
+                    "▶ orchestrator (k3-1-pro) started",
+                    "▶ worker (k3-2-flash) started",
+                    "Role: orchestrator    kimi-code/k3-1-pro · " + role_think + " · 1 tools",
+                    "Role: worker        kimi-code/k3-2-flash · xhigh · 2 tools",
+                    "(kimi-code) k3-256k",
+                ]
+                return ("\x1b[?2026h\x1b[2J\x1b[H" + "\n\r".join(rows) + "\x1b[?2026l").encode("utf-8")
+
+            good = frame()
+            with open(os.path.join(root, "pty.raw"), "wb") as f:
+                f.write(good)
             args = type("A", (), {"root": root})()
             self.assertEqual(lc.cmd_assert_tui_rendered(args), 0)
-            # Inject forbidden fallback session model start card -> must fail.
-            with open(os.path.join(root, "pty.stripped.txt"), "w") as f:
-                f.write(stripped + "\n▶ worker (k3-256k) started\n")
+            with open(os.path.join(root, "tui_rendered_checks.json"), encoding="utf-8") as f:
+                info = json.load(f)
+            self.assertTrue(info["ok"])
+            self.assertTrue(info["role_screen_snapshot_found"])
+
+            # 1. Forbidden fallback session model start card -> must fail.
+            with open(os.path.join(root, "pty.raw"), "wb") as f:
+                f.write(good + b"\nworker (k3-256k) started\n")
+            self.assertEqual(lc.cmd_assert_tui_rendered(args), 1)
+
+            # 2. Downgraded thinking rendered on role row -> must fail.
+            with open(os.path.join(root, "pty.raw"), "wb") as f:
+                f.write(frame(role_think="high"))
             self.assertEqual(lc.cmd_assert_tui_rendered(args), 1)
 
 

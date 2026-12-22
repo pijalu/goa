@@ -118,6 +118,53 @@ Evidence is written to `e2e/results/orchestration-templates-deterministic/`
 `env_audit.json`, `unit_tests.log`, and raw `tui/` and `webui/` subdirectories.
 `OUT_DIR` may override the output root (must stay under `e2e/results/`).
 
+## Opt-in live Kimi template scenarios (real provider spend — spec §13)
+
+Two opt-in scripts validate orchestration templates against the real Kimi Code
+provider (`kimi-code`). Both refuse to run unless `GOA_LIVE_KIMI_E2E=1` is set:
+
+| Script | What it drives |
+|---|---|
+| `live_kimi_orchestration_tui.sh` | **Native PTY** (`ptydrive`) TUI: literal `/orchestrate :template:kimi-tui-live` run with a preseeded non-secret template, rendered start cards, post-run read-only `/config → Orchestrator → Templates` role/model/`xhigh` rows (zero config writes), `events.jsonl` verification and exact artifact bytes. |
+| `live_kimi_orchestration_webui.sh` | **Headless WebUI**: owned `goa server` + headless Chromium via `agent-browser` (dedicated short `AGENT_BROWSER_SOCKET_DIR`, page-owned keys only). Creates `kimi-webui-live` through the shared wizard, selects it from the picker, runs the unique objective, asserts DOM completion + durable events + exact artifact bytes, retains screenshots. |
+
+Model bindings (verified via `GET /models` and minimal streaming preflights with
+exact `model` echoes before any run — spec §13.1):
+
+- Orchestrator: configured `k3-1-pro` (wire `k3.1-pro`), thinking `xhigh` (wire `reasoning_effort=max`).
+- Worker: configured `k3-2-flash` (wire `k3.2-flash`), thinking `xhigh` (wire `reasoning_effort=max`).
+- Interactive session active model: configured `k3-256k` (wire `k3-256k`), thinking `off` — a third distinct model so role fallback is visible and asserted absent.
+
+Credential and cleanup policy:
+
+- The real API key is read from `~/.goa/config.yaml` into memory only and passed
+to child `goa` processes **only** as `KIMI_CODE_API_KEY` env. Isolated `GOA_HOME`
+and project YAML never contain `api_key`. A binary byte scan over every evidence
+file verifies the key never appears in any artifact, log, PTY capture, or report.
+- `~/.goa/config.yaml` sha256 is checked before and after; each run writes
+  `credential_scan.json`.
+- Exit traps stop owned `ptydrive`/`goa` processes (or `goa server` via SIGKILL
+  escalation), owned `agent-browser` sessions, headless Chrome roots/profiles,
+  and `agent-browser` daemons matched by the dedicated socket dir, and verify
+  ports and PIDs are free.
+
+Run into the canonical live results directories:
+
+```bash
+GOA_LIVE_KIMI_E2E=1 E2E_ROOT="$PWD/e2e/results/orchestration-templates-live/tui" \
+  bash e2e/live_kimi_orchestration_tui.sh
+GOA_LIVE_KIMI_E2E=1 E2E_ROOT="$PWD/e2e/results/orchestration-templates-live/webui" \
+  bash e2e/live_kimi_orchestration_webui.sh
+```
+
+Each writes `results.tsv` (4 columns `scenario<TAB>assertion<TAB>status<TAB>detail`
+with **lowercase** `pass`/`fail` in column 3), `diagnostics.json` (model IDs, wire
+names, thinking maps, preflights), `events.jsonl`, `report.json`,
+`evidence_summary.json`, the exact artifact file, `cleanup.txt`, and
+`credential_scan.json` (plus `pty.raw` / `pty.stripped.txt` / `screen_final.txt` /
+`screen_template_roles.txt` for TUI and `shots/*.png` / `dom_blocks_completed.txt`
+for WebUI).
+
 ## Scenarios
 
 | Script | Feature combo | Path |

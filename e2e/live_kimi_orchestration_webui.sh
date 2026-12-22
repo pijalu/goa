@@ -58,9 +58,16 @@ BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/goa-live-kimi-webui-build.XXXXXX")"
 GOA_BIN="$BUILD_DIR/goa"
 CDP_PREP_BIN="$BUILD_DIR/cdp_prep"
 export CDP_PREP_BIN
-export LIVE_WEBUI_RUN_TIMEOUT_SEC="${LIVE_WEBUI_RUN_TIMEOUT_SEC:-340}"
+export LIVE_WEBUI_RUN_TIMEOUT_SEC="${LIVE_WEBUI_RUN_TIMEOUT_SEC:-480}"
 WEB_PID=""
 WEB_PORT=""
+
+# Dedicated short Unix-socket directory (<103-byte macOS sun_path limit with
+# session suffix) so agent-browser daemons are isolated and can be stopped by
+# exact AGENT_BROWSER_SOCKET_DIR environment match in cleanup.
+AB_SOCK_DIR="$(mktemp -d /tmp/goa-ab-sock.XXXXXX)"
+chmod 700 "$AB_SOCK_DIR"
+export AGENT_BROWSER_SOCKET_DIR="$AB_SOCK_DIR"
 
 free_port() {
   python3 - <<'PY'
@@ -81,12 +88,13 @@ port_no_listen() {
 
 # Load key from real ~/.goa/config.yaml into shell memory/env only (never argv/logs).
 KIMI_CODE_API_KEY="$(/usr/bin/ruby -ryaml -e '
-c = YAML.load_file(File.expand_path("~/.goa/config.yaml"))
+base = ENV["LIVE_KIMI_REAL_HOME"] || Dir.home
+c = YAML.load_file(File.join(base, ".goa", "config.yaml"))
 ps = c["providers"]
 p = ps.is_a?(Array) ? ps.find { |x| x["id"] == "kimi-code" } : ps["kimi-code"]
 abort("kimi-code api_key missing") unless p && p["api_key"] && !p["api_key"].empty?
 print p["api_key"]
-')" || { echo "FAIL: could not read kimi-code api_key from ~/.goa/config.yaml" >&2; rm -rf "$BUILD_DIR"; exit 2; }
+')" || { echo "FAIL: could not read kimi-code api_key from ~/.goa/config.yaml" >&2; rm -rf "$BUILD_DIR" "$AB_SOCK_DIR"; exit 2; }
 export KIMI_CODE_API_KEY
 
 cleanup() {
@@ -130,6 +138,24 @@ PY
   # 2. Close ONLY our named agent-browser session; never close others.
   AGENT_BROWSER_SESSION="$SESSION" "$AGENT_BROWSER_BIN" close > /dev/null 2>&1 || true
   sleep 1.5
+  # Record flow-level FAIL rows (WebUIDriver writes PASS/FAIL) before cleanup rows.
+  local flow_fail
+  flow_fail="$(python3 - "$RESULTS_TSV" <<'PY'
+import sys
+n = 0
+for ln in open(sys.argv[1], encoding="utf-8").read().splitlines()[1:]:
+  parts = ln.split("\t")
+  if len(parts) >= 3 and parts[2].strip().lower() != "pass":
+      n += 1
+print(n)
+PY
+)"
+  if [ "${flow_fail:-1}" = "0" ]; then
+    record "cleanup" "flow_assertions_all_pass" "pass" "0 non-pass flow rows"
+  else
+    record "cleanup" "flow_assertions_all_pass" "fail" "flow_fail_rows=$flow_fail"
+    cleanup_failed=1
+  fi
 
   if [ -n "$chrome_pid" ]; then
     if ps -p "$chrome_pid" >/dev/null 2>&1; then
@@ -157,39 +183,63 @@ PY
     fi
   fi
 
+  # Remove owned Chrome user-data-dir (only matching agent-browser-chrome-* prefix).
+  local udd_gone="yes"
+  case "$udd" in
+    */agent-browser-chrome-*)
+      if [ -d "$udd" ]; then
+        rm -rf "$udd"
+      fi
+      if [ -d "$udd" ]; then
+        udd_gone="no"
+      fi
+      ;;
+  esac
+
   local bchk_rc=0
-  python3 - "$SESSION" "$udd" <<'PY' > "$E2E_ROOT/browser_cleanup_check.txt" 2>&1 || bchk_rc=$?
+  python3 - "$SESSION" "$udd" "$AGENT_BROWSER_BIN" "$AB_SOCK_DIR" <<'PY' > "$E2E_ROOT/browser_cleanup_check.txt" 2>&1 || bchk_rc=$?
 import os, subprocess, sys
-session, udd = sys.argv[1], sys.argv[2]
-out = subprocess.check_output(["agent-browser", "session", "list"], stderr=subprocess.STDOUT).decode("utf-8", "replace")
+session, udd, ab_bin, sock_dir = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+env = dict(os.environ, AGENT_BROWSER_SESSION=session, AGENT_BROWSER_SOCKET_DIR=sock_dir)
+out = subprocess.check_output([ab_bin, "session", "list"], stderr=subprocess.STDOUT, env=env).decode("utf-8", "replace")
 sess_ok = session not in out
 ps = subprocess.check_output(["ps", "-eo", "pid,args"], stderr=subprocess.DEVNULL).decode("utf-8", "replace")
 procs = []
 me = os.getpid()
 for line in ps.splitlines():
-    line = line.strip()
-    if not line or "Google Chrome" not in line:
-        continue
-    pid_s, args = line.split(None, 1)
-    if int(pid_s) == me:
-        continue
-    if udd and ("--user-data-dir=" + udd) in args:
-        procs.append(pid_s)
-print("session_list_ok=" + str(sess_ok), "remaining_chrome_for_udd=" + str(procs))
+  line = line.strip()
+  if not line or "Google Chrome" not in line:
+      continue
+  parts = line.split(None, 1)
+  if len(parts) < 2 or not parts[0].isdigit():
+      continue
+  pid_s, args = parts
+  if int(pid_s) == me:
+      continue
+  if udd and ("--user-data-dir=" + udd) in args:
+      procs.append(pid_s)
+print("session_list_ok=" + str(sess_ok), "remaining_chrome_for_udd=" + str(procs), "sock_dir=" + sock_dir)
 sys.exit(0 if (sess_ok and not procs) else 1)
 PY
   cat "$E2E_ROOT/browser_cleanup_check.txt" >> "$report"
   if [ "$bchk_rc" -eq 0 ]; then
-    record "cleanup" "browser_session_and_profile_gone" "PASS" "session=$SESSION"
+    record "cleanup" "browser_session_and_processes_gone" "pass" "session=$SESSION"
   else
-    record "cleanup" "browser_session_and_profile_gone" "FAIL" "session=$SESSION"
+    record "cleanup" "browser_session_and_processes_gone" "fail" "session=$SESSION"
+    cleanup_failed=1
+  fi
+  if [ "$udd_gone" = "yes" ]; then
+    record "cleanup" "chrome_profile_dir_removed" "pass" "udd=$udd"
+  else
+    record "cleanup" "chrome_profile_dir_removed" "fail" "udd=$udd"
     cleanup_failed=1
   fi
 
-  # 3. Stop owned `goa server` PID (escalate to SIGKILL if needed); verify PID and port.
+  # 3. Stop owned `goa server` PID (escalate to SIGKILL since goa server ignores
+  # SIGINT/SIGTERM); verify PID is gone and port no longer listens.
   if [ -n "$WEB_PID" ]; then
     kill "$WEB_PID" 2>/dev/null || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
+    for _ in 1 2 3 4 5; do
       kill -0 "$WEB_PID" 2>/dev/null || break
       sleep 0.2
     done
@@ -200,51 +250,144 @@ PY
     wait "$WEB_PID" 2>/dev/null || true
     if ps -p "$WEB_PID" >/dev/null 2>&1; then
       echo "web_pid $WEB_PID STILL_ALIVE" >> "$report"
-      record "cleanup" "server_pid_stopped" "FAIL" "pid=$WEB_PID"
+      record "cleanup" "server_pid_stopped" "fail" "pid=$WEB_PID"
       cleanup_failed=1
     else
       echo "web_pid $WEB_PID stopped" >> "$report"
-      record "cleanup" "server_pid_stopped" "PASS" "pid=$WEB_PID"
+      record "cleanup" "server_pid_stopped" "pass" "pid=$WEB_PID"
     fi
   fi
   if [ -n "$WEB_PORT" ]; then
     if [ "$(port_no_listen "$WEB_PORT")" = "yes" ]; then
       echo "web_port $WEB_PORT has no LISTEN socket" >> "$report"
-      record "cleanup" "server_port_free" "PASS" "port=$WEB_PORT"
+      record "cleanup" "server_port_free" "pass" "port=$WEB_PORT"
     else
       echo "web_port $WEB_PORT STILL_LISTENING" >> "$report"
-      record "cleanup" "server_port_free" "FAIL" "port=$WEB_PORT"
+      record "cleanup" "server_port_free" "fail" "port=$WEB_PORT"
       cleanup_failed=1
     fi
   fi
 
-  # 4. Credential-safety scan of all files in $E2E_ROOT + YAML api_key check.
-  local scan_out="" scan_rc=0
-  scan_out="$(python3 "$SCRIPT_DIR/live_kimi_common.py" scan-credentials --root "$E2E_ROOT" 2>&1)" || scan_rc=$?
-  printf '%s\n' "$scan_out" > "$E2E_ROOT/credential_scan.json"
-  printf '%s\n' "$scan_out" >> "$report"
-  if [ "$scan_rc" -eq 0 ]; then
-    record "cleanup" "credential_absence_and_real_config_unchanged" "PASS" "$scan_out"
+  # 4. Stop owned agent-browser daemons (they idle up to 1h after close) by
+  # matching AGENT_BROWSER_SOCKET_DIR in their environment; exclude self/ancestors.
+  local ab_stop_out
+  ab_stop_out="$(python3 - "$AB_SOCK_DIR" <<'PY'
+import os, signal, subprocess, sys, time
+sock_dir = sys.argv[1]
+target = "AGENT_BROWSER_" + "SOCKET_DIR=" + sock_dir
+
+ppid_out = subprocess.check_output(["ps", "-eo", "pid=,ppid="], text=True)
+ppid_of = {}
+for ln in ppid_out.splitlines():
+  p = ln.split()
+  if len(p) == 2 and p[0].isdigit() and p[1].isdigit():
+      ppid_of[int(p[0])] = int(p[1])
+fam = set()
+cur = os.getpid()
+while cur and cur not in fam:
+  fam.add(cur)
+  cur = ppid_of.get(cur, 0)
+
+def alive(pid):
+  r = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True)
+  st = r.stdout.strip()
+  return bool(st) and not st.startswith("Z")
+
+def victims():
+  out = subprocess.check_output(["ps", "eww", "-ax", "-o", "pid=,args="], text=True, errors="replace")
+  v = []
+  for ln in out.splitlines():
+      parts = ln.strip().split()
+      if parts and parts[0].isdigit() and int(parts[0]) not in fam:
+          if target in parts[1:]:
+              v.append(int(parts[0]))
+  return sorted(set(v))
+
+initial = victims()
+for pid in initial:
+  try: os.kill(pid, signal.SIGTERM)
+  except ProcessLookupError: pass
+deadline = time.time() + 2.0
+rem = victims()
+while rem and time.time() < deadline:
+  time.sleep(0.1)
+  rem = victims()
+for pid in rem:
+  try: os.kill(pid, signal.SIGKILL)
+  except ProcessLookupError: pass
+time.sleep(0.2)
+left = victims()
+print("daemon_pids=" + repr(initial) + " remaining_daemon_pids=" + repr(left))
+sys.exit(0 if not left else 1)
+PY
+)" || true
+  echo "$ab_stop_out" >> "$report"
+  if printf '%s' "$ab_stop_out" | grep -q "remaining_daemon_pids=\[\]"; then
+    record "cleanup" "agent_browser_daemons_stopped" "pass" "$ab_stop_out"
   else
-    record "cleanup" "credential_absence_and_real_config_unchanged" "FAIL" "$scan_out"
+    record "cleanup" "agent_browser_daemons_stopped" "fail" "$ab_stop_out"
     cleanup_failed=1
   fi
 
-  # 5. Remove owned build dir and unset key.
+  # 5. Remove owned build dir, socket dir, unset key.
   rm -rf "$BUILD_DIR"
   if [ ! -d "$BUILD_DIR" ]; then
     echo "build_dir $BUILD_DIR removed" >> "$report"
+    record "cleanup" "build_dir_removed" "pass" "$BUILD_DIR"
   else
     echo "build_dir $BUILD_DIR STILL_PRESENT" >> "$report"
+    record "cleanup" "build_dir_removed" "fail" "$BUILD_DIR"
+    cleanup_failed=1
+  fi
+  rm -rf "$AB_SOCK_DIR"
+  if [ ! -d "$AB_SOCK_DIR" ]; then
+    record "cleanup" "agent_browser_socket_dir_removed" "pass" "$AB_SOCK_DIR"
+  else
+    record "cleanup" "agent_browser_socket_dir_removed" "fail" "$AB_SOCK_DIR"
     cleanup_failed=1
   fi
   unset KIMI_CODE_API_KEY || true
 
   echo "evidence_dir=$E2E_ROOT original_rc=$rc cleanup_failed=$cleanup_failed session=$SESSION web_pid=$WEB_PID port=$WEB_PORT" >> "$report"
+
+  # 6. Normalize results.tsv status column to lowercase pass|fail and count failures.
+  local summary
+  summary="$(python3 - "$RESULTS_TSV" <<'PY'
+import sys
+p = sys.argv[1]
+rows = [l.rstrip("\n").split("\t") for l in open(p, encoding="utf-8") if l.strip()]
+for r in rows[1:]:
+  if len(r) >= 3:
+      u = r[2].strip().upper()
+      if u == "PASS":
+          r[2] = "pass"
+      elif u == "FAIL":
+          r[2] = "fail"
+with open(p, "w", encoding="utf-8") as f:
+  for r in rows:
+      f.write("\t".join(r) + "\n")
+print(sum(1 for r in rows[1:] if len(r) >= 3 and r[2] == "pass"), sum(1 for r in rows[1:] if len(r) >= 3 and r[2] != "pass"))
+PY
+)"
+  echo "results_tsv_pass_fail $summary" >> "$report"
+  local nfail="${summary##* }"
+
+  # 7. Credential-safety scan of all files in $E2E_ROOT + YAML api_key check.
+  local scan_out="" scan_rc=0
+  scan_out="$(python3 "$SCRIPT_DIR/live_kimi_common.py" scan-credentials --root "$E2E_ROOT" 2>&1)" || scan_rc=$?
+  printf '%s\n' "$scan_out" > "$E2E_ROOT/credential_scan.json"
+  printf '%s\n' "$scan_out" >> "$report"
+  if [ "$scan_rc" -eq 0 ]; then
+    record "cleanup" "credential_absence_and_real_config_unchanged" "pass" "$scan_out"
+  else
+    record "cleanup" "credential_absence_and_real_config_unchanged" "fail" "$scan_out"
+    cleanup_failed=1
+  fi
+
   if [ "$rc" -ne 0 ]; then
     exit "$rc"
   fi
-  if [ "$cleanup_failed" -ne 0 ]; then
+  if [ "$cleanup_failed" -ne 0 ] || [ "${nfail:-1}" != "0" ]; then
     exit 1
   fi
   exit 0
@@ -287,14 +430,14 @@ d = json.load(open(sys.argv[1]))
 ids = d["configured_model_ids"]
 wires = d["wire_model_names"]
 rows = [
-    ("webui_live_setup", "configured_ids_and_wire_models_verified", "PASS",
+    ("webui_live_setup", "configured_ids_and_wire_models_verified", "pass",
      f"orch={ids['orchestrator']}/{wires['orchestrator']} worker={ids['worker']}/{wires['worker']} session={ids['session']}/{wires['session']}"),
 ]
 for p in d["preflights"]:
     detail = (f"cfg={p['configured_model_id']} wire={p['wire_model']} think={p['configured_thinking']} "
               f"wire_effort={p['wire_reasoning_effort']} http={p['http_status']} echoes={p['model_echoes']} "
-              f"finish={p['finish_reasons']} err={p['error']}")
-    rows.append(("webui_live_setup", f"preflight_{p['wire_model']}", "PASS" if p["ok"] else "FAIL", detail))
+              f"finish={p['finish_reasons']} reasoning_chars={p.get('reasoning_chars')} err={p['error']}")
+    rows.append(("webui_live_setup", f"preflight_{p['wire_model']}", "pass" if p["ok"] else "fail", detail))
 with open(sys.argv[2], "a", encoding="utf-8") as f:
     for r in rows:
         f.write("\t".join(r) + "\n")
@@ -322,6 +465,9 @@ if [ -z "$SESSION_URL" ]; then
   echo "FAIL: owned goa server did not answer / on port $WEB_PORT" >&2
   exit 1
 fi
+case "$SESSION_URL" in
+  /*) SESSION_URL="http://127.0.0.1:$WEB_PORT$SESSION_URL" ;;
+esac
 export SESSION_URL
 pass "webui_live_setup" "owned_go_server_started" "pid=$WEB_PID port=$WEB_PORT url=$SESSION_URL"
 
