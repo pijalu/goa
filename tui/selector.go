@@ -17,12 +17,15 @@ import (
 // When AnimationFrames is set and this item is selected, the selector
 // cycles through the frames on AnimationInterval to show a live preview.
 type SelectorItem struct {
-	Value             string
-	Label             string
-	Description       string
-	Color             string        // optional: hex color for the label (empty = default)
-	AnimationFrames   []string      // optional: animation frames (e.g., spinner preview)
-	AnimationInterval time.Duration // time between animation frames
+	Value       string
+	Label       string
+	Description string
+	// CompactDescription is an optional shorter form used when Description
+	// exceeds the row's description budget. Empty keeps legacy behavior.
+	CompactDescription string
+	Color              string        // optional: hex color for the label (empty = default)
+	AnimationFrames    []string      // optional: animation frames (e.g., spinner preview)
+	AnimationInterval  time.Duration // time between animation frames
 	// PreserveOrder opts out of the default alphabetical Label sort: the
 	// caller's item order is kept as-is. Use for chronologically ordered
 	// lists (e.g. the /session picker) where sorting would destroy meaning.
@@ -147,6 +150,7 @@ func sortSelectorItems(items []SelectorItem) []SelectorItem {
 	for i := range out {
 		out[i].Label = sanitizeSelectorText(out[i].Label)
 		out[i].Description = sanitizeSelectorText(out[i].Description)
+		out[i].CompactDescription = sanitizeSelectorText(out[i].CompactDescription)
 		out[i].SearchLabel = sanitizeSelectorText(out[i].SearchLabel)
 	}
 	if preserveSelectorOrder(out) {
@@ -750,15 +754,19 @@ func (s *Selector) renderItem(c selectorColors, idx, width int) string {
 		marker = ansi.Fg(c.suc) + "✓ " + ansi.Reset
 	}
 
-	// Build description: show animation frame for selected animated item
+	// Build description: show animation frame for selected animated item.
+	// Frames bypass compact fallback so a narrow box truncates the frame itself
+	// rather than swapping it for CompactDescription.
 	desc := item.Description
+	compact := item.CompactDescription
 	if idx == s.selected && len(s.animFrames) > 0 && item.Value == s.animItemValue {
 		frame := s.animFrames[s.animIdx%len(s.animFrames)]
 		desc = frame
+		compact = ""
 	}
 
 	label := s.renderItemLabel(c, item, marker, idx == s.selected)
-	return padToWidth(layoutItemRow(c, label, desc, width), width)
+	return padToWidth(layoutItemRow(c, label, desc, compact, width), width)
 }
 
 // renderItemLabel builds the left cell of a row: the selection cursor, the ✓
@@ -794,15 +802,21 @@ const (
 
 // layoutItemRow places a row's additional info (a model's catalog details, a
 // mode's blurb, …) at the RIGHT edge of the box when the width permits, dimmed
-// grey so the label stays the dominant element of the row. It returns the
-// label alone — truncated to the box — when there is no room, and always
-// returns a line no wider than width.
-func layoutItemRow(c selectorColors, label, desc string, width int) string {
+// grey so the label stays the dominant element of the row. When the full desc
+// overflows the description budget and compact is non-empty, compact is drawn
+// instead (whole when it fits, value-first truncated when it also overflows).
+// It returns the label alone — truncated to the box — when there is no room,
+// and always returns a line no wider than width.
+func layoutItemRow(c selectorColors, label, desc, compact string, width int) string {
 	lw := visibleWidth(label)
 	if desc == "" || lw+selectorDescGap+selectorDescMinWidth > width {
 		return truncateToWidth(label, width, ellipsisGlyph)
 	}
-	text := truncateToWidth(desc, width-lw-selectorDescGap, ellipsisGlyph)
+	avail := width - lw - selectorDescGap
+	text := truncateToWidth(desc, avail, ellipsisGlyph)
+	if visibleWidth(desc) > avail && compact != "" {
+		text = truncateToWidth(compact, avail, ellipsisGlyph)
+	}
 	gap := width - lw - visibleWidth(text)
 	return label + strings.Repeat(" ", gap) + ansi.Fg(c.sys) + ansi.Faint + text + ansi.Reset
 }
