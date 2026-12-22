@@ -81,33 +81,60 @@ func TestCeilingPercentPickerRendersAscending(t *testing.T) {
 
 // TestCeilingPercentItemsValuesUnpadded pins the value side: ordering is a
 // display concern only — the persisted config values stay as-is ("5") so
-// applySet keys and the ✓ current-value marker are unaffected. The per-model
-// variant (inherit row prepended) shares the same ladder.
+// applySet keys and the ✓ current-value marker are unaffected. Global keeps
+// `0% (disabled)` + `5..100`; per-model gets `inherit (clear)` + `5..100` ONLY
+// because per-model 0 means inherit, never disabled.
 func TestCeilingPercentItemsValuesUnpadded(t *testing.T) {
 	items := ceilingPercentItems(false)
 	byValue := map[string]string{}
 	for _, it := range items {
 		byValue[it.Value] = it.Label
 	}
-	if got := byValue["5"]; got != "5%" {
-		t.Errorf(`value "5" label = %q, want "5%%"`, got)
-	}
-	if got := byValue["100"]; got != "100%" {
-		t.Errorf(`value "100" label = %q, want "100%%"`, got)
+	for _, pair := range [][2]string{{"5", "5%"}, {"100", "100%"}, {"0", "0% (disabled)"}} {
+		if got := byValue[pair[0]]; got != pair[1] {
+			t.Errorf("value %q label = %q, want %q", pair[0], got, pair[1])
+		}
 	}
 	for _, it := range items {
-		if it.Value == "0" {
-			continue // the disabled row spells itself out
+		if it.Value != "0" {
+			if _, err := strconv.Atoi(it.Value); err != nil {
+				t.Fatalf("non-numeric value %q", it.Value)
+			}
+		}
+	}
+
+	assertPerModelCeilingLadder(t, prependPerModelInheritItem(ceilingPercentItems(true), "60%"))
+}
+
+func assertPerModelCeilingLadder(t *testing.T, inh []tui.SelectorItem) {
+	t.Helper()
+	if len(inh) != 21 {
+		t.Fatalf("per-model items = %d, want 21 (inherit + 5..100 in 5%% steps)", len(inh))
+	}
+	if inh[0].Value != inheritClearValue || inh[0].Label != "inherit (clear)" || !inh[0].PreserveOrder {
+		t.Errorf("first per-model item = %+v, want inherit (clear) with Value=inheritClearValue and PreserveOrder", inh[0])
+	}
+	if inh[0].Description != "inherit: 60%" {
+		t.Errorf("per-model inherit description = %q, want 'inherit: 60%%'", inh[0].Description)
+	}
+	for i, pct := range wantPerModelPercentLadder() {
+		it := inh[i+1]
+		if it.Value != pct || !it.PreserveOrder {
+			t.Errorf("per-model item[%d] = %+v, want Value=%q PreserveOrder=true", i+1, it, pct)
 		}
 		if _, err := strconv.Atoi(it.Value); err != nil {
-			t.Fatalf("non-numeric value %q", it.Value)
+			t.Errorf("per-model non-numeric value %q", it.Value)
 		}
 	}
-	inh := percentItemsWithInherit()
-	if inh[0].Label != "inherit (clear)" {
-		t.Errorf("first per-model item = %q, want the inherit row", inh[0].Label)
+	if findOption(inh, "0") != nil {
+		t.Errorf("per-model ladder must not contain bogus value '0' row: %+v", findOption(inh, "0"))
 	}
-	if len(inh) != len(items)+1 {
-		t.Errorf("per-model items = %d, want %d (inherit + ceiling rows)", len(inh), len(items)+1)
+}
+
+func wantPerModelPercentLadder() []string {
+	out := make([]string, 0, 20)
+	for pct := 5; pct <= 100; pct += 5 {
+		out = append(out, strconv.Itoa(pct))
 	}
+	return out
 }

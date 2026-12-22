@@ -546,34 +546,39 @@ func findOption(options []tui.SelectorItem, value string) *tui.SelectorItem {
 }
 
 // TestConfigMenu_PerModelFlow drives the full per-model flow: open the picker,
-// choose a configured model, set the strategy override, then clear it.
+// choose a configured model, set the strategy override, clear it via the
+// picker's inherit row, then clear all via __clear__.
 func TestConfigMenu_PerModelFlow(t *testing.T) {
 	cfg := cfgWithModel("qwen")
+	cfg.ContextCompression.Strategy = "tool_elision"
+	cfg.ContextCompression.Thresholds.HardPercent = 95
 	ctx, sr, _, _ := newMenuTestContext(t, cfg)
 	menu := newConfigMenu(*ctx)
 
-	// Open the per-model model picker: qwen is offered, inheriting global.
 	menu.settingCompressionPerModel()
-	modelRow := findOption(sr.options, "qwen")
-	if modelRow == nil {
-		t.Fatalf("model picker missing configured model qwen, got %v", sr.options)
-	}
-	if modelRow.Description != "inherits global" {
-		t.Errorf("model row description = %q, want 'inherits global' before any override", modelRow.Description)
-	}
+	assertOptionHints(t, sr.options, "qwen", "inherits global (hard 95%, soft micro)", "inherits global")
 
-	// Pick the model -> the override editor opens with an inherit strategy row.
 	sr.onSel("qwen", true)
 	strategyRow := findOption(sr.options, "strategy")
 	if strategyRow == nil {
 		t.Fatalf("override editor missing strategy row, got %v", sr.options)
 	}
-	if strategyRow.Description != "inherit" {
-		t.Errorf("strategy row = %q, want inherit", strategyRow.Description)
+	if strategyRow.Label != "Legacy strategy (hard)" {
+		t.Errorf("strategy row label = %q, want 'Legacy strategy (hard)'", strategyRow.Label)
 	}
+	assertOptionHints(t, sr.options, "strategy", "tool_elision (inherit)", "tool_elision")
 
-	// Open the strategy selector and pick hybrid.
+	assertPerModelFlowSetAndClearInherit(t, sr, cfg)
+	assertPerModelFlowClearAll(t, sr, cfg)
+}
+
+func assertPerModelFlowSetAndClearInherit(t *testing.T, sr *selectRecorder, cfg *config.Config) {
+	t.Helper()
+	// Open the strategy selector: inherit row is current with ✓ and carries the value.
 	sr.onSel("strategy", true)
+	if sr.current != inheritClearValue {
+		t.Errorf("strategy picker current = %q, want inheritClearValue (%q)", sr.current, inheritClearValue)
+	}
 	if findOption(sr.options, "hybrid") == nil {
 		t.Fatalf("strategy selector missing hybrid, got %v", sr.options)
 	}
@@ -581,18 +586,45 @@ func TestConfigMenu_PerModelFlow(t *testing.T) {
 	if got := cfg.ContextCompression.PerModel["qwen"].Strategy; got != "hybrid" {
 		t.Fatalf("Strategy = %q, want hybrid after selection", got)
 	}
-
-	// Reopen the editor: the strategy row now shows the override, and clear works.
-	menu.settingCompressionPerModelEdit("qwen")
-	if got := findOption(sr.options, "strategy").Description; got != "hybrid" {
-		t.Errorf("strategy row after set = %q, want hybrid", got)
+	if sr.title != "Compression overrides for qwen:" {
+		t.Fatalf("after picking strategy title = %q, want editor (single pop back)", sr.title)
 	}
-	if findOption(sr.options, "__clear__") == nil {
-		t.Fatalf("override editor missing __clear__ row, got %v", sr.options)
+	assertOptionHints(t, sr.options, "strategy", "hybrid", "")
+
+	// Reopen strategy picker: explicit value gets ✓, then clear via inherit (clear).
+	sr.onSel("strategy", true)
+	if sr.current != "hybrid" {
+		t.Errorf("strategy picker current after set = %q, want 'hybrid'", sr.current)
+	}
+	sr.onSel(inheritClearValue, true)
+	if got := cfg.ContextCompression.PerModel["qwen"].Strategy; got != "" {
+		t.Errorf("Strategy after inherit clear = %q, want empty", got)
+	}
+	assertOptionHints(t, sr.options, "strategy", "tool_elision (inherit)", "tool_elision")
+}
+
+func assertPerModelFlowClearAll(t *testing.T, sr *selectRecorder, cfg *config.Config) {
+	t.Helper()
+	// Set an override again and clear everything via __clear__ (last row).
+	sr.onSel("strategy", true)
+	sr.onSel("summarize", true)
+	if len(sr.options) == 0 || sr.options[len(sr.options)-1].Value != "__clear__" {
+		t.Fatalf("editor last row is not __clear__: %+v", sr.options)
 	}
 	sr.onSel("__clear__", true)
 	if _, ok := cfg.ContextCompression.PerModel["qwen"]; ok {
 		t.Errorf("PerModel[qwen] still present after __clear__")
+	}
+}
+
+func assertOptionHints(t *testing.T, options []tui.SelectorItem, value, wantDesc, wantCompact string) {
+	t.Helper()
+	it := findOption(options, value)
+	if it == nil {
+		t.Fatalf("missing option %q", value)
+	}
+	if it.Description != wantDesc || it.CompactDescription != wantCompact {
+		t.Errorf("option %q hints = (%q, %q), want (%q, %q)", value, it.Description, it.CompactDescription, wantDesc, wantCompact)
 	}
 }
 

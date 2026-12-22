@@ -11,7 +11,7 @@ import (
 func (m *configMenu) settingCompressionIdleTrigger() {
 	m.current = m.settingCompressionIdleTrigger
 	current := fmt.Sprintf("%d", m.ctx.Config.ContextCompression.IdleSummarize.TriggerPercentValue())
-	m.ctx.SelectOption("Idle summarize minimum context occupancy:", idleSummarizeTriggerItems(false), current, func(v string, ok bool) {
+	m.ctx.SelectOption("Idle summarize minimum context occupancy:", idleSummarizeTriggerItems(), current, func(v string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -24,7 +24,7 @@ func (m *configMenu) settingCompressionIdleTrigger() {
 func (m *configMenu) settingCompressionIdleDelay() {
 	m.current = m.settingCompressionIdleDelay
 	current := m.ctx.Config.ContextCompression.IdleSummarize.DelaySecondsValue()
-	m.ctx.SelectOption("Idle summarize delay (seconds; 0 = disabled):", idleSummarizeDelayItems(false), fmt.Sprintf("%d", current), func(v string, ok bool) {
+	m.ctx.SelectOption("Idle summarize delay (seconds; 0 = disabled):", idleSummarizeDelayItems(), fmt.Sprintf("%d", current), func(v string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -34,13 +34,11 @@ func (m *configMenu) settingCompressionIdleDelay() {
 	})
 }
 
-// idleSummarizeTriggerItems is shared by global and per-model pickers. The
-// per-model variant prepends an explicit clear-to-inherit row.
-func idleSummarizeTriggerItems(withInherit bool) []tui.SelectorItem {
-	items := make([]tui.SelectorItem, 0, 22)
-	if withInherit {
-		items = append(items, tui.SelectorItem{Value: perModelInheritValue, Label: "inherit (clear)", Description: "use the global idle trigger", PreserveOrder: true})
-	}
+// idleSummarizeTriggerItems returns the global idle trigger options (0..100 in
+// 5% steps). Per-model pickers prepend their inherit row via
+// prependPerModelInheritItem with the resolved inherited occupancy.
+func idleSummarizeTriggerItems() []tui.SelectorItem {
+	items := make([]tui.SelectorItem, 0, 21)
 	for percent := 0; percent <= 100; percent += 5 {
 		description := "compact at or above this occupancy"
 		if percent == 0 {
@@ -53,13 +51,10 @@ func idleSummarizeTriggerItems(withInherit bool) []tui.SelectorItem {
 	return items
 }
 
-// idleSummarizeDelayItems is shared by global and per-model pickers. Zero is
-// an actual override (disabled), distinct from the optional inheritance row.
-func idleSummarizeDelayItems(withInherit bool) []tui.SelectorItem {
-	items := make([]tui.SelectorItem, 0, 9)
-	if withInherit {
-		items = append(items, tui.SelectorItem{Value: perModelInheritValue, Label: "inherit (clear)", Description: "use the global idle delay", PreserveOrder: true})
-	}
+// idleSummarizeDelayItems returns the global idle delay options. Zero is an
+// actual override (disabled), distinct from the optional inheritance row.
+func idleSummarizeDelayItems() []tui.SelectorItem {
+	items := make([]tui.SelectorItem, 0, 8)
 	for _, seconds := range []int{0, 30, 60, 120, 240, 300, 600, 900} {
 		items = append(items, tui.SelectorItem{
 			Value: fmt.Sprintf("%d", seconds), Label: idleSummarizeDelayLabel(seconds), Description: "inactivity after a completed stop", PreserveOrder: true,
@@ -73,18 +68,4 @@ func idleSummarizeDelayLabel(seconds int) string {
 		return "off"
 	}
 	return fmt.Sprintf("%ds", seconds)
-}
-
-func perModelIdleTriggerLabel(value *int) string {
-	if value == nil {
-		return "inherit"
-	}
-	return fmt.Sprintf("%d%%", *value)
-}
-
-func perModelIdleDelayLabel(value *int) string {
-	if value == nil {
-		return "inherit"
-	}
-	return idleSummarizeDelayLabel(*value)
 }

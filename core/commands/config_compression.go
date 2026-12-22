@@ -4,7 +4,6 @@ package commands
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/tui"
@@ -104,7 +103,7 @@ func (m *configMenu) settingCompressionMethod(layer string) {
 	if layer != "soft" {
 		title = "Hard ceiling method:"
 	}
-	m.ctx.SelectOption(title, compressionStrategyItems(false), current, func(v string, ok bool) {
+	m.ctx.SelectOption(title, compressionStrategyItems(), current, func(v string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -124,7 +123,7 @@ func (m *configMenu) settingCompressionOnError() {
 		Value:       "off",
 		Label:       "off",
 		Description: "no compression on context error",
-	}}, compressionStrategyItems(false)...)
+	}}, compressionStrategyItems()...)
 	current := "off"
 	if cfg.ContextCompression.OnContextError {
 		current = cfg.ContextCompression.OnErrorStrategy
@@ -308,20 +307,20 @@ func toggleCacheGateValue(v string) string {
 	return "off"
 }
 
-// ceilingPercentItems builds the ceiling picker: 0 (disabled) plus 5..100
-// in 5% steps. withInherit prepends the per-model "inherit (clear)" row.
-// Every row sets PreserveOrder: the ladder is inherently ordered, and the
-// selector's default alphabetical Label sort interleaves the single-digit
-// entry after the two-digit ones (45%, 5%, 50%) and 100% after 10% — the
-// picker must read in ascending numeric order (bugs.md). Values stay
-// unpadded: they are the persisted config keys and the ✓ marker matches on
-// them.
-func ceilingPercentItems(withInherit bool) []tui.SelectorItem {
+// ceilingPercentItems builds the percent ladder: 5..100 in 5% steps, plus the
+// global "0% (disabled)" row unless omitZero is true. Per-model pickers pass
+// omitZero=true because per-model 0 means INHERIT (not disabled) and prepend
+// inherit via prependPerModelInheritItem. Every row sets PreserveOrder: the
+// ladder is inherently ordered, and the selector's default alphabetical Label
+// sort interleaves the single-digit entry after the two-digit ones (45%, 5%,
+// 50%) and 100% after 10% — the picker must read in ascending numeric order
+// (bugs.md). Values stay unpadded: they are the persisted config keys and the
+// ✓ marker matches on them.
+func ceilingPercentItems(omitZero bool) []tui.SelectorItem {
 	items := make([]tui.SelectorItem, 0, 21)
-	if withInherit {
-		items = append(items, tui.SelectorItem{Value: perModelInheritValue, Label: "inherit (clear)", Description: "use the global threshold", PreserveOrder: true})
+	if !omitZero {
+		items = append(items, tui.SelectorItem{Value: "0", Label: "0% (disabled)", Description: "layer off", PreserveOrder: true})
 	}
-	items = append(items, tui.SelectorItem{Value: "0", Label: "0% (disabled)", Description: "layer off", PreserveOrder: true})
 	for pct := 5; pct <= 100; pct += 5 {
 		items = append(items, tui.SelectorItem{
 			Value:         fmt.Sprintf("%d", pct),
@@ -330,6 +329,21 @@ func ceilingPercentItems(withInherit bool) []tui.SelectorItem {
 		})
 	}
 	return items
+}
+
+// compressionStrategyItems is the single strategy option list shared by global
+// and per-model pickers (soft / hard / legacy strategy). Per-model callers that
+// need a clear-to-inherit row prepend it via prependPerModelInheritItem with the
+// field's concrete inherited strategy.
+func compressionStrategyItems() []tui.SelectorItem {
+	return []tui.SelectorItem{
+		{Value: "micro", Label: "micro", Description: "truncate old tool result bodies (cache-friendly)", PreserveOrder: true},
+		{Value: "tool_elision", Label: "tool_elision", Description: "replace old tool args/results with placeholders", PreserveOrder: true},
+		{Value: "selective", Label: "selective", Description: "drop oldest messages, keep system + recent turns", PreserveOrder: true},
+		{Value: "hybrid", Label: "hybrid", Description: "tool_elision → selective → summarize", PreserveOrder: true},
+		{Value: "summarize", Label: "summarize", Description: "ask the LLM to summarize older turns", PreserveOrder: true},
+		{Value: "fresh_window", Label: "fresh_window", Description: "reset the window, keep system + recent turns (no LLM call)", PreserveOrder: true},
+	}
 }
 
 func (m *configMenu) settingCompressionMaxTokens() {
@@ -617,294 +631,4 @@ func maxTokensLabel(v int) string {
 		return "auto"
 	}
 	return fmt.Sprintf("%d", v)
-}
-
-// --- per-model overrides ------------------------------------------------------
-
-// perModelInheritValue is intentionally non-empty: the selector channel uses
-// an empty string for Escape/cancel. selectPerModelValue translates this action
-// to the empty configuration value that clears an override.
-const perModelInheritValue = "__inherit__"
-
-// perModelCompressionLabel summarizes how many models carry a compression
-// override for the Compression menu row.
-func perModelCompressionLabel(cfg *config.Config) string {
-	n := len(cfg.ContextCompression.PerModel)
-	if n == 0 {
-		return "none (global only)"
-	}
-	return fmt.Sprintf("%d model(s) overridden", n)
-}
-
-// settingCompressionPerModel lists configured models and opens the override
-// editor for the chosen one. Only configured models are offered because
-// validation (validateCompressionOverride) rejects an override for an unknown
-// model ID.
-func (m *configMenu) settingCompressionPerModel() {
-	m.current = m.settingCompressionPerModel
-	cfg := m.ctx.Config
-	items := make([]tui.SelectorItem, 0, len(cfg.Models))
-	for _, mod := range cfg.Models {
-		if mod.Ephemeral {
-			continue
-		}
-		_, has := cfg.ContextCompression.PerModel[mod.ID]
-		desc := "inherits global"
-		if has {
-			desc = "override set"
-		}
-		items = append(items, tui.SelectorItem{
-			Value:       mod.ID,
-			Label:       mod.ID,
-			Description: desc,
-			Color:       localModelColor(cfg, mod.ProviderID),
-			SearchLabel: modelSearchLabel(cfg, mod.ID, mod.ProviderID, mod.Model),
-		})
-	}
-	if len(items) == 0 {
-		items = append(items, tui.SelectorItem{
-			Value:       "",
-			Label:       "(no models configured)",
-			Description: "add a model under /config models first",
-		})
-	}
-	m.ctx.SelectOption("Per-model compression overrides — pick a model:", items, "", func(modelID string, ok bool) {
-		if !ok || modelID == "" {
-			m.back()
-			return
-		}
-		m.open(func() { m.settingCompressionPerModelEdit(modelID) })
-	})
-}
-
-// settingCompressionPerModelEdit is the per-model override editor: it shows the
-// effective override value (or "inherit") for each settable field and lets the
-// user set or clear it. All edits route through applySet with the dynamic
-// context_compression.per_model.<id>.<field> key, so validation, persistence
-// and live runtime refresh are identical to the global settings.
-func (m *configMenu) settingCompressionPerModelEdit(modelID string) {
-	m.current = func() { m.settingCompressionPerModelEdit(modelID) }
-	cfg := m.ctx.Config
-	ov := cfg.ContextCompression.PerModel[modelID]
-	keyPrefix := "context_compression.per_model." + modelID + "."
-	items := []tui.SelectorItem{
-		{Value: "enabled", Label: "Enabled", Description: perModelEnabledLabel(ov)},
-		{Value: "strategy", Label: "Trigger strategy", Description: perModelStrategyLabel(ov.Strategy)},
-		{Value: "strategies.soft", Label: "Soft strategy", Description: perModelStrategyLabel(ov.Strategies.Soft)},
-		{Value: "strategies.hard", Label: "Hard strategy", Description: perModelStrategyLabel(ov.Strategies.Hard)},
-		{Value: "thresholds.soft_percent", Label: "Soft threshold", Description: perModelPctLabel(ov.Thresholds.SoftPercent)},
-		{Value: "thresholds.trigger_percent", Label: "Trigger threshold", Description: perModelPctLabel(ov.Thresholds.TriggerPercent)},
-		{Value: "thresholds.hard_percent", Label: "Hard ceiling", Description: perModelPctLabel(ov.Thresholds.HardPercent)},
-		{Value: "max_tokens", Label: "Max tokens", Description: perModelMaxTokensLabel(ov.MaxTokens)},
-		{Value: "cache_gate", Label: "Cache gate", Description: perModelCacheGateLabel(ov.CacheGate)},
-		{Value: "preserve_recent_turns", Label: "Preserve recent turns", Description: perModelIntInheritLabel(ov.PreserveRecentTurns)},
-		{Value: "idle_summarize.trigger_percent", Label: "Idle summarize: minimum context %", Description: perModelIdleTriggerLabel(ov.IdleSummarize.TriggerPercent)},
-		{Value: "idle_summarize.delay_seconds", Label: "Idle summarize: delay seconds", Description: perModelIdleDelayLabel(ov.IdleSummarize.DelaySeconds)},
-		{Value: "__clear__", Label: "— clear all overrides —", Description: "remove every per-model override for " + modelID},
-	}
-	m.ctx.SelectOption("Compression overrides for "+modelID+":", items, "", func(field string, ok bool) {
-		if !ok || field == "" {
-			m.back()
-			return
-		}
-		if field == "__clear__" {
-			m.clearPerModelCompression(modelID)
-			return
-		}
-		// Push the field selector so its apply/cancel (m.back) returns HERE, to
-		// the editor — matching how the global compression menu's openers are
-		// pushed via m.open and their sub-screens pop back to settingCompression.
-		m.open(func() { m.openPerModelCompressionField(modelID, keyPrefix, field) })
-	})
-}
-
-// openPerModelCompressionField opens the value selector for one override field.
-// An "inherit (clear)" option maps to the empty value, which applySet turns
-// into a field removal (the model then inherits the global section).
-func (m *configMenu) openPerModelCompressionField(modelID, keyPrefix, field string) {
-	m.current = func() { m.openPerModelCompressionField(modelID, keyPrefix, field) }
-	key := keyPrefix + field
-	switch field {
-	case "enabled":
-		m.selectPerModelValue("Compression for "+modelID+":", key, perModelEnabledItems())
-	case "strategy":
-		m.selectPerModelValue("Strategy for "+modelID+":", key, compressionStrategyItems(true))
-	case "strategies.soft":
-		m.selectPerModelValue("Soft (zero-LLM) strategy for "+modelID+":", key, layerStrategyItems(true, true))
-	case "strategies.hard":
-		m.selectPerModelValue("Hard strategy for "+modelID+":", key, layerStrategyItems(true, false))
-	case "thresholds.soft_percent", "thresholds.trigger_percent", "thresholds.hard_percent":
-		m.selectPerModelValue(field+" for "+modelID+":", key, percentItemsWithInherit())
-	case "cache_gate":
-		m.selectPerModelValue("Cache gate for "+modelID+":", key, cacheGateItems())
-	case "max_tokens":
-		m.promptPerModelInput("Max tokens for "+modelID+" (empty = inherit):", key)
-	case "preserve_recent_turns":
-		m.promptPerModelInput("Preserve recent turns for "+modelID+" (empty = inherit):", key)
-	case "idle_summarize.trigger_percent":
-		m.selectPerModelValue("Idle summarize minimum context occupancy for "+modelID+":", key, idleSummarizeTriggerItems(true))
-	case "idle_summarize.delay_seconds":
-		m.selectPerModelValue("Idle summarize delay for "+modelID+" (seconds; 0 = disabled):", key, idleSummarizeDelayItems(true))
-	}
-}
-
-// selectPerModelValue shows a value picker and applies the choice via applySet.
-func (m *configMenu) selectPerModelValue(title, key string, items []tui.SelectorItem) {
-	m.ctx.SelectOption(title, items, "", func(v string, ok bool) {
-		if !ok {
-			m.back()
-			return
-		}
-		if v == perModelInheritValue {
-			v = ""
-		}
-		m.applySet(key, v)
-		m.back()
-	})
-}
-
-// promptPerModelInput shows a free-text input for numeric override fields.
-func (m *configMenu) promptPerModelInput(prompt, key string) {
-	m.ctx.ShowInput(prompt, "", func(value string, ok bool) {
-		if !ok {
-			m.back()
-			return
-		}
-		m.applySet(key, strings.TrimSpace(value))
-		m.back()
-	})
-}
-
-// clearPerModelCompression removes every override field for a model, both from
-// the live config and from the persisted home config, then refreshes the agent.
-func (m *configMenu) clearPerModelCompression(modelID string) {
-	cc := &m.ctx.Config.ContextCompression
-	if cc.PerModel == nil {
-		m.back()
-		return
-	}
-	delete(cc.PerModel, modelID)
-	if m.ctx.ConfigSaver != nil {
-		if err := m.ctx.ConfigSaver.DeleteHomeField([]string{"context_compression", "per_model", modelID}); err != nil {
-			m.flash("cleared in memory, but failed to persist: " + err.Error())
-		}
-	}
-	if m.ctx.AgentManager != nil {
-		m.ctx.AgentManager.RefreshContextCompression()
-	}
-	m.back()
-}
-
-// --- per-model label / item helpers ------------------------------------------
-
-func perModelStrategyLabel(v string) string {
-	if v == "" {
-		return "inherit"
-	}
-	return v
-}
-
-func perModelPctLabel(v int) string {
-	if v == 0 {
-		return "inherit"
-	}
-	if v == -1 {
-		return "disabled"
-	}
-	return fmt.Sprintf("%d%%", v)
-}
-
-func perModelMaxTokensLabel(v int) string {
-	if v <= 0 {
-		return "inherit"
-	}
-	return fmt.Sprintf("%d", v)
-}
-
-func perModelCacheGateLabel(v string) string {
-	if v == "" {
-		return "inherit"
-	}
-	return v
-}
-
-// perModelEnabledLabel renders the per-model enable tri-state: unset means
-// inherit (the global flag plus the implicit-activation rule), an explicit
-// on/off force-enables/disables compression for this model (bugs.md
-// 2026-08-26).
-func perModelEnabledLabel(ov config.ModelCompressionOverride) string {
-	if ov.Enabled == nil {
-		return "inherit"
-	}
-	if *ov.Enabled {
-		return "on (forced)"
-	}
-	return "off (forced)"
-}
-
-// perModelEnabledItems is the per-model enable picker: inherit (clear),
-// force on, force off.
-func perModelEnabledItems() []tui.SelectorItem {
-	return []tui.SelectorItem{
-		{Value: perModelInheritValue, Label: "inherit (clear)", Description: "follow the global flag; a stated ceiling still opts in"},
-		{Value: "true", Label: "on", Description: "compression on for this model even if globally disabled"},
-		{Value: "false", Label: "off", Description: "compression off for this model even if globally enabled"},
-	}
-}
-
-func perModelIntInheritLabel(v int) string {
-	if v <= 0 {
-		return "inherit"
-	}
-	return fmt.Sprintf("%d", v)
-}
-
-// compressionStrategyItems returns the strategy picker options; withInherit
-// prepends the "inherit (clear)" row used by the per-model editor.
-func compressionStrategyItems(withInherit bool) []tui.SelectorItem {
-	items := []tui.SelectorItem{}
-	if withInherit {
-		items = append(items, tui.SelectorItem{Value: perModelInheritValue, Label: "inherit (clear)", Description: "use the global compression strategy"})
-	}
-	return append(items,
-		tui.SelectorItem{Value: "micro", Label: "micro", Description: "truncate old tool result bodies (cache-friendly)"},
-		tui.SelectorItem{Value: "tool_elision", Label: "tool_elision", Description: "replace old tool args/results with placeholders"},
-		tui.SelectorItem{Value: "selective", Label: "selective", Description: "drop oldest messages, keep system + recent turns"},
-		tui.SelectorItem{Value: "hybrid", Label: "hybrid", Description: "tool_elision → selective → summarize"},
-		tui.SelectorItem{Value: "summarize", Label: "summarize", Description: "ask the LLM to summarize older turns"},
-		tui.SelectorItem{Value: "fresh_window", Label: "fresh_window", Description: "reset the window, keep system + recent turns (no LLM call)"},
-	)
-}
-
-// layerStrategyItems returns per-layer strategy options: every method is
-// offered on every layer (the all-methods soft rework); soft just tunes the
-// title flavor in the per-model editor.
-func layerStrategyItems(withInherit, soft bool) []tui.SelectorItem {
-	items := []tui.SelectorItem{}
-	if withInherit {
-		items = append(items, tui.SelectorItem{Value: perModelInheritValue, Label: "inherit (clear)", Description: "use the global layer strategy"})
-	}
-	_ = soft // all methods on all layers; kept for call-site stability
-	return append(items,
-		tui.SelectorItem{Value: "micro", Label: "micro", Description: "truncate old tool result bodies"},
-		tui.SelectorItem{Value: "tool_elision", Label: "tool_elision", Description: "replace old tool args/results with placeholders"},
-		tui.SelectorItem{Value: "selective", Label: "selective", Description: "drop oldest messages"},
-		tui.SelectorItem{Value: "hybrid", Label: "hybrid", Description: "tool_elision → selective → summarize"},
-		tui.SelectorItem{Value: "summarize", Label: "summarize", Description: "ask the LLM to summarize older turns"},
-		tui.SelectorItem{Value: "fresh_window", Label: "fresh_window", Description: "reset the window, keep system + recent turns (no LLM call)"},
-	)
-}
-
-// percentItemsWithInherit returns the ceiling options plus inherit (clear).
-func percentItemsWithInherit() []tui.SelectorItem {
-	return ceilingPercentItems(true)
-}
-
-// cacheGateItems returns the cache-gate options plus inherit (clear).
-func cacheGateItems() []tui.SelectorItem {
-	return []tui.SelectorItem{
-		{Value: perModelInheritValue, Label: "inherit (clear)", Description: "use the global cache-gate setting"},
-		{Value: "on", Label: "on", Description: "defer compression while the cache is hot"},
-		{Value: "off", Label: "off", Description: "compress at the threshold regardless of cache"},
-	}
 }
