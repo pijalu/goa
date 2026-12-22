@@ -387,26 +387,63 @@ remove the model (with confirmation).
 ### `/orchestrate` — Run multi-agent orchestration
 
 ```
-Usage: /orchestrate <subcommand> [args]
-Aliases: /orch
+Usage: /orchestrate[:subcommand][:key=value,...]
+Aliases: /orch, /orchestration
 
 Subcommands:
-  new [hub|fanout|pipeline] [goal <objective>] <objective>
-  list
-  resume <run-id>
-  steer <agent-id|all|orchestrator> <text>
+  (none)                         Interactive menu (new / resume / delete / list)
+  new[:template=<id>|:template:<id>][,topology=<hub|fanout|pipeline>][,name=<name>][,objective=<text>]
+  template:<id>                  Select template <id> for a new run (also :template:<id>, template=<id>)
+  list                           Interactive selector of runs (choosing one resumes it)
+  resume:id=<run-id>             Resume an unfinished persisted run (no template args allowed)
+  delete:id=<run-id|*>[,confirm=true]  Delete one run or all runs (confirm=true skips prompt)
+  steer:id=<agent-id|all|orchestrator>,message=<text>
+  tab:<stats|conversation|1|2>    Select internal run-view tab and flash its label
+  browser                        Open the two-pane run browser overlay
 ```
 
-Run a multi-agent orchestration with per-run topology selection (hub/fanout/
-pipeline), optional goal binding, and live observability. Orchestrations are
-fully event-sourced under `.goa/orchestrator/<run-id>/` and resumable.
+Run a multi-agent orchestration with per-run topology selection (hub, fanout,
+pipeline), named orchestration templates (`orchestrator.templates` +
+`orchestrator.default_template`), goal binding in goal-enabled hosts, and live
+observability. Orchestrations are event-sourced under `.goa/orchestrator/<run-id>/`
+and resumable from a persisted `resolved_config` snapshot.
 
-  /orchestrate new hub "Research X and summarize"
-  /orchestrate new fanout goal <obj> <obj>
-  /orchestrate list
-  /orchestrate resume run-1234
-  /orchestrate steer all "consider edge cases"
+The command router splits on `:` only. Space-separated forms like
+`/orchestrate new hub ...` or `/orchestrate resume <id>` are **not** supported.
+Options on `new` are comma-separated `key=value` pairs. Template selection accepts
+`/orchestrate:template:<id>`, `/orchestrate::template:<id>`,
+`/orchestrate:template=<id>`, `/orchestrate:new:template:<id>`, and the
+space-before-colon forms `/orchestrate :template:<id>` and
+`/orchestrate new :template:<id>`. Template selection never changes the active
+session model or falls back to it for template roles.
+
+Examples:
+
 ```
+  /orchestrate:template:review
+  /orchestrate :template:review
+  /orchestrate:new:template=review,objective=Review auth layer
+  /orchestrate:new:topology=fanout,objective=Research X and summarize
+  /orchestrate:list
+  /orchestrate:resume:id=happy.hare
+  /orchestrate:steer:id=all,message=consider edge cases
+  /orchestrate:delete:id=happy.hare,confirm=true
+```
+
+Selection rules for a new run without an explicit template:
+
+- Interactive hosts (TUI and WebUI) open the `Orchestration template:` picker
+  (sorted template IDs with `(default)` marker/highlight on `default_template`,
+  `Legacy roles / active model`, and `+ New template` which saves to home config
+  and returns preselected without starting a run).
+- Noninteractive runs (no picker/input callbacks) use `default_template` if set,
+  fall back to legacy `orchestrator.roles` only when no templates exist, and fail
+  explicitly if templates exist without `default_template`.
+- `goa --orchestrate <run-id>` only resumes a persisted run headless; it never
+  starts a new run.
+
+See `docs/ORCHESTRATOR.md` and `docs/CONFIGURATION.md` (Orchestrator and named
+templates) or `/orchestrate??` for full semantics.
 
 ### `/provider` — Manage providers
 

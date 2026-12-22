@@ -7,6 +7,7 @@
 #   test-short   Run tests without race detection (fast)
 #   test-cover   Generate HTML coverage report
 #   test-race    Run tests with race detection only
+#   test-e2e     Run PTY-based E2E tests (requires build tag e2e)
 #   lint         Run gocognit + gocyclo complexity checks
 #   vet          Run go vet
 #   fmt          Format all Go source files
@@ -18,7 +19,7 @@
 #   web-serve    Build the site and serve it locally for preview
 #   help         Print this help message
 
-.PHONY: build clean test test-short test-cover test-race lint vet fmt install cross run web-build web-clean web-serve help
+.PHONY: build clean test test-short test-cover test-race test-e2e lint vet fmt install cross run web-build web-clean web-serve help
 
 GO := go
 BINARY := goa
@@ -57,6 +58,9 @@ test-short:
 
 test-race:
 	$(GO) test -count=1 -race ./...
+
+test-e2e:
+	$(GO) test -count=1 -tags e2e -timeout 5m -run 'TestGoaE2E' ./cmd/goa/
 
 test-cover:
 	$(GO) test -count=1 -race -coverprofile=coverage.out ./...

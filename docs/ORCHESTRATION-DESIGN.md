@@ -3,6 +3,14 @@
 
 # Orchestration — MICROSTEP execution plan (separate session)
 
+> **Historical plan document.** This microstep plan records original design Q&A
+> and planned steps (e.g. per-agent/Summary tabs and space-style slash examples).
+> For the implemented command syntax (colon-only `/orchestrate`, `:template:<id>`),
+> template picker/CRUD semantics, two-tab internal model with chat + footer stats
+> and `Ctrl+x` steering-target picker, and config merge rules, see
+> [`ORCHESTRATOR.md`](ORCHESTRATOR.md) and
+> [`CONFIGURATION.md`](CONFIGURATION.md#orchestrator-and-named-templates).
+
 Excluded from the 2026-07-04 fix session. Execute in a dedicated later session. Follow steps in order; do not redesign. Same 5 gates, run separately.
 
 ## Confirmed decisions (from Q&A)

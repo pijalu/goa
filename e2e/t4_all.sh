@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # T4 — Orchestration + goals + companion (all combined).
 # Path: ptydrive TUI — /orchestrate:new binds a goal (TUI-only wiring) and
-# companion state is seeded before launch. Validates run evidence (roles,
-# models, conversation), the orchestrator-bound goal lifecycle, and companion
+# companion state is seeded before launch. On orchestration-template builds,
+# interactive /orchestrate:new without an explicit template opens the
+# "Orchestration template:" picker (orchestrate.long.md); we select "Legacy
+# roles / active model" (pre-highlighted when no templates exist) so the run
+# uses orchestrator.roles below. Validates run evidence (roles, models,
+# conversation), the orchestrator-bound goal lifecycle, and companion
 # coexistence.
 source "$(dirname "$0")/lib.sh"
 
@@ -19,9 +23,12 @@ seed_agent_driven_companion "$PROJ"
 
 OBJECTIVE="Create file orbit.txt in the project root containing exactly the word ORBIT. The coder writes it with the write tool; the reviewer confirms. Keep all messages very short."
 
-log "T4 run: TUI /orchestrate:new (ptydrive, timeout 25m)"
+log "T4 run: TUI /orchestrate:new -> picker Legacy roles (ptydrive, timeout 25m)"
 "$PTYDRIVE" --bin "$GOA_BIN" --dir "$PROJ" --log "$RAW" \
-  --send "/orchestrate:new:topology=hub,objective=$OBJECTIVE" --send-delay 12s \
+  --expect "$QWEN" \
+  --send "/orchestrate:new:topology=hub,objective=$OBJECTIVE" \
+  --expect "Orchestration template:" \
+  --send-raw $'\r' \
   --wait-file "$PROJ/.goa/orchestrator/*/events.jsonl" --wait-pattern '"run_finished"' \
   --timeout 25m || true
 

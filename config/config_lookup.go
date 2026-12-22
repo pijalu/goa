@@ -65,10 +65,17 @@ func (c *Config) ClearModelReferences(id string) {
 			c.Teams.Definitions[name] = healed
 		}
 	}
-	for name, role := range c.Orchestrator.Roles {
+	clearOrchestratorRoleModel(c.Orchestrator.Roles, id)
+	for _, tmpl := range c.Orchestrator.Templates {
+		clearOrchestratorRoleModel(tmpl.Roles, id)
+	}
+}
+
+func clearOrchestratorRoleModel(roles map[string]OrchestratorRole, id string) {
+	for name, role := range roles {
 		if role.Model == id {
 			role.Model = ""
-			c.Orchestrator.Roles[name] = role
+			roles[name] = role
 		}
 	}
 }

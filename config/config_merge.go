@@ -372,17 +372,14 @@ func (c *Config) mergePermissions(other *Config) {
 }
 
 // mergeOrchestrator merges the orchestrator config section. Roles and
-// per-model caps are merged last-write-wins per key so partial overrides at
-// the project/local layer do not wipe the base role map. Scalar caps adopt
-// non-zero values; topology adopts any non-empty value.
+// per-model caps merge per key, while a named template replaces the whole
+// same-ID template. Scalar caps adopt non-zero values; topology and default
+// template adopt non-empty values.
 func (c *Config) mergeOrchestrator(other *Config) {
-	if other.Orchestrator.Roles != nil {
-		if c.Orchestrator.Roles == nil {
-			c.Orchestrator.Roles = make(map[string]OrchestratorRole)
-		}
-		for name, r := range other.Orchestrator.Roles {
-			c.Orchestrator.Roles[name] = r
-		}
+	c.mergeOrchestratorRoles(other.Orchestrator.Roles)
+	c.mergeOrchestratorTemplates(other.Orchestrator.Templates)
+	if other.Orchestrator.DefaultTemplate != "" {
+		c.Orchestrator.DefaultTemplate = other.Orchestrator.DefaultTemplate
 	}
 	if other.Orchestrator.Pool.MaxTotalAgents != 0 {
 		c.Orchestrator.Pool.MaxTotalAgents = other.Orchestrator.Pool.MaxTotalAgents
@@ -403,6 +400,30 @@ func (c *Config) mergeOrchestrator(other *Config) {
 	}
 	if other.Orchestrator.Defaults.ActivityTimeout != "" {
 		c.Orchestrator.Defaults.ActivityTimeout = other.Orchestrator.Defaults.ActivityTimeout
+	}
+}
+
+func (c *Config) mergeOrchestratorRoles(src map[string]OrchestratorRole) {
+	if src == nil {
+		return
+	}
+	if c.Orchestrator.Roles == nil {
+		c.Orchestrator.Roles = make(map[string]OrchestratorRole)
+	}
+	for name, r := range src {
+		c.Orchestrator.Roles[name] = r
+	}
+}
+
+func (c *Config) mergeOrchestratorTemplates(src map[string]OrchestratorTemplate) {
+	if src == nil {
+		return
+	}
+	if c.Orchestrator.Templates == nil {
+		c.Orchestrator.Templates = make(map[string]OrchestratorTemplate)
+	}
+	for id, tmpl := range src {
+		c.Orchestrator.Templates[id] = tmpl.Clone()
 	}
 }
 

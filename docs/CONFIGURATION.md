@@ -436,7 +436,14 @@ multi_agent:
   show_inter_agent_messages: true
 
 # ── Orchestrator ───────────────────────────────────────────────────
+# Layer merge is section-specific (see "Orchestrator and named templates" below):
+# roles merge per role name; templates merge per template ID by whole-template
+# replacement; default_template adopts non-empty values from higher layers.
 orchestrator:
+  # Legacy roles used for Legacy runs (picker "Legacy roles / active model" or
+  # noninteractive runs with no default_template and no selected template).
+  # provider optional here; if roles is empty and active_model is set, Goa
+  # synthesizes orchestrator/coder/reviewer roles on active_model for legacy runs.
   roles:
     orchestrator:
       model: my-model-id
@@ -445,11 +452,58 @@ orchestrator:
       provider: ""                   # optional per-role provider override
       allowed_tools: [bash, edit]     # optional tool allowlist
   pool:
-    max_total_agents: 8              # max concurrent agents (0 = unlimited)
+    max_total_agents: 8              # embedded default 8; pool treats 0 as unlimited,
+                                     # but layer merge ignores 0 (keeps inherited cap)
     max_agents_per_model:
-      my-model-id: 4                 # optional per-model cap
+      my-model-id: 4                 # optional per-model cap (each >= 1)
   defaults:
-    topology: hub                    # hub | fanout | pipeline
+    topology: hub                    # embedded default hub; hub | fanout | pipeline
+    run_timeout: 10m                 # embedded default 10m; fallback 1h if empty/invalid
+    # activity_timeout: 2m           # inactivity budget; unset/invalid falls back to 2m
+  # retention:                     # NOTE: mergeOrchestrator currently does NOT
+  #   enabled: true                  # merge retention from YAML layers: YAML
+  #   days: 7                        # retention keys are ignored on load. Embedded
+                                     # defaults true/7 always load; /config →
+                                     # Orchestrator → Retention changes apply only
+                                     # to the current session (revert on restart
+                                     # or /config:reload). Finished runs older
+                                     # than days (by UpdatedAt) are cleaned at
+                                     # startup and hourly when enabled.
+
+  # Optional named templates: topology + complete role map. Managed per-ID by
+  # whole-template replacement across layers (higher layer replaces all roles of
+  # the same ID). Template IDs match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ (1-64 chars).
+  # Non-empty default_template must name an ID present in effective templates;
+  # it is the noninteractive default AND the marked/pre-highlighted picker item.
+  default_template: "review-hub"
+  templates:
+    review-hub:
+      topology: hub                  # required: hub | fanout | pipeline (lowercase)
+      roles:
+        # Role names: non-empty, trimmed, no whitespace/control chars or :/\\.
+        # "orchestrator" is the hub entry role; fanout/pipeline run roles other
+        # than "orchestrator" (need >=1 such managed role).
+        orchestrator:
+          provider: kimi-code        # REQUIRED for templates (must exist and match model)
+          model: k3-1-pro            # REQUIRED: models[].id in catalog
+          thinking_level: xhigh      # optional: off|minimal|low|medium|high|xhigh (omit = model default)
+        worker:
+          provider: kimi-code
+          model: k3-2-flash
+          thinking_level: xhigh
+          allowed_tools: [read, write, edit, bash]
+          # context_window: 0        # tokens; 0 = model default
+          # max_tokens: 0            # compression threshold; 0 = default
+          # prompt: |                # specialist roles only (orchestrator keeps hub prompt)
+          #   Write regression tests before changing code.
+# Manage in UI: /config → Orchestrator → Templates (writes home config on explicit
+# Save template and updates live session config). Select per run (colon syntax):
+#   /orchestrate:template:review-hub
+#   /orchestrate :template:review-hub
+#   /orchestrate:new:template=review-hub,objective=Review auth
+# Run resume (/orchestrate:resume:id=<run-id> or `goa --orchestrate <run-id>`) uses
+# the per-run resolved_config snapshot in run_started, not later template edits or
+# deletion. Pool, retention, and run/activity timeouts stay global.
 
 # ── Sessions ───────────────────────────────────────────────────────
 # Session logs (<project>/.goa/sessions/*.jsonl) are pruned after the retention
@@ -657,6 +711,155 @@ When you add a custom model through the TUI (`/model add` or the `/config`
 model manager), Goa auto-creates this entry seeded with the model's current
 effective mapping (or the identity map when the profile defines none), so the
 knob is visible and you only edit the values the model actually accepts.
+
+## Orchestrator and named templates
+
+An orchestration run uses one of three topologies:
+
+- **`hub`** — drives the `orchestrator` role in one persistent conversation with a
+  `delegate` tool for specialist roles. Without an `orchestrator` role it falls
+  back to fanout over managed roles.
+- **`fanout`** — runs every *managed* role (every role other than the reserved
+  `orchestrator` role) once in parallel against the objective.
+- **`pipeline`** — runs managed roles sequentially in **lexicographically sorted
+  role-name order** (not YAML or map insertion order), feeding each role's last
+  message plus the original objective to the next stage.
+
+Legacy `orchestrator.roles` merges per role name across layers. `orchestrator.roles`
+are only used by **legacy** runs (picker choice `Legacy roles / active model`, or
+noninteractive new runs with no explicit template and no `default_template`). When
+a legacy run finds `orchestrator.roles` empty and `active_model` set, Goa synthesizes
+`orchestrator`, `coder`, and `reviewer` roles on `active_model` and flashes a notice.
+
+### Layer merge rules for `orchestrator`
+
+Orchestrator file layers merge via `Config.DeepMerge` → `mergeOrchestrator`
+(`config/config_merge.go`):
+
+| Key | Merge rule across cascade layers |
+|---|---|
+| `roles` | Per role name: higher layer overrides individual role entries (a role entry from a higher layer replaces that role's whole struct in the map). |
+| `templates` | **Per template ID, whole-template replacement**: a higher layer defining `templates.<id>` replaces the entire template (its `topology` and all its `roles`) for that `<id>`; other template IDs are preserved. Role maps *inside* a template are not deep-merged across layers. |
+| `default_template` | Adopted from a higher layer only when **non-empty**. `default_template: ""` in project/local YAML does **not** clear an inherited home default — clear it on the layer that set it (or use `/config → Orchestrator → Templates → Default template → (none)` and clear higher-layer overrides). |
+| `pool.max_total_agents` | Non-zero value overrides inherited value. Embedded default `8`. Pool logic treats `0` as unlimited, but merge ignores `0`, so `0` in a higher layer keeps the inherited non-zero cap. |
+| `pool.max_agents_per_model` | Merged per model key when non-nil in the higher layer (each cap must be `>= 1`). |
+| `defaults.topology`, `defaults.run_timeout`, `defaults.activity_timeout` | Non-empty value overrides inherited value. Embedded defaults: `topology: hub`, `run_timeout: "10m"` (`1h` fallback if empty/unparseable/non-positive), `activity_timeout` unset (`2m` fallback if empty/unparseable/non-positive). |
+| `retention` | **Not merged from YAML layers**: `mergeOrchestrator` does not copy `Retention`, so YAML `retention:` keys are ignored on load and `/config:reload`. Embedded defaults (`enabled: true, days: 7`) always load. `/config → Orchestrator → Retention` updates the running session's `cfg.Orchestrator.Retention` (and writes home YAML), but restart or `/config:reload` reverts it to `true/7`. When enabled with `days > 0`, cleanup deletes finished runs whose `UpdatedAt` is older than `days` at startup and every hour. |
+
+**Pool limits, retention, and run/activity timeouts are global `orchestrator`
+settings, never template-scoped.** A template carries only `topology` and `roles`.
+
+### Template IDs, role bindings, and validation
+
+- **Template IDs**: map keys under `orchestrator.templates` matching
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (1–64 ASCII chars, starting with alphanumeric).
+  Template IDs are case-sensitive; whitespace, leading `.`, `:`, `/`, and `\` are
+  rejected.
+- **`default_template`**: optional; when non-empty it must name an ID present in the
+  effective `orchestrator.templates` map. It is used as the default for
+  noninteractive new runs without an explicit template and is marked `(default)`
+  + initially highlighted in the interactive picker.
+- **Role names**: non-empty, trimmed, no whitespace or control characters, and none
+  of `:`, `/`, `\`. The reserved name `orchestrator` is the hub coordinator.
+- **Required bindings in templates**: every template role must set `model` and
+  `provider`:
+  - `model` must name a `models[].id` in the configured catalog and is never
+    filled from `active_model` during template resolution (template roles have
+    no active-model fallback).
+  - `provider` must be set, exist in configured providers, and match the model's
+    provider (`models[].provider`) when the model declares one. Provider+model
+    are selected together in the UI so unknown models are never silently added
+    to `models:`.
+  - `fanout` and `pipeline` templates must define at least one role other than
+    `orchestrator`.
+  - `topology` on a template is required and must be lowercase `hub`, `fanout`, or
+    `pipeline`.
+- **Optional role fields**: `thinking_level` (`off`, `minimal`, `low`, `medium`,
+  `high`, `xhigh`, or omitted/`""` to inherit `models[].thinking_level` then
+  `thinking_levels.default`); `allowed_tools` (tool allowlist); `context_window` and
+  `max_tokens` (`>= 0`, `0` = default); `prompt` (inline specialist instructions —
+  inline wins over `<prompts dir>/orchestrate/roles/<role>.md`, which defaults to
+  `<project>/.goa/prompts/orchestrate/roles/<role>.md` when `prompts.dir` is unset —
+  appended to the specialist role prompt; the reserved `orchestrator` role keeps
+  the hub orchestrator prompt and ignores role `prompt`/file overrides).
+- **Env overrides**: scalar leaves follow the `GOA_` reflection walk:
+  `GOA_ORCHESTRATOR_DEFAULT_TEMPLATE`, `GOA_ORCHESTRATOR_DEFAULTS_TOPOLOGY`,
+  `GOA_ORCHESTRATOR_DEFAULTS_RUN_TIMEOUT`, `GOA_ORCHESTRATOR_DEFAULTS_ACTIVITY_TIMEOUT`,
+  and `GOA_ORCHESTRATOR_POOL_MAX_TOTAL_AGENTS`. Map fields (`orchestrator.templates`
+  and `orchestrator.roles`) are **not** settable through `GOA_*` env vars.
+
+### Startup load vs run-time/draft validation
+
+Two stages apply different rules — do not conflate them:
+
+1. **Config cascade load** (`Load` / `/config:reload`):
+   - Unparseable YAML files are **dropped** as layers (`ignoring invalid config ...`
+     warning) and the remaining layers merge onto embedded defaults.
+   - Layers merge first, then env interpolation, `GOA_*` env and CLI overrides,
+     migrations, and **dangling-model healing** (`sanitizeDanglingModelRefs`):
+     when `models:` is non-empty, any legacy or template role `model` naming an ID
+     absent from `models:` is rebound to `active_model` (if in `models:`, else
+     `models[0].id`) with a warning, and per-model pool caps for deleted models are
+     dropped. `role.provider` is **not** rewritten by this heal.
+   - `Config.Validate()` then runs on the merged result. It checks
+     `default_template` existence, template ID grammar, non-empty/lowercase
+     `topology`, non-empty roles, model presence in a non-empty `models:` catalog,
+     `context_window`/`max_tokens >= 0`, and `thinking_level` vocabulary (it does
+     **not** require template role `provider` or check provider/model match —
+     those are checked by `ValidateOrchestratorTemplate`). If `Validate()` fails,
+     `LoadWithReport` starts on **embedded defaults** (plus env/CLI overrides,
+     without home/project/local file layers) with `UsedDefaults` and `FallbackErr`
+     set in the load report so the UI can report the failure and offer repair;
+     config files on disk are left untouched until repaired.
+2. **Draft save / CRUD and run-time template resolution** (stricter):
+   - Saving a template in `/config` or the wizard calls
+     `ValidateOrchestratorTemplatesForUse` / `ValidateOrchestratorTemplate`, which
+     also require each role's `provider` to be set, known, and matching the model,
+     and validate the whole candidate atomically before writing. A failed
+     validation or failed write leaves the live template unchanged.
+   - Starting a template run validates the selected template (strict
+     `ValidateOrchestratorTemplate` when `providers:` is non-empty; structural
+     validation otherwise, still requiring non-empty `model`, valid topology,
+     and managed roles for fanout/pipeline). Unknown explicit template IDs fail
+     listing sorted available IDs. Template runs never fall back to `active_model`.
+
+### Selecting templates and editing them in UI
+
+Selection uses `/orchestrate` **colon syntax** (the router splits on `:`):
+
+- `/orchestrate:template:<id>` or `/orchestrate:new:template:<id>` or
+  `/orchestrate:new:template=<id>,objective=<text>`
+- Space-before-colon literal marker forms: `/orchestrate :template:<id>`,
+  `/orchestrate new :template:<id>`, `/orchestrate new template:<id>`.
+
+Interactive hosts (native TUI and WebUI) open the template picker for new runs
+without an explicit template; noninteractive invocations without picker callbacks
+use `default_template` (or legacy `roles` when neither explicit template,
+`default_template`, nor `templates` exist, and fail explicitly when templates exist
+but `default_template` is unset). `goa --orchestrate <run-id>` only **resumes** a
+persisted run headless.
+
+Manage templates in `/config → Orchestrator → Templates` or via `+ New template` in
+the `/orchestrate` picker. Both share the same draft editor and atomic
+provider+model picker. UI writes go to **home config** (`~/.goa/config.yaml`, or
+`$GOA_HOME/.goa/config.yaml`) on explicit `Save template` confirmation and update
+the live session config. Higher-precedence project or local layers still override
+home values — when an override survives reload, the UI warns and shows the
+effective value. Hand-edited YAML files require **restarting Goa** to apply
+(`/reload` reloads skills and context files only; `/config:reload` reloads the
+config cascade).
+
+Every new run writes provenance and a deep copy of its resolved roles + topology
+into `run_started.payload.resolved_config` (`snapshot_version: 1`, `config_digest`
+SHA-256, `config_source: template|legacy`, `template` ID for template runs) before
+starting any agent turn; the `templates` catalog and `default_template` are omitted
+from `resolved_config` and credentials are never stored there. Both
+`/orchestrate:resume:id=<run-id>` and `goa --orchestrate <run-id>` restore from that
+snapshot, so later template edits or deletion do not change a resumed run. Old
+logs without snapshot data use current global roles and the saved topology. Pool
+limits, retention, and run/activity timeouts always come from current global
+config. See [ORCHESTRATOR.md](ORCHESTRATOR.md) and `/orchestrate??` for the full
+command reference.
 
 ## Image generation
 

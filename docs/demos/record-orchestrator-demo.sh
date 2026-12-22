@@ -46,7 +46,7 @@ send "/orchestrate\r"
 sleep 4
 
 # ── List any existing runs ───────────────────────────────────────
-send "/orchestrate list\r"
+send "/orchestrate:list\r"
 sleep 4
 
 # ── Show orchestrator documentation ──────────────────────────────
@@ -54,7 +54,7 @@ send "/help orchestrate\r"
 sleep 5
 
 # ── Create a new hub-topology run ────────────────────────────────
-send "/orchestrate new hub \"Research Go channels and goroutines\"\r"
+send "/orchestrate:new:topology=hub,objective=Research Go channels and goroutines\r"
 sleep 5
 
 # ── Quit goa ────────────────────────────────────────────────────
@@ -289,8 +289,8 @@ cat > "$HTML_FILE" << 'HOWTO'
     <h2>Overview</h2>
     <p>
         The orchestrator runs <strong>multi-agent workflows</strong> with a topology you choose
-        per run. It composes a bounded agent pool, an event-sourced run log, live TUI tabs,
-        per-agent steering, and optional goal binding.
+        per run. It composes a bounded agent pool, an event-sourced run log, labelled chat streaming,
+        per-role footer stats, targeted steering, and goal binding.
     </p>
 
     <div class="tip">
@@ -305,23 +305,23 @@ cat > "$HTML_FILE" << 'HOWTO'
             The hub topology lets the orchestrator agent delegate sub-tasks to specialists
             and synthesize their answers:
             <div class="command">
-                <span class="prompt">/orchestrate new hub "Research Go channels and goroutines"</span>
+                <span class="prompt">/orchestrate:new:topology=hub,objective=Research Go channels and goroutines</span>
             </div>
         </li>
 
         <li>
             <strong>Try fanout for parallel execution</strong><br>
-            Every configured role runs one turn in parallel. Fastest for independent work:
+            Every managed (non-orchestrator) role runs one turn in parallel. Fastest for independent work:
             <div class="command">
-                <span class="prompt">/orchestrate new fanout "Analyze codebase from all angles"</span>
+                <span class="prompt">/orchestrate:new:topology=fanout,objective=Analyze codebase from all angles</span>
             </div>
         </li>
 
         <li>
             <strong>Use pipeline for sequenced stages</strong><br>
-            Agents run sequentially; each agent's output feeds the next:
+            Managed roles run in sorted role-name order; each role's output feeds the next:
             <div class="command">
-                <span class="prompt">/orchestrate new pipeline "Build feature step by step"</span>
+                <span class="prompt">/orchestrate:new:topology=pipeline,objective=Build feature step by step</span>
             </div>
         </li>
 
@@ -329,7 +329,7 @@ cat > "$HTML_FILE" << 'HOWTO'
             <strong>List all orchestrator runs</strong><br>
             See active and completed runs:
             <div class="command">
-                <span class="prompt">/orchestrate list</span>
+                <span class="prompt">/orchestrate:list</span>
             </div>
         </li>
 
@@ -337,7 +337,7 @@ cat > "$HTML_FILE" << 'HOWTO'
             <strong>Resume a persisted run</strong><br>
             Runs are event-sourced under <code>.goa/orchestrator/&lt;run-id&gt;/</code>:
             <div class="command">
-                <span class="prompt">/orchestrate resume run-abc123</span><br>
+                <span class="prompt">/orchestrate:resume:id=run-abc123</span><br>
                 <span class="comment"># Also headless:</span><br>
                 <span class="prompt">goa --orchestrate run-abc123</span>
             </div>
@@ -362,40 +362,25 @@ cat > "$HTML_FILE" << 'HOWTO'
         └─────┘ └─────┘ └─────┘
     </div>
 
-    <h2>Live TUI Tabs</h2>
-    <p>While a run is active, a tab bar appears above the input line:</p>
+    <h2>Live Run View</h2>
+    <p>While a run is active, chat stays visible streaming agent-labelled blocks while the footer and delegation strip track progress:</p>
 
     <div class="tab-bar">
-        <div class="tab-header">
-            <div class="active-tab">Conversation</div>
-            <div class="inactive-tab">Stats</div>
-        </div>
         <div class="tab-body">
             ▸ orchestrator [gpt-4o]: Let me delegate this...<br>
-            ▸ coder-1 [claude-sonnet]: Implementing auth...<br>
-            &nbsp;&nbsp;◉ bash npm install passport<br>
-            &nbsp;&nbsp;← Exit: 0<br>
-        </div>
-    </div>
-
-    <div class="tab-bar">
-        <div class="tab-header">
-            <div class="inactive-tab">Conversation</div>
-            <div class="active-tab">Stats</div>
-        </div>
-        <div class="tab-body">
-            Role&emsp;&emsp;&emsp;│ Model&emsp;&emsp;&emsp;│ Turns │ Tokens<br>
-            ──────────────────────────────────────────<br>
-            orchestrator │ gpt-4o&emsp;&emsp;&emsp;│ 3&emsp;&emsp;&emsp;│ 1,234<br>
-            coder-1&emsp;&emsp;&emsp;│ claude-sonnet │ 2&emsp;&emsp;&emsp;│ 892<br>
-            Aggregate: 6 turns · 2,582 tokens
+            ▸ coder [claude-sonnet]: Implementing auth...<br>
+            <br>
+            &nbsp;&nbsp;orchestrator │ turns 3 · tokens 1,234<br>
+            &nbsp;&nbsp;coder │ turns 2 · tokens 892<br>
         </div>
     </div>
 
     <p>
-        Switch tabs with <code>Ctrl+x</code>. The <strong>Conversation</strong> tab shows
-        agent-labeled streaming blocks. The <strong>Stats</strong> tab shows the live agent
-        table with real-time metrics.
+        The chat area streams agent-labelled blocks, the footer shows per-role aggregate stat lines,
+        and a delegation strip above the editor tracks the active delegation (cycle with
+        <code>Tab</code>/<code>Shift+Tab</code> or <code>/agent:tab:&lt;id|label&gt;</code>).
+        <code>Ctrl+x</code> opens the steering-target picker.
+        <code>/orchestrate:tab:&lt;stats|conversation|1|2&gt;</code> selects an internal run-view tab and flashes its label.
     </p>
 
     <h2>Steering</h2>
@@ -403,26 +388,26 @@ cat > "$HTML_FILE" << 'HOWTO'
         Inject guidance into running agents without waiting for a turn to finish:
     </p>
     <div class="command">
-        <span class="prompt">/orchestrate steer all "double-check error handling"</span><br>
-        <span class="prompt">/orchestrate steer coder-1 "use functional options pattern"</span><br>
-        <span class="prompt">/orchestrate steer orchestrator "stay on track"</span>
+        <span class="prompt">/orchestrate:steer:id=all,message=double-check error handling</span><br>
+        <span class="prompt">/orchestrate:steer:id=coder-1,message=use functional options pattern</span><br>
+        <span class="prompt">/orchestrate:steer:id=orchestrator,message=stay on track</span>
     </div>
     <p>
-        On the <strong>Conversation</strong> tab, steering targets the most recently started
-        agent. On the <strong>Stats</strong> tab, it broadcasts to all live agents.
+        While a run is active, plain text typed in the editor steers the current target
+        (default <code>all</code>). Press <code>Ctrl+x</code> to open the steering-target picker
+        (<code>all</code> plus live agents), or use <code>/orchestrate:steer:id=&lt;target&gt;,message=&lt;text&gt;</code>.
     </p>
 
     <h2>Goal Binding</h2>
     <p>
-        Bind a run to a goal for budget enforcement and completion tracking:
+        New orchestration runs automatically bind a goal when GoalMode is active for budget tracking:
     </p>
     <div class="command">
-        <span class="prompt">/orchestrate new fanout goal "Refactor auth" \</span><br>
-        &nbsp;&nbsp;<span class="prompt">"Analyze" "Design" "Implement"</span>
+        <span class="prompt">/orchestrate:new:topology=fanout,objective=Refactor auth</span>
     </div>
     <p>
-        The run accrues aggregate token usage. On budget exhaustion the run aborts and
-        the goal is marked <strong>blocked</strong>. On success it's marked <strong>complete</strong>.
+        The run accrues aggregate token usage. On failure, abort, or budget exhaustion the goal is
+        marked <strong>blocked</strong>. On success it is marked <strong>complete</strong>.
     </p>
 
     <h2>Configuration</h2>
@@ -432,9 +417,15 @@ cat > "$HTML_FILE" << 'HOWTO'
         &nbsp;&nbsp;roles:<br>
         &nbsp;&nbsp;&nbsp;&nbsp;orchestrator:<br>
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;model: gpt-4o<br>
+        &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;provider: openai<br>
         &nbsp;&nbsp;&nbsp;&nbsp;coder:<br>
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;model: claude-sonnet-4-20250514<br>
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;provider: anthropic<br>
+        &nbsp;&nbsp;default_template: "review-hub"<br>
+        &nbsp;&nbsp;templates:<br>
+        &nbsp;&nbsp;&nbsp;&nbsp;review-hub:<br>
+        &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;topology: hub<br>
+        &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;roles: { orchestrator: { model: gpt-4o, provider: openai }, worker: { model: claude-sonnet-4-20250514, provider: anthropic } }<br>
         &nbsp;&nbsp;pool:<br>
         &nbsp;&nbsp;&nbsp;&nbsp;max_total_agents: 4<br>
         &nbsp;&nbsp;defaults:<br>

@@ -43,9 +43,9 @@ type OrchestrateCommand struct {
 }
 
 func (c *OrchestrateCommand) Name() string      { return "orchestrate" }
-func (c *OrchestrateCommand) Aliases() []string { return []string{"orch"} }
+func (c *OrchestrateCommand) Aliases() []string { return []string{"orch", "orchestration"} }
 func (c *OrchestrateCommand) ShortHelp() string {
-	return "Run a multi-agent orchestration (hub/fanout/pipeline)"
+	return "Run a multi-agent orchestration (hub/fanout/pipeline or :template:<id>)"
 }
 func (c *OrchestrateCommand) LongHelp() string { return help.LongHelp(c.Name()) }
 
@@ -63,14 +63,7 @@ func flashStr(ctx core.Context, s string) {
 
 // CompleteArgs implements core.ArgCompleter.
 func (c *OrchestrateCommand) CompleteArgs(ctx core.Context, prefix string) []core.ArgCompletion {
-	prefix = strings.ToLower(strings.TrimSpace(prefix))
-	var out []core.ArgCompletion
-	for _, sc := range orchestrateSubcommands {
-		if prefix == "" || strings.HasPrefix(sc.value, prefix) {
-			out = append(out, core.ArgCompletion{Value: sc.value, Description: sc.desc})
-		}
-	}
-	return out
+	return orchestrateArgCompletions(ctx, prefix)
 }
 
 // Run dispatches to the parsed subcommand. Missing required fields trigger
@@ -109,12 +102,15 @@ func (c *OrchestrateCommand) Run(ctx core.Context, args []string) error {
 
 func (c *OrchestrateCommand) usage(ctx core.Context) error {
 	writeStr(ctx, "Usage:\n")
+	writeStr(ctx, "  /orchestrate:template:xyz        New run using template xyz (literal :template:xyz marker).\n")
+	writeStr(ctx, "  /orchestrate:new:template=xyz[,topology=hub][,name=alias][,objective=<text>]\n")
 	writeStr(ctx, "  /orchestrate:new:[topology=hub][,name=alias][,objective=<text>]\n")
+	writeStr(ctx, "  Template selection never changes the active session model. Aliases: /orch, /orchestration.\n")
 	writeStr(ctx, "  /orchestrate:list\n")
 	writeStr(ctx, "  /orchestrate:resume:id=<run-id>\n")
 	writeStr(ctx, "  /orchestrate:delete:id=<run-id|*>[,confirm=true]\n")
 	writeStr(ctx, "  /orchestrate:steer:id=<agent-id|all|orchestrator>,message=<text>\n")
-	writeStr(ctx, "  /orchestrate:tab:<key|index>      Switch the orchestration view tab (stats/all/<agent>).\n")
+	writeStr(ctx, "  /orchestrate:tab:<stats|conversation|1|2>  Select internal run-view tab (flashes its label).\n")
 	writeStr(ctx, "  /orchestrate:browser            Open the dedicated run browser overlay.\n")
 	return nil
 }
@@ -155,25 +151,62 @@ func (c *OrchestrateCommand) showMenu(ctx core.Context) error {
 }
 
 func (c *OrchestrateCommand) runNewInteractive(ctx core.Context, in OrchestrateInput) error {
-	if in.Objective == "" {
+	if in.Template == "" && isInteractive(ctx) && ctx.Config != nil {
+		if _, needsPicker, err := ResolveOrchestrateConfig(ctx.Config, in, true); err != nil {
+			return err
+		} else if needsPicker {
+			c.pickNewRunTemplate(ctx, in, func(cctx core.Context, pin OrchestrateInput, templateID string, legacy bool) {
+				if err := c.promptNewObjective(cctx, pin, templateID, legacy); err != nil {
+					flashStr(cctx, err.Error())
+				}
+			})
+			return nil
+		}
+	}
+	return c.promptNewObjective(ctx, in, in.Template, false)
+}
+
+// promptNewObjective collects an objective if needed, then resolves and starts
+// the new run. When templateID is empty and !legacy, standard noninteractive
+// default/legacy selection rules apply.
+func (c *OrchestrateCommand) promptNewObjective(ctx core.Context, in OrchestrateInput, templateID string, legacy bool) error {
+	if strings.TrimSpace(in.Objective) == "" {
 		if !isInteractive(ctx) {
 			return fmt.Errorf("missing required argument 'objective'")
 		}
 		ctx.ShowInput("Objective:", "", func(value string, ok bool) {
-			if !ok || value == "" {
+			if !ok {
+				return
+			}
+			if strings.TrimSpace(value) == "" {
+				flashStr(ctx, "Objective is required; no orchestration started.")
 				return
 			}
 			in.Objective = value
-			if err := c.runNewInteractive(ctx, in); err != nil {
-				ctx.Flash(err.Error())
+			if err := c.promptNewObjective(ctx, in, templateID, legacy); err != nil {
+				flashStr(ctx, err.Error())
 			}
 		})
 		return nil
 	}
-	if err := c.doNew(ctx, in); err != nil {
+	return c.startNewWithChoice(ctx, in, templateID, legacy)
+}
+
+func (c *OrchestrateCommand) startNewWithChoice(ctx core.Context, in OrchestrateInput, templateID string, legacy bool) error {
+	if !legacy && templateID == in.Template {
+		return c.doNew(ctx, in)
+	}
+	var res ResolvedOrchestrateConfig
+	var err error
+	if legacy {
+		res, err = resolveLegacyOrchestrateConfig(ctx.Config, in.Topology)
+	} else {
+		res, err = resolveTemplateOrchestrateConfig(ctx.Config, templateID, in.Topology)
+	}
+	if err != nil {
 		return err
 	}
-	return nil
+	return c.startResolvedNew(ctx, in, res)
 }
 
 func (c *OrchestrateCommand) runResumeInteractive(ctx core.Context, in OrchestrateInput) error {
@@ -360,18 +393,19 @@ func (c *OrchestrateCommand) runTab(ctx core.Context, in OrchestrateInput) error
 // --- synchronous execution ---------------------------------------------------
 
 func (c *OrchestrateCommand) doNew(ctx core.Context, in OrchestrateInput) error {
-	topology, err := normalizeTopology(in.Topology, ctx.Config)
+	res, _, err := ResolveOrchestrateConfig(ctx.Config, in, false)
 	if err != nil {
 		return err
 	}
-	oCfg, defaulted := effectiveOrchestratorConfig(ctx.Config)
-	if defaulted {
+	return c.startResolvedNew(ctx, in, res)
+}
+
+func (c *OrchestrateCommand) startResolvedNew(ctx core.Context, in OrchestrateInput, res ResolvedOrchestrateConfig) error {
+	oCfg := res.Config
+	topology := oCfg.Defaults.Topology
+	if res.DefaultedRoles {
 		ctx.Flash("No orchestrator roles configured; using default coder/reviewer/orchestrator roles mapped to " + ctx.Config.ActiveModel + ". Run /config → Orchestrator → Roles to customize.")
 	}
-	if len(oCfg.Roles) == 0 {
-		return fmt.Errorf("no orchestrator.roles configured — define roles in config first")
-	}
-	oCfg.Defaults.Topology = topology
 
 	rt, err := c.Builder.NewRuntime(oCfg, c.RootDir)
 	if err != nil {
@@ -380,6 +414,7 @@ func (c *OrchestrateCommand) doNew(ctx core.Context, in OrchestrateInput) error 
 
 	name := c.resolveRunName(in.Name)
 	rt.SetName(name)
+	rt.SetProvenance(res.Source, res.Template)
 
 	if _, exists := oCfg.Roles["orchestrator"]; !exists && topology == config.OrchestratorTopologyHub {
 		flashStr(ctx, "Note: hub topology works best with an 'orchestrator' role; running fanout-style fallback.\n")
@@ -410,13 +445,17 @@ func (c *OrchestrateCommand) doResume(ctx core.Context, in OrchestrateInput) err
 	if err != nil {
 		return fmt.Errorf("resume %s: %w", internalID, err)
 	}
+	var currentCfg config.OrchestratorConfig
+	if ctx.Config != nil {
+		currentCfg = ctx.Config.Orchestrator
+	}
+	oCfg, err := orchestrator.RestoreResumeConfig(snap, currentCfg)
+	if err != nil {
+		return fmt.Errorf("resume %s: %w", internalID, err)
+	}
 	if snap.Finished {
 		flashFmt(ctx, "Run %s is already finished — nothing to resume.\n", internalID)
 		return nil
-	}
-	oCfg := ctx.Config.Orchestrator
-	if snap.Topology != "" {
-		oCfg.Defaults.Topology = string(snap.Topology)
 	}
 	rt, err := c.Builder.NewRuntime(oCfg, c.RootDir)
 	if err != nil {
@@ -427,7 +466,10 @@ func (c *OrchestrateCommand) doResume(ctx core.Context, in OrchestrateInput) err
 	}
 	// Continue the same run (same run-id + event log) and skip roles that
 	// already finished, instead of re-running everything under a new id.
-	rt.Resume(store, snap)
+	if err := rt.Resume(store, snap); err != nil {
+		return fmt.Errorf("resume %s: %w", internalID, err)
+	}
+	c.flashMissingTemplateProvenance(ctx, snap)
 	// Re-bind the run's goal when it had one: resume otherwise emits a fresh
 	// run_started without goal_id and runs goal-less (no token accrual, the
 	// original goal is never completed/blocked). Adopt the existing goal rather
@@ -441,6 +483,20 @@ func (c *OrchestrateCommand) doResume(ctx core.Context, in OrchestrateInput) err
 	flashFmt(ctx, "Resuming %s: %s\n", snap.NameOrID(), snap.Objective)
 	c.launch(ctx, rt, snap.Objective)
 	return nil
+}
+
+// flashMissingTemplateProvenance notes template deletion as informational
+// provenance only — role bindings come from the persisted snapshot.
+func (c *OrchestrateCommand) flashMissingTemplateProvenance(ctx core.Context, snap *orchestrator.RunSnapshot) {
+	if snap == nil || snap.ResolvedConfig == nil || ctx.Config == nil {
+		return
+	}
+	if snap.Source != orchestrator.SourceTemplate || snap.Template == "" {
+		return
+	}
+	if _, ok := ctx.Config.Orchestrator.Templates[snap.Template]; !ok {
+		flashFmt(ctx, "Note: template %q was deleted; resuming with the run's saved configuration.\n", snap.Template)
+	}
 }
 
 func (c *OrchestrateCommand) doDelete(ctx core.Context, in OrchestrateInput) error {
@@ -778,7 +834,7 @@ func truncStr(s string, n int) string {
 var orchestrateSubcommands = []struct {
 	value, desc string
 }{
-	{"new", "start a new run: /orchestrate:new:[topology=...][,name=...][,objective=...]"},
+	{"new", "start a new run: /orchestrate:new:[template=<id>|:template:<id>][,topology=...][,name=...][,objective=...]"},
 	{"list", "list all runs"},
 	{"resume", "resume a run: /orchestrate:resume:id=<run-id>"},
 	{"delete", "delete: /orchestrate:delete:id=<run-id|*>[,confirm=true]"},

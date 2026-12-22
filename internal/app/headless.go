@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core/commands"
 	"github.com/pijalu/goa/core/goal"
 	"github.com/pijalu/goa/core/orchestrator"
@@ -349,17 +350,21 @@ func (h *HeadlessApp) startOrchestrate(ctx context.Context, runID string, builde
 	if err != nil {
 		return nil, fmt.Errorf("resume %s: %w", internalID, err)
 	}
+	var currentCfg config.OrchestratorConfig
+	if h.subs.cfg != nil {
+		currentCfg = h.subs.cfg.Orchestrator
+	}
+	oCfg, err := orchestrator.RestoreResumeConfig(snap, currentCfg)
+	if err != nil {
+		return nil, fmt.Errorf("resume %s: %w", internalID, err)
+	}
 	if snap.Objective == "" {
 		return nil, fmt.Errorf("run %s has no objective to resume", internalID)
 	}
 	if snap.Finished {
 		return nil, fmt.Errorf("run %s is already finished", internalID)
 	}
-	cfg := h.subs.cfg.Orchestrator
-	if snap.Topology != "" {
-		cfg.Defaults.Topology = string(snap.Topology)
-	}
-	rt, err := builder.NewRuntime(cfg, rootDir)
+	rt, err := builder.NewRuntime(oCfg, rootDir)
 	if err != nil {
 		return nil, err
 	}
@@ -368,7 +373,9 @@ func (h *HeadlessApp) startOrchestrate(ctx context.Context, runID string, builde
 	}
 	// Continue the same run (same run-id + event log) and skip roles that
 	// already finished, instead of forking a new run under a new id.
-	rt.Resume(store, snap)
+	if err := rt.Resume(store, snap); err != nil {
+		return nil, fmt.Errorf("resume %s: %w", internalID, err)
+	}
 	// F1: headless runs were goal-less — the goal binder was only wired in the
 	// TUI /orchestrate:new path. Bind a goal now (a fresh orchestrator-managed
 	// goal when the run has none; adopt the run's existing goal on resume of a
@@ -381,7 +388,7 @@ func (h *HeadlessApp) startOrchestrate(ctx context.Context, runID string, builde
 		}
 	}
 	h.subs.orchActive.Set(rt)
-	h.renderer.UserPrompt(fmt.Sprintf("Resuming orchestration [%s]: %s", cfg.Defaults.Topology, snap.Objective))
+	h.renderer.UserPrompt(fmt.Sprintf("Resuming orchestration [%s]: %s", oCfg.Defaults.Topology, snap.Objective))
 	go h.forwardOrchEvents(rt)
 	go func() {
 		h.setOrchErr(rt.Run(ctx, snap.Objective))

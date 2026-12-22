@@ -400,6 +400,56 @@ func TestDocEngineLongDoc(t *testing.T) {
 	}
 }
 
+// TestRouterParseSpaceBeforeColonHead verifies that spaces before the first
+// colon (e.g. "/orchestrate :template:xyz" or "/orchestrate new :template:xyz")
+// still resolve the command token, while space-only input without a colon
+// ("/mode confirm") remains non-routing per TestRouterParseSpaceOnly.
+func TestRouterParseSpaceBeforeColonHead(t *testing.T) {
+	router := setupTestRouter(t)
+	if err := router.Registry().Register(&testCommand{name: "orchestrate"}); err != nil {
+		t.Fatalf("register orchestrate: %v", err)
+	}
+
+	cases := []struct {
+		input    string
+		wantCmd  string
+		wantArgs []string
+	}{
+		{"/orchestrate :template:xyz", "orchestrate", []string{"template", "xyz"}},
+		{"/orchestrate new :template:xyz", "orchestrate", []string{"new", "template", "xyz"}},
+		{"/orchestrate new template:xyz", "orchestrate", []string{"new", "template", "xyz"}},
+		{"/mode :confirm", "mode", []string{"confirm"}},
+		{"/mode:confirm", "mode", []string{"confirm"}},
+		{"/mode confirm", "", nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.input, func(t *testing.T) {
+			res := router.Parse(tc.input)
+			if res == nil {
+				t.Fatalf("Parse(%q) returned nil", tc.input)
+			}
+			if tc.wantCmd == "" {
+				if res.Command != nil {
+					t.Fatalf("Parse(%q) resolved %v; want no command", tc.input, res.Command.Name())
+				}
+				return
+			}
+			if res.Command == nil || res.Command.Name() != tc.wantCmd {
+				t.Fatalf("Parse(%q).Command = %v, want %q", tc.input, res.Command, tc.wantCmd)
+			}
+			if len(res.Args) != len(tc.wantArgs) {
+				t.Fatalf("Parse(%q).Args = %#v, want %#v", tc.input, res.Args, tc.wantArgs)
+			}
+			for i := range res.Args {
+				if res.Args[i] != tc.wantArgs[i] {
+					t.Fatalf("Parse(%q).Args = %#v, want %#v", tc.input, res.Args, tc.wantArgs)
+				}
+			}
+		})
+	}
+}
+
 // TestDocEngineUnknown verifies error for unknown commands.
 func TestDocEngineUnknown(t *testing.T) {
 	reg := NewCommandRegistry()

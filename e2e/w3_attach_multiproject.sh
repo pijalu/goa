@@ -128,10 +128,83 @@ start_supervisor() { # <port> <extra args...>
   return 1
 }
 
+# Own-only unix child tracking: supervisor child sockets live in per-supervisor
+# os.MkdirTemp dirs outside E2E_ROOT. Record the exact socket directories of
+# children spawned by OUR sup-*.pid supervisors so idle_reap, shutdown_clean and
+# cleanup never count or kill another user's unix-socket goa server.
+record_sock_dirs() {
+  python3 - "$E2E_ROOT" <<'PY'
+import os, subprocess, sys
+
+root = sys.argv[1]
+sup_pids = set()
+for name in os.listdir(root):
+    if name.startswith("sup-") and name.endswith(".pid"):
+        try:
+            sup_pids.add(int(open(os.path.join(root, name)).read().strip()))
+        except Exception:
+            pass
+if not sup_pids:
+    sys.exit(0)
+dirs_path = os.path.join(root, "owned-sock-dirs.txt")
+known = set()
+if os.path.exists(dirs_path):
+    known = {ln.strip() for ln in open(dirs_path) if ln.strip()}
+out = subprocess.check_output(["ps", "-axo", "pid=,ppid=,args="], text=True, errors="replace")
+for ln in out.splitlines():
+    parts = ln.strip().split()
+    if len(parts) < 3 or not parts[0].isdigit() or not parts[1].isdigit():
+        continue
+    if int(parts[1]) not in sup_pids:
+        continue
+    for tok in parts[2:]:
+        if tok.startswith("unix://"):
+            d = os.path.dirname(tok[len("unix://"):])
+            if os.path.basename(d).startswith("goa-supervisor-"):
+                known.add(d)
+with open(dirs_path, "w") as f:
+    for d in sorted(known):
+        f.write(d + "\n")
+PY
+}
+
+# Prints PIDs (one per line) of this run's unix-socket child servers.
+owned_unix_child_pids() {
+  python3 - "$E2E_ROOT" "$GOA_BIN" <<'PY'
+import os, subprocess, sys
+
+root, bin_path = sys.argv[1], sys.argv[2]
+dirs_path = os.path.join(root, "owned-sock-dirs.txt")
+dirs = {ln.strip() for ln in open(dirs_path) if ln.strip()} if os.path.exists(dirs_path) else set()
+if not dirs:
+    sys.exit(0)
+me = os.getpid()
+out = subprocess.check_output(["ps", "-axo", "pid=,args="], text=True, errors="replace")
+for ln in out.splitlines():
+    s = ln.strip()
+    if not s:
+        continue
+    pid_s, _, args = s.partition(" ")
+    if not pid_s.isdigit() or int(pid_s) == me:
+        continue
+    toks = args.split()
+    if len(toks) < 3 or os.path.basename(toks[0]) != os.path.basename(bin_path):
+        continue
+    if "server" not in toks or "--server-addr" not in toks:
+        continue
+    i = toks.index("--server-addr")
+    if i + 1 < len(toks) and toks[i + 1].startswith("unix://"):
+        sock = toks[i + 1][len("unix://"):]
+        if os.path.dirname(sock) in dirs:
+            print(int(pid_s))
+PY
+}
+
 # cleanup runs on every exit path — pass or crash: a suite that leaks a
 # supervisor poisons the next run through its port.
 cleanup() {
-  local pf pid
+  local pf pid cpid
+  record_sock_dirs || true
   for pf in "$E2E_ROOT"/sup-*.pid "$E2E_ROOT"/plain.pid; do
     [ -f "$pf" ] || continue
     pid="$(cat "$pf")"
@@ -143,18 +216,27 @@ cleanup() {
     pid="$(cat "$pf")"
     ps -p "$pid" >/dev/null 2>&1 && kill -9 "$pid" 2>/dev/null || true
   done
-  pkill -9 -f "goa server --server-addr unix://" 2>/dev/null || true
+  for cpid in $(owned_unix_child_pids); do
+    kill "$cpid" 2>/dev/null || true
+  done
+  sleep 1
+  for cpid in $(owned_unix_child_pids); do
+    kill -9 "$cpid" 2>/dev/null || true
+  done
   return 0
 }
 trap cleanup EXIT
 
 connect_json() { # <port> <path>
-  local port="$1" path="$2"
-  curl -s -m 130 -X POST -H 'Content-Type: application/json' \
-    -d "{\"path\":\"$path\"}" "http://127.0.0.1:$port/connect"
+  local port="$1" path="$2" out
+  out="$(curl -s -m 130 -X POST -H 'Content-Type: application/json' \
+    -d "{\"path\":\"$path\"}" "http://127.0.0.1:$port/connect")"
+  record_sock_dirs || true
+  printf '%s' "$out"
 }
 
 stop_supervisor() { # <port>
+  record_sock_dirs || true
   local pidfile="$E2E_ROOT/sup-$1.pid"
   [ -f "$pidfile" ] && kill "$(cat "$pidfile")" 2>/dev/null || true
   sleep 1
@@ -371,7 +453,7 @@ done
 HZR="$(curl -s -m 5 "http://127.0.0.1:$REAP_PORT/healthz" || true)"
 # grep exits 1 when nothing matches — the EXPECTED outcome here — and
 # pipefail would turn that into a silent script death. Guard the grep.
-NCHILDREN="$( (ps aux | grep "[g]oa server --server-addr unix://" || true) | wc -l | tr -d ' ')"
+NCHILDREN="$(owned_unix_child_pids | wc -l | tr -d ' ')"
 if grep -q '"sessions":0' <<<"$HZR" && [ "$NCHILDREN" = "0" ]; then
   record idle_reap PASS "reaped; transcript: $(ls "$PROJ_A/.goa/sessions/" 2>/dev/null | wc -l | tr -d ' ') on disk"
   pass "idle_reap: session reaped, child stopped, transcript kept"
@@ -389,14 +471,14 @@ sleep 3
 # children. (A goa process from an unrelated session on this machine is not
 # this suite's leak.)
 RUN_PIDS="$(lsof -ti ":$PORT,$((PORT+1)),$((PORT+2)),$((PORT+3))" 2>/dev/null || true)"
-LEFT="$( (ps aux | grep -E "[g]oa (server|attach)" | grep -E "127.0.0.1:$PORT|127.0.0.1:$((PORT+1))|127.0.0.1:$((PORT+2))|127.0.0.1:$((PORT+3))|unix://" || true) | wc -l | tr -d ' ')"
-LEFT="$(( ${#RUN_PIDS} > 0 ? LEFT + 1 : LEFT ))"
+NCHILD="$(owned_unix_child_pids | wc -l | tr -d ' ')"
+LEFT="$(( NCHILD + $(printf '%s' "$RUN_PIDS" | grep -c . || true) ))"
 if [ "$LEFT" != "0" ]; then
-  LEFT_DETAIL="$(ps aux | grep -E "[g]oa (server|attach)" | grep -E "127.0.0.1:$PORT|unix://" | head -3)"
+  LEFT_DETAIL="pids=$(owned_unix_child_pids | tr '\n' ' ') port_pids=$RUN_PIDS"
   sleep 3
   RUN_PIDS="$(lsof -ti ":$PORT,$((PORT+1)),$((PORT+2)),$((PORT+3))" 2>/dev/null || true)"
-  LEFT="$( (ps aux | grep -E "[g]oa (server|attach)" | grep -E "127.0.0.1:$PORT|unix://" || true) | wc -l | tr -d ' ')"
-  LEFT="$(( ${#RUN_PIDS} > 0 ? LEFT + 1 : LEFT ))"
+  NCHILD="$(owned_unix_child_pids | wc -l | tr -d ' ')"
+  LEFT="$(( NCHILD + $(printf '%s' "$RUN_PIDS" | grep -c . || true) ))"
 fi
 if [ "$LEFT" = "0" ]; then
   record shutdown_clean PASS "no goa processes left"

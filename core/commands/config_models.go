@@ -32,10 +32,8 @@ func (m *configMenu) selectModelPageForProvider(title, current string, onSelecte
 	m.selectModelPageForProviderFull(title, current, func(modelID, _ string) { onSelected(modelID) }, providerID)
 }
 
-func (m *configMenu) selectModelPageForProviderFull(title, current string, onSelected func(modelID, providerID string), providerID string) {
-	baseLen := len(m.history)
-	m.current = func() { m.selectModelPageForProviderFull(title, current, onSelected, providerID) }
-	items := configuredModelItemsFiltered(m.ctx.Config, "", false)
+func configuredModelPickerItems(cfg *config.Config) []tui.SelectorItem {
+	items := configuredModelItemsFiltered(cfg, "", false)
 	if len(items) == 0 {
 		items = append(items, tui.SelectorItem{
 			Value:       "",
@@ -48,6 +46,13 @@ func (m *configMenu) selectModelPageForProviderFull(title, current string, onSel
 		Label:       "— other model —",
 		Description: "type or fetch from provider",
 	})
+	return items
+}
+
+func (m *configMenu) selectModelPageForProviderFull(title, current string, onSelected func(modelID, providerID string), providerID string) {
+	baseLen := len(m.history)
+	m.current = func() { m.selectModelPageForProviderFull(title, current, onSelected, providerID) }
+	items := configuredModelPickerItems(m.ctx.Config)
 	m.ctx.SelectOption(title, items, current, func(selected string, ok bool) {
 		if !ok {
 			m.back()
@@ -59,6 +64,85 @@ func (m *configMenu) selectModelPageForProviderFull(title, current string, onSel
 			return
 		}
 		m.open(func() { m.promptOtherModelFull(onSelected, baseLen, providerID) })
+	})
+}
+
+// selectModelPageFullCallback is the callback-only form of selectModelPageFull
+// for multi-step wizards (such as the template editor) that render their own
+// next screen in onResult. It never calls m.returnTo or m.back() and never
+// mutates m.history, so the parent screen is not rendered a second time before
+// onResult runs (which would stack two capturing overlays). It invokes onResult
+// exactly once: (modelID, providerID, true) on a choice, ("", "", false) on
+// cancel (including cancelling any sub-step).
+func (m *configMenu) selectModelPageFullCallback(title, current string, onResult func(modelID, providerID string, ok bool)) {
+	m.ctx.SelectOption(title, configuredModelPickerItems(m.ctx.Config), current, func(selected string, ok bool) {
+		if !ok || selected == "" {
+			onResult("", "", false)
+			return
+		}
+		if selected == "__other__" {
+			m.pickOtherModelCallback(onResult, "")
+			return
+		}
+		onResult(selected, providerIDForModel(m.ctx.Config, selected), true)
+	})
+}
+
+func (m *configMenu) pickOtherModelCallback(onResult func(string, string, bool), knownProviderID string) {
+	if knownProviderID != "" {
+		m.pickProviderModelCallback(knownProviderID, "", onResult)
+		return
+	}
+	providers := configuredProviderItems(m.ctx.Config)
+	if len(providers) == 0 || providers[0].Value == "" {
+		m.flash("No providers configured. Add a provider first.")
+		onResult("", "", false)
+		return
+	}
+	if len(providers) == 1 {
+		m.pickProviderModelCallback(providers[0].Value, "", onResult)
+		return
+	}
+	m.ctx.SelectOption("Select provider:", providers, "", func(providerID string, ok bool) {
+		if !ok || providerID == "" {
+			onResult("", "", false)
+			return
+		}
+		m.pickProviderModelCallback(providerID, "", onResult)
+	})
+}
+
+func (m *configMenu) pickProviderModelCallback(providerID, modelName string, onResult func(string, string, bool)) {
+	models := modelListForProvider(m.ctx, providerID)
+	if len(models) == 0 {
+		if modelName != "" {
+			onResult(modelName, providerID, true)
+			return
+		}
+		m.promptCustomModelCallback(providerID, onResult)
+		return
+	}
+	items := providerModelChoiceItems(m.ctx.Config, models, providerID)
+	m.ctx.SelectOption("Select model:", items, modelName, func(selected string, ok bool) {
+		if !ok || selected == "" {
+			onResult("", "", false)
+			return
+		}
+		if selected == "__custom__" {
+			m.promptCustomModelCallback(providerID, onResult)
+			return
+		}
+		onResult(selected, providerID, true)
+	})
+}
+
+func (m *configMenu) promptCustomModelCallback(providerID string, onResult func(string, string, bool)) {
+	m.ctx.ShowInput("Model string:", "", func(value string, ok bool) {
+		if !ok {
+			onResult("", "", false)
+			return
+		}
+		onResult(value, providerID, true)
 	})
 }
 
@@ -125,24 +209,7 @@ func (m *configMenu) resolveModelFull(providerID, modelName string, onSelected f
 		m.open(func() { m.promptCustomModelFull(onSelected, baseLen, providerID) })
 		return
 	}
-	items := make([]tui.SelectorItem, 0, len(models)+1)
-	for _, mod := range models {
-		desc := modelRowDescription(m.ctx.Config, providerID, mod.ID, mod.ID)
-		if findModelIndex(m.ctx.Config.Models, mod.ID) >= 0 {
-			desc += " ✓ configured"
-		}
-		items = append(items, tui.SelectorItem{
-			Value:       mod.ID,
-			Label:       mod.ID,
-			Description: desc,
-			SearchLabel: modelSearchLabel(m.ctx.Config, mod.ID, providerID, mod.ID),
-		})
-	}
-	items = append(items, tui.SelectorItem{
-		Value:       "__custom__",
-		Label:       "— custom model —",
-		Description: "type a model string",
-	})
+	items := providerModelChoiceItems(m.ctx.Config, models, providerID)
 	m.ctx.SelectOption("Select model:", items, modelName, func(selected string, ok bool) {
 		if !ok {
 			m.back()
@@ -155,6 +222,28 @@ func (m *configMenu) resolveModelFull(providerID, modelName string, onSelected f
 		m.returnTo(baseLen)
 		onSelected(selected, providerID)
 	})
+}
+
+func providerModelChoiceItems(cfg *config.Config, models []provider.ModelInfo, providerID string) []tui.SelectorItem {
+	items := make([]tui.SelectorItem, 0, len(models)+1)
+	for _, mod := range models {
+		desc := modelRowDescription(cfg, providerID, mod.ID, mod.ID)
+		if findModelIndex(cfg.Models, mod.ID) >= 0 {
+			desc += " ✓ configured"
+		}
+		items = append(items, tui.SelectorItem{
+			Value:       mod.ID,
+			Label:       mod.ID,
+			Description: desc,
+			SearchLabel: modelSearchLabel(cfg, mod.ID, providerID, mod.ID),
+		})
+	}
+	items = append(items, tui.SelectorItem{
+		Value:       "__custom__",
+		Label:       "— custom model —",
+		Description: "type a model string",
+	})
+	return items
 }
 
 // promptCustomModelFull reports the provider chosen upstream in the flow so

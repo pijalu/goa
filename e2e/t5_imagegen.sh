@@ -133,9 +133,9 @@ fi
 cat > "$DIR/mock-script.json" <<JSON
 {"rules": [
   {"match": "$MARKER", "tool_once": true,
-   "tool": {"name": "tool", "args": {"operation": "search", "query": "select:generate_image"}}},
+   "tool": {"id": "call_t5_search", "name": "tool", "args": {"operation": "search", "query": "select:generate_image"}}},
   {"match": "$MARKER", "tool_once": true,
-   "tool": {"name": "tool", "args": {"operation": "exec", "name": "generate_image", "args": {$MODEL_JSON
+   "tool": {"id": "call_t5_exec", "name": "tool", "args": {"operation": "exec", "name": "generate_image", "args": {$MODEL_JSON
             "prompt": "a small red square centred on a plain white background",
             "path": "generated-images/t5.png"}}}},
   {"match": "$MARKER", "reply": "T5 image scenario complete."}
@@ -201,9 +201,10 @@ else
   fail "T5.1 no tool search returning the generate_image schema"; fails=$((fails+1))
 fi
 
-# 2. the tool itself ran through the proxy (a real call, not model prose). The
-#    call line is projected to the inner name, so either spelling is the proof.
-if grep -qE "^-- tool call (tool|generate_image) id=" "$LOG"; then
+# 2. the tool itself ran through the proxy (a real call, not model prose).
+#    Non-delta tool-call lines are projected to the inner name, so a search-only
+#    turn (`-- tool call tool ...`) must never satisfy this assertion.
+if grep -qE "^-- tool call generate_image id=" "$LOG"; then
   pass "T5.2 generate_image was invoked through the proxy"
 else
   fail "T5.2 no generate_image call (see $LOG)"; fails=$((fails+1))
@@ -240,10 +241,11 @@ else
   fail "T5.5 result text missing 'Saved:'/'Generated N image'"; fails=$((fails+1))
 fi
 
-if grep -qiE "retrying image|retry [0-9]+/[0-9]+" "$LOG"; then
-  fail "T5.6 the image call was retried (at-most-once billing violated)"; fails=$((fails+1))
+GEN_CALLS="$(grep -cE "^-- tool call generate_image id=" "$LOG" || true)"
+if grep -qiE "retrying image|retry [0-9]+/[0-9]+" "$LOG" || [ "$GEN_CALLS" != "1" ]; then
+  fail "T5.6 image call count/retries wrong (calls=$GEN_CALLS, want exactly 1 and no retry)"; fails=$((fails+1))
 else
-  pass "T5.6 no retry of the paid call"
+  pass "T5.6 no retry of the paid call (exactly 1 generate_image call)"
 fi
 
 # 4. a failure must expose no raw provider payload to the model

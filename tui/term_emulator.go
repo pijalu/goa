@@ -64,11 +64,14 @@ type TermEmulator struct {
 	curBg          string // current SGR background params (e.g. "48;2;42;50;41")
 	curFg          string // current SGR foreground params (e.g. "38;2;139;148;158")
 	pendingWrap    bool   // DEC deferred wrap: last cell filled, next char wraps
-	// oscBuf holds the tail of an OSC sequence whose terminator has not arrived
-	// yet. Without it a hyperlink split across two writes (title, chunked
-	// stream, a diffed repaint) would leak "8;;https://…" onto the screen as
-	// printable text.
-	oscBuf string
+	// escBuf holds a complete unprocessed escape tail (starting with ESC) that
+	// had no final byte or string terminator yet in this write. Holding the whole
+	// tail (including ESC) lets the next Process call resume without leaking
+	// payload fragments (OSC, APC, DCS, CSI parameters) onto the screen.
+	escBuf string
+	// dropCtrlStr is true while discarding an oversized control string whose
+	// terminator has not arrived yet.
+	dropCtrlStr bool
 	// cursorVisible models DECTCEM (\x1b[?25h / \x1b[?25l): the terminal's
 	// cursor-show mode. The compositor conveys the hardware cursor's visibility
 	// ONLY as those bytes, so a renderer that places its own caret (the web UI)
@@ -107,10 +110,15 @@ func NewTermEmulator(h, w int) *TermEmulator {
 
 // Process replays a byte stream of compositor output.
 func (e *TermEmulator) Process(s string) {
-	// Resume an OSC left unterminated by a previous write before parsing.
-	if e.oscBuf != "" {
-		s = "\x1b]" + e.oscBuf + s
-		e.oscBuf = ""
+	if e.dropCtrlStr {
+		if !e.skipDroppedControlString(&s) {
+			return
+		}
+	}
+	// Resume an escape left unterminated by a previous write before parsing.
+	if e.escBuf != "" {
+		s = e.escBuf + s
+		e.escBuf = ""
 	}
 	i := 0
 	for i < len(s) {
@@ -125,17 +133,12 @@ func (e *TermEmulator) Process(s string) {
 			i++
 		case c == '\x1b':
 			n := e.parseEscape(s[i:])
-			switch {
-			case n > 0:
+			if n > 0 {
 				i += n
-			case strings.HasPrefix(s[i:], "\x1b]") && len(s)-i <= maxOSCBuffer:
-				// Unterminated OSC: hold the payload until the terminator
-				// arrives instead of printing it as text.
-				e.oscBuf = s[i+2:]
-				return
-			default:
-				i++
+				continue
 			}
+			e.bufferIncompleteEscape(s[i:])
+			return
 		default:
 			if c >= 0x20 {
 				// Consume one grapheme cluster starting here (best-effort: by rune).
@@ -145,6 +148,42 @@ func (e *TermEmulator) Process(s string) {
 			i++
 		}
 	}
+}
+
+func isControlStringIntro(b byte) bool {
+	return b == ']' || b == '_' || b == 'P' || b == 'X' || b == '^'
+}
+
+func (e *TermEmulator) bufferIncompleteEscape(rem string) {
+	if len(rem) <= maxEscBuffer {
+		e.escBuf = rem
+		return
+	}
+	if len(rem) >= 2 && isControlStringIntro(rem[1]) {
+		e.dropCtrlStr = true
+	}
+}
+
+// skipDroppedControlString consumes a stream up to the first BEL or ST while
+// discarding an oversized control string. Returns true when parsing can resume
+// on the remainder of *s.
+func (e *TermEmulator) skipDroppedControlString(s *string) bool {
+	bel := strings.IndexByte(*s, '\a')
+	st := strings.Index(*s, "\x1b\\")
+	end := -1
+	if bel >= 0 {
+		end = bel + 1
+	}
+	if st >= 0 && (end < 0 || st+2 < end) {
+		end = st + 2
+	}
+	if end < 0 {
+		*s = ""
+		return false
+	}
+	*s = (*s)[end:]
+	e.dropCtrlStr = false
+	return true
 }
 
 // writePrintable writes one grapheme cluster (cluster-aware width) and advances
@@ -231,30 +270,55 @@ func (e *TermEmulator) lineFeed() {
 }
 
 func (e *TermEmulator) parseEscape(s string) int {
-	if strings.HasPrefix(s, "\x1b]") {
-		// OSC: \x1b]<code>;<params/text> BEL-or-ST. The payload may contain
-		// semicolons (OSC 8 hyperlinks: id;URI), so it is handled as one
-		// string and terminated by BEL (\a) or ST (\x1b\\).
-		body, n, ok := oscPayload(s)
+	if len(s) < 2 {
+		return 0 // lone ESC: need next byte
+	}
+	switch s[1] {
+	case ']':
+		// OSC: applies OSC 8 hyperlink state; other OSC codes are ignored.
+		body, n, ok := controlStringPayload(s)
 		if !ok {
 			return 0 // unterminated: wait for more bytes
 		}
 		e.applyOSC(body)
 		return n
+	case '_', 'P', 'X', '^':
+		// APC, DCS, SOS, PM control strings: consumed whole, never printable.
+		_, n, ok := controlStringPayload(s)
+		if !ok {
+			return 0 // unterminated: wait for more bytes
+		}
+		return n
+	case '[':
+		// CSI: read params until final byte 0x40-0x7E.
+		j := 2
+		for j < len(s) && (s[j] < 0x40 || s[j] > 0x7E) {
+			j++
+		}
+		if j >= len(s) {
+			return 0
+		}
+		e.applyCSI(s[2:j], s[j])
+		return j + 1
+	default:
+		return skipNonStringEscape(s)
 	}
-	if !strings.HasPrefix(s, "\x1b[") {
-		return 0
+}
+
+// skipNonStringEscape returns the byte length of a non-string ESC sequence
+// (ESC + optional intermediate bytes 0x20-0x2F + final byte 0x30-0x7E), or 0 if
+// incomplete. A control or non-ASCII byte after ESC is left to the main loop.
+func skipNonStringEscape(s string) int {
+	if s[1] < 0x20 || s[1] >= 0x7f {
+		return 1
 	}
-	// CSI: read params until final byte 0x40-0x7E.
-	j := 2
-	for j < len(s) && (s[j] < 0x40 || s[j] > 0x7E) {
+	j := 1
+	for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
 		j++
 	}
-	if j >= len(s) {
+	if j >= len(s) || s[j] < 0x30 || s[j] > 0x7e {
 		return 0
 	}
-	params := s[2:j]
-	e.applyCSI(params, s[j])
 	return j + 1
 }
 

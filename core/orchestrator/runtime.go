@@ -7,6 +7,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -97,6 +98,12 @@ type Runtime struct {
 
 	// newID generates a unique run id. Override in tests for determinism.
 	newID func() string
+
+	// provSource / provTemplate record template or legacy provenance for new
+	// runs; doneOnce guards Done channel closure across normal and abort paths.
+	provSource   string
+	provTemplate string
+	doneOnce     sync.Once
 }
 
 // toolAction records the highest-priority action the orchestrator took in its
@@ -123,7 +130,7 @@ func NewRuntime(cfg config.OrchestratorConfig, pool *BoundedAgentPool, store Eve
 		return nil, errors.New("orchestrator: nil pool")
 	}
 	return &Runtime{
-		cfg:        cfg,
+		cfg:        CanonicalResolvedConfig(cfg),
 		pool:       pool,
 		store:      store,
 		topology:   top,
@@ -245,23 +252,20 @@ func (r *Runtime) Run(ctx context.Context, objective string) error {
 		// Still set runID on emitted events (handled in emit).
 	}
 
-	payload := map[string]any{
-		"objective": objective,
-		"topology":  string(r.topology),
-	}
-	if r.name != "" {
-		payload["name"] = r.name
-	}
-	if r.goalID != "" {
-		payload["goal_id"] = r.goalID
-	}
-	if r.planID != "" {
-		payload["plan_id"] = r.planID
-	}
-	r.emit(Event{
+	// Persist provenance and the resolved execution snapshot synchronously
+	// before any provider/model execution begins. A persistence failure aborts
+	// startup cleanly without launching unrecoverable agents.
+	if err := r.persistRunStarted(Event{
 		Type:    EventRunStarted,
-		Payload: payload,
-	})
+		Payload: r.runStartedPayload(objective),
+	}); err != nil {
+		reason := "persist run_started failed: " + err.Error()
+		r.closeBus()
+		r.finalizeGoal(false, reason)
+		r.Stop()
+		r.closeDone()
+		return fmt.Errorf("orchestrator: %s", reason)
+	}
 	r.telemetry.Track(TelemetryRunStarted, map[string]any{
 		"topology": string(r.topology),
 		"roles":    len(r.cfg.Roles),
@@ -287,7 +291,7 @@ func (r *Runtime) Run(ctx context.Context, objective string) error {
 	// Drain the durable sink so the on-disk event log is complete (including
 	// the run_finished event) before callers snapshot/replay/export it.
 	r.Stop()
-	close(r.doneCh)
+	r.closeDone()
 	return err
 }
 

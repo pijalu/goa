@@ -53,3 +53,6 @@ __pycache__/
 *.pyc
 /repro-out/
 goal-events.jsonl
+
+# ── Deterministic e2e evidence output (kept on disk, not committed) ───────
+/e2e/results/

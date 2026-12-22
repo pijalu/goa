@@ -68,7 +68,7 @@ terminal that never forwards the chord still pastes images with `Ctrl+V`.
 | `Ctrl+Shift+M` | Cycle autonomy level (yolo → solo → confirm → review) |
 | `Ctrl+L` | Open the model selector |
 | `Ctrl+P` | Show the assembled system prompt |
-| `Ctrl+X` | Switch orchestrator tab (Conversation ↔ Stats) |
+| `Ctrl+X` | Open the steering-target picker for an active multi-agent / orchestration run |
 | `Ctrl+T` | Toggle thinking block visibility |
 | `Shift+←` | Collapse / expand all tool output, the goal bubble, and the background task panel |
 | `Shift+↓` / `Shift+↑` | Select the next / previous background task |

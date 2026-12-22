@@ -27,6 +27,9 @@ Configuration (environment):
                           SCRIPT_FORMAT below); unset = classic filler mode
     MOCK_SCRIPT_CHUNK     bytes per SSE delta in script mode (default 64, so
                           streaming is observable step by step)
+    MOCK_STREAM_CHUNK_DELAY_MS  optional pause between streamed SSE events in ms
+                          (default 0 = no pause; >0 lets e2e assert multi-step
+                          incremental DOM rendering independent of model speed)
 
 Cache simulation (deterministic, for /stats:cache validation): each request's
 usage reports a simulated prefix cache. The prompt grows per request; the
@@ -39,6 +42,8 @@ SCRIPT_FORMAT (MOCK_SCRIPT): a JSON file shaped like
 
     {"rules": [
       {"match": "MARKER",
+       "model": "optional-wire-model-id",
+       "system": "optional system prompt substring",
        "reply": "text streamed when the prompt contains MARKER",
        "tool":  {"name": "bash", "args": {"command": "echo W2-OK"}},
        "after_tool": "text streamed on the follow-up request, i.e. once a
@@ -48,7 +53,10 @@ SCRIPT_FORMAT (MOCK_SCRIPT): a JSON file shaped like
 
 Rules are tried in order; the first rule whose `match` appears anywhere in the
 user-visible prompt wins (goa appends system-generated user turns after the
-real prompt, so the newest user message is not necessarily yours). A rule with
+real prompt, so the newest user message is not necessarily yours). Optional
+`model` (request `model` field) and `system` (substring of system messages)
+restrict a rule to one agent role. A rule with neither `match` nor `lines` but
+with `model` or `system` is a context catch-all tried after `match` rules. A rule with
 a `tool` emits a streaming tool_calls delta, then — because goa executes the
 tool and sends the result back as a role=tool message — the same rule's
 `after_tool` text answers that follow-up. A rule whose `lines` list is set
@@ -57,10 +65,16 @@ anchored response. Without MOCK_SCRIPT the server keeps its previous behavior
 exactly, so the t*.sh suite is unaffected.
 
 `"tool_once": true` turns a rule into one step of a chain: the rule is skipped
-once its tool name already appears in the conversation, so the next matching
-rule fires on the following request. That is how a script drives two dependent
-tool calls (e.g. `tool_search` to load a deferred schema, then the tool
-itself) without `after_tool` ending the turn early.
+once a prior assistant turn already called the same tool with the same
+arguments, so the next matching rule fires on the following request. That is
+how a script drives two dependent tool calls — including two steps through the
+same outer proxy tool (`tool` search with one args dict, then `tool` exec with
+another) — without `after_tool` ending the turn early.
+
+`"not_match": "SUBSTR"` (or a list of substrings) skips a rule when any of
+those substrings appears in the user-visible prompt, in all three rule
+buckets (`match`, context catch-all, `lines`). Use it with multi-turn agent
+loops where earlier prompts remain in the concatenated user history.
 
 Usage:
     MOCK_LLM_PORT=8017 python3 e2e/mockllm/server.py &
@@ -84,6 +98,7 @@ BUST_EVERY = int(os.environ.get("MOCK_BUST_EVERY", "4"))
 ZERO_AT = {int(x) for x in os.environ.get("MOCK_ZERO_AT", "").split(",") if x.strip()}
 SCRIPT_PATH = os.environ.get("MOCK_SCRIPT", "")
 SCRIPT_CHUNK = int(os.environ.get("MOCK_SCRIPT_CHUNK", "64"))
+STREAM_CHUNK_DELAY_MS = float(os.environ.get("MOCK_STREAM_CHUNK_DELAY_MS", "0"))
 
 # Scripted-response rules (MOCK_SCRIPT). Empty in classic mode.
 RULES = []
@@ -203,7 +218,11 @@ def sse_chunks(text, chunk=None):
     }
 
 
-def tool_call_chunks(rule, call_id="call_mock_1"):
+def tool_call_id(rule):
+    return (rule.get("tool") or {}).get("id") or "call_mock_1"
+
+
+def tool_call_chunks(rule, call_id=None, model_id=None):
     """Yield OpenAI streaming chunks for one tool call, in the delta shape.
 
     goa's parser (protocol/openai_completions.go parseToolCalls) reads
@@ -211,9 +230,10 @@ def tool_call_chunks(rule, call_id="call_mock_1"):
     are streamed as JSON string fragments exactly like a real provider does.
     """
     tool = rule["tool"]
+    call_id = call_id or tool_call_id(rule)
     args = json.dumps(tool.get("args") or {})
     base = {"id": "chatcmpl-mock", "object": "chat.completion.chunk",
-            "created": int(time.time()), "model": MODEL_ID}
+            "created": int(time.time()), "model": model_id or MODEL_ID}
 
     def frame(delta, finish=None):
         ev = dict(base)
@@ -233,18 +253,20 @@ def tool_call_chunks(rule, call_id="call_mock_1"):
 
 
 def user_text(messages):
-    """Every user message's text, concatenated.
+    """Every user message's text, concatenated (string or content-part lists).
 
     NOT just the newest one: goa appends system-generated user turns after the
     real prompt (sticky skills, injected context), so the prompt a rule wants
-    to match is rarely the last user message in the history.
+    to match is rarely the last user message in the history. Handles OpenAI
+    content-part lists too, since prompt-cache breakpoints rewrite string
+    content into [{"type": "text", "text": ...}] parts.
     """
     out = []
     for m in messages:
         if isinstance(m, dict) and m.get("role") == "user":
-            content = m.get("content")
-            if isinstance(content, str):
-                out.append(content)
+            text = message_text(m.get("content"))
+            if text:
+                out.append(text)
     return "\n".join(out)
 
 
@@ -253,20 +275,33 @@ def tool_result_seen(messages):
     return any(isinstance(m, dict) and m.get("role") == "tool" for m in messages)
 
 
-def tool_called(messages, name):
+def _parsed_call_args(raw):
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except Exception:
+            return raw
+    return raw
+
+
+def tool_called(messages, name, args=None):
     """True when a prior assistant turn already requested tool `name`.
 
     Used by `tool_once` rules: the marker stays in the prompt for the life of
     the conversation, so a rule keyed on it must be able to say "I already had
     my turn" without relying on the role=tool message (which any tool call
-    produces).
+    produces). When `args` is not None, the call's arguments must also equal
+    `args` so chained steps through the same proxy tool (`tool` search then
+    `tool` exec) are distinct steps rather than colliding on the outer name.
     """
     for m in messages:
         if not isinstance(m, dict) or m.get("role") != "assistant":
             continue
         for call in m.get("tool_calls") or []:
             fn = (call or {}).get("function") or {}
-            if fn.get("name") == name:
+            if fn.get("name") != name:
+                continue
+            if args is None or _parsed_call_args(fn.get("arguments")) == args:
                 return True
     return False
 
@@ -276,24 +311,74 @@ def marker_of_lines(rule):
     return rule.get("marker") or (rule.get("lines") or [""])[0]
 
 
-def pick_rule(messages):
-    """First rule matching the user prompt, or None in classic mode.
+def message_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return ""
+
+
+def system_text(messages):
+    return "\n".join(message_text(m.get("content")) for m in messages
+                     if isinstance(m, dict) and m.get("role") == "system")
+
+
+def rule_context_matches(rule, model, system):
+    if rule.get("model") and rule["model"] != model:
+        return False
+    if rule.get("system") and rule["system"] not in (system or ""):
+        return False
+    return True
+
+
+def rule_not_excluded(rule, user):
+    """False when any `not_match` substring (string or list) is in `user`."""
+    nm = rule.get("not_match")
+    if not nm:
+        return True
+    needles = [nm] if isinstance(nm, str) else list(nm)
+    return not any(n in user for n in needles if n)
+
+
+def rule_tool_once_fresh(rule, messages):
+    """True unless this is a `tool_once` rule whose call already happened."""
+    if not rule.get("tool_once"):
+        return True
+    tool = rule.get("tool") or {}
+    return not tool_called(messages, tool.get("name"), tool.get("args") or {})
+
+
+def rule_filters_ok(rule, user, messages, model, system):
+    return (rule_context_matches(rule, model, system)
+            and rule_not_excluded(rule, user)
+            and rule_tool_once_fresh(rule, messages))
+
+
+def pick_rule(messages, model=None, system=""):
+    """First rule matching prompt + optional model/system, or None.
 
     A `tool_once` rule whose tool has already been called is skipped, so the
     following matching rule answers the next request: that is what lets a
-    script chain tool_search -> the tool it loads.
+    script chain tool_search -> the tool it loads. `not_match` excludes rules
+    when a disqualifying substring is present in the user text.
     """
     if not RULES:
         return None
     user = user_text(messages)
     for rule in RULES:
         marker = rule.get("match")
-        if marker and marker in user:
-            if rule.get("tool_once") and tool_called(messages, rule["tool"]["name"]):
-                continue
+        if marker and marker in user and rule_filters_ok(rule, user, messages, model, system):
             return rule
     for rule in RULES:
-        if rule.get("lines") and marker_of_lines(rule) in user:
+        if rule.get("match") or rule.get("lines"):
+            continue
+        if not (rule.get("model") or rule.get("system")):
+            continue
+        if rule_filters_ok(rule, user, messages, model, system):
+            return rule
+    for rule in RULES:
+        if rule.get("lines") and marker_of_lines(rule) in user and rule_filters_ok(rule, user, messages, model, system):
             return rule
     return None
 
@@ -345,10 +430,11 @@ class Handler(BaseHTTPRequestHandler):
 
         # The follow-up turn: goa has already executed the tool and put the
         # result in the history as a role=tool message.
+        model_id = payload.get("model") or MODEL_ID
         if tool_result_seen(msgs) and rule.get("after_tool"):
             text, chunks, finish = rule["after_tool"], None, "stop"
         elif rule.get("tool") and (rule.get("tool_once") or not tool_result_seen(msgs)):
-            text, chunks, finish = "", tool_call_chunks(rule), "tool_calls"
+            text, chunks, finish = "", tool_call_chunks(rule, model_id=model_id), "tool_calls"
         else:
             text = scripted_text(rule)
             chunks, finish = None, "stop"
@@ -357,14 +443,14 @@ class Handler(BaseHTTPRequestHandler):
             message = {"role": "assistant", "content": text}
             if finish == "tool_calls":
                 message["tool_calls"] = [{
-                    "id": "call_mock_1", "type": "function",
+                    "id": tool_call_id(rule), "type": "function",
                     "function": {"name": rule["tool"]["name"],
                                  "arguments": json.dumps(rule["tool"].get("args") or {})},
                 }]
                 message["content"] = None
             self._send_json(200, {
                 "id": "chatcmpl-mock", "object": "chat.completion",
-                "created": int(time.time()), "model": MODEL_ID,
+                "created": int(time.time()), "model": model_id,
                 "choices": [{"index": 0, "message": message, "finish_reason": finish}],
                 "usage": usage,
             })
@@ -377,19 +463,29 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         # Small deltas by default so "the screen grew in N steps" is a real
         # streaming signal rather than one burst.
-        events = chunks if chunks is not None else sse_chunks(text, rule.get("chunk"))
-        self._stream(events, usage)
+        if chunks is None:
+            events = []
+            for ev in sse_chunks(text, rule.get("chunk")):
+                ev["model"] = model_id
+                events.append(ev)
+        else:
+            events = chunks
+        self._stream(events, usage, model_id)
 
-    def _stream(self, events, usage):
+    def _stream(self, events, usage, model_id=None):
         """Write pre-built SSE events as HTTP/1.1 chunked, then a usage tail."""
-        for ev in events:
+        model_id = model_id or MODEL_ID
+        delay = STREAM_CHUNK_DELAY_MS / 1000.0
+        for i, ev in enumerate(events):
+            if i > 0 and delay > 0:
+                time.sleep(delay)
             data = ("data: " + json.dumps(ev) + "\n\n").encode()
             self.wfile.write(("%x\r\n" % len(data)).encode() + data + b"\r\n")
             self.wfile.flush()
         # Terminal usage chunk (empty choices): the OpenAI-compatible signal
         # goa's parser reads for token/cache stats.
         tail_event = {"id": "chatcmpl-mock", "object": "chat.completion.chunk",
-                      "created": int(time.time()), "model": MODEL_ID,
+                      "created": int(time.time()), "model": model_id,
                       "choices": [], "usage": usage}
         tail = ("data: " + json.dumps(tail_event) + "\n\ndata: [DONE]\n\n").encode()
         self.wfile.write(("%x\r\n" % len(tail)).encode() + tail + b"\r\n")
@@ -415,13 +511,12 @@ class Handler(BaseHTTPRequestHandler):
         # Script mode takes precedence when a rule matches the user's prompt;
         # otherwise the classic filler/summarize behavior applies, so the
         # t*.sh suite is byte-for-byte unaffected.
-        rule = pick_rule(msgs)
+        sys_txt = system_text(msgs)
+        rule = pick_rule(msgs, payload.get("model"), sys_txt)
         if rule is not None:
             self._respond_scripted(rule, msgs, payload)
             return
 
-        sys_txt = next(((m.get("content") or "") for m in msgs
-                        if isinstance(m, dict) and m.get("role") == "system"), "")
         is_summarize = sys_txt.strip().lower().startswith("summarize")
         text = SUMMARY if is_summarize else FILLER
 
