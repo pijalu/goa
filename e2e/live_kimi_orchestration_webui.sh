@@ -298,27 +298,52 @@ def victims():
   v = []
   for ln in out.splitlines():
       parts = ln.strip().split()
-      if parts and parts[0].isdigit() and int(parts[0]) not in fam:
-          if target in parts[1:]:
-              v.append(int(parts[0]))
+      if len(parts) < 2 or not parts[0].isdigit():
+          continue
+      pid = int(parts[0])
+      if pid in fam:
+          continue
+      # Match only agent-browser executables (never Chrome helpers or shells
+      # that merely inherited AGENT_BROWSER_SOCKET_DIR in their environment),
+      # and skip zombies, which are already dead and cannot be re-killed.
+      argv0_base = os.path.basename(parts[1])
+      argv2_base = os.path.basename(parts[2]) if len(parts) > 2 and "=" not in parts[2] else ""
+      if "agent-browser" not in argv0_base and "agent-browser" not in argv2_base:
+          continue
+      if target not in parts[2:]:
+          continue
+      if not alive(pid):
+          continue
+      v.append(pid)
   return sorted(set(v))
 
 initial = victims()
+signaled = set(initial)
+deadline = time.time() + 8.0
+term_until = time.time() + 2.0
 for pid in initial:
   try: os.kill(pid, signal.SIGTERM)
   except ProcessLookupError: pass
-deadline = time.time() + 2.0
-rem = victims()
-while rem and time.time() < deadline:
-  time.sleep(0.1)
+
+while time.time() < deadline:
   rem = victims()
-for pid in rem:
-  try: os.kill(pid, signal.SIGKILL)
-  except ProcessLookupError: pass
-time.sleep(0.2)
+  if not rem:
+      break
+  for pid in rem:
+      sig = signal.SIGTERM if time.time() < term_until else signal.SIGKILL
+      try:
+          os.kill(pid, sig)
+          signaled.add(pid)
+      except ProcessLookupError:
+          pass
+  time.sleep(0.15)
+
 left = victims()
-print("daemon_pids=" + repr(initial) + " remaining_daemon_pids=" + repr(left))
-sys.exit(0 if not left else 1)
+still_alive_signaled = [pid for pid in sorted(signaled) if alive(pid)]
+print("daemon_pids=" + repr(initial) + " signaled_pids=" + repr(sorted(signaled))
+      + " remaining_daemon_pids=" + repr(left)
+      + " still_alive_signaled=" + repr(still_alive_signaled))
+sys.exit(0 if (not left and not still_alive_signaled) else 1)
 PY
 )" || true
   echo "$ab_stop_out" >> "$report"
@@ -350,7 +375,20 @@ PY
 
   echo "evidence_dir=$E2E_ROOT original_rc=$rc cleanup_failed=$cleanup_failed session=$SESSION web_pid=$WEB_PID port=$WEB_PORT" >> "$report"
 
-  # 6. Normalize results.tsv status column to lowercase pass|fail and count failures.
+  # 6. Credential-safety scan of all files in $E2E_ROOT + YAML api_key check.
+  # Record every assertion row first, then normalize statuses and compute nfail
+  # over the complete results.tsv so nfail cannot miss trailing rows.
+  local scan_out="" scan_rc=0
+  scan_out="$(python3 "$SCRIPT_DIR/live_kimi_common.py" scan-credentials --root "$E2E_ROOT" 2>&1)" || scan_rc=$?
+  printf '%s\n' "$scan_out" > "$E2E_ROOT/credential_scan.json"
+  printf '%s\n' "$scan_out" >> "$report"
+  if [ "$scan_rc" -eq 0 ]; then
+    record "cleanup" "credential_absence_and_real_config_unchanged" "pass" "$scan_out"
+  else
+    record "cleanup" "credential_absence_and_real_config_unchanged" "fail" "$scan_out"
+    cleanup_failed=1
+  fi
+
   local summary
   summary="$(python3 - "$RESULTS_TSV" <<'PY'
 import sys
@@ -371,18 +409,6 @@ PY
 )"
   echo "results_tsv_pass_fail $summary" >> "$report"
   local nfail="${summary##* }"
-
-  # 7. Credential-safety scan of all files in $E2E_ROOT + YAML api_key check.
-  local scan_out="" scan_rc=0
-  scan_out="$(python3 "$SCRIPT_DIR/live_kimi_common.py" scan-credentials --root "$E2E_ROOT" 2>&1)" || scan_rc=$?
-  printf '%s\n' "$scan_out" > "$E2E_ROOT/credential_scan.json"
-  printf '%s\n' "$scan_out" >> "$report"
-  if [ "$scan_rc" -eq 0 ]; then
-    record "cleanup" "credential_absence_and_real_config_unchanged" "pass" "$scan_out"
-  else
-    record "cleanup" "credential_absence_and_real_config_unchanged" "fail" "$scan_out"
-    cleanup_failed=1
-  fi
 
   if [ "$rc" -ne 0 ]; then
     exit "$rc"
