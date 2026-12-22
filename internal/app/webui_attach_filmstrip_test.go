@@ -153,7 +153,7 @@ func TestAttachFilmstrip_WireRendersServerStates(t *testing.T) {
 	mirror := newWireMirror(cols, rows)
 	trace := driveScriptedTurn(t, sc, mirror, client, vt, scriptedTurnEvents())
 
-	assertSpinnerLifecycle(t, trace)
+	assertScriptedTurnSpinnerTrace(t, trace)
 	assertWireContent(t, mirror)
 }
 
@@ -181,10 +181,10 @@ func driveScriptedTurn(t *testing.T, sc *uiScenario, mirror *wireMirror, client 
 	return trace
 }
 
-// assertSpinnerLifecycle is the canonical turn invariant: the spinner is
-// alive at every mid-turn step and cleared at the true end, with each phase
+// assertScriptedTurnSpinnerTrace is the canonical turn invariant: the spinner
+// is alive at every mid-turn step and cleared at the true end, with each phase
 // of the turn represented.
-func assertSpinnerLifecycle(t *testing.T, trace []string) {
+func assertScriptedTurnSpinnerTrace(t *testing.T, trace []string) {
 	t.Helper()
 	if last := trace[len(trace)-1]; last != "" {
 		t.Errorf("final status = %q, want the spinner cleared after EventEnd", last)

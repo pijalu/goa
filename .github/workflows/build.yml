@@ -33,6 +33,11 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # Default CI builds exclude //go:build e2e files, so collisions between
+      # e2e-tagged and untagged test helpers never compile in plain `go vet`.
+      - name: Vet (e2e build tag)
+        run: go vet -tags e2e ./...
+
       # go vet compiles for the HOST GOOS only (ubuntu = linux), so a
       # constant/API that exists on Linux but not on another target — e.g.
       # the reverse of the unix.TIOCGETA-vs-TCGETS split in
