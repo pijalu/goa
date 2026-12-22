@@ -163,7 +163,7 @@ func resolveTemplateOrchestrateConfig(cfg *config.Config, templateID, topologyOv
 	oCfg := cfg.Orchestrator.Clone()
 	oCfg.Templates = nil
 	oCfg.DefaultTemplate = ""
-	oCfg.Roles = tmpl.Roles // tmpl was deep-cloned above; never aliases catalog
+	oCfg.Roles = config.NormalizeOrchestratorRoles(tmpl.Roles) // canonical lowercase role keys
 	oCfg.Defaults.Topology = topology
 
 	res := ResolvedOrchestrateConfig{
@@ -185,6 +185,7 @@ func resolveLegacyOrchestrateConfig(cfg *config.Config, topologyOverride string)
 	oCfg.Templates = nil
 	oCfg.DefaultTemplate = ""
 
+	oCfg.Roles = config.NormalizeOrchestratorRoles(oCfg.Roles)
 	topology, err := resolveTemplateTopology(topologyOverride, cfg.Orchestrator.Defaults.Topology)
 	if err != nil {
 		return ResolvedOrchestrateConfig{}, err
@@ -225,6 +226,9 @@ func validateOrchestrateTemplateStructure(cfg *config.Config, id string, tmpl co
 		!hasNonOrchestratorRole(tmpl.Roles) {
 		return fmt.Errorf("%s.roles: at least one managed role (other than orchestrator) is required for %s", prefix, tmpl.Topology)
 	}
+	if dup, ok := config.DuplicateOrchestratorRoleName(tmpl.Roles); ok {
+		return fmt.Errorf("%s.roles: duplicate role name %q (role names are case-insensitive)", prefix, dup)
+	}
 	names := make([]string, 0, len(tmpl.Roles))
 	for name := range tmpl.Roles {
 		names = append(names, name)
@@ -240,7 +244,7 @@ func validateOrchestrateTemplateStructure(cfg *config.Config, id string, tmpl co
 
 func hasNonOrchestratorRole(roles map[string]config.OrchestratorRole) bool {
 	for name := range roles {
-		if name != "orchestrator" {
+		if config.CanonicalOrchestratorRoleName(name) != "orchestrator" {
 			return true
 		}
 	}

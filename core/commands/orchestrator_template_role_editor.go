@@ -32,7 +32,7 @@ func (e *templateEditor) promptAddRoleName() {
 			e.showHub()
 			return
 		}
-		e.pickNewRoleModel(value)
+		e.pickNewRoleModel(strings.ToLower(value))
 	})
 }
 
@@ -40,8 +40,11 @@ func (e *templateEditor) checkNewRoleName(name string) error {
 	if err := config.ValidateOrchestratorRoleName(name); err != nil {
 		return err
 	}
-	if _, exists := e.draft.Roles[name]; exists {
-		return fmt.Errorf("role %q already exists in this template", name)
+	canonical := config.CanonicalOrchestratorRoleName(name)
+	for existing := range e.draft.Roles {
+		if config.CanonicalOrchestratorRoleName(existing) == canonical {
+			return fmt.Errorf("role %q already exists in this template (role names are case-insensitive)", existing)
+		}
 	}
 	return nil
 }

@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/pijalu/goa/config"
 )
 
 func (r *Runtime) EmitLiveStats(h *AgentHandle, minInterval time.Duration) bool {
@@ -170,6 +172,7 @@ func (r *Runtime) DelegateAsync(ctx context.Context, role, task string, opts Acq
 // objective so a specialist that only sees this one message still knows what
 // the team is working toward.
 func (r *Runtime) startDelegate(ctx context.Context, role, task string, opts AcquireOptions) (*AgentHandle, error) {
+	role = config.CanonicalOrchestratorRoleName(role)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -219,6 +222,10 @@ func (r *Runtime) runDelegateTurn(ctx context.Context, h *AgentHandle, task stri
 
 	if runErr != nil {
 		h.Stats.SetStatus(AgentCrashed)
+		// Record the failure as this role's latest report so the hub loop's
+		// next turn sees WHY the delegation produced no answer and can retry,
+		// rework, or surface the blocker instead of looping blind.
+		r.setLastMessage(h.Role, fmt.Sprintf("DELEGATION FAILED (error): %s", runErr.Error()))
 		r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
 			Payload: map[string]any{"outcome": "crashed", "error": runErr.Error()}})
 		return "", fmt.Errorf("delegate %s: %w", h.Role, runErr)

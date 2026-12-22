@@ -46,6 +46,7 @@ func CanonicalResolvedConfig(oCfg config.OrchestratorConfig) config.Orchestrator
 	out := oCfg.Clone()
 	out.Templates = nil
 	out.DefaultTemplate = ""
+	out.Roles = config.NormalizeOrchestratorRoles(out.Roles)
 	return out
 }
 
@@ -179,6 +180,7 @@ func RestoreResumeConfig(snap *RunSnapshot, current config.OrchestratorConfig) (
 	oCfg := current.Clone()
 	oCfg.Templates = nil
 	oCfg.DefaultTemplate = ""
+	oCfg.Roles = config.NormalizeOrchestratorRoles(oCfg.Roles)
 
 	if snap.ResolvedConfig == nil {
 		if snap.Topology != "" {

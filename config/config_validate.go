@@ -647,6 +647,9 @@ func validateThinkingLevelValue(level string) error {
 }
 
 func validateRoles(ve *internal.ValidationError, prefix string, roles map[string]OrchestratorRole, known map[string]struct{}, skipModelCheck bool) {
+	if dup, ok := DuplicateOrchestratorRoleName(roles); ok {
+		ve.Add(fmt.Sprintf("%s: duplicate role name %q (role names are case-insensitive)", prefix, dup))
+	}
 	names := make([]string, 0, len(roles))
 	for name := range roles {
 		names = append(names, name)

@@ -218,11 +218,13 @@ func (m *configMenu) addOrchestratorRole() {
 			m.back()
 			return
 		}
-		name = strings.ToLower(strings.TrimSpace(name))
-		if _, exists := m.ctx.Config.Orchestrator.Roles[name]; exists {
-			m.flash(fmt.Sprintf("Role %q already exists.", name))
-			m.back()
-			return
+		name = config.CanonicalOrchestratorRoleName(name)
+		for existing := range m.ctx.Config.Orchestrator.Roles {
+			if config.CanonicalOrchestratorRoleName(existing) == name {
+				m.flash(fmt.Sprintf("Role %q already exists.", existing))
+				m.back()
+				return
+			}
 		}
 		m.ctx.ShowInput("Model:", "", func(model string, ok bool) {
 			if !ok || model == "" {

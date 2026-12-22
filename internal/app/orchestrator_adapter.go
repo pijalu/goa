@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"text/template"
@@ -89,6 +90,7 @@ type pooledAgent struct {
 }
 
 func newRuntimeAgentFactory(adapter *OrchestratorAdapter, oCfg config.OrchestratorConfig, rt **orchestrator.Runtime) *runtimeAgentFactory {
+	oCfg.Roles = config.NormalizeOrchestratorRoles(oCfg.Roles)
 	return &runtimeAgentFactory{adapter: adapter, oCfg: oCfg, rt: rt, pool: map[string][]pooledAgent{}}
 }
 
@@ -112,6 +114,7 @@ func (f *runtimeAgentFactory) build(role, model string, opts orchestrator.Acquir
 }
 
 func (f *runtimeAgentFactory) agentConfig(role, model string) multiagent.AgentConfig {
+	role = config.CanonicalOrchestratorRoleName(role)
 	rcfg := f.oCfg.Roles[role]
 	return multiagent.AgentConfig{
 		ModelName:    model,
@@ -135,6 +138,7 @@ func (f *runtimeAgentFactory) agentConfig(role, model string) multiagent.AgentCo
 // orchestrator role and an unrenderable template return "" so the pool's own
 // role-prompt resolution applies.
 func specialistSystemPrompt(role, promptDir, inlinePrompt string) string {
+	role = config.CanonicalOrchestratorRoleName(role)
 	if role == "orchestrator" {
 		return ""
 	}
@@ -178,6 +182,7 @@ func roleInstructions(role, promptDir, inlinePrompt string) string {
 // forces a brand-new agent with no prior context, honoring the delegate
 // tool's explicit "new agent" choice.
 func (f *runtimeAgentFactory) acquire(role string, maCfg multiagent.AgentConfig, fresh bool) (*agentic.Agent, error) {
+	role = config.CanonicalOrchestratorRoleName(role)
 	// The orchestrator role is NOT pooled here: the runtime now keeps ONE
 	// orchestrator handle for the whole run (core/orchestrator C1), so the
 	// factory builds it once and never sees a second acquisition. Specialists
@@ -202,6 +207,7 @@ func (f *runtimeAgentFactory) acquire(role string, maCfg multiagent.AgentConfig,
 // recently used specialist is the one retained.
 
 func (f *runtimeAgentFactory) release(role string, agent *agentic.Agent, maCfg multiagent.AgentConfig) {
+	role = config.CanonicalOrchestratorRoleName(role)
 	if role == "orchestrator" {
 		return
 	}
@@ -218,6 +224,7 @@ func (f *runtimeAgentFactory) release(role string, agent *agentic.Agent, maCfg m
 // newHandle creates a populated AgentHandle and, for the orchestrator role,
 // injects the delegate tool.
 func (f *runtimeAgentFactory) newHandle(role, model string, agent *agentic.Agent, maCfg multiagent.AgentConfig) *orchestrator.AgentHandle {
+	role = config.CanonicalOrchestratorRoleName(role)
 	rcfg := f.oCfg.Roles[role]
 	h := orchestrator.NewAgentHandle("", role, model)
 	h.Provider = resolveRoleProvider(rcfg, f.adapter.cfg)
@@ -407,13 +414,15 @@ func (t *OrchestratorDelegateTool) ExecuteContext(ctx context.Context, input str
 // except "orchestrator"), used to populate the DelegateTool and ReworkTool
 // schema enums.
 func delegateRoles(oCfg config.OrchestratorConfig) []string {
-	var roles []string
-	for name := range oCfg.Roles {
+	norm := config.NormalizeOrchestratorRoles(oCfg.Roles)
+	roles := make([]string, 0, len(norm))
+	for name := range norm {
 		if name == "orchestrator" {
 			continue
 		}
 		roles = append(roles, name)
 	}
+	sort.Strings(roles)
 	return roles
 }
 

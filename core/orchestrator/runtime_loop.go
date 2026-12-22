@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/pijalu/goa/config"
 )
 
 func (r *Runtime) runOrchestratorLoop(ctx context.Context, objective string) error {
@@ -214,6 +216,7 @@ func (r *Runtime) collectSpecialistOutputs() string {
 // driveOne acquires a single role agent, runs one turn, and emits the full
 // lifecycle (Started → stats → Finished). It always releases the handle.
 func (r *Runtime) driveOne(ctx context.Context, role, prompt string) error {
+	role = config.CanonicalOrchestratorRoleName(role)
 	// Resume: skip non-orchestrator roles that already finished in the prior
 	// run (fanout/pipeline). The orchestrator role is always re-driven (it is
 	// the hub entry point); hub specialist delegations are dynamic and are
@@ -229,6 +232,7 @@ func (r *Runtime) driveOne(ctx context.Context, role, prompt string) error {
 
 // renderRolePrompt renders the topology-specific prompt for a role's turn.
 func (r *Runtime) renderRolePrompt(role, prompt string) string {
+	role = config.CanonicalOrchestratorRoleName(role)
 	switch r.topology {
 	case TopologyHub:
 		if role == "orchestrator" {
@@ -260,6 +264,7 @@ func (r *Runtime) acquireAndRun(ctx context.Context, role, renderedPrompt string
 // steering into the handle, marks it running and emits its Started event. The
 // caller MUST release the handle.
 func (r *Runtime) acquireRole(ctx context.Context, role string) (*AgentHandle, error) {
+	role = config.CanonicalOrchestratorRoleName(role)
 	h, err := r.pool.Acquire(ctx, role, AcquireOptions{})
 	if err != nil {
 		r.emit(Event{Type: EventAgentFinished, Role: role,

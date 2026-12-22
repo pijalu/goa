@@ -94,6 +94,7 @@ var ErrUnknownRole = errors.New("orchestrator: unknown role")
 // It blocks while either cap is saturated, honoring ctx cancellation. The
 // caller MUST call Release exactly once with the returned handle.
 func (p *BoundedAgentPool) Acquire(ctx context.Context, role string, opts AcquireOptions) (*AgentHandle, error) {
+	role = config.CanonicalOrchestratorRoleName(role)
 	rcfg, ok := p.roles[role]
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownRole, role)

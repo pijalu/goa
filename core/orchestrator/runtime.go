@@ -309,10 +309,10 @@ func runFinishReason(err error) string {
 func (r *Runtime) managedRoles() []string {
 	var roles []string
 	for name := range r.cfg.Roles {
-		if name == "orchestrator" {
+		if config.CanonicalOrchestratorRoleName(name) == "orchestrator" {
 			continue
 		}
-		roles = append(roles, name)
+		roles = append(roles, config.CanonicalOrchestratorRoleName(name))
 	}
 	sort.Strings(roles)
 	return roles
@@ -374,7 +374,7 @@ func (r *Runtime) runPipeline(ctx context.Context, objective string) error {
 // final answer; the loop continues until a final answer is produced. Falls
 // back to fanout when no orchestrator role is configured.
 func (r *Runtime) runHub(ctx context.Context, objective string) error {
-	if _, ok := r.cfg.Roles["orchestrator"]; !ok {
+	if _, ok := r.cfg.Roles[config.CanonicalOrchestratorRoleName("orchestrator")]; !ok {
 		return r.runFanout(ctx, objective)
 	}
 	return r.runOrchestratorLoop(ctx, objective)

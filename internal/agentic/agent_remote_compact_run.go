@@ -140,6 +140,13 @@ func (a *Agent) remoteCompactOptions() provider.StreamOptions {
 		opts.APIKey = a.cfg.APIKey
 	}
 	opts.PromptCacheKey = a.cacheKey(a.cfg.Model)
+	seq := a.cacheSeqID(a.cfg.Model)
+	if opts.CacheSeqID == "" {
+		opts.CacheSeqID = seq
+	}
+	if opts.SessionID == "" {
+		opts.SessionID = seq
+	}
 	opts.Purpose = provider.PurposeCompaction
 	return opts
 }

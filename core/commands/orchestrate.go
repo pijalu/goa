@@ -792,7 +792,25 @@ func (c *OrchestrateCommand) handleOrchEvent(ctx core.Context, rt *orchestrator.
 // system-role follow-up for this.
 func emitAgentFinished(ctx core.Context, ev orchestrator.Event) {
 	outcome := stringValOr(ev.Payload, "outcome", "done")
-	ctx.InterAgent("system", "user", fmt.Sprintf("■ %s %s", ev.Role, outcome))
+	msg := fmt.Sprintf("■ %s %s", ev.Role, outcome)
+	if outcome != "ok" {
+		if reason := agentFailureReason(ev.Payload); reason != "" {
+			msg += ": " + reason
+		}
+	}
+	ctx.InterAgent("system", "user", msg)
+}
+
+// agentFailureReason extracts a concise non-ok outcome explanation from the
+// event payload so crashes like MissingSessionID are visible in chat instead
+// of a bare "■ executor crashed".
+func agentFailureReason(p map[string]any) string {
+	for _, k := range []string{"error", "reason"} {
+		if s := strings.TrimSpace(stringValOr(p, k, "")); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func emitRunFinished(ctx core.Context, rt *orchestrator.Runtime, ev orchestrator.Event) {

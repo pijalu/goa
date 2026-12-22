@@ -111,7 +111,7 @@ func (c *Config) ValidateOrchestratorTemplatesForUse() error {
 
 func hasManagedOrchestratorRole(roles map[string]OrchestratorRole) bool {
 	for name := range roles {
-		if name != "orchestrator" {
+		if CanonicalOrchestratorRoleName(name) != "orchestrator" {
 			return true
 		}
 	}
