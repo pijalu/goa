@@ -11,6 +11,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/internal"
 )
 
@@ -44,6 +45,27 @@ type RunSnapshot struct {
 	Started   bool
 	Finished  bool
 	Agents    map[string]*AgentSnapshot
+
+	// Provenance and immutable resolved execution configuration replayed from
+	// run_started. Old logs omit these fields: Source stays "", SchemaVersion
+	// stays 0, and ResolvedConfig stays nil (legacy current-config resume).
+	Source         string                     `json:"source,omitempty"`
+	Template       string                     `json:"template,omitempty"`
+	SchemaVersion  int                        `json:"schema_version,omitempty"`
+	Digest         string                     `json:"digest,omitempty"`
+	ResolvedConfig *config.OrchestratorConfig `json:"resolved_config,omitempty"`
+
+	// ConfigError records a malformed provenance/resolved_config record found
+	// during replay. It is kept off the error return of ReplaySnapshot so run
+	// listing, name resolution, and deletion still work; resume paths check it
+	// and fail explicitly rather than silently using current configuration.
+	ConfigError error `json:"-"`
+}
+
+// HasResolvedConfig reports whether the run persisted resolved role/topology
+// snapshot data (schema v1+), as opposed to an old log requiring legacy fallback.
+func (r *RunSnapshot) HasResolvedConfig() bool {
+	return r != nil && r.ResolvedConfig != nil
 }
 
 // NameOrID returns the friendly name if set, otherwise the internal run ID.
@@ -77,13 +99,7 @@ func ReplaySnapshot(store EventStore) (*RunSnapshot, error) {
 func applyEvent(snap *RunSnapshot, e Event) {
 	switch e.Type {
 	case EventRunStarted:
-		snap.Started = true
-		snap.Objective = stringVal(e.Payload, "objective")
-		snap.Name = stringVal(e.Payload, "name")
-		snap.GoalID = stringVal(e.Payload, "goal_id")
-		if t := stringVal(e.Payload, "topology"); t != "" {
-			snap.Topology = Topology(t)
-		}
+		applyRunStartedEvent(snap, e)
 	case EventAgentStarted:
 		a := getAgent(snap, e.AgentID)
 		a.Role, a.Model, a.Status = e.Role, e.Model, AgentIdle
@@ -119,6 +135,28 @@ func applyEvent(snap *RunSnapshot, e Event) {
 	case EventRunFinished:
 		snap.Finished = true
 	}
+}
+
+// applyRunStartedEvent applies run metadata and staged optional provenance.
+// A malformed provenance/snapshot record is recorded in snap.ConfigError
+// without overwriting previously replayed provenance fields.
+func applyRunStartedEvent(snap *RunSnapshot, e Event) {
+	snap.Started = true
+	snap.Objective = stringVal(e.Payload, "objective")
+	snap.Name = stringVal(e.Payload, "name")
+	snap.GoalID = stringVal(e.Payload, "goal_id")
+	if t := stringVal(e.Payload, "topology"); t != "" {
+		snap.Topology = Topology(t)
+	}
+	staged := *snap
+	if err := decodeRunStartedProvenance(&staged, e.Payload); err != nil {
+		if snap.ConfigError == nil {
+			snap.ConfigError = err
+		}
+		return
+	}
+	staged.ConfigError = snap.ConfigError
+	*snap = staged
 }
 
 func getAgent(snap *RunSnapshot, id string) *AgentSnapshot {

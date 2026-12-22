@@ -451,6 +451,28 @@ orchestrator:
   defaults:
     topology: hub                    # hub | fanout | pipeline
 
+  # Optional named templates (topology + complete role bindings).
+  # IDs: 1-64 chars, ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$. Merge per ID with
+  # whole-template replacement (higher layer replaces all roles of same ID).
+  default_template: ""               # optional; used by noninteractive runs
+  templates:
+    review-hub:
+      topology: hub                  # hub | fanout | pipeline
+      roles:
+        orchestrator:
+          provider: kimi-code
+          model: k3-1-pro
+          thinking_level: xhigh      # off|minimal|low|medium|high|xhigh
+        worker:
+          provider: kimi-code
+          model: k3-2-flash
+          thinking_level: xhigh
+          allowed_tools: [read, write, edit, bash]
+# Manage in UI: /config → Orchestrator → Templates. Select per run:
+# /orchestrate :template:review-hub (or `new :template:review-hub`, `new template:review-hub`).
+# Run resume uses the per-run resolved_config snapshot in run_started, not later
+# template edits/deletes. Pool, retention, and run timeouts stay global.
+
 # ── Sessions ───────────────────────────────────────────────────────
 # Session logs (<project>/.goa/sessions/*.jsonl) are pruned after the retention
 # window, counted from each file's last write. The window defaults to 7 days and

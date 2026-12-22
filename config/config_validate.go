@@ -5,6 +5,8 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -555,24 +557,61 @@ const (
 	OrchestratorTopologyPipeline = "pipeline"
 )
 
+var orchestratorTemplateIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
 func (c *Config) validateOrchestrator(ve *internal.ValidationError) {
 	oc := c.Orchestrator
-	validateTopology(ve, oc.Defaults.Topology)
+	validateTopology(ve, "orchestrator.defaults.topology", oc.Defaults.Topology)
 	knownModels := modelIDs(c.Models)
-	validateRoles(ve, oc.Roles, knownModels, len(knownModels) == 0)
+	skipModelCheck := len(knownModels) == 0
+	validateRoles(ve, "orchestrator.roles", oc.Roles, knownModels, skipModelCheck)
+	validateOrchestratorTemplates(ve, oc, knownModels, skipModelCheck)
 	validatePool(ve, oc.Pool)
 	if oc.Retention.Days < 0 {
 		ve.Add(fmt.Sprintf("orchestrator.retention.days: must be >= 0 (got %d)", oc.Retention.Days))
 	}
 }
 
-func validateTopology(ve *internal.ValidationError, topology string) {
+func validateTopology(ve *internal.ValidationError, path, topology string) {
 	switch topology {
 	case "", OrchestratorTopologyHub, OrchestratorTopologyFanout, OrchestratorTopologyPipeline:
 	default:
-		ve.Add(fmt.Sprintf("orchestrator.defaults.topology: must be %q, %q, or %q (got %q)",
-			OrchestratorTopologyHub, OrchestratorTopologyFanout, OrchestratorTopologyPipeline, topology))
+		ve.Add(fmt.Sprintf("%s: must be %q, %q, or %q (got %q)",
+			path, OrchestratorTopologyHub, OrchestratorTopologyFanout, OrchestratorTopologyPipeline, topology))
 	}
+}
+
+func validateOrchestratorTemplates(ve *internal.ValidationError, oc OrchestratorConfig, known map[string]struct{}, skipModelCheck bool) {
+	if oc.DefaultTemplate != "" {
+		if _, ok := oc.Templates[oc.DefaultTemplate]; !ok {
+			ve.Add(fmt.Sprintf("orchestrator.default_template: template %q not found", oc.DefaultTemplate))
+		}
+	}
+	ids := make([]string, 0, len(oc.Templates))
+	for id := range oc.Templates {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		prefix := "orchestrator.templates." + id
+		if !orchestratorTemplateIDPattern.MatchString(id) {
+			ve.Add(fmt.Sprintf("%s: template ID must match %s", prefix, orchestratorTemplateIDPattern.String()))
+		}
+		validateOrchestratorTemplate(ve, prefix, oc.Templates[id], known, skipModelCheck)
+	}
+}
+
+func validateOrchestratorTemplate(ve *internal.ValidationError, prefix string, tmpl OrchestratorTemplate, known map[string]struct{}, skipModelCheck bool) {
+	if tmpl.Topology == "" {
+		ve.Add(fmt.Sprintf("%s.topology: must be %q, %q, or %q", prefix,
+			OrchestratorTopologyHub, OrchestratorTopologyFanout, OrchestratorTopologyPipeline))
+	} else {
+		validateTopology(ve, prefix+".topology", tmpl.Topology)
+	}
+	if len(tmpl.Roles) == 0 {
+		ve.Add(fmt.Sprintf("%s.roles: must contain at least one role", prefix))
+	}
+	validateRoles(ve, prefix+".roles", tmpl.Roles, known, skipModelCheck)
 }
 
 func modelIDs(models []ModelConfig) map[string]struct{} {
@@ -607,25 +646,32 @@ func validateThinkingLevelValue(level string) error {
 	return fmt.Errorf("unknown thinking level %q", level)
 }
 
-func validateRoles(ve *internal.ValidationError, roles map[string]OrchestratorRole, known map[string]struct{}, skipModelCheck bool) {
-	for name, role := range roles {
+func validateRoles(ve *internal.ValidationError, prefix string, roles map[string]OrchestratorRole, known map[string]struct{}, skipModelCheck bool) {
+	names := make([]string, 0, len(roles))
+	for name := range roles {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		role := roles[name]
+		rolePath := prefix + "." + name
 		if role.Model == "" {
-			ve.Add(fmt.Sprintf("orchestrator.roles.%s.model: must be set", name))
+			ve.Add(fmt.Sprintf("%s.model: must be set", rolePath))
 			continue
 		}
 		if !skipModelCheck {
 			if _, ok := known[role.Model]; !ok {
-				ve.Add(fmt.Sprintf("orchestrator.roles.%s.model: model %q not found in models list", name, role.Model))
+				ve.Add(fmt.Sprintf("%s.model: model %q not found in models list", rolePath, role.Model))
 			}
 		}
 		if role.ContextWindow < 0 {
-			ve.Add(fmt.Sprintf("orchestrator.roles.%s.context_window: must be >= 0 (got %d)", name, role.ContextWindow))
+			ve.Add(fmt.Sprintf("%s.context_window: must be >= 0 (got %d)", rolePath, role.ContextWindow))
 		}
 		if role.MaxTokens < 0 {
-			ve.Add(fmt.Sprintf("orchestrator.roles.%s.max_tokens: must be >= 0 (got %d)", name, role.MaxTokens))
+			ve.Add(fmt.Sprintf("%s.max_tokens: must be >= 0 (got %d)", rolePath, role.MaxTokens))
 		}
 		if err := validateThinkingLevelValue(role.ThinkingLevel); err != nil {
-			ve.Add(fmt.Sprintf("orchestrator.roles.%s.thinking_level: %v", name, err))
+			ve.Add(fmt.Sprintf("%s.thinking_level: %v", rolePath, err))
 		}
 	}
 }

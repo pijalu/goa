@@ -50,6 +50,67 @@ Headless resume of a persisted run:
 goa --orchestrate <run-id>
 ```
 
+### Snapshot resume and provenance
+
+Every new run writes an immutable, deep-copied resolved orchestrator
+configuration and template provenance into its `run_started` event **before**
+any agent/provider turn starts (and fails startup if that write fails). The
+record contains:
+
+- configuration source (`config_source`: `template` or `legacy`), and the
+  selected `template` ID when a template was used;
+- `snapshot_version` (`1`) and `config_digest` (SHA-256 of the canonical JSON
+  of the resolved execution config, independent of map iteration order);
+- `resolved_config`: the effective role bindings (provider, model, thinking
+  level, prompt, allowed tools, context window, token limits), topology, and
+  role/pool/default settings — with the template catalog and
+  `default_template` omitted and never containing provider credentials.
+
+Interactive resume (`/orchestrate:resume:id=<run-id>`) and headless resume
+(`goa --orchestrate <run-id>`) share the same restoration logic:
+
+- Runs with snapshot data restore roles and topology from `resolved_config`.
+  Later template edits or deletion do not change a resumed run; missing
+  templates are reported only as informational provenance. Malformed snapshot
+  data fails explicitly rather than falling back to current config.
+- Old logs without snapshot data fall back safely to current global roles plus
+  the old snapshot's topology.
+- Operational controls — pool limits (`pool`), retention (`retention`), and run
+  / activity timeouts (`defaults.run_timeout`, `defaults.activity_timeout`) —
+  are **not** template-scoped snapshot settings and remain on current global
+  configuration.
+
+### Template picker and `/config` template CRUD
+
+Interactive `/orchestrate` (or `/orchestration`) new runs without an explicit
+template open a picker with lexicographically sorted template IDs (the
+catalog's `default_template`, when valid, marked `default` and initially
+highlighted), `Legacy roles / active model`, and `+ New template` (shown even
+when no templates exist yet). Choosing a template or Legacy and supplying a
+non-empty objective starts the run; cancelling never starts one.
+
+`+ New template` and `/config → Orchestrator → Templates` share one draft
+editor, validation, atomic provider+model picker, thinking-level picker, and
+home-config section writer:
+
+- Creating from the picker saves only on explicit `Save template`
+  confirmation, then returns to the picker preselecting the new ID (it does
+  **not** start a run automatically).
+- `/config → Orchestrator → Templates` lists templates sorted by ID, shows
+  topology and per-role details, and provides create, edit (topology, add/edit/
+  remove roles, model+provider, thinking level, prompt, tools, token limits),
+  set/clear default, and delete-with-confirmation (deleting the default also
+  clears `default_template` in the same save).
+- Provider and model are chosen together from configured models; unknown
+  models are never silently added to the model catalog (add them under
+  `/config → Models` first). Thinking levels use `off`, `minimal`, `low`,
+  `medium`, `high`, `xhigh` (or inherit model default).
+- Cancel at any step writes nothing and discards draft changes; failed
+  validation or failed persistence leaves the live template unchanged.
+  Writes go to home config; when a project or local layer still overrides the
+  template or `default_template` after reload, the UI warns and keeps showing
+  the effective value.
+
 ## Configuration
 
 Orchestration lives under the `orchestrator:` key of the [configuration

@@ -29,18 +29,56 @@ func (r *Runtime) NameOrID() string {
 	return r.runID
 }
 func (r *Runtime) RunID() string { return r.runID }
-func (r *Runtime) Resume(store EventStore, snap *RunSnapshot) {
+func (r *Runtime) Resume(store EventStore, snap *RunSnapshot) error {
 	if r.sink != nil {
 		r.sink.close()
 	}
 	r.store = store
 	r.sink = newDurableSink(store)
 	if snap == nil {
-		return
+		return nil
+	}
+	if err := r.applyResumeSnapshotConfig(snap); err != nil {
+		return err
 	}
 	r.resume = snap
 	id := snap.RunID
 	r.SetIDGenerator(func() string { return id })
+	return nil
+}
+
+// applyResumeSnapshotConfig restores snapshot role/topology settings onto the
+// runtime and pool so even a prebuilt runtime/pool resumes with snapshotted
+// execution settings rather than edited current ones. Operational pool caps
+// and retention stay on current configuration.
+func (r *Runtime) applyResumeSnapshotConfig(snap *RunSnapshot) error {
+	cfg, err := RestoreResumeConfig(snap, r.cfg)
+	if err != nil {
+		return err
+	}
+	if snap.ResolvedConfig != nil {
+		r.cfg = cfg
+		if r.pool != nil {
+			r.pool.mu.Lock()
+			r.pool.roles = cfg.Roles
+			r.pool.mu.Unlock()
+		}
+		if snap.Source != "" || snap.Template != "" {
+			r.provSource = snap.Source
+			r.provTemplate = snap.Template
+		}
+	}
+	topoName := cfg.Defaults.Topology
+	if snap.ResolvedConfig == nil && snap.Topology != "" {
+		topoName = string(snap.Topology)
+	}
+	top, err := ParseTopology(topoName, "")
+	if err != nil {
+		return err
+	}
+	r.topology = top
+	r.cfg.Defaults.Topology = string(top)
+	return nil
 }
 func (r *Runtime) resumeFinishedRole(role string) (string, string, bool) {
 	if r.resume == nil {

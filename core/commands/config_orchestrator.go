@@ -6,6 +6,7 @@ package commands
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -31,6 +32,7 @@ func (m *configMenu) openOrchestrator() {
 	cfg := m.ctx.Config
 	items := []tui.SelectorItem{
 		{Value: "roles", Label: "Roles", Description: fmt.Sprintf("%d configured", len(cfg.Orchestrator.Roles))},
+		{Value: "templates", Label: "Templates", Description: orchestratorTemplatesLabel(cfg.Orchestrator)},
 		{Value: "pool", Label: "Pool", Description: poolLabel(cfg.Orchestrator.Pool)},
 		{Value: "defaults", Label: "Defaults", Description: cfg.Orchestrator.Defaults.Topology},
 		{Value: "retention", Label: "Retention", Description: retentionLabel(cfg.Orchestrator.Retention)},
@@ -43,6 +45,8 @@ func (m *configMenu) openOrchestrator() {
 		switch selected {
 		case "roles":
 			m.open(m.openOrchestratorRoles)
+		case "templates":
+			m.open(m.openOrchestratorTemplates)
 		case "pool":
 			m.open(m.openOrchestratorPool)
 		case "defaults":
@@ -71,6 +75,13 @@ func orchestratorLabel(cfg *config.Config) string {
 	return fmt.Sprintf("%d roles, %s", len(cfg.Orchestrator.Roles), cfg.Orchestrator.Defaults.Topology)
 }
 
+func orchestratorTemplatesLabel(o config.OrchestratorConfig) string {
+	if o.DefaultTemplate != "" {
+		return fmt.Sprintf("%d configured, default %s", len(o.Templates), o.DefaultTemplate)
+	}
+	return fmt.Sprintf("%d configured", len(o.Templates))
+}
+
 // --- roles -------------------------------------------------------------------
 
 func (m *configMenu) openOrchestratorRoles() {
@@ -95,8 +106,14 @@ func (m *configMenu) openOrchestratorRoles() {
 }
 
 func orchestratorRoleItems(cfg *config.Config) []tui.SelectorItem {
-	items := make([]tui.SelectorItem, 0, len(cfg.Orchestrator.Roles))
-	for name, role := range cfg.Orchestrator.Roles {
+	names := make([]string, 0, len(cfg.Orchestrator.Roles))
+	for name := range cfg.Orchestrator.Roles {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	items := make([]tui.SelectorItem, 0, len(names))
+	for _, name := range names {
+		role := cfg.Orchestrator.Roles[name]
 		desc := role.Model
 		if role.Provider != "" {
 			desc += " / " + role.Provider
@@ -271,9 +288,14 @@ func (m *configMenu) promptPoolInt(prompt string, target *int, allowZero bool) {
 func (m *configMenu) openPerModelPool() {
 	m.current = m.openPerModelPool
 	cfg := m.ctx.Config.Orchestrator.Pool
-	items := make([]tui.SelectorItem, 0, len(cfg.MaxAgentsPerModel)+1)
-	for model, n := range cfg.MaxAgentsPerModel {
-		items = append(items, tui.SelectorItem{Value: model, Label: model, Description: fmt.Sprintf("%d", n)})
+	models := make([]string, 0, len(cfg.MaxAgentsPerModel))
+	for model := range cfg.MaxAgentsPerModel {
+		models = append(models, model)
+	}
+	sort.Strings(models)
+	items := make([]tui.SelectorItem, 0, len(models)+1)
+	for _, model := range models {
+		items = append(items, tui.SelectorItem{Value: model, Label: model, Description: fmt.Sprintf("%d", cfg.MaxAgentsPerModel[model])})
 	}
 	items = append(items, tui.SelectorItem{Value: "__add__", Label: "— add rule —", Description: "model-name=limit"})
 	m.ctx.SelectOption("Per-model limits:", items, "", func(v string, ok bool) {

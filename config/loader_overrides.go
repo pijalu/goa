@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -561,16 +562,15 @@ func (c *Config) sanitizeDanglingModelRefs(report ...func(string)) {
 			c.Teams.Definitions[name] = healed
 		}
 	}
-	for name, role := range c.Orchestrator.Roles {
-		if role.Model == "" {
-			continue
-		}
-		if _, ok := known[role.Model]; ok {
-			continue
-		}
-		reportStartupWarning(report, fmt.Sprintf("orchestrator.roles.%s.model %q references an unconfigured model — rebinding to active model %q (model deleted?)", name, role.Model, fallback))
-		role.Model = fallback
-		c.Orchestrator.Roles[name] = role
+	healDanglingOrchestratorRoleModels(c.Orchestrator.Roles, "orchestrator.roles", known, fallback, report...)
+	ids := make([]string, 0, len(c.Orchestrator.Templates))
+	for id := range c.Orchestrator.Templates {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		prefix := "orchestrator.templates." + id + ".roles"
+		healDanglingOrchestratorRoleModels(c.Orchestrator.Templates[id].Roles, prefix, known, fallback, report...)
 	}
 	for id := range c.Orchestrator.Pool.MaxAgentsPerModel {
 		if _, ok := known[id]; ok {
@@ -578,6 +578,20 @@ func (c *Config) sanitizeDanglingModelRefs(report ...func(string)) {
 		}
 		reportStartupWarning(report, fmt.Sprintf("orchestrator.pool.max_agents_per_model %q references an unconfigured model — dropping stale cap (model deleted?)", id))
 		delete(c.Orchestrator.Pool.MaxAgentsPerModel, id)
+	}
+}
+
+func healDanglingOrchestratorRoleModels(roles map[string]OrchestratorRole, prefix string, known map[string]struct{}, fallback string, report ...func(string)) {
+	for name, role := range roles {
+		if role.Model == "" {
+			continue
+		}
+		if _, ok := known[role.Model]; ok {
+			continue
+		}
+		reportStartupWarning(report, fmt.Sprintf("%s.%s.model %q references an unconfigured model — rebinding to active model %q (model deleted?)", prefix, name, role.Model, fallback))
+		role.Model = fallback
+		roles[name] = role
 	}
 }
 

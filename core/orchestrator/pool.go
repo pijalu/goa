@@ -68,11 +68,12 @@ func NewBoundedAgentPool(cfg config.OrchestratorConfig, factory AgentFactory) *B
 			return nil, errors.New("orchestrator: no agent factory configured")
 		}
 	}
-	roles := cfg.Roles
+	resolved := CanonicalResolvedConfig(cfg)
+	roles := resolved.Roles
 	if roles == nil {
 		roles = map[string]config.OrchestratorRole{}
 	}
-	perModel := cfg.Pool.MaxAgentsPerModel
+	perModel := resolved.Pool.MaxAgentsPerModel
 	if perModel == nil {
 		perModel = map[string]int{}
 	}
