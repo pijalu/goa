@@ -36,75 +36,134 @@ func TestSharedTemplateWizardUsedByConfigAndOrchestrate(t *testing.T) {
 	}
 	psB.sr.onSel(orchestratePickerNewValue, true)
 
-	// Same first prompt.
-	if hA.ir.prompt != "Template ID:" || psB.ir.prompt != "Template ID:" {
-		t.Fatalf("wizard entry prompts differ: %q vs %q", hA.ir.prompt, psB.ir.prompt)
-	}
+	uiA := wizardUI{sr: hA.sr, ir: hA.ir}
+	uiB := wizardUI{sr: psB.sr, ir: psB.ir}
+	assertWizardEntryIDParity(t, uiA, uiB)
+	driveBothWizardsToDraftHubParity(t, uiA, uiB)
 
-	// Same ID validation behavior on invalid input.
-	hA.ir.onSub("bad:id", true)
-	psB.ir.onSub("bad:id", true)
-	if hA.ir.prompt != psB.ir.prompt || hA.ir.prompt != "Template ID:" {
-		t.Fatal("wizard ID validation differs between entry points")
+	// Same known-role dropdown, model picker, thinking and prompt steps.
+	driveBothWizardsAddCustomWorker(t, uiA, uiB)
+	if hA.sr.title != roleListTitle("shared-check") || psB.sr.title != hA.sr.title {
+		t.Fatalf("expected both wizards back on roles list, got %q vs %q", hA.sr.title, psB.sr.title)
 	}
+	hA.sr.onSel(":done", true)
+	psB.sr.onSel(":done", true)
 
-	// Same topology page after valid ID.
-	hA.ir.onSub("shared-check", true)
-	psB.ir.onSub("shared-check", true)
-	if hA.sr.title != psB.sr.title || !reflect.DeepEqual(hA.sr.options, psB.sr.options) || hA.sr.current != psB.sr.current {
-		t.Fatalf("topology step differs:\nA=%q %+v cur=%q\nB=%q %+v cur=%q", hA.sr.title, hA.sr.options, hA.sr.current, psB.sr.title, psB.sr.options, psB.sr.current)
-	}
+	// Identical validation on Save (hub template with worker IS valid; switch to fanout with 0 roles -> invalid on both).
+	assertSharedWizardInvalidSaveParity(t, hA.sr, psB.sr, recA, recB)
+}
 
-	hA.sr.onSel("hub", true)
-	psB.sr.onSel("hub", true)
-	if hA.sr.title != psB.sr.title || !reflect.DeepEqual(hA.sr.options, psB.sr.options) {
-		t.Fatalf("editor hub differs between entry points:\nA=%q %+v\nB=%q %+v", hA.sr.title, hA.sr.options, psB.sr.title, psB.sr.options)
+func assertSameSelectorPage(t *testing.T, a, b *selectRecorder) {
+	t.Helper()
+	if a.title != b.title {
+		t.Fatalf("selector titles differ: %q vs %q", a.title, b.title)
 	}
+	if !reflect.DeepEqual(a.options, b.options) {
+		t.Fatalf("selector options differ on %q:\nA=%+v\nB=%+v", a.title, a.options, b.options)
+	}
+	if a.current != b.current {
+		t.Fatalf("selector current differs on %q: %q vs %q", a.title, a.current, b.current)
+	}
+}
 
-	// Same model picker from selectModelPageFull and same thinking items.
-	hA.sr.onSel("__add_role__", true)
-	psB.sr.onSel("__add_role__", true)
-	hA.ir.onSub("worker", true)
-	psB.ir.onSub("worker", true)
-	if hA.sr.title != psB.sr.title || !reflect.DeepEqual(hA.sr.options, psB.sr.options) {
-		t.Fatalf("atomic model picker differs between entry points: %q vs %q", hA.sr.title, psB.sr.title)
+func assertSameInputPrompt(t *testing.T, a, b *inputRecorder) {
+	t.Helper()
+	if a.prompt != b.prompt {
+		t.Fatalf("input prompts differ: %q vs %q", a.prompt, b.prompt)
 	}
-	hA.sr.onSel("m2", true)
-	psB.sr.onSel("m2", true)
-	if hA.sr.title != psB.sr.title || !reflect.DeepEqual(hA.sr.options, psB.sr.options) {
-		t.Fatalf("thinking picker differs between entry points: %q vs %q", hA.sr.title, psB.sr.title)
-	}
-	hA.sr.onSel("xhigh", true)
-	psB.sr.onSel("xhigh", true)
-	if !strings.HasPrefix(hA.sr.title, "Role prompt (") || hA.sr.title != psB.sr.title || !reflect.DeepEqual(hA.sr.options, psB.sr.options) || hA.sr.current != psB.sr.current {
-		t.Fatalf("role prompt preset step differs: %q vs %q", hA.sr.title, psB.sr.title)
-	}
-	hA.sr.onSel(rolePromptValueCustom, true)
-	psB.sr.onSel(rolePromptValueCustom, true)
-	if hA.ir.prompt != psB.ir.prompt || !strings.HasPrefix(hA.ir.prompt, "Custom role prompt (") {
-		t.Fatalf("custom role prompt input differs: %q vs %q", hA.ir.prompt, psB.ir.prompt)
-	}
-	hA.ir.onSub("shared worker prompt", true)
-	psB.ir.onSub("shared worker prompt", true)
+}
 
-	// Identical validation on Save (hub template with worker only IS valid; force fanout-with-only-orchestrator invalid on both instead).
-	for _, tc := range []struct {
-		sr *selectRecorder
-	}{
-		{hA.sr}, {psB.sr},
-	} {
-		tc.sr.onSel("topology", true)
-		tc.sr.onSel("fanout", true)
-		// Add orchestrator role so fanout failure specifically tests managed-role rule?
-		// fanout with worker role is valid; remove worker draft via role editor remove -> fanout with 0 roles invalid.
-		tc.sr.onSel("role:worker", true)
-		tc.sr.onSel("remove", true)
-		tc.sr.onSel("yes", true)
+type wizardUI struct {
+	sr *selectRecorder
+	ir *inputRecorder
+}
+
+func assertWizardEntryIDParity(t *testing.T, a, b wizardUI) {
+	t.Helper()
+	if a.ir.prompt != "Template ID:" {
+		t.Fatalf("wizard entry prompt = %q, want Template ID:", a.ir.prompt)
 	}
-	hA.sr.onSel("__save__", true)
-	psB.sr.onSel("__save__", true)
-	if hA.sr.title != psB.sr.title || !strings.Contains(hA.sr.title, "shared-check") {
-		t.Fatalf("validation rejection destination differs: %q vs %q", hA.sr.title, psB.sr.title)
+	assertSameInputPrompt(t, a.ir, b.ir)
+	a.ir.onSub("bad:id", true)
+	b.ir.onSub("bad:id", true)
+	assertSameInputPrompt(t, a.ir, b.ir)
+	if a.ir.prompt != "Template ID:" {
+		t.Fatal("invalid ID advanced past Template ID prompt")
+	}
+	a.ir.onSub("shared-check", true)
+	b.ir.onSub("shared-check", true)
+	assertSameSelectorPage(t, a.sr, b.sr)
+	if a.sr.title != roleListTitle("shared-check") {
+		t.Fatalf("expected roles list first, got %q", a.sr.title)
+	}
+}
+
+func driveBothWizardsToDraftHubParity(t *testing.T, a, b wizardUI) {
+	t.Helper()
+	for _, val := range []string{":done", "hub"} {
+		a.sr.onSel(val, true)
+		b.sr.onSel(val, true)
+		assertSameSelectorPage(t, a.sr, b.sr)
+	}
+	if a.sr.title != "New template shared-check:" {
+		t.Fatalf("expected draft hub after roles Continue + topology, got %q", a.sr.title)
+	}
+}
+
+func driveBothWizardsAddCustomWorker(t *testing.T, a, b wizardUI) {
+	t.Helper()
+	for _, val := range []string{"roles", "__add__", rolePromptValueCustom} {
+		a.sr.onSel(val, true)
+		b.sr.onSel(val, true)
+		if val == rolePromptValueCustom {
+			assertSameInputPrompt(t, a.ir, b.ir)
+		} else {
+			assertSameSelectorPage(t, a.sr, b.sr)
+		}
+	}
+	if a.ir.prompt != "Role name:" {
+		t.Fatalf("expected Role name prompt, got %q", a.ir.prompt)
+	}
+	addCustomWorkerRoleStepsParity(t, a, b)
+}
+
+func addCustomWorkerRoleStepsParity(t *testing.T, a, b wizardUI) {
+	t.Helper()
+	a.ir.onSub("worker", true)
+	b.ir.onSub("worker", true)
+	assertSameSelectorPage(t, a.sr, b.sr)
+	for _, modelOrThink := range []string{"m2", "xhigh"} {
+		a.sr.onSel(modelOrThink, true)
+		b.sr.onSel(modelOrThink, true)
+		assertSameSelectorPage(t, a.sr, b.sr)
+	}
+	if !strings.HasPrefix(a.sr.title, "Role prompt (") {
+		t.Fatalf("expected role prompt picker, got %q", a.sr.title)
+	}
+	a.sr.onSel(rolePromptValueCustom, true)
+	b.sr.onSel(rolePromptValueCustom, true)
+	assertSameInputPrompt(t, a.ir, b.ir)
+	a.ir.onSub("shared worker prompt", true)
+	b.ir.onSub("shared worker prompt", true)
+	assertSameSelectorPage(t, a.sr, b.sr)
+}
+
+func assertSharedWizardInvalidSaveParity(t *testing.T, a, b *selectRecorder, recA, recB *templateWriteRecorder) {
+	t.Helper()
+	for _, sr := range []*selectRecorder{a, b} {
+		sr.onSel("topology", true)
+		sr.onSel("fanout", true)
+		sr.onSel("roles", true)
+		sr.onSel("__delete__role:worker", true)
+		if findSelectorOption(sr.options, "role:worker") != nil {
+			t.Fatal("__delete__ did not remove worker from roles list")
+		}
+		sr.onSel(":done", true)
+	}
+	a.onSel("__save__", true)
+	b.onSel("__save__", true)
+	if a.title != b.title || !strings.Contains(a.title, "shared-check") {
+		t.Fatalf("validation rejection destination differs: %q vs %q", a.title, b.title)
 	}
 	if recA.totalWrites() != 0 || recB.totalWrites() != 0 {
 		t.Fatalf("failed validation wrote config: A=%d B=%d", recA.totalWrites(), recB.totalWrites())

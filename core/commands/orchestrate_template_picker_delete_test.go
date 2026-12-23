@@ -119,8 +119,30 @@ func TestOrchestratePickerDeleteSentinelsScripted(t *testing.T) {
 	chooseCalls := 0
 	onChoose := func(core.Context, OrchestrateInput, string, bool) { chooseCalls++ }
 
-	// Decline delete via "no" keeps row preselected and writes nothing.
 	c.pickNewRunTemplate(*ps.ctx, OrchestrateInput{}, onChoose)
+	scriptedPickerDeclineAndEscapeDelete(t, ps, cfg, rec)
+	assertGuardedDeleteIDsIgnored(t, ps, rec)
+	scriptedPickerConfirmDeleteDefault(t, ps, cfg, rec)
+
+	// Failed save keeps template and reports error flash, still reopens picker.
+	rec.saveErr = errors.New("disk full")
+	ps.sr.onSel("__delete__zeta", true)
+	drainFlashes(t, ps.ctx)
+	ps.sr.onSel("yes", true)
+	if _, ok := cfg.Orchestrator.Templates["zeta"]; !ok {
+		t.Error("failed save removed template from live config")
+	}
+	if ps.sr.title != "Orchestration template:" {
+		t.Errorf("failed delete did not reopen picker: %q", ps.sr.title)
+	}
+	if chooseCalls != 0 || b.rt != nil {
+		t.Errorf("delete path started a run: calls=%d rt=%v", chooseCalls, b.rt)
+	}
+}
+
+func scriptedPickerDeclineAndEscapeDelete(t *testing.T, ps *pickerScript, cfg *config.Config, rec *templateWriteRecorder) {
+	t.Helper()
+	// Decline delete via "no" keeps row preselected and writes nothing.
 	ps.sr.onSel("__delete__alpha", true)
 	if ps.sr.title != "Delete template alpha?" || ps.sr.current != "no" {
 		t.Fatalf("expected delete confirm defaulting to no, got title=%q current=%q", ps.sr.title, ps.sr.current)
@@ -139,15 +161,20 @@ func TestOrchestratePickerDeleteSentinelsScripted(t *testing.T) {
 	if ps.sr.title != "Orchestration template:" || ps.sr.current != "alpha" || rec.totalWrites() != 0 {
 		t.Fatalf("escape on delete confirm failed: title=%q current=%q writes=%d", ps.sr.title, ps.sr.current, rec.totalWrites())
 	}
+}
 
-	// Guarded non-template ids never open confirm or write.
+func assertGuardedDeleteIDsIgnored(t *testing.T, ps *pickerScript, rec *templateWriteRecorder) {
+	t.Helper()
 	for _, bad := range []string{"__delete__", "__delete__:legacy", "__delete__:new", "__delete____add__"} {
 		ps.sr.onSel(bad, true)
 		if ps.sr.title != "Orchestration template:" || rec.totalWrites() != 0 {
 			t.Fatalf("guarded id %q opened confirm or wrote: title=%q writes=%d", bad, ps.sr.title, rec.totalWrites())
 		}
 	}
+}
 
+func scriptedPickerConfirmDeleteDefault(t *testing.T, ps *pickerScript, cfg *config.Config, rec *templateWriteRecorder) {
+	t.Helper()
 	// Confirming delete of the default template clears default_template atomically.
 	ps.sr.onSel("__delete__review", true)
 	ps.sr.onSel("yes", true)
@@ -165,21 +192,6 @@ func TestOrchestratePickerDeleteSentinelsScripted(t *testing.T) {
 	}
 	if !flashesContain(drainFlashes(t, ps.ctx), `Template "review" deleted.`) {
 		t.Error("confirmed delete missing confirmation flash")
-	}
-
-	// Failed save keeps template and reports error flash, still reopens picker.
-	rec.saveErr = errors.New("disk full")
-	ps.sr.onSel("__delete__zeta", true)
-	drainFlashes(t, ps.ctx)
-	ps.sr.onSel("yes", true)
-	if _, ok := cfg.Orchestrator.Templates["zeta"]; !ok {
-		t.Error("failed save removed template from live config")
-	}
-	if ps.sr.title != "Orchestration template:" {
-		t.Errorf("failed delete did not reopen picker: %q", ps.sr.title)
-	}
-	if chooseCalls != 0 || b.rt != nil {
-		t.Errorf("delete path started a run: calls=%d rt=%v", chooseCalls, b.rt)
 	}
 }
 
@@ -209,6 +221,7 @@ func TestOrchestratePickerAddSentinelLaunchesWizardAndReturns(t *testing.T) {
 	// Complete creation via "__add__" -> saved template preselected in picker.
 	ps.sr.onSel("__add__", true)
 	ps.ir.onSub("plus-made", true)
+	ps.sr.onSel(":done", true)
 	ps.sr.onSel("fanout", true)
 	addPickerWizardRole(t, ps, "worker", "m2", "low")
 	ps.sr.onSel("__save__", true)
@@ -245,17 +258,26 @@ func TestOrchestratePickerRealSelectorKeysAddAndDelete(t *testing.T) {
 	if d.title != "Orchestration template:" || d.sel.SelectedValue() != "review" {
 		t.Fatalf("expected picker on review, got title=%q selected=%q", d.title, d.sel.SelectedValue())
 	}
+	assertRealSelectorActionRowsIgnoreDelete(t, d)
+	assertRealSelectorMinusCancelKeepsAlpha(t, d, cfg, rec)
+	assertRealSelectorDeleteKeyDeletesAlpha(t, d, func() string { return chosen })
+}
+
+func assertRealSelectorActionRowsIgnoreDelete(t *testing.T, d *syncSelectorDriver) {
+	t.Helper()
 	// '-' and Delete on action rows are consumed without closing the selector.
-	d.moveTo(t, orchestratePickerNewValue)
-	d.assertNoEmitOn(t, "-")
-	d.assertNoEmitOn(t, tui.KeyDelete)
-	d.moveTo(t, orchestratePickerLegacyValue)
-	d.assertNoEmitOn(t, "-")
-	d.assertNoEmitOn(t, tui.KeyDelete)
+	for _, v := range []string{orchestratePickerNewValue, orchestratePickerLegacyValue} {
+		d.moveTo(t, v)
+		d.assertNoEmitOn(t, "-")
+		d.assertNoEmitOn(t, tui.KeyDelete)
+	}
 	if d.title != "Orchestration template:" {
 		t.Fatalf("action row delete navigated away to %q", d.title)
 	}
+}
 
+func assertRealSelectorMinusCancelKeepsAlpha(t *testing.T, d *syncSelectorDriver, cfg *config.Config, rec *templateWriteRecorder) {
+	t.Helper()
 	// '-' on a real template opens confirm; Enter on default "no" cancels and
 	// lands back on the picker with that template highlighted.
 	d.moveTo(t, "alpha")
@@ -270,7 +292,10 @@ func TestOrchestratePickerRealSelectorKeysAddAndDelete(t *testing.T) {
 	if _, ok := cfg.Orchestrator.Templates["alpha"]; !ok || rec.totalWrites() != 0 {
 		t.Fatal("cancel via Enter deleted alpha")
 	}
+}
 
+func assertRealSelectorDeleteKeyDeletesAlpha(t *testing.T, d *syncSelectorDriver, getChosen func() string) {
+	t.Helper()
 	// Delete key on alpha -> navigate to "yes" -> Enter deletes and reopens picker.
 	d.press(t, tui.KeyDelete)
 	if d.title != "Delete template alpha?" {
@@ -287,7 +312,7 @@ func TestOrchestratePickerRealSelectorKeysAddAndDelete(t *testing.T) {
 	if d.sel.SelectedValue() != "review" {
 		t.Errorf("after deleting non-default alpha, expected highlight fallback review, got %q", d.sel.SelectedValue())
 	}
-	if chosen != "" {
+	if chosen := getChosen(); chosen != "" {
 		t.Errorf("delete key flow chose a template to run: %q", chosen)
 	}
 	if !strings.Contains(strings.Join(d.sel.Render(120), "\n"), "- delete") {

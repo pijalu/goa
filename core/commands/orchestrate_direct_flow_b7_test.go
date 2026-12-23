@@ -288,8 +288,12 @@ func TestB7ManageConfigSubpagesEscReturnToManage(t *testing.T) {
 
 func addDraftRoleWithPrompt(t *testing.T, h *templateMenuHarness, name, model, thinking, prompt string) {
 	t.Helper()
-	h.sr.onSel("__add_role__", true)
-	h.ir.onSub(name, true)
+	onHub := strings.HasPrefix(h.sr.title, "New template ") || strings.HasPrefix(h.sr.title, "Edit template ")
+	if onHub {
+		h.sr.onSel("roles", true)
+	}
+	h.sr.onSel("__add__", true)
+	chooseDropdownRole(t, h.sr, h.ir, name)
 	h.sr.onSel(model, true)
 	h.sr.onSel(thinking, true)
 	if h.sr.title != "Role prompt ("+name+"):" {
@@ -297,6 +301,12 @@ func addDraftRoleWithPrompt(t *testing.T, h *templateMenuHarness, name, model, t
 	}
 	h.sr.onSel(rolePromptValueCustom, true)
 	h.ir.onSub(prompt, true)
+	if !strings.HasPrefix(h.sr.title, "Template roles (") {
+		t.Fatalf("expected roles list after adding role, got %q", h.sr.title)
+	}
+	if onHub {
+		h.sr.onSel(":done", true)
+	}
 }
 
 func openBuiltInDefaultOverrideDraft(t *testing.T, h *templateMenuHarness) {
@@ -318,6 +328,9 @@ func openBuiltInDefaultOverrideDraft(t *testing.T, h *templateMenuHarness) {
 		t.Fatal("template editor hub missing entry_role row")
 	}
 	addDraftRoleWithPrompt(t, h, "researcher", config.ModelMain, "high", "Research constraints only; never edit files.")
+	if h.sr.title != "Edit template default:" {
+		t.Fatalf("expected back on default template hub after role add, got %q", h.sr.title)
+	}
 	h.sr.onSel("entry_role", true)
 	if h.sr.title != "Template request role (default):" {
 		t.Fatalf("entry_role picker title = %q", h.sr.title)

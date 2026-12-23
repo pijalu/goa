@@ -13,123 +13,63 @@ import (
 	"github.com/pijalu/goa/tui"
 )
 
-// orchestrator_template_role_editor.go — draft role add/edit/remove pages.
-// Every operation mutates only e.draft.Roles. Provider and model are always
-// chosen together via pickRoleModel; unknown models are never added to
-// the model catalog and never saved into a partial role.
-
-// --- add new role: name -> atomic model -> thinking -> prompt ----------------
-
-func (e *templateEditor) promptAddRoleName() {
-	e.m.current = e.promptAddRoleName
-	e.m.ctx.ShowInput("Role name:", "", func(value string, ok bool) {
-		if !ok {
-			e.showHub()
-			return
-		}
-		if err := e.checkNewRoleName(value); err != nil {
-			e.flashErr("Invalid role name", err)
-			e.showHub()
-			return
-		}
-		e.pickNewRoleModel(strings.ToLower(value))
-	})
-}
+// orchestrator_template_role_editor.go — draft role validation and per-role
+// edit/remove pages. Every operation mutates only e.draft.Roles. Provider and
+// model are always chosen together via pickRoleModelCallback; unknown models are
+// never added to the model catalog and never saved into a partial role.
+// Navigation is closure-driven (back / reopen) so pages render exactly once and
+// per-role Back returns to the roles list (or hub for direct callers).
 
 func (e *templateEditor) checkNewRoleName(name string) error {
 	if err := config.ValidateOrchestratorRoleName(name); err != nil {
 		return err
 	}
 	canonical := config.CanonicalOrchestratorRoleName(name)
-	for existing := range e.draft.Roles {
-		if config.CanonicalOrchestratorRoleName(existing) == canonical {
-			return fmt.Errorf("role %q already exists in this template (role names are case-insensitive)", existing)
+	if e.draftHasCanonicalRole(canonical) {
+		for existing := range e.draft.Roles {
+			if config.CanonicalOrchestratorRoleName(existing) == canonical {
+				return fmt.Errorf("role %q already exists in this template (role names are case-insensitive)", existing)
+			}
 		}
 	}
 	return nil
 }
 
-// pickNewRoleModel uses the callback-only model picker so confirming or
-// cancelling never re-renders the hub selector before this callback runs.
-func (e *templateEditor) pickNewRoleModel(name string) {
-	e.m.current = func() { e.pickNewRoleModel(name) }
-	e.m.pickRoleModelCallback("Role model ("+name+"):", config.ModelMain, func(modelID, providerID string, ok bool) {
-		if !ok {
-			e.showHub()
-			return
-		}
-		role, valid := e.m.resolveCatalogRoleModel(modelID, providerID)
-		if !valid {
-			e.showHub()
-			return
-		}
-		e.pickNewRoleThinking(name, role)
-	})
-}
-
-func (e *templateEditor) pickNewRoleThinking(name string, pending config.OrchestratorRole) {
-	e.m.current = func() { e.pickNewRoleThinking(name, pending) }
-	items, cur := templateThinkingItems()
-	e.m.ctx.SelectOption("Role thinking level ("+name+"):", items, cur, func(v string, ok bool) {
-		if !ok || v == "" {
-			e.showHub()
-			return
-		}
-		pending.ThinkingLevel = normalizeThinkingSelection(v)
-		e.promptNewRoleInstructions(name, pending)
-	})
-}
-
-// promptNewRoleInstructions offers the prepopulated prompt presets for the role
-// (a role = a prompt). Cancelling returns to the hub WITHOUT adding the role.
-func (e *templateEditor) promptNewRoleInstructions(name string, pending config.OrchestratorRole) {
-	e.m.current = func() { e.promptNewRoleInstructions(name, pending) }
-	pickRolePromptPreset(e.m.ctx, promptDirForConfig(e.m.ctx.Config), name, pending.Prompt, func(presetKey, value string, ok bool) {
-		if !ok {
-			e.showHub()
-			return
-		}
-		pending.Prompt = strings.TrimSpace(value)
-		if presetKey != "" && len(pending.AllowedTools) == 0 {
-			pending.AllowedTools = rolePresetSuggestedTools(presetKey)
-		}
-		if e.draft.Roles == nil {
-			e.draft.Roles = make(map[string]config.OrchestratorRole)
-		}
-		e.draft.Roles[name] = pending
-		e.showHub()
-	})
-}
-
 // --- edit existing draft role -------------------------------------------------
 
-func (e *templateEditor) showRoleEditor(name string) {
+func (e *templateEditor) showRoleEditorWithBack(name string, back func(), backLabel string) {
+	if back == nil {
+		back = e.showHub
+	}
 	role, exists := e.draft.Roles[name]
 	if !exists {
 		e.m.flash(fmt.Sprintf("Role %q not found in template draft.", name))
-		e.showHub()
+		back()
 		return
 	}
-	page := func() { e.showRoleEditor(name) }
-	e.m.current = page
+	if backLabel == "" {
+		backLabel = "Back to template draft"
+	}
+	reopen := func() { e.showRoleEditorWithBack(name, back, backLabel) }
+	e.m.current = reopen
 	items := []tui.SelectorItem{
-		{Value: "model", Label: "Model & provider", Description: formatBindingLabel(role), PreserveOrder: true},
-		{Value: "thinking", Label: "Thinking level", Description: thinkingLabel(role.ThinkingLevel), PreserveOrder: true},
-		{Value: "prompt", Label: "Instructions / prompt", Description: promptSummary(role.Prompt), PreserveOrder: true},
-		{Value: "tools", Label: "Allowed tools", Description: toolsSummary(role.AllowedTools), PreserveOrder: true},
-		{Value: "context_window", Label: "Context window", Description: optionalIntLabel(role.ContextWindow), PreserveOrder: true},
-		{Value: "max_tokens", Label: "Max tokens", Description: optionalIntLabel(role.MaxTokens), PreserveOrder: true},
-		{Value: "remove", Label: "Remove role", Description: name, PreserveOrder: true},
-		{Value: "back", Label: "Back to template draft", Description: "return without removing role from draft", PreserveOrder: true},
+		{Value: "model", Label: "Model & provider", Description: formatBindingLabel(role), PreserveOrder: true, NonDeletable: true},
+		{Value: "thinking", Label: "Thinking level", Description: thinkingLabel(role.ThinkingLevel), PreserveOrder: true, NonDeletable: true},
+		{Value: "prompt", Label: "Instructions / prompt", Description: promptSummary(role.Prompt), PreserveOrder: true, NonDeletable: true},
+		{Value: "tools", Label: "Allowed tools", Description: toolsSummary(role.AllowedTools), PreserveOrder: true, NonDeletable: true},
+		{Value: "context_window", Label: "Context window", Description: optionalIntLabel(role.ContextWindow), PreserveOrder: true, NonDeletable: true},
+		{Value: "max_tokens", Label: "Max tokens", Description: optionalIntLabel(role.MaxTokens), PreserveOrder: true, NonDeletable: true},
+		{Value: "remove", Label: "Remove role", Description: name, PreserveOrder: true, NonDeletable: true},
+		{Value: "back", Label: backLabel, Description: "return without removing role from draft", PreserveOrder: true, NonDeletable: true},
 	}
 	e.m.ctx.SelectOption("Role "+name+":", items, "", func(field string, ok bool) {
-		e.onRoleEditorField(name, role, field, ok)
+		e.onRoleEditorField(name, role, field, ok, back, reopen)
 	})
 }
 
-func (e *templateEditor) onRoleEditorField(name string, role config.OrchestratorRole, field string, ok bool) {
+func (e *templateEditor) onRoleEditorField(name string, role config.OrchestratorRole, field string, ok bool, back, reopen func()) {
 	if !ok || field == "" || field == "back" {
-		e.showHub()
+		back()
 		return
 	}
 	switch field {
@@ -138,22 +78,22 @@ func (e *templateEditor) onRoleEditorField(name string, role config.Orchestrator
 			if ok {
 				e.applyExistingRoleModel(name, modelID, providerID)
 			}
-			e.showRoleEditor(name)
+			reopen()
 		})
 	case "thinking":
-		e.pickExistingRoleThinking(name)
+		e.pickExistingRoleThinking(name, reopen)
 	case "prompt":
-		e.pickDraftRolePrompt(name)
+		e.pickDraftRolePrompt(name, reopen)
 	case "tools":
 		e.promptRoleText(name, "Allowed tools (comma-separated, empty = default):", strings.Join(role.AllowedTools, ", "), func(r *config.OrchestratorRole, v string) {
 			r.AllowedTools = splitTrim(v, ",")
-		})
+		}, reopen)
 	case "context_window":
-		e.promptRoleIntDraft(name, "Context window (tokens, 0 = model default):", role.ContextWindow, func(r *config.OrchestratorRole, n int) { r.ContextWindow = n })
+		e.promptRoleIntDraft(name, "Context window (tokens, 0 = model default):", role.ContextWindow, func(r *config.OrchestratorRole, n int) { r.ContextWindow = n }, reopen)
 	case "max_tokens":
-		e.promptRoleIntDraft(name, "Max tokens (0 = model default):", role.MaxTokens, func(r *config.OrchestratorRole, n int) { r.MaxTokens = n })
+		e.promptRoleIntDraft(name, "Max tokens (0 = model default):", role.MaxTokens, func(r *config.OrchestratorRole, n int) { r.MaxTokens = n }, reopen)
 	case "remove":
-		e.confirmRemoveDraftRole(name)
+		e.confirmRemoveDraftRole(name, back, reopen)
 	}
 }
 
@@ -171,8 +111,8 @@ func (e *templateEditor) applyExistingRoleModel(name, modelID, providerID string
 	e.draft.Roles[name] = role
 }
 
-func (e *templateEditor) pickExistingRoleThinking(name string) {
-	e.m.current = func() { e.pickExistingRoleThinking(name) }
+func (e *templateEditor) pickExistingRoleThinking(name string, reopen func()) {
+	e.m.current = func() { e.pickExistingRoleThinking(name, reopen) }
 	role := e.draft.Roles[name]
 	items, _ := templateThinkingItems()
 	e.m.ctx.SelectOption("Role thinking level ("+name+"):", items, thinkingPickerCurrent(role.ThinkingLevel), func(v string, ok bool) {
@@ -180,12 +120,12 @@ func (e *templateEditor) pickExistingRoleThinking(name string) {
 			role.ThinkingLevel = normalizeThinkingSelection(v)
 			e.draft.Roles[name] = role
 		}
-		e.showRoleEditor(name)
+		reopen()
 	})
 }
 
-func (e *templateEditor) pickDraftRolePrompt(name string) {
-	e.m.current = func() { e.pickDraftRolePrompt(name) }
+func (e *templateEditor) pickDraftRolePrompt(name string, reopen func()) {
+	e.m.current = func() { e.pickDraftRolePrompt(name, reopen) }
 	role := e.draft.Roles[name]
 	pickRolePromptPreset(e.m.ctx, promptDirForConfig(e.m.ctx.Config), name, role.Prompt, func(_ string, value string, ok bool) {
 		if ok {
@@ -194,12 +134,12 @@ func (e *templateEditor) pickDraftRolePrompt(name string) {
 				e.draft.Roles[name] = r
 			}
 		}
-		e.showRoleEditor(name)
+		reopen()
 	})
 }
 
-func (e *templateEditor) promptRoleText(name, title, current string, set func(*config.OrchestratorRole, string)) {
-	e.m.current = func() { e.promptRoleText(name, title, current, set) }
+func (e *templateEditor) promptRoleText(name, title, current string, set func(*config.OrchestratorRole, string), reopen func()) {
+	e.m.current = func() { e.promptRoleText(name, title, current, set, reopen) }
 	e.m.ctx.ShowInput(title, current, func(value string, ok bool) {
 		if ok {
 			if r, exists := e.draft.Roles[name]; exists {
@@ -207,12 +147,12 @@ func (e *templateEditor) promptRoleText(name, title, current string, set func(*c
 				e.draft.Roles[name] = r
 			}
 		}
-		e.showRoleEditor(name)
+		reopen()
 	})
 }
 
-func (e *templateEditor) promptRoleIntDraft(name, title string, current int, set func(*config.OrchestratorRole, int)) {
-	e.m.current = func() { e.promptRoleIntDraft(name, title, current, set) }
+func (e *templateEditor) promptRoleIntDraft(name, title string, current int, set func(*config.OrchestratorRole, int), reopen func()) {
+	e.m.current = func() { e.promptRoleIntDraft(name, title, current, set, reopen) }
 	e.m.ctx.ShowInput(title, strconv.Itoa(current), func(value string, ok bool) {
 		if ok {
 			n, err := strconv.Atoi(strings.TrimSpace(value))
@@ -223,23 +163,23 @@ func (e *templateEditor) promptRoleIntDraft(name, title string, current int, set
 				e.draft.Roles[name] = r
 			}
 		}
-		e.showRoleEditor(name)
+		reopen()
 	})
 }
 
-func (e *templateEditor) confirmRemoveDraftRole(name string) {
-	e.m.current = func() { e.confirmRemoveDraftRole(name) }
+func (e *templateEditor) confirmRemoveDraftRole(name string, back, reopen func()) {
+	e.m.current = func() { e.confirmRemoveDraftRole(name, back, reopen) }
 	items := []tui.SelectorItem{
-		{Value: "yes", Label: "Yes, remove role", Description: name},
-		{Value: "no", Label: "No, cancel", Description: "keep role in draft"},
+		{Value: "yes", Label: "Yes, remove role", Description: name, NonDeletable: true},
+		{Value: "no", Label: "No, cancel", Description: "keep role in draft", NonDeletable: true},
 	}
 	e.m.ctx.SelectOption("Remove role "+name+" from draft?", items, "no", func(v string, ok bool) {
 		if ok && v == "yes" {
-			delete(e.draft.Roles, name)
-			e.showHub()
+			e.removeDraftRole(name)
+			back()
 			return
 		}
-		e.showRoleEditor(name)
+		reopen()
 	})
 }
 

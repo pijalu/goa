@@ -57,24 +57,11 @@ func newTestOrchestrateCmd(t *testing.T, b *fakeBuilder) *OrchestrateCommand {
 
 func addPickerWizardRole(t *testing.T, ps *pickerScript, name, model, thinking string) {
 	t.Helper()
-	ps.sr.onSel("__add_role__", true)
-	if ps.ir.prompt != "Role name:" {
-		t.Fatalf("expected Role name prompt, got %q", ps.ir.prompt)
-	}
-	ps.ir.onSub(name, true)
-	ps.sr.onSel(model, true)
-	ps.sr.onSel(thinking, true)
-	if ps.sr.title != "Role prompt ("+name+"):" {
-		t.Fatalf("expected Role prompt preset selector after thinking, got %q", ps.sr.title)
-	}
-	if k := defaultPresetKeyForRole(name); k != "" {
-		ps.sr.onSel(k, true)
-	} else {
-		ps.sr.onSel(rolePromptValueCustom, true)
-		ps.ir.onSub("Prompt for "+name, true)
-	}
+	ps.sr.onSel("roles", true)
+	addRoleOnCurrentRoleList(t, ps.sr, ps.ir, name, model, thinking)
+	ps.sr.onSel(":done", true)
 	if !strings.HasPrefix(ps.sr.title, "New template ") {
-		t.Fatalf("expected return to draft hub after role add, got %q", ps.sr.title)
+		t.Fatalf("expected return to draft hub after role list Done, got %q", ps.sr.title)
 	}
 }
 
@@ -173,28 +160,38 @@ func TestOrchestratePickerPlusNewTemplateFullFlowPreselectsAndWaitsForRun(t *tes
 		t.Fatalf("expected picker open preselecting built-in default, got title=%q current=%q", ps.sr.title, ps.sr.current)
 	}
 
+	drivePickerNewTemplateDraftToSaved(t, ps, rec)
+	assertPickerSavedFreshTeamNoRunYet(t, ps, b, c, cfg, rec)
+	startFreshTeamFromPickerAndAssertRun(t, ps, b, c, cfg)
+}
+
+func drivePickerNewTemplateDraftToSaved(t *testing.T, ps *pickerScript, rec *templateWriteRecorder) {
+	t.Helper()
 	ps.sr.onSel(orchestratePickerNewValue, true)
 	if ps.ir.prompt != "Template ID:" {
 		t.Fatalf("expected Template ID prompt, got %q", ps.ir.prompt)
 	}
 
-	// Invalid ID re-prompts with flash and zero writes.
+	// Invalid ID re-prompts with flash and zero writes; duplicate ID also rejected.
 	drainFlashes(t, ps.ctx)
 	ps.ir.onSub("bad:id", true)
 	if !flashesContain(drainFlashes(t, ps.ctx), "Invalid template ID") || ps.ir.prompt != "Template ID:" {
 		t.Fatal("invalid ID not rejected cleanly at prompt")
 	}
-	// Duplicate ID also rejected.
 	ps.ir.onSub("review", true)
 	drainFlashes(t, ps.ctx)
 	if ps.ir.prompt != "Template ID:" || rec.totalWrites() != 0 {
 		t.Fatal("duplicate ID advanced or wrote config")
 	}
 
-	// Valid ID (surrounding spaces trimmed) -> topology -> shared draft hub.
+	// Valid ID (surrounding spaces trimmed) -> roles list first -> topology -> shared draft hub.
 	ps.ir.onSub("  fresh-team  ", true)
+	if ps.sr.title != roleListTitle("fresh-team") {
+		t.Fatalf("expected roles list after valid ID, got %q", ps.sr.title)
+	}
+	ps.sr.onSel(":done", true)
 	if ps.sr.title != "Template topology:" {
-		t.Fatalf("expected topology picker, got %q", ps.sr.title)
+		t.Fatalf("expected topology picker after roles list Done, got %q", ps.sr.title)
 	}
 	ps.sr.onSel("hub", true)
 	if ps.sr.title != "New template fresh-team:" {
@@ -208,13 +205,13 @@ func TestOrchestratePickerPlusNewTemplateFullFlowPreselectsAndWaitsForRun(t *tes
 	ps.sr.onSel("__default__", true)
 	ps.sr.onSel("set", true)
 	ps.sr.onSel("__save__", true)
+}
 
+func assertPickerSavedFreshTeamNoRunYet(t *testing.T, ps *pickerScript, b *fakeBuilder, c *OrchestrateCommand, cfg *config.Config, rec *templateWriteRecorder) {
+	t.Helper()
 	// Returned to picker with new template preselected — NO run started yet!
-	if ps.sr.title != "Orchestration template:" {
-		t.Fatalf("after wizard save expected return to picker, got %q", ps.sr.title)
-	}
-	if ps.sr.current != "fresh-team" {
-		t.Errorf("picker current (preselect) = %q, want fresh-team", ps.sr.current)
+	if ps.sr.title != "Orchestration template:" || ps.sr.current != "fresh-team" {
+		t.Fatalf("after wizard save picker title=%q current=%q, want fresh-team preselected", ps.sr.title, ps.sr.current)
 	}
 	if b.rt != nil || c.Active.Get() != nil {
 		t.Fatal("creating template auto-started an orchestration run")
@@ -228,7 +225,10 @@ func TestOrchestratePickerPlusNewTemplateFullFlowPreselectsAndWaitsForRun(t *tes
 	if got := selectorValues(ps.sr.options[:5]); !sort.StringsAreSorted(got) || !reflect.DeepEqual(got, []string{"alpha", "default", "fresh-team", "review", "zeta"}) {
 		t.Errorf("picker after creation missing or mis-sorting new ID: %v", selectorValues(ps.sr.options))
 	}
+}
 
+func startFreshTeamFromPickerAndAssertRun(t *testing.T, ps *pickerScript, b *fakeBuilder, c *OrchestrateCommand, cfg *config.Config) {
+	t.Helper()
 	// User explicitly selects the new template -> objective prompt.
 	ps.sr.onSel(ps.sr.current, true)
 	if ps.ir.prompt != "Objective:" {
@@ -269,146 +269,171 @@ func TestOrchestratePickerPlusNewTemplateFullFlowPreselectsAndWaitsForRun(t *tes
 	}
 }
 
+type pickerCancelCase struct {
+	name  string
+	drive func(t *testing.T, ps *pickerScript)
+}
+
 func TestOrchestratePickerNewTemplateCancelPathsCreateNeitherTemplateNorRun(t *testing.T) {
-	cancels := []struct {
-		name  string
-		drive func(ps *pickerScript)
-	}{
-		{"cancel at ID prompt", func(ps *pickerScript) { ps.ir.onSub("", false) }},
-		{"cancel at topology prompt", func(ps *pickerScript) {
+	for _, tc := range pickerCancelPathCases() {
+		t.Run(tc.name, func(t *testing.T) { runOnePickerNewCancelCase(t, tc.drive) })
+	}
+}
+
+func pickerCancelPathCases() []pickerCancelCase {
+	return []pickerCancelCase{
+		{"cancel at ID prompt", func(t *testing.T, ps *pickerScript) { ps.ir.onSub("", false) }},
+		{"cancel at topology prompt", cancelPickerAtTopologyStep},
+		{"escape on create roles list", func(t *testing.T, ps *pickerScript) {
 			ps.ir.onSub("never-saved", true)
 			ps.sr.onSel("", false)
 		}},
-		{"cancel hub with partial draft", func(ps *pickerScript) {
-			ps.ir.onSub("never-saved", true)
-			ps.sr.onSel("hub", true)
-			addPickerWizardRole(t, ps, "worker", "m2", "low")
-			ps.sr.onSel("__cancel__", true)
-		}},
-		{"cancel add role mid-model then cancel hub", func(ps *pickerScript) {
-			ps.ir.onSub("never-saved", true)
-			ps.sr.onSel("fanout", true)
-			ps.sr.onSel("__add_role__", true)
-			ps.ir.onSub("partial-worker", true)
-			ps.sr.onSel("m2", true)
-			// At thinking picker now; cancel it, then cancel hub.
-			ps.sr.onSel("", false)
-			ps.sr.onSel("", false)
-		}},
+		{"cancel hub with partial draft", cancelPickerHubWithPartialDraft},
+		{"cancel add role mid-model then cancel list then cancel hub", cancelPickerMidAddRole},
+	}
+}
+
+func cancelPickerAtTopologyStep(t *testing.T, ps *pickerScript) {
+	ps.ir.onSub("never-saved", true)
+	ps.sr.onSel(":done", true)
+	ps.sr.onSel("", false)
+}
+
+func cancelPickerHubWithPartialDraft(t *testing.T, ps *pickerScript) {
+	ps.ir.onSub("never-saved", true)
+	ps.sr.onSel(":done", true)
+	ps.sr.onSel("hub", true)
+	addPickerWizardRole(t, ps, "worker", "m2", "low")
+	ps.sr.onSel("__cancel__", true)
+}
+
+func cancelPickerMidAddRole(t *testing.T, ps *pickerScript) {
+	ps.ir.onSub("never-saved", true)
+	ps.sr.onSel(":done", true)
+	ps.sr.onSel("fanout", true)
+	ps.sr.onSel("roles", true)
+	ps.sr.onSel("__add__", true)
+	ps.sr.onSel(rolePromptValueCustom, true)
+	ps.ir.onSub("partial-worker", true)
+	ps.sr.onSel("m2", true)
+	// At thinking picker now; cancel it (back to roles list), Esc list (to hub), cancel hub.
+	ps.sr.onSel("", false)
+	ps.sr.onSel("", false)
+	ps.sr.onSel("", false)
+}
+
+func runOnePickerNewCancelCase(t *testing.T, drive func(*testing.T, *pickerScript)) {
+	t.Helper()
+	cfg := templateCatalogFixture()
+	cfg.Orchestrator.DefaultTemplate = "review"
+	before := cfg.DeepCopy()
+	b := &fakeBuilder{}
+	c := newTestOrchestrateCmd(t, b)
+	rec := &templateWriteRecorder{}
+	ps := newPickerScript(cfg)
+	ps.ctx.ConfigSaver = rec
+
+	if err := c.Run(*ps.ctx, []string{"new"}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if ps.sr.current != "review" {
+		t.Fatalf("initial picker current = %q, want review", ps.sr.current)
+	}
+	ps.sr.onSel(orchestratePickerNewValue, true)
+	drive(t, ps)
+
+	if ps.sr.title != "Orchestration template:" || ps.sr.current != "review" {
+		t.Fatalf("cancelled creation picker state = %q cur=%q, want review highlight", ps.sr.title, ps.sr.current)
+	}
+	if rec.totalWrites() != 0 || !reflect.DeepEqual(cfg.Orchestrator, before.Orchestrator) {
+		t.Errorf("cancelled creation persisted template or mutated config: writes=%d", rec.totalWrites())
+	}
+	if b.rt != nil || c.Active.Get() != nil {
+		t.Fatal("cancelled creation started a run")
 	}
 
-	for _, tc := range cancels {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := templateCatalogFixture()
-			cfg.Orchestrator.DefaultTemplate = "review"
-			before := cfg.DeepCopy()
-			b := &fakeBuilder{}
-			c := newTestOrchestrateCmd(t, b)
-			rec := &templateWriteRecorder{}
-			ps := newPickerScript(cfg)
-			ps.ctx.ConfigSaver = rec
-
-			if err := c.Run(*ps.ctx, []string{"new"}); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			// Picker initial highlight = default review.
-			if ps.sr.current != "review" {
-				t.Fatalf("initial picker current = %q, want review", ps.sr.current)
-			}
-			ps.sr.onSel(orchestratePickerNewValue, true)
-			tc.drive(ps)
-
-			if ps.sr.title != "Orchestration template:" {
-				t.Fatalf("cancelled creation did not return to picker: title=%q", ps.sr.title)
-			}
-			if ps.sr.current != "review" {
-				t.Errorf("cancelled creation changed picker highlight to %q, want default review", ps.sr.current)
-			}
-			if rec.totalWrites() != 0 || !reflect.DeepEqual(cfg.Orchestrator, before.Orchestrator) {
-				t.Errorf("cancelled creation persisted template or mutated config: writes=%d", rec.totalWrites())
-			}
-			if b.rt != nil || c.Active.Get() != nil {
-				t.Fatal("cancelled creation started a run")
-			}
-
-			// Now cancel the picker itself: nothing happens.
-			ps.sr.onSel("", false)
-			if b.rt != nil || c.Active.Get() != nil || rec.totalWrites() != 0 {
-				t.Error("cancelled picker created run or wrote config")
-			}
-		})
+	// Now cancel the picker itself: nothing happens.
+	ps.sr.onSel("", false)
+	if b.rt != nil || c.Active.Get() != nil || rec.totalWrites() != 0 {
+		t.Error("cancelled picker created run or wrote config")
 	}
 }
 
 func TestOrchestratePickerWithEmptyCatalogEndToEnd(t *testing.T) {
-	t.Run("create first template from empty catalog picker then run it", func(t *testing.T) {
-		cfg := templateCatalogFixture()
-		cfg.Orchestrator.Templates = nil
-		cfg.Orchestrator.DefaultTemplate = ""
-		b := &fakeBuilder{}
-		c := newTestOrchestrateCmd(t, b)
-		ps := newPickerScript(cfg)
-		ps.ctx.ConfigSaver = &templateWriteRecorder{}
+	t.Run("create first template from empty catalog picker then run it", runEmptyCatalogCreateFirstTemplateCase)
+	t.Run("legacy option from picker ignores default template", runPickerLegacyIgnoresDefaultCase)
+	t.Run("picker selection preserves explicit topology override", runPickerExplicitTopologyOverrideCase)
+}
 
-		if err := c.Run(*ps.ctx, []string{"new"}); err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if findSelectorOption(ps.sr.options, orchestratePickerNewValue) == nil || findSelectorOption(ps.sr.options, orchestratePickerLegacyValue) == nil {
-			t.Fatalf("empty catalog picker missing New or Legacy: %v", selectorValues(ps.sr.options))
-		}
-		ps.sr.onSel(orchestratePickerNewValue, true)
-		ps.ir.onSub("solo-worker", true)
-		ps.sr.onSel("fanout", true)
-		addPickerWizardRole(t, ps, "worker", "m2", "low")
-		ps.sr.onSel("__save__", true)
+func runEmptyCatalogCreateFirstTemplateCase(t *testing.T) {
+	cfg := templateCatalogFixture()
+	cfg.Orchestrator.Templates = nil
+	cfg.Orchestrator.DefaultTemplate = ""
+	b := &fakeBuilder{}
+	c := newTestOrchestrateCmd(t, b)
+	ps := newPickerScript(cfg)
+	ps.ctx.ConfigSaver = &templateWriteRecorder{}
 
-		if ps.sr.title != "Orchestration template:" || ps.sr.current != "solo-worker" {
-			t.Fatalf("expected picker preselecting solo-worker, got %q current=%q", ps.sr.title, ps.sr.current)
-		}
-		if b.rt != nil {
-			t.Fatal("creation started run from empty catalog")
-		}
+	if err := c.Run(*ps.ctx, []string{"new"}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if findSelectorOption(ps.sr.options, orchestratePickerNewValue) == nil || findSelectorOption(ps.sr.options, orchestratePickerLegacyValue) == nil {
+		t.Fatalf("empty catalog picker missing New or Legacy: %v", selectorValues(ps.sr.options))
+	}
+	ps.sr.onSel(orchestratePickerNewValue, true)
+	ps.ir.onSub("solo-worker", true)
+	// Roles list comes first: add worker right there, Continue to topology, then hub.
+	addRoleOnCurrentRoleList(t, ps.sr, ps.ir, "worker", "m2", "low")
+	ps.sr.onSel(":done", true)
+	ps.sr.onSel("fanout", true)
+	ps.sr.onSel("__save__", true)
 
-		ps.sr.onSel("solo-worker", true)
-		ps.ir.onSub("Run fanout objective", true)
-		if b.rt == nil || b.cfg.Roles["worker"].Model != "m2" || b.cfg.Defaults.Topology != "fanout" {
-			t.Fatalf("created template did not run with expected bindings: cfg=%+v", b.cfg)
-		}
-	})
+	if ps.sr.title != "Orchestration template:" || ps.sr.current != "solo-worker" {
+		t.Fatalf("expected picker preselecting solo-worker, got %q current=%q", ps.sr.title, ps.sr.current)
+	}
+	if b.rt != nil {
+		t.Fatal("creation started run from empty catalog")
+	}
 
-	t.Run("legacy option from picker ignores default template", func(t *testing.T) {
-		cfg := templateCatalogFixture()
-		cfg.Orchestrator.DefaultTemplate = "review"
-		b := &fakeBuilder{}
-		c := newTestOrchestrateCmd(t, b)
-		ps := newPickerScript(cfg)
+	ps.sr.onSel("solo-worker", true)
+	ps.ir.onSub("Run fanout objective", true)
+	if b.rt == nil || b.cfg.Roles["worker"].Model != "m2" || b.cfg.Defaults.Topology != "fanout" {
+		t.Fatalf("created template did not run with expected bindings: cfg=%+v", b.cfg)
+	}
+}
 
-		if err := c.Run(*ps.ctx, []string{"new"}); err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		ps.sr.onSel(orchestratePickerLegacyValue, true)
-		ps.ir.onSub("legacy objective", true)
-		if b.rt == nil {
-			t.Fatal("legacy picker option did not start run")
-		}
-		if b.cfg.Roles["legacy-coder"].Model != "m1" {
-			t.Errorf("legacy picker choice did not use legacy roles: %+v", b.cfg.Roles)
-		}
-	})
+func runPickerLegacyIgnoresDefaultCase(t *testing.T) {
+	cfg := templateCatalogFixture()
+	cfg.Orchestrator.DefaultTemplate = "review"
+	b := &fakeBuilder{}
+	c := newTestOrchestrateCmd(t, b)
+	ps := newPickerScript(cfg)
 
-	t.Run("picker selection preserves explicit topology override", func(t *testing.T) {
-		cfg := templateCatalogFixture()
-		b := &fakeBuilder{}
-		c := newTestOrchestrateCmd(t, b)
-		ps := newPickerScript(cfg)
+	if err := c.Run(*ps.ctx, []string{"new"}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	ps.sr.onSel(orchestratePickerLegacyValue, true)
+	ps.ir.onSub("legacy objective", true)
+	if b.rt == nil {
+		t.Fatal("legacy picker option did not start run")
+	}
+	if b.cfg.Roles["legacy-coder"].Model != "m1" {
+		t.Errorf("legacy picker choice did not use legacy roles: %+v", b.cfg.Roles)
+	}
+}
 
-		if err := c.Run(*ps.ctx, []string{"new", "topology=fanout"}); err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		ps.sr.onSel("review", true) // review template topology is hub
-		ps.ir.onSub("fanout override objective", true)
-		if b.rt == nil || b.cfg.Defaults.Topology != "fanout" {
-			t.Fatalf("explicit run topology override lost through picker: topology=%q", b.cfg.Defaults.Topology)
-		}
-	})
+func runPickerExplicitTopologyOverrideCase(t *testing.T) {
+	cfg := templateCatalogFixture()
+	b := &fakeBuilder{}
+	c := newTestOrchestrateCmd(t, b)
+	ps := newPickerScript(cfg)
+
+	if err := c.Run(*ps.ctx, []string{"new", "topology=fanout"}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	ps.sr.onSel("review", true) // review template topology is hub
+	ps.ir.onSub("fanout override objective", true)
+	if b.rt == nil || b.cfg.Defaults.Topology != "fanout" {
+		t.Fatalf("explicit run topology override lost through picker: topology=%q", b.cfg.Defaults.Topology)
+	}
 }

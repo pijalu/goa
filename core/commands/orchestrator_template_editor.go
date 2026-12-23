@@ -88,7 +88,7 @@ func (e *templateEditor) promptNewID() {
 			return
 		}
 		e.draft.ID = id
-		e.pickInitialTopology()
+		e.showRoleList(func() { e.finish(false) }, e.pickInitialTopology, "", roleListContinueDone)
 	})
 }
 
@@ -122,28 +122,15 @@ func (e *templateEditor) pickInitialTopology() {
 
 func (e *templateEditor) showHub() {
 	e.m.current = e.showHub
+	defaultDesc, defaultCompact := e.defaultDraftSummary()
 	items := []tui.SelectorItem{
 		{Value: "topology", Label: "Topology", Description: e.draft.Topology, PreserveOrder: true, NonDeletable: true},
 		{Value: "entry_role", Label: "Request role (entry_role)", Description: entryRoleLabel(e.draft.EntryRole), PreserveOrder: true, NonDeletable: true},
+		{Value: "roles", Label: "Roles", Description: rolesHubSummary(e.draft.Roles), PreserveOrder: true, NonDeletable: true},
+		tui.SelectorItem{Value: "__default__", Label: "Default template", Description: defaultDesc, CompactDescription: defaultCompact, PreserveOrder: true, NonDeletable: true},
+		tui.SelectorItem{Value: "__save__", Label: "Save template", Description: "validate and save template", PreserveOrder: true, NonDeletable: true},
+		tui.SelectorItem{Value: "__cancel__", Label: "Cancel", Description: "discard changes without saving", PreserveOrder: true, NonDeletable: true},
 	}
-	for _, name := range sortedTemplateRoleNames(e.draft.Roles) {
-		role := e.draft.Roles[name]
-		items = append(items, tui.SelectorItem{
-			Value:              "role:" + name,
-			Label:              "Role: " + name,
-			Description:        formatRoleSummary(role),
-			CompactDescription: formatBindingLabel(role),
-			SearchLabel:        "role " + name + " " + formatRoleSummary(role),
-			PreserveOrder:      true,
-		})
-	}
-	defaultDesc, defaultCompact := e.defaultDraftSummary()
-	items = append(items,
-		tui.SelectorItem{Value: "__add_role__", Label: "+ Add role", Description: "add a role binding to the draft", PreserveOrder: true},
-		tui.SelectorItem{Value: "__default__", Label: "Default template", Description: defaultDesc, CompactDescription: defaultCompact, PreserveOrder: true},
-		tui.SelectorItem{Value: "__save__", Label: "Save template", Description: "validate and save template", PreserveOrder: true},
-		tui.SelectorItem{Value: "__cancel__", Label: "Cancel", Description: "discard changes without saving", PreserveOrder: true},
-	)
 	kind := "Edit"
 	if e.draft.IsNew {
 		kind = "New"
@@ -176,17 +163,12 @@ func (e *templateEditor) onHubSelected(v string, ok bool) {
 		e.pickTopologyField()
 	case "entry_role":
 		e.pickEntryRoleField()
-	case "__add_role__":
-		e.promptAddRoleName()
+	case "roles":
+		e.showRoleList(e.showHub, nil, "", roleListDefaultDone)
 	case "__default__":
 		e.pickDefaultMode()
 	case "__save__":
 		e.saveDraft()
-	default:
-		if strings.HasPrefix(v, "role:") {
-			name := strings.TrimPrefix(v, "role:")
-			e.showRoleEditor(name)
-		}
 	}
 }
 
