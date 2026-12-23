@@ -53,14 +53,17 @@ func (s *agentStreamState) endSegment() {
 // agentStreamRegistry owns per-agent streaming state. It is only non-nil during
 // orchestration; the main-agent path ignores it.
 type agentStreamRegistry struct {
-	mu      sync.Mutex
-	streams map[string]*agentStreamState // key = agentID
+	mu          sync.Mutex
+	streams     map[string]*agentStreamState // key = agentID
+	finished    map[string]bool              // agentIDs whose agent_finished was applied
+	runFinished bool                         // source run finished (run_finished / src.Done)
 }
 
 // newAgentStreamRegistry returns an empty registry.
 func newAgentStreamRegistry() *agentStreamRegistry {
 	return &agentStreamRegistry{
-		streams: map[string]*agentStreamState{},
+		streams:  map[string]*agentStreamState{},
+		finished: map[string]bool{},
 	}
 }
 
@@ -74,6 +77,9 @@ func (r *agentStreamRegistry) begin(role, agentID string) *agentStreamState {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.runFinished || r.finished[agentID] {
+		return nil
+	}
 	if s, ok := r.streams[agentID]; ok {
 		return s
 	}
@@ -123,17 +129,66 @@ func (r *agentStreamRegistry) get(agentID string) *agentStreamState {
 }
 
 // end closes any open segment for agentID and removes the stream so the label
-// can be reused for a later agent of the same role.
+// can be reused for a later agent of the same role. Records the handle as
+// finished so late deltas for this agent turn never re-open a stream or status.
 func (r *agentStreamRegistry) end(agentID string) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if s, ok := r.streams[agentID]; ok {
+	r.finished[agentID] = true
+	s, ok := r.streams[agentID]
+	if ok {
 		s.endSegment()
 		delete(r.streams, agentID)
 	}
+	r.mu.Unlock()
+	if ok && s.tracker != nil {
+		// A finished/cancelled agent turn never receives further tool results:
+		// mark still-running tool widgets interrupted (✗) so no ⣾ spinner hangs.
+		s.tracker.FailAll()
+	}
+}
+
+// markRunFinished records that the source run finished (run_finished / src.Done).
+func (r *agentStreamRegistry) markRunFinished() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.runFinished = true
+	var trackers []*tooltracker.Tracker
+	for id, s := range r.streams {
+		if s.tracker != nil {
+			trackers = append(trackers, s.tracker)
+		}
+		s.endSegment()
+		delete(r.streams, id)
+	}
+	r.mu.Unlock()
+	for _, tr := range trackers {
+		tr.FailAll()
+	}
+}
+
+// isRunFinished reports whether the source run has finished.
+func (r *agentStreamRegistry) isRunFinished() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.runFinished
+}
+
+// activeCount returns how many unfinished agent streams remain open.
+func (r *agentStreamRegistry) activeCount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.streams)
 }
 
 // reconcileAgentContent snaps an agent's displayed content to the authoritative
@@ -215,7 +270,7 @@ func (a *App) endAgentStream(agentID string) {
 }
 
 func (a *App) handleAgentThinking(agentID, text string, isDelta bool) {
-	if a.subs.agentStreams == nil || a.subs.chat == nil {
+	if a.subs.agentStreams == nil || a.subs.chat == nil || a.subs.agentStreams.isRunFinished() {
 		return
 	}
 	if a.subs.cfg != nil && !a.subs.cfg.TUI.Transparency.ShowThinking {
@@ -241,13 +296,11 @@ func (a *App) handleAgentThinking(agentID, text string, isDelta bool) {
 	} else {
 		a.subs.chat.UpdateAgentThinking(state.label, state.thinking.String())
 	}
-	if a.subs.statusMsg != nil {
-		a.subs.statusMsg.Show(state.label + " thinking...")
-	}
+	a.showAgentStreamStatus(state.label + " thinking...")
 }
 
 func (a *App) handleAgentContent(agentID, text string, isDelta bool) {
-	if a.subs.agentStreams == nil || a.subs.chat == nil {
+	if a.subs.agentStreams == nil || a.subs.chat == nil || a.subs.agentStreams.isRunFinished() {
 		return
 	}
 	state := a.subs.agentStreams.get(agentID)
@@ -277,13 +330,11 @@ func (a *App) handleAgentContent(agentID, text string, isDelta bool) {
 	} else {
 		a.subs.chat.UpdateAgentContent(state.label, state.content.String())
 	}
-	if a.subs.statusMsg != nil {
-		a.subs.statusMsg.Show(state.label + " answering...")
-	}
+	a.showAgentStreamStatus(state.label + " answering...")
 }
 
 func (a *App) handleAgentToolCall(agentID, name, input, callID string, isDelta bool) {
-	if a.subs.agentStreams == nil || a.subs.chat == nil {
+	if a.subs.agentStreams == nil || a.subs.chat == nil || a.subs.agentStreams.isRunFinished() {
 		return
 	}
 	state := a.subs.agentStreams.get(agentID)
@@ -321,14 +372,36 @@ func (a *App) agentTracker(state *agentStreamState) *tooltracker.Tracker {
 
 // showToolStatus updates the status bar to identify the tool being called.
 func (a *App) showToolStatus(state *agentStreamState, name string) {
-	if a.subs.statusMsg == nil {
-		return
-	}
 	// Include the tool name so the spinner identifies which tool the agent
 	// is invoking (e.g. "coder tool calling: bash"), not just the generic
 	// "tool calling". Keeps the "tool calling" substring so existing
 	// footer/status assertions still match.
-	a.subs.statusMsg.Show(state.label + " tool calling: " + name)
+	a.showAgentStreamStatus(state.label + " tool calling: " + name)
+}
+
+// showAgentStreamStatus updates the shared status spinner for an orchestrator
+// stream unless the source run already finished. Late chunks arriving after
+// run_finished must never resurrect a cleared spinner.
+func (a *App) showAgentStreamStatus(text string) {
+	if a.subs.statusMsg == nil {
+		return
+	}
+	if a.subs.agentStreams != nil && a.subs.agentStreams.isRunFinished() {
+		return
+	}
+	a.subs.statusMsg.Show(text)
+}
+
+// clearSpinnerIfNoActiveStreams hides the status spinner once an agent finishes
+// and no other unfinished agent streams remain (run still active).
+func (a *App) clearSpinnerIfNoActiveStreams() {
+	if a.subs.statusMsg == nil || a.subs.agentStreams == nil {
+		return
+	}
+	if a.subs.agentStreams.isRunFinished() || a.subs.agentStreams.activeCount() > 0 {
+		return
+	}
+	a.subs.statusMsg.Clear()
 }
 
 func (a *App) handleAgentToolResult(agentID, callID, text string, ok bool) {

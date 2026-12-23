@@ -45,15 +45,73 @@ func (s *SteeringChrome) Add(text string) {
 		s.inner = newSteeringPending(text)
 		return
 	}
-	s.inner.SetMessages(append(s.inner.Messages(), text))
+	s.inner.SetMessages(append(s.Messages(), text))
+}
+
+// Messages returns a copy of the pending steering texts in FIFO order.
+// Mutating the returned slice never mutates the chrome state.
+func (s *SteeringChrome) Messages() []string {
+	if s == nil || s.inner == nil {
+		return nil
+	}
+	return append([]string(nil), s.inner.Messages()...)
+}
+
+// RemoveOldest removes the oldest pending steering message (FIFO pop).
+// Reports whether an item was removed. When the last item is removed, the
+// bubble is cleared so Render returns zero rows.
+func (s *SteeringChrome) RemoveOldest() bool {
+	if s == nil || s.inner == nil {
+		return false
+	}
+	msgs := s.inner.Messages()
+	if len(msgs) == 0 {
+		s.inner = nil
+		return false
+	}
+	s.setMessages(msgs[1:])
+	return true
+}
+
+// RemoveMatching removes the first (FIFO) pending message equal to text and
+// reports whether a match was removed. Non-matching text leaves the queue
+// untouched; callers wanting "match first, else oldest" compose this with
+// RemoveOldest. Frees the bubble when the last item is removed.
+func (s *SteeringChrome) RemoveMatching(text string) bool {
+	if s == nil || s.inner == nil {
+		return false
+	}
+	msgs := s.inner.Messages()
+	for i, m := range msgs {
+		if m == text {
+			rest := make([]string, 0, len(msgs)-1)
+			rest = append(rest, msgs[:i]...)
+			rest = append(rest, msgs[i+1:]...)
+			s.setMessages(rest)
+			return true
+		}
+	}
+	return false
+}
+
+func (s *SteeringChrome) setMessages(msgs []string) {
+	if len(msgs) == 0 {
+		s.inner = nil
+		return
+	}
+	s.inner.SetMessages(msgs)
 }
 
 // Clear removes the pending steering bubble, if any. The component then
 // renders zero rows, freeing the chrome band.
-func (s *SteeringChrome) Clear() { s.inner = nil }
+func (s *SteeringChrome) Clear() {
+	if s != nil {
+		s.inner = nil
+	}
+}
 
 // HasPending reports whether a pending steering bubble is present.
-func (s *SteeringChrome) HasPending() bool { return s.inner != nil }
+func (s *SteeringChrome) HasPending() bool { return s != nil && s.inner != nil }
 
 // HandleInput is a no-op: the bubble is display-only.
 func (s *SteeringChrome) HandleInput(string) {}

@@ -295,6 +295,9 @@ func (r *Runtime) Run(ctx context.Context, objective string) error {
 	}
 
 	cancelled := errors.Is(runCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled)
+	if cancelled {
+		r.drainPendingAfterCancel(cancelDrainGraceTimeout)
+	}
 	r.emit(Event{Type: EventRunFinished, Payload: map[string]any{"ok": err == nil && !cancelled, "cancelled": cancelled}})
 	r.telemetry.Track(TelemetryRunFinished, map[string]any{"ok": err == nil && !cancelled, "cancelled": cancelled})
 	r.finalizeGoal(err == nil && !cancelled, runFinishReason(err))

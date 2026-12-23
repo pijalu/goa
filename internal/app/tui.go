@@ -15,6 +15,7 @@ import (
 
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
+	"github.com/pijalu/goa/core/orchestrator"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/ansi"
@@ -76,6 +77,7 @@ func headerFrom(projectDir string) *tui.Header {
 func (a *App) createTUIComponents() (*tui.TUI, *tui.ChatViewport, *orchpanel.AgentContent, *orchpanel.AgentTabBar, *agentctx.AgentTabBar, *tui.StatusMsg, *goaltui.Bubble, *tui.SteeringChrome, *tui.Editor, *tui.Footer, *bgpanel.Panel) {
 	ft := a.createTerminal()
 	engine := tui.NewTUI(ft)
+	registerEmergencyTerminalRestore(engine.Stop)
 	a.configureRenderTrace(engine)
 	a.initTitleController(engine)
 	// T1: construct the main agent as an AgentTranscript owned by the
@@ -251,6 +253,10 @@ func (a *App) attachInputHandlers(inp *tui.Editor, engine *tui.TUI) {
 	}
 }
 
+// handleEscape is a HARD STOP for running work — it never stops or exits goa
+// (never calls TUI.Stop). It cancels main/orchestrator turns, drops queued
+// orchestrator steering, restores main steering text, clears chrome, and cleans
+// up PTYs/background processes.
 func (a *App) handleEscape() {
 	subs := a.subs
 	// ESC also cancels an active main-input request (clarify custom answer,
@@ -263,44 +269,61 @@ func (a *App) handleEscape() {
 	}
 	if subs.agentMgr != nil {
 		subs.agentMgr.CancelTurn("user_interrupt", "Escape pressed")
-		// ESC is a hard stop (S1): input queued as steering mid-turn
-		// must not dispatch as a follow-up turn after the interrupt — but it is
-		// the user's typed text, so restore it into the input line (and clear
-		// the pending bubble) instead of discarding it. Never auto-sends.
-		a.restoreSteeringToInput(subs.chat)
 	}
-	// ESC is a HARD STOP for all activities: without this, an
-	// active goal's drive loop — started on context.Background() by the
-	// /goal command — survived the turn interrupt and immediately launched
-	// the next continuation turn.
+	// ESC is a hard stop (S1): main-agent queued text is restored to the input
+	// line (never auto-sent), chrome is ALWAYS cleared, and orchestrator runtime
+	// queues are dropped by cancelActiveOrchestrations (orchestrator targets are
+	// cancelled turns). Cleared even when agentMgr is nil or main queue empty.
+	a.restoreSteeringToInput(subs.chat, false)
 	if subs.goalDriver != nil {
 		subs.goalDriver.Stop()
 	}
-	// Orchestrator/swarm runs (ESC remainder: orchestrator/swarm):
-	// their contexts are detached from the main agent turn, so Interrupt()
-	// alone does not reach them. Cancel the foreground orchestrator's run
-	// context and any durable multi-agent runtime registered as active.
-	orchStopping := false
-	if subs.foregroundOrch != nil {
-		if subs.foregroundOrch.Running() {
-			orchStopping = true
-		}
-		subs.foregroundOrch.Cancel()
-	}
-	if subs.orchActive != nil {
-		if rt := subs.orchActive.Get(); rt != nil {
-			orchStopping = true
-			rt.Cancel()
-		}
-	}
-	if orchStopping && subs.chat != nil {
-		subs.chat.AddFlashMessage("⏹ orchestration stop requested (Esc)")
-	}
+	a.cancelActiveOrchestrations()
 	if subs.ptyMgr != nil {
 		subs.ptyMgr.Cleanup()
 	}
 	if subs.toolRegistry != nil {
 		a.stopBackgroundProcesses()
+	}
+}
+
+// orchRuntimeRunning reports whether an orchestrator runtime's Done channel
+// is still open (running or still unwinding). Nil rt or closed Done() is false.
+func orchRuntimeRunning(rt *orchestrator.Runtime) bool {
+	if rt == nil {
+		return false
+	}
+	select {
+	case <-rt.Done():
+		return false
+	default:
+		return true
+	}
+}
+
+// cancelActiveOrchestrations cancels foreground and durable orchestrator runs
+// (rt.Cancel is idempotent and safe after finish) and clears orchestrator
+// steering queues. Sets/clears App.orchStopping based on liveness and flashes
+// "⏹ orchestration stop requested (Esc)" at most once per stop episode.
+func (a *App) cancelActiveOrchestrations() {
+	subs := a.subs
+	fgRunning := subs.foregroundOrch != nil && subs.foregroundOrch.Running()
+	if subs.foregroundOrch != nil {
+		subs.foregroundOrch.Cancel()
+	}
+	var rt *orchestrator.Runtime
+	if subs.orchActive != nil {
+		rt = subs.orchActive.Get()
+	}
+	rtWasRunning := orchRuntimeRunning(rt)
+	if rt != nil {
+		rt.Cancel()
+		rt.ClearSteering()
+	}
+	stopping := rtWasRunning || fgRunning
+	alreadyStopping := a.orchStopping.Swap(stopping)
+	if stopping && !alreadyStopping && subs.chat != nil {
+		subs.chat.AddFlashMessage("⏹ orchestration stop requested (Esc)")
 	}
 }
 

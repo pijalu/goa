@@ -403,6 +403,31 @@ func (r *Runtime) WaitForDelegationsContext(ctx context.Context) error {
 	}
 }
 
+// cancelDrainGraceTimeout bounds how long Run waits for in-flight async
+// delegations to unwind after cancellation before emitting run_finished and
+// closing the event bus/sink. Cooperative specialists finish in well under a
+// millisecond (emitting their cancelled agent_finished + final agent_stats
+// before run_finished); stubborn specialists that ignore ctx never block Esc
+// past this bound.
+const cancelDrainGraceTimeout = 200 * time.Millisecond
+
+// drainPendingAfterCancel waits up to grace for pending async delegations to
+// untrack (their terminal events and pool releases run before untrackPending).
+func (r *Runtime) drainPendingAfterCancel(grace time.Duration) {
+	r.pendingMu.Lock()
+	done := r.pendingDone
+	r.pendingMu.Unlock()
+	if done == nil {
+		return
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 // Pool exposes the bounded pool so adapters can build tools (e.g. DelegateTool)
 // that need to acquire/release handles directly.
 func (r *Runtime) Pool() *BoundedAgentPool { return r.pool }

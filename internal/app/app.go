@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pijalu/goa/config"
@@ -52,6 +53,11 @@ type App struct {
 	// summarizeStatusActive marks ownership of the global status spinner by a
 	// local summarize pass, so compaction end clears only its own activity.
 	summarizeStatusActive bool
+
+	// orchStopping tracks whether an orchestration stop episode is in progress
+	// so repeated Esc presses flash the stop notice once per stop episode.
+	// Set on Esc only when a run is live; cleared on run finish/cancel.
+	orchStopping atomic.Bool
 
 	// Token tracking for conversation statistics in footer.
 	tokenPromptTotal     int
@@ -664,19 +670,97 @@ func runUpdateCheck(subs *subsystems, opts RuntimeOptions) {
 	checkForUpdates(subs, opts.Telemetry)
 }
 
+const defaultMainPanicRestoreTimeout = 500 * time.Millisecond
+
+var (
+	emergencyRestoreMu sync.Mutex
+	emergencyRestoreFn func()
+	mainPanicExit      = os.Exit
+)
+
+// registerEmergencyTerminalRestore registers the callback used to restore the
+// terminal if a main-goroutine panic reaches handleShutdown. App registers
+// engine.Stop when it creates its TUI engine.
+func registerEmergencyTerminalRestore(fn func()) {
+	emergencyRestoreMu.Lock()
+	emergencyRestoreFn = fn
+	emergencyRestoreMu.Unlock()
+}
+
+func currentEmergencyRestore() func() {
+	emergencyRestoreMu.Lock()
+	defer emergencyRestoreMu.Unlock()
+	return emergencyRestoreFn
+}
+
+// handleShutdown must be deferred DIRECTLY so recover() runs on the panicking
+// (main) goroutine's deferred frame. Background-goroutine panics are contained
+// by their own workers (orchestrator TurnPanicError / worker recovers); Go
+// runtime fatal errors bypass recover entirely.
 func handleShutdown() {
 	if r := recover(); r != nil {
-		stack := debug.Stack()
-		// Persist directly to the crash log file: writeCrashLog bypasses the
-		// tee's asynchronous pipe drain, which os.Exit would cut short.
-		writeCrashLog(r, stack)
-		fmt.Fprintf(os.Stderr, "Panic: %v\n\n%s\n", r, stack)
-		// The terminal echo rides the same pipe drain — flush synchronously so
-		// the panic message is actually visible before exiting (the file write
-		// above alone does not put it on the user's screen).
-		flushStderrTee()
-		os.Exit(1)
+		handleMainPanic(r, currentEmergencyRestore(), mainPanicExit, defaultMainPanicRestoreTimeout)
 	}
+}
+
+// handleMainPanic persists the panic and stack, restores the terminal via the
+// emergency restore callback bounded by timeout (so a wedged TUI loop or
+// panicking restore cannot hang crash exit), emits a last-resort cursor/mode
+// reset if the screen is still owned, flushes the stderr tee, and exits.
+func handleMainPanic(rec any, restore func(), exit func(int), timeout time.Duration) {
+	if timeout <= 0 {
+		timeout = defaultMainPanicRestoreTimeout
+	}
+	stack := debug.Stack()
+	// Persist directly to the crash log file: writeCrashLog bypasses the tee's
+	// asynchronous pipe drain, which os.Exit would cut short.
+	writeCrashLog(rec, stack)
+	fmt.Fprintf(os.Stderr, "Panic: %v\n\n%s\n", rec, stack)
+
+	runBoundedPanicRestore(restore, timeout)
+	writeEmergencyScreenFallback()
+
+	// The terminal echo rides the stderr tee pipe drain — flush synchronously
+	// after terminal restore so the panic message reaches both disk and shell.
+	flushStderrTee()
+	exit(1)
+}
+
+func runBoundedPanicRestore(restore func(), timeout time.Duration) {
+	if restore == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { _ = recover() }()
+		restore()
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+// writeEmergencyScreenFallback is a defense-in-depth net for the case where
+// TUI.Stop wedged before ProcessTerminal.Stop released the screen: Kitty pop,
+// modifyOtherKeys/bracketed-paste disable, SGR reset and cursor show go straight
+// to /dev/tty. When ProcessTerminal.Stop completed normally, OwnsScreen() is
+// already false and nothing is written twice.
+func writeEmergencyScreenFallback() {
+	if !tui.OwnsScreen() {
+		return
+	}
+	const seq = "\x1b[<u\x1b[>4;0m\x1b[?2004l\x1b[0m\x1b[?25h"
+	if f, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0); err == nil {
+		_, _ = f.WriteString(seq)
+		_ = f.Sync()
+		_ = f.Close()
+		return
+	}
+	_, _ = os.Stdout.WriteString(seq)
 }
 
 // requestMainInput asks the user to type a value on the main input line.

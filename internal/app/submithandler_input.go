@@ -240,36 +240,82 @@ func (a *App) maybeSteerAgent(engine *tui.TUI, chat *tui.ChatViewport, text stri
 	return true
 }
 
-// restoreSteeringToInput drains the main-agent steering queue back into the
-// input line and clears the steering-pending bubble, so the user can edit /
-// resend / discard text they typed mid-turn. It is a no-op when there is no
-// agent, an empty queue, or no input editor. The restored text is NOT sent.
-// Shared by Alt+E (handleEditSteering) and ESC (handleEscape) so the two paths
-// cannot diverge (S1).
-func (a *App) restoreSteeringToInput(chat *tui.ChatViewport) {
+// restoreSteeringToInput restores pending steering text into the input editor
+// (never auto-sent) and ALWAYS clears steeringChrome, even when the main
+// steering queue is empty. Final implementation — later waves must not rewrite it.
+//
+// Two explicit contracts share the unconditional chrome clear:
+//   - altE == true (Alt+E "edit steering", handleEditSteering): moves ALL pending
+//     steering texts (main steering queue + orchestrator bubble texts from
+//     steeringChrome.Messages() not already in the main queue, deduplicated in
+//     order) into the editor for editing.
+//   - altE == false (Esc "hard stop", handleEscape): restores main-agent queued
+//     steering into the editor (user does not lose typed main text) and discards
+//     orchestrator-only bubbles (orchestrator is stopped and rt.ClearSteering()
+//     drops its runtime queues).
+//
+// Restored texts are appended to a non-empty editor draft (newline-separated,
+// matching existing "\n\n" restore formatting); an empty restore never touches
+// an existing draft.
+func (a *App) restoreSteeringToInput(chat *tui.ChatViewport, altE bool) {
 	subs := a.subs
-	if subs.agentMgr == nil {
+	if subs == nil {
 		return
 	}
-	sq := subs.agentMgr.SteeringQueue()
-	if sq == nil || sq.Len() == 0 {
+	defer func() {
+		if subs.steeringChrome != nil {
+			subs.steeringChrome.Clear()
+		}
+	}()
+
+	var mainTexts []string
+	if subs.agentMgr != nil {
+		if sq := subs.agentMgr.SteeringQueue(); sq != nil {
+			mainTexts = sq.Flush()
+		}
+	}
+	texts := mainTexts
+	if altE && subs.steeringChrome != nil {
+		texts = mergeSteeringTexts(mainTexts, subs.steeringChrome.Messages())
+	}
+	if len(texts) == 0 {
 		return
 	}
-	pending := sq.Flush()
-	text := strings.Join(pending, "\n\n")
 	if inp := subs.getInput(); inp != nil {
-		inp.SetText(text)
+		joined := strings.Join(texts, "\n\n")
+		if cur := inp.Text(); strings.TrimSpace(cur) != "" {
+			joined = cur + "\n\n" + joined
+		}
+		inp.SetText(joined)
 	}
-	if subs.steeringChrome != nil {
-		subs.steeringChrome.Clear()
+}
+
+// mergeSteeringTexts combines flushed main-queue texts with chrome bubble texts
+// without duplicating messages that appear in both (main queue items are also
+// mirrored into SteeringChrome by maybeSteerAgent). Order is preserved: main
+// queue order first, then chrome-only messages in FIFO order.
+func mergeSteeringTexts(main, chrome []string) []string {
+	out := make([]string, 0, len(main)+len(chrome))
+	out = append(out, main...)
+	counts := make(map[string]int, len(main))
+	for _, m := range main {
+		counts[m]++
 	}
+	for _, c := range chrome {
+		if counts[c] > 0 {
+			counts[c]--
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // handleEditSteering moves pending steering text back into the input line
 // for editing (Alt+E). The steering queue is emptied until the user
 // resubmits; the pending bubble and footer indicator are cleared.
 func (a *App) handleEditSteering(engine *tui.TUI, chat *tui.ChatViewport) {
-	a.restoreSteeringToInput(chat)
+	a.restoreSteeringToInput(chat, true)
 	engine.RequestRender()
 }
 

@@ -1056,17 +1056,32 @@ footer **inside** the box above the bottom border. Keys: `↑` / `↓` select a 
 
 ## Stopping with Esc
 
-`Esc` is a hard stop for running models (`App.handleEscape` in `internal/app/tui.go`):
+`Esc` is a hard stop for running work (`App.handleEscape` in `internal/app/tui.go`)
+— **it never stops or exits `goa`** (it never calls `TUI.Stop()`, so the TUI engine
+and input loop stay alive). To quit `goa` cleanly from the TUI use `/quit`.
 
 - **Cancels everything active**: pending main-input request, active slash
   command (`commandCancel`), the main agent turn (`agentMgr.CancelTurn`), goal
   auto-drive (`goalDriver.Stop()`), foreground orchestrator
   (`foregroundOrch.Cancel()`, cancelling both run context and any armed pipeline
-  `stageCancel`), and the active `/orchestrate` runtime (`orchActive.Get().Cancel()`).
-  Background `bg_exec` / `ssh_bash` processes and PTYs are cleaned up too.
+  `stageCancel`), and the active `/orchestrate` runtime (`rt.Cancel()` via
+  `cancelActiveOrchestrations`). Background `bg_exec` / `ssh_bash` processes and
+  PTYs are cleaned up too, and cancelling `runCtx` kills running `bash` tool
+  subprocess process groups so child processes (for example `sleep 30`) are
+  terminated rather than orphaned.
+- **In-flight delegations drain before run teardown**: on cancellation,
+  `Runtime.Run` waits up to `cancelDrainGraceTimeout` (200 ms) in
+  `drainPendingAfterCancel` before emitting `run_finished` and finalizing the
+  bound goal (and before closing the event bus/durable sink). Cooperative
+  specialists therefore record their cancelled turn-end `agent_stats`
+  (including non-zero tokens accrued so far) and `agent_finished`
+  `outcome: "cancelled"` before `run_finished`, while a specialist that ignores
+  `ctx` still cannot hold `rt.Done()` or the TUI past the grace bound.
 - **Works even with the completion popup open**: outside history-search mode,
   `Esc` on an open completion popup closes the popup **and** queues `OnEscape`,
   so `handleEscape` still runs. (`Esc` in history-search mode exits search only.)
+  Under the Kitty keyboard protocol, `Esc` press (`ESC[27u`) triggers `Esc` once
+  and the key-release event (`ESC[27;1:3u`) is ignored by `ignoreKeyRelease`.
 - **Stops models across topologies and child agents**: `hub`, `fanout`, and
   `pipeline` all run on cancellable contexts derived from `runCtx` (including
   `runPipeline` on `runCtx`), child `AgentTool` foreground model runs inherit the
@@ -1074,15 +1089,50 @@ footer **inside** the box above the bottom border. Keys: `↑` / `↓` select a 
   `stageCancel`, and the hub loop waits for delegations via
   `WaitForDelegationsContext(ctx)` so a slow/hung specialist cannot keep the run
   stuck after cancellation.
-- **Terminal feedback and cancelled (not crashed) outcomes**: when an
-  orchestration or foreground run is being stopped, chat flashes
-  `⏹ orchestration stop requested (Esc)`. Cancelled turns emit
-  `EventAgentFinished` with `outcome: "cancelled"` (`■ <role> cancelled`), per-agent
-  snapshot status is `AgentCancelled` (`"cancelled"`), `EventRunFinished` carries
-  `ok: false, cancelled: true` (mapped to run view status `"cancelled"`), and
-  cancelled runs do not record `DELEGATION FAILED` or resume the coordinator.
-  Cancelled runs/stages are not marked completed in snapshot replay and remain
-  resumable.
+- **Liveness-gated, once-per-stop feedback**: chat flashes
+  `⏹ orchestration stop requested (Esc)` only when a foreground run is running or
+  the active `/orchestrate` runtime is not yet `Done()`. The flash is emitted at
+  most once per stop episode (`App.orchStopping`); `orchStopping` is cleared when
+  run teardown completes (`finishOrchViewCleanup`) and reset on an idle `Esc`.
+  Pressing `Esc` again once the run has finished (or while idle) is a normal idle
+  `Esc`: it produces no new orchestration stop flash and leaves `goa` running.
+- **`Esc` vs `Alt+E` steering contract**: `Esc` hard-stops work, drops queued
+  orchestrator runtime steering (`rt.ClearSteering()`), restores only main-agent
+  `SteeringQueue()` text into the input editor (never auto-sent; appended to a
+  non-blank draft with a blank line), and **unconditionally clears**
+  `SteeringChrome` (`steeringChrome.Clear()`, even when the main queue is empty).
+  `Alt+E` ("edit steering", `handleEditSteering`) instead restores all pending
+  steering — main queue plus `SteeringChrome.Messages()` merged in order and
+  deduplicated by multiset count — into the editor without sending, and also
+  unconditionally clears `SteeringChrome`.
+- **Terminal feedback, clean cancelled UI, and cancelled (not crashed) outcomes**:
+  cancelled turns emit `EventAgentFinished` with `outcome: "cancelled"`
+  (`■ <role> cancelled`), per-agent snapshot status is `AgentCancelled`
+  (`"cancelled"`), `EventRunFinished` carries `ok: false, cancelled: true` (mapped
+  to run view status `"cancelled"`, plus a chat flash
+  `■ orchestration <name> cancelled`), and cancelled runs do not record
+  `DELEGATION FAILED` or resume the coordinator. When `run_finished` /
+  `applySourceFinished` is applied, the orchestrator view is marked finished (not
+  failed), `statusMsg` is cleared, open tool widgets are marked interrupted
+  (`✗` / `ToolError` via `Tracker.FailAll()`), the `steer all` / `steer <role>`
+  input title is reset (when no main-input request is pending), and late stream
+  chunks after `agent_finished` or run finish cannot resurrect the status
+  spinner or title. `drainOrchView` drains queued view events from `sub` after
+  `src.Done()` closes so a terminal `run_finished` already queued on `sub` is
+  applied before cleanup. Cancelled runs/stages are not marked completed in
+  snapshot replay and remain resumable.
+- **Clean exit and terminal/crash-log durability**: `TUI.Stop` and
+  `ProcessTerminal.Stop` are idempotent (`sync.Once`), so repeated or concurrent
+  stop calls emit the Kitty pop sequence `ESC[<u` and termios restore at most once
+  and close `done` once; `ProcessTerminal` stops forwarding input before draining
+  and restoring termios, and fd flag draining preserves the original `O_NONBLOCK`
+  setting (`F_GETFL`/`F_SETFL`) so a runtime-polled pipe stdin stays non-blocking.
+  If the main goroutine panics, `handleShutdown` runs a bounded emergency
+  terminal restore (`handleMainPanic`, default 500 ms timeout) plus raw ANSI
+  fallback escapes before exiting with code 1. `.goa/crash.log` is opened with
+  `O_APPEND` (never truncating a prior instance's stack when a second `goa`
+  starts in the same project) and rotated to `crash.log.1` only when its size
+  strictly exceeds 16 MiB (`defaultCrashLogMaxBytes`).
 
 Run events (`run_started`, `agent_started` (with the delegated `task`),
 `agent_message`, `agent_thinking`, `agent_tool_call` (complete calls only —
@@ -1142,24 +1192,43 @@ idempotent no-op; a `blocked` goal, missing goal, or different current goal is
 left untouched). Non-resume adoption (`ResumeGoal: false` or omitted) never
 auto-unpauses: an adopted paused goal stays paused.
 
-Token accrual and lifecycle transitions are ID-scoped and safe when goal state
-changes underneath the run:
+Token accrual and lifecycle transitions are ID-scoped (`RecordTokenUsageByID`,
+`CancelGoalByID`, `MarkCompleteByID`, `PauseGoalByID`, `ResumeGoalByID`) and safe
+when goal state changes underneath the run, including changes written by another
+`goa` process sharing the same `.goa/goals/goal-events.jsonl`:
 
 - **Accrual** (`RecordTokens` → `RecordTokenUsageByID`): tokens accrue only when
   the currently stored goal matches the binder's `goalID` and has status
   `active` and `delta > 0`. If the goal was externally paused, cleared, or
   replaced by another goal, accrual returns `(false, nil)` — skipped without
   error, never reported as over-budget, never billed to another goal, and never
-  auto-unpausing the goal.
+  auto-unpausing the goal. On cancelled turns, cancel-first outcome selection
+  (`recordTurnOutcome`) still attempts best-effort token accrual but ignores
+  `overBudget` and accounting errors for outcome selection, so a paused or
+  mismatched goal never turns a cancellation into `blocked` or `crashed`.
 - **Lifecycle**: on run finish with no error (`run_finished` `ok=true`) the run
-  calls `Complete`; on failure/abort (`Block`) it calls `Block`. Managed goals
-  (`ManagedBy == "orchestrator"`) are **cleared** in both cases via `Delete`
-  (`CancelGoalByID`; `ErrNoGoal` and `ErrGoalIDMismatch` are benign no-ops).
-  Non-managed goals are **completed** (`MarkCompleteByID`) on `Complete` and
-  **paused** (`PauseGoalByID`) on `Block` — a non-managed goal that was already
-  externally paused stays paused with its original pause reason intact.
-  Every branch acts only on the bound `goalID` (never on whatever goal happens
-  to be current) and is a safe no-op on nil receivers/modes or empty goal IDs.
+  calls `Complete`; on failure, abort, or cancellation it calls `Block`.
+  Managed goals (`ManagedBy == "orchestrator"`) are **cleared** in both cases via
+  `Delete` (`CancelGoalByID` on the bound `goalID`; `ErrNoGoal` and
+  `ErrGoalIDMismatch` are benign no-ops), so an orchestrator-managed goal cancelled
+  while externally paused is cleared without being resurrected, and an unrelated
+  replacement goal (different `goalID`) is never deleted or cancelled. Non-managed
+  goals are **completed** (`MarkCompleteByID`) on `Complete` and **paused only if
+  still active** (`PauseGoalByID`) on `Block` — a non-managed goal that was already
+  externally paused stays paused with its original pause reason intact. Every
+  branch acts only on the bound `goalID` (never on whatever goal happens to be
+  current) and is a safe no-op on nil receivers/modes or empty goal IDs.
+- **External pause mid-run (for example another session's agent resume)**:
+  when a second process/session replays goal events, `GoalMode.Replay` →
+  `NormalizeAfterReplay` demotes a replayed active goal to `paused` with reason
+  `"Paused after agent resume"` (`actor: "runtime"`) persisted to
+  `goal-events.jsonl`. A first process whose orchestration is still running keeps
+  running and steering against that paused goal: token accrual skips safely, turns
+  never crash or budget-block on the paused goal, and `Esc` cancels cleanly
+  (`outcome: "cancelled"`, `cancelled: true`) without quitting `goa`. During
+  cancellation teardown, `Block` → managed-goal `Delete` (`CancelGoalByID`)
+  clears the paused managed goal without resurrecting it (or is a benign no-op
+  if already cleared) and leaves an unrelated active goal untouched.
 
 ## Caps & backpressure
 

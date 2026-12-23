@@ -69,6 +69,7 @@ type ProcessTerminal struct {
 	restoreCP func() // restores the console output code page (Windows only)
 	running   bool
 	done      chan struct{}
+	stopOnce  sync.Once // makes Stop idempotent and race-free across concurrent callers
 
 	// screenClaimed records that Start acquired raw mode and claimed screen
 	// ownership, so Stop releases it exactly once (even on partial paths).
@@ -118,6 +119,7 @@ func NewProcessTerminal() *ProcessTerminal {
 // If raw mode setup fails (e.g., not a terminal), the read loop still starts
 // so the application can process keyboard input from pipes or other sources.
 func (t *ProcessTerminal) Start(onInput func(string), onResize func()) {
+	t.stopOnce = sync.Once{}
 	t.onInput = onInput
 	t.onResize = onResize
 	t.done = make(chan struct{})
@@ -498,10 +500,22 @@ func (t *ProcessTerminal) dispatchInput(ev string) {
 // Shutdown order: disable input-generating protocols before
 // draining, then reset attributes, flush output, and finally restore cooked
 // mode so the parent shell receives a clean terminal.
+//
+// stopOnce guarantees the entire restore (including Kitty pop \x1b[<u and
+// termios restore) runs exactly once even when normal shutdown and an
+// emergency restore race on different goroutines. Start resets stopOnce for
+// a fresh session.
 func (t *ProcessTerminal) Stop() {
+	if t == nil {
+		return
+	}
+	t.stopOnce.Do(t.stopNow)
+}
+
+func (t *ProcessTerminal) stopNow() {
 	defer func() {
 		if r := recover(); r != nil {
-			// suppress double-close panics during shutdown
+			// suppress shutdown panics so terminal cleanup never propagates one
 		}
 	}()
 	// Release screen ownership first (exactly once, on any path): from here
@@ -511,11 +525,14 @@ func (t *ProcessTerminal) Stop() {
 		releaseScreen()
 	}
 	if !t.running {
-		// Already stopped or raw mode was never entered. Still attempt a
-		// terminal restore in case Stop is called after a partial startup.
+		// Raw mode was never entered (partial startup). Still attempt a
+		// terminal restore and unblock readLoop via done once.
 		if t.restore != nil {
 			t.restore()
 			t.restore = nil
+		}
+		if t.done != nil {
+			close(t.done)
 		}
 		closeTermLog()
 		return
@@ -554,6 +571,13 @@ func (t *ProcessTerminal) Stop() {
 	// the parent shell (observed in Ghostty).
 	_ = os.Stdout.Sync()
 
+	// Signal readLoop to stop and stop forwardToInput dispatch BEFORE draining
+	// or restoring termios so no further input is dispatched into the UI while
+	// we restore the terminal for the parent shell.
+	if t.done != nil {
+		close(t.done)
+	}
+
 	// Drain any queued input (key releases, late protocol responses).
 	t.drainInput(1000, 50)
 
@@ -570,7 +594,6 @@ func (t *ProcessTerminal) Stop() {
 	os.Stdout.WriteString("\r\n")
 	_ = os.Stdout.Sync()
 
-	close(t.done)
 	t.running = false
 	t.protoBuf = ""
 

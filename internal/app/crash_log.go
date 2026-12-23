@@ -34,6 +34,34 @@ var crashTeeCleanup func()
 // call more than once, but the flush itself must drain exactly once).
 var crashTeeOnce sync.Once
 
+// defaultCrashLogMaxBytes bounds crash.log growth across repeated crashes.
+// An oversized log is rotated once to crash.log.1 before reopening.
+const defaultCrashLogMaxBytes int64 = 16 << 20 // 16 MiB
+
+// openCrashLog opens path for append (O_APPEND — never truncating an earlier
+// crash stack when a second goa starts in the same project or after a restart).
+// When maxBytes > 0 and the existing file's size strictly exceeds maxBytes, it
+// is renamed to path+".1" (replacing any previous rotation) first.
+func openCrashLog(path string, maxBytes int64) (*os.File, error) {
+	if dir := filepath.Dir(path); dir != "" {
+		_ = os.MkdirAll(dir, 0o755)
+	}
+	rotateCrashLogIfNeeded(path, maxBytes)
+	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+}
+
+func rotateCrashLogIfNeeded(path string, maxBytes int64) {
+	if maxBytes <= 0 {
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() <= maxBytes {
+		return
+	}
+	_ = os.Remove(path + ".1")
+	_ = os.Rename(path, path+".1")
+}
+
 // setupCrashLog opens the crash log destination and redirects process stderr
 // into a tee so both runtime fatal errors (e.g. "concurrent map writes") and
 // ordinary log messages are written to disk. The returned cleanup function
@@ -41,10 +69,8 @@ var crashTeeOnce sync.Once
 // once.
 func setupCrashLog(projectDir string) func() {
 	path := crashLogPath(projectDir)
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-
 	origLog := log.Writer()
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	f, err := openCrashLog(path, defaultCrashLogMaxBytes)
 	if err != nil {
 		log.SetOutput(origLog)
 		return func() {}

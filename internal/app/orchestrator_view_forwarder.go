@@ -67,6 +67,13 @@ func (a *App) attachOrchView(src orchEventSource) {
 // AgentViewEvent and applies it on the command loop. It returns when the run
 // finishes (leaving the view attached and persistent) or when the app is
 // stopping.
+//
+// Runtime closes Done() AFTER closeBus (all fanout complete), while Subscribe()
+// channels are never closed. When src.Done() closes, remaining run_finished /
+// agent_finished events may still sit unread in sub's buffer and select could
+// otherwise pick src.Done() first — dropping terminal cancelled outcomes and
+// stranding the spinner/title. On src.Done() we therefore drain everything
+// already buffered on sub before final cleanup.
 func (a *App) drainOrchView(done <-chan struct{}, src orchEventSource) {
 	sub := src.Subscribe()
 	for {
@@ -74,19 +81,53 @@ func (a *App) drainOrchView(done <-chan struct{}, src orchEventSource) {
 		case <-done:
 			return
 		case <-src.Done():
-			// The view is persistent: leave it attached so the user can read
-			// the final stats/transcript. A new run (attachOrchView) resets it.
+			a.drainPendingOrchEvents(sub)
+			a.apply(a.finishOrchViewCleanup)
 			return
-		case ev := <-sub:
-			ne, ok := translateOrchEvent(ev)
+		case ev, ok := <-sub:
 			if !ok {
-				continue
+				a.apply(a.finishOrchViewCleanup)
+				return
 			}
-			a.apply(func() {
-				a.handleOrchViewEvent(ne)
-				a.updateOrchInputPrompt()
-				a.updateOrchFooterStats()
-			})
+			a.applyOrchViewSourceEvent(ev)
+		}
+	}
+}
+
+func (a *App) applyOrchViewSourceEvent(ev orchestrator.Event) {
+	ne, ok := translateOrchEvent(ev)
+	if !ok {
+		return
+	}
+	a.apply(func() {
+		a.handleOrchViewEvent(ne)
+		if a.orchViewFinished() {
+			// Once run_finished has landed, late events (agent_stats always
+			// follows run_finished, plus any trailing chunks) must not restore
+			// the "steer all" title or status spinner via updateOrchInputPrompt.
+			a.finishOrchViewCleanup()
+			a.updateOrchFooterStats()
+			return
+		}
+		a.updateOrchInputPrompt()
+		a.updateOrchFooterStats()
+	})
+}
+
+func (a *App) orchViewFinished() bool {
+	return a.subs.agentView != nil && a.subs.agentView.Finished()
+}
+
+func (a *App) drainPendingOrchEvents(sub <-chan orchestrator.Event) {
+	for {
+		select {
+		case ev, ok := <-sub:
+			if !ok {
+				return
+			}
+			a.applyOrchViewSourceEvent(ev)
+		default:
+			return
 		}
 	}
 }
@@ -232,19 +273,36 @@ func (a *App) applyAgentFinished(ne orchpanel.AgentViewEvent) {
 	}
 	a.applyToView(ne)
 	a.endAgentStream(ne.AgentID)
+	a.clearSpinnerIfNoActiveStreams()
 }
 
-// applySourceFinished clears the shared status spinner so it does not linger
-// (e.g. "orchestrator answering...") after the finish banner appears, then
-// forwards the event. EvSourceFinished is the last event of a run; EvAgentStats
-// (the only event that may follow) does not touch the spinner, so a plain
-// Clear() suffices — no SessionEnd guard (the main-agent path owns that
-// pairing via submithandler).
+// applySourceFinished clears the shared status spinner, input steer title and
+// stop state once the run finishes so nothing lingers or resurrects, then
+// forwards the event.
 func (a *App) applySourceFinished(ne orchpanel.AgentViewEvent) {
+	if a.subs.agentStreams != nil {
+		a.subs.agentStreams.markRunFinished()
+	}
+	a.applyToView(ne)
+	a.finishOrchViewCleanup()
+}
+
+// finishOrchViewCleanup resets finish-sensitive chrome on the command loop:
+// clears status spinner, steer title, and per-stop orchStopping flag. Runs on
+// EvSourceFinished and once after draining src.Done() trailing events.
+func (a *App) finishOrchViewCleanup() {
+	a.orchStopping.Store(false)
+	if a.subs.agentStreams != nil {
+		a.subs.agentStreams.markRunFinished()
+	}
 	if a.subs.statusMsg != nil {
 		a.subs.statusMsg.Clear()
 	}
-	a.applyToView(ne)
+	if a.pendingInput == nil {
+		if inp := a.subs.getInput(); inp != nil {
+			inp.SetTitle("")
+		}
+	}
 	if a.subs.tuiEngine != nil {
 		a.subs.tuiEngine.RequestRender()
 	}

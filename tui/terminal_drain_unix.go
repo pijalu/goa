@@ -10,17 +10,28 @@ import (
 	"errors"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // drainInputNonBlocking polls stdin until no data arrives for idleMs or
 // maxMs elapses. It uses non-blocking reads so no goroutine is left stuck in
 // a blocking Read after the function returns.
 func drainInputNonBlocking(fd, maxMs, idleMs int) {
-	if err := syscall.SetNonblock(fd, true); err != nil {
+	// Preserve the exact prior fd flags. os.Stdin is normally already nonblocking
+	// under Go's runtime poller: clearing O_NONBLOCK unconditionally on exit leaves
+	// os.Stdin.Read blocked in a kernel read() that steals input from the parent
+	// shell after exit. Save/restore origFlags instead of forcing blocking.
+	origFlags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+	if err != nil {
 		go drainInputFallback(maxMs, idleMs)
 		return
 	}
-	defer syscall.SetNonblock(fd, false)
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFL, origFlags|unix.O_NONBLOCK); err != nil {
+		go drainInputFallback(maxMs, idleMs)
+		return
+	}
+	defer func() { _, _ = unix.FcntlInt(uintptr(fd), unix.F_SETFL, origFlags) }()
 
 	deadline := time.After(time.Duration(maxMs) * time.Millisecond)
 	idle := time.NewTimer(time.Duration(idleMs) * time.Millisecond)

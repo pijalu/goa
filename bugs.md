@@ -13,6 +13,7 @@
 - `gocyclo -over 12 .`
 - `go test -count=1 -race -cover ./...`
 Fix any issues.
+7. Name files, tests, and helpers after the behavior or property they verify — never after milestone/wave/micro-goal codes (e.g. `M13`, `m13`, `M1.3`, `W2`). Examples: `crash_log_preservation_test.go` and `TestProcessTerminalStopConcurrentIdempotent`, not `*_m13_test.go` or `Test...M13`.
 ! For cognitive and cyclomatic complexity, Pre-existing warnings are acceptable only if they are unrelated to the change and explicitly noted !
 
 At the end of the session - the bug list should be empty, change committed and this file should only contain the guidelines for bug reporting.
