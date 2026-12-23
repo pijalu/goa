@@ -213,8 +213,19 @@ func (e *Editor) SetThinkingLevel(level string) {
 // by renderTitledBorder. Only the visual title is normalized; callers that
 // need the original prompt text should keep their own copy (e.g. the chat
 // system message).
+//
+// Setting a title equal to the current normalized title is a no-op (no redraw
+// requested); a changed title requests a render so callers on the command loop
+// do not need to mark redraw separately.
 func (e *Editor) SetTitle(title string) {
-	e.title = normalizeEditorTitle(title)
+	s := normalizeEditorTitle(title)
+	if e.title == s {
+		return
+	}
+	e.title = s
+	if e.tui != nil {
+		e.tui.RequestRender()
+	}
 }
 
 // normalizeEditorTitle trims surrounding whitespace and removes a single

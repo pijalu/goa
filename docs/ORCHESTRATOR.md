@@ -1143,33 +1143,136 @@ resumable/replayable via `ReplaySnapshot`.
 
 ## Steering
 
-Steering has an explicit target independent of tab selection:
+Steering guides a running orchestration without restarting it. Both the
+interactive input line and `/orchestrate:steer` share one canonical target
+resolver (`ResolveSteerTarget`) and one typed runtime API (`commands.SteerRuntime`),
+so target semantics and delivery guarantees are identical.
 
-- **Target selection**: the steering target starts as `all` (broadcast).
-  Press **`Ctrl+x`** to open the **steering-target picker** (numbered menu of
-  `all` and live agent targets; select by number or arrow keys + `Enter`,
-  `Esc` cancels). The input editor's bordered title shows the current target
-  (`┨ steer all ┠` or `┨ steer <role> ┠`).
-- **Typing in the input line**: non-slash text submitted while an orchestration
-  view is active is routed as steering to that target (`all` → `SteerAll`,
-  a specific target ID → `SteerAgent`); slash-prefixed input runs slash
-  commands as usual.
-- **Explicit command** (prompts for missing fields when interactive):
-  `/orchestrate:steer:id=<agent-id|all|orchestrator>,message=<text>`
-  - `id=all` broadcasts via `SteerAll` to every live agent handle, wakes a
-    delegation wait without cancelling specialists, and resumes a paused
-    `ask_user` loop.
-  - `id=orchestrator` (aliases `orch`, the configured coordinator `entry_role`
-    name, or a live coordinator AgentID such as `orchestrator-1`) steers the
-    coordinator via `SteerOrchestrator` (stored on the live coordinator handle,
-    or buffered in the loop inbox when no coordinator handle is live during an
-    active loop) and resumes a paused `ask_user` loop. When no coordinator can
-    receive it, returns error `no orchestrator agent is live right now`.
-  - Any other `id` calls `SteerAgent` and must be a live specialist agent ID
-    (buffers without resuming a paused `ask_user`), otherwise returns
-    `no live agent with id "<id>"`.
-  - Requires an active (non-finished) orchestration runtime (`no active orchestration to steer`
-    otherwise).
+### Target selection and prompt title
+
+- **Default target is `all` (broadcast)** — independent of any selected or
+  previously active tab. The prompt label `steer all` matches the target.
+- Press **`Ctrl+x`** to open the **steering-target picker**: a numbered menu
+  (`all`, the coordinator AgentID such as `orchestrator-1` when the coordinator
+  role is `orchestrator`, and live specialist AgentIDs such as `executor-2`).
+  Pick by number or arrow keys + `Enter`; `Esc` cancels the picker.
+- The underlying steering target (`SteerTarget()` / `ActiveAgentID()`) is `"all"`
+  for broadcast or the selected **AgentID** (for example `orchestrator-1` or
+  `executor-2`). The input editor's bordered title shows a human-readable label
+  inside the border (`┨ steer all ┠` for broadcast, `┨ steer <role> ┠` for a
+  selected agent's role).
+- **Live-only prompt title (`updateOrchInputPrompt`)**: the `steer ...` title is
+  shown only when no main-input prompt is pending (`pendingInput == nil`), the
+  agent view is attached (`agentView != nil`), `agentView.Active()` and
+  `!agentView.Finished()`, **and** `orchActive.Get()` is a non-nil runtime whose
+  `Done()` channel is still open. Otherwise the title is cleared to `""`, which
+  restores the plain horizontal top border (no `┨ ... ┠` divider). The title is
+  refreshed on view attach, orchestration events, picker changes, and prompt
+  cancel, and reset on run finish (`applySourceFinished` / `EvSourceFinished`),
+  `drainOrchView` cleanup after `src.Done()` closes, and `ActiveRuntime`
+  notifications when the holder has no runtime (`nil`).
+- **`Editor.SetTitle` equality guard**: setting a title whose normalized form
+  equals the current title is a no-op (no redundant redraw requested); an
+  actual title change requests a render.
+
+### Interactive input routing (live-run gate and verbatim text)
+
+Non-slash input reaches `maybeSteerOrchestrator` via `routeSteering` (after
+active slash-command, delegation, and workflow steering handlers). It is treated
+as orchestration steering **only while the run is genuinely live and unfinished**:
+
+- Live gate: `rt := orchActive.Get()` with `rt != nil` and `<-rt.Done()` **not**
+  closed, **and** `agentView != nil && agentView.Active() && !agentView.Finished()`.
+- Target passed to `SteerRuntime`: `"all"` when `ActiveAgentID()` is empty
+  (target `all`), otherwise the picker-selected target ID (for example
+  `orchestrator-1` or `executor-2`).
+- Typed delivery, no `key=value` re-parsing: `maybeSteerOrchestrator` calls
+  `commands.SteerRuntime(rt, OrchestrateInput{ID: target, Message: text})`
+  **directly** — never `OrchestrateCommand.Run` and never `parseOrchestrateInput`
+  / `splitKeyValuePairs`. Commas, `message=`, `id=`, `=` and interior spaces in
+  interactive text therefore arrive **verbatim** and cannot hijack `id` or split
+  `message`. Outer whitespace is trimmed (`strings.TrimSpace`) before both queue
+  and bubble insertion so the pending bubble string exactly matches the trimmed
+  user message appended on mid-turn consumption.
+- **On `SteerRuntime` success**: `SteeringChrome.Add(text)` adds one pending
+  `✎ ...` bubble (`(alt+e to edit)`) **after** the text has actually been queued
+  on the runtime, and the input is consumed (`true`).
+- **On `SteerRuntime` failure**: **no bubble is added**. The original typed text
+  is restored into the input editor (`SetText`, never auto-sent), and an error
+  flash `⚡ <error>` is shown in chat (for example `no active orchestration to
+  steer`, `no orchestrator agent is live right now`, or
+  `no live agent with id "<id>"`). Returns `true` because it was an explicit
+  failed steer, not a main-agent prompt.
+- **On a non-live run** (no runtime in `orchActive`, `rt.Done()` closed,
+  `agentView` nil/inactive, or `agentView.Finished()`): calls
+  `updateOrchInputPrompt()` to clear the stale steer title and returns `false`.
+  Input then falls through to normal main-agent steering (if the main agent is
+  busy) or a normal main-agent turn (`dispatchUserSubmit`). Once a run finishes —
+  even while its tabs/view are still attached on screen — follow-up prompts such
+  as `normal follow-up prompt, message=keep` are never swallowed, never turned
+  into steering bubbles, and reach the main model with their commas intact.
+
+### Target rules and explicit `/orchestrate:steer`
+
+`ResolveSteerTarget(rt, id)` maps selectors to one of three routing paths, used
+by both interactive input and `/orchestrate:steer` via `commands.SteerRuntime`
+(which rejects a nil or finished runtime — `rt == nil` or `Done()` closed — with
+error `no active orchestration to steer`):
+
+- **Broadcast `all`** (`""`, `"all"`, case-insensitive) → `rt.SteerAll(text)`:
+  writes `text` into every currently live handle's `Steering` queue (including
+  the coordinator handle when live), signals the `steerWake` channel (wakes a
+  delegation wait without cancelling in-flight specialists) and resumes a
+  paused `ask_user` loop (`pendingUser`). It does not write `r.orchSteer`.
+- **Coordinator / orchestrator targets** (`"orchestrator"`, `"orch"`, the
+  configured coordinator `entry_role` name, or the AgentID of any live handle
+  whose role is the coordinator entry role such as `"orchestrator-1"` — resolved
+  by live handle ID + role, not by string prefix) → `rt.SteerOrchestrator(text)`:
+  - Stored in **exactly one** canonical destination: the live coordinator
+    handle's `h.Steering` when a coordinator handle is live, otherwise the
+    active loop inbox `r.orchSteer` when the loop is active (never both — no
+    duplicate delivery).
+  - Always signals `steerWake` and resumes a paused `ask_user` loop, so picking
+    `orchestrator-1` in the picker (or steering `id=orchestrator`) wakes an
+    `ask_user` pause just like `all`.
+  - Returns `false` without mutating any queue when neither destination is
+    available, surfaced as error `no orchestrator agent is live right now`.
+- **Specialist targets** (any other `id`) → `rt.SteerAgent(in.ID, text)`:
+  matches a **live handle's AgentID** (e.g. `executor-2` — handle ID, not role
+  name, unless an agent's ID equals that string). Buffers on that one live
+  handle's `Steering` queue **without** signalling `steerWake` and **without**
+  resuming a paused `ask_user` loop (`TestRuntime_SteerAgent_BuffersWithoutResume`
+  semantics): steering one specialist cannot prematurely wake a coordinator
+  question or other agents. If no live handle has that ID, returns error
+  `no live agent with id "<id>"`.
+
+**Explicit slash command** (prompts for missing fields when interactive):
+`/orchestrate:steer:id=<agent-id|all|orchestrator>,message=<text>`. Both forms
+below parse to the same `steer` subcommand and flow through `SteerRuntime`:
+
+- `/orchestrate:steer:id=all,message=Consider edge cases`
+- `/orchestrate:steer:id=orchestrator,message=staying on scope`
+
+`doSteer` flashes the returned confirmation text (`Broadcast steering to all
+agents: <msg>`, `Steered orchestrator.`, `Steered <id>.`) only on success and
+returns the error without a confirmation flash on failure.
+
+**Slash `message=` comma caveat vs verbatim interactive input**: the slash form
+above goes through `splitKeyValuePairs` / `parseOrchestrateInput`. That parser
+splits on `,` and starts a new key/value pair whenever the text after a comma
+begins (after optional whitespace/leading `/`) with a known orchestrate key plus
+`=` — such as `id=`, `message=`, `objective=`, `template=`, `topology=`, `name=`,
+`goal=`, or `confirm=` (case-insensitive). Later `message=` or `id=` pairs
+overwrite earlier ones in `applyPairs`. Consequently, in a slash command:
+
+- Ordinary commas **not** followed by a known `key=` stay part of `message`.
+- A segment like `..., message=ignore docs` replaces `message` (only
+  `ignore docs` is sent), and `..., id=executor-2` replaces the target `id`.
+
+Avoid literal `id=` / `message=` tokens after commas in slash-form messages.
+Interactive input-line steering has **no** such restriction: it calls
+`SteerRuntime` with typed `OrchestrateInput` and bypasses the parser completely,
+so any commas and `key=value` text are delivered verbatim.
 
 ### Mid-turn delivery and leftover requeue
 
@@ -1199,6 +1302,13 @@ delivered in two disjoint ways:
   once. On cancellation (`ctx` cancelled / Esc), leftover steering is NOT
   requeued into a cancelled run.
 
+Note on pre-turn delivery: steering consumed from the prompt `[Steering]` suffix
+at `RunTurn` start (or moved from `r.orchSteer` at a loop boundary) is delivered
+in that turn's prompt and never produces a mid-turn `steering_drained` event. For
+items queued interactively on a live handle, mid-turn `SteeringSource` is the
+normal consumption path; cancelling the run (`Esc`) clears any unconsumed queue
+via `rt.ClearSteering()`.
+
 ### Consumption events, pending bubble and persistence
 
 Mid-turn consumption is signalled separately from enqueue: when steering is
@@ -1212,16 +1322,58 @@ returned by durable event replay, and ignored by `run_snapshot.go`
 `EvAgentSteeringDrained`:
 
 - removes the **matching** entry from `SteeringChrome` via `RemoveMatching`
-  (never removing an unrelated oldest bubble when several messages are
-  queued), freeing the pending bubble band once its last entry is consumed;
+  (exact text match on the trimmed queued text; never removing an unrelated
+  oldest bubble when several messages are queued), freeing the pending bubble
+  band once its last entry is consumed;
 - ends the agent's current streaming content segment and renders the steering
-  text once as a user line (`[steer <role>] <text>`) in the chat transcript —
-  after pre-steering assistant output and before subsequent assistant chunks,
-  which are never duplicated when `agent_finished` reconciles the full turn; and
+  text once as a user line (`[steer <role>] <text>`, falling back to AgentID or
+  `[steer]` when role is empty) in the chat transcript — after pre-steering
+  assistant output and before subsequent assistant chunks, which are never
+  duplicated when `agent_finished` reconciles the full turn; and
 - persists the line once to the session store as a `System` content event
   (`[<role>] [steer] <text>`), which `EventsToHistory` skips on restore so
   steering lines never enter the main agent's model context while still
   replaying into the visible transcript.
+
+### `Alt+E` and `Esc` steering contract
+
+`Alt+E` and `Esc` have deliberately different steering semantics (see also
+`## Stopping with Esc`). Both keep `goa` running:
+
+- **`Alt+E` (edit steering — `handleEditSteering` → `restoreSteeringToInput(chat, true)`)**:
+  - Collects pending texts from the **main** `SteeringQueue()` flush plus
+    `SteeringChrome.Messages()` (all `✎` bubble texts, including orchestrator
+    bubbles), merged in FIFO order and multiset-deduplicated so items present
+    in both are restored once.
+  - Appends them to the editor (`SetText`, joined with `\n\n`, appended after
+    any non-blank existing editor draft with a blank line). **Never auto-sends**
+    — the user can edit and resubmit. An empty restore leaves an existing draft
+    untouched.
+  - **Always calls `steeringChrome.Clear()`** (even when the main steering
+    queue is empty), so all pending bubbles disappear from the chrome band.
+  - Does **not** cancel the orchestration run and does **not** flush runtime
+    handle `h.Steering` queues: text already queued on a running handle remains
+    deliverable on its next boundary unless later cancelled. The `steer ...`
+    prompt title stays because the run is still live.
+- **`Esc` (hard stop — `handleEscape`)**:
+  - Cancels the active orchestration (`rt.Cancel()` via
+    `cancelActiveOrchestrations()`) and calls `rt.ClearSteering()`, which flushes
+    every live pool handle's `Steering` queue, clears the `r.orchSteer` loop
+    inbox and drains any `steerWake` token. Queued orchestrator steering is
+    **dropped** — never delivered after cancel.
+  - Calls `restoreSteeringToInput(chat, false)` (`altE == false`): restores only
+    **main-agent** `SteeringQueue()` texts into the input editor (appended to a
+    non-blank draft with `\n\n`, never auto-sent; orchestrator-only bubble texts
+    are **not** restored into the post-run editor) and **unconditionally clears**
+    `SteeringChrome` (`steeringChrome.Clear()`).
+  - Never calls `TUI.Stop()` — `goa` stays alive, the editor remains focused and
+    usable, and run teardown marks cancelled turns `outcome: "cancelled"`, emits
+    `run_finished` (`cancelled: true`) and runs `finishOrchViewCleanup`, which
+    clears the status spinner, the `steer ...` title/divider, and `orchStopping`.
+    The chat flashes `⏹ orchestration stop requested (Esc)` at most once per stop
+    episode while the run was still live; a second `Esc` after teardown is idle.
+  - Under Kitty keyboard protocol, `Esc` press (`ESC[27u`) triggers this once
+    and key-release (`ESC[27;1:3u`) is ignored.
 
 ## Goal binding
 

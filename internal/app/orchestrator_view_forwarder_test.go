@@ -167,15 +167,38 @@ func checkNodeText(t *testing.T, f tui.AgentFrame, name string, want []string) {
 	}
 }
 
+// attachLiveOrchRuntimeForPromptTest registers a live (open Done()) runtime in
+// the holder and returns the non-terminal lifecycle events. Previously these
+// picker/prompt tests asserted "steer ..." titles AFTER EventRunFinished with no
+// runtime in orchActive, which pinned the stale post-run "steer all" title bug.
+// Prompt assertions now run against a genuinely live run, and run_finished is
+// applied at the end to assert the title resets to "".
+func attachLiveOrchRuntimeForPromptTest(t *testing.T, sc *orchViewScenario) []orchestrator.Event {
+	t.Helper()
+	rt, _ := newSteerSubmitRuntime(t)
+	active := orchestrator.NewActiveRuntime()
+	active.Set(rt)
+	sc.app.subs.orchActive = active
+	src := newFakeOrchSource()
+	sc.app.attachOrchView(src)
+	sc.flush()
+
+	all := lifecycleEvents()
+	if len(all) == 0 || all[len(all)-1].Type != orchestrator.EventRunFinished {
+		t.Fatalf("lifecycleEvents last event = %v, want EventRunFinished", all)
+	}
+	liveEvents := all[:len(all)-1]
+	sc.applyOrchEvents(liveEvents)
+	return all[len(all)-1:]
+}
+
 // TestOrchestratorViewForwarder_SteerPickerJumpsByNumber verifies the ctrl+x
 // steering target picker: opening it and pressing a number selects that target
 // and updates the input prompt. Per-agent tabs were removed; the picker shows
 // steering targets instead.
 func TestOrchestratorViewForwarder_SteerPickerJumpsByNumber(t *testing.T) {
 	sc := newOrchViewScenario(t, 100, 30)
-	sc.app.attachOrchView(newFakeOrchSource())
-	sc.flush()
-	sc.applyOrchEvents(lifecycleEvents())
+	finishEvents := attachLiveOrchRuntimeForPromptTest(t, sc)
 
 	sc.engine.ApplySync(func() { sc.app.openAgentTabSelector() })
 	sc.engine.ApplySync(func() { sc.engine.SendKey("2") }) // coder (index 1)
@@ -186,15 +209,19 @@ func TestOrchestratorViewForwarder_SteerPickerJumpsByNumber(t *testing.T) {
 	if got := sc.app.subs.getInput().Title(); got != "steer coder" {
 		t.Errorf("prompt = %q, want 'steer coder'", got)
 	}
+
+	// Once the run finishes, the steer prompt must clear.
+	sc.applyOrchEvents(finishEvents)
+	if got := sc.app.subs.getInput().Title(); got != "" {
+		t.Errorf("prompt after run_finished = %q, want empty", got)
+	}
 }
 
 // TestOrchestratorViewForwarder_SteerPromptReflectsTarget verifies the input
 // editor prompt reflects the current ctrl-x steering target (default "all").
 func TestOrchestratorViewForwarder_SteerPromptReflectsTarget(t *testing.T) {
 	sc := newOrchViewScenario(t, 100, 30)
-	sc.app.attachOrchView(newFakeOrchSource())
-	sc.flush()
-	sc.applyOrchEvents(lifecycleEvents())
+	finishEvents := attachLiveOrchRuntimeForPromptTest(t, sc)
 
 	inp := sc.app.subs.getInput()
 	if got := inp.Title(); got != "steer all" {
@@ -206,6 +233,12 @@ func TestOrchestratorViewForwarder_SteerPromptReflectsTarget(t *testing.T) {
 	sc.app.updateOrchInputPrompt()
 	if got := inp.Title(); got != "steer coder" {
 		t.Errorf("after cycling prompt = %q, want 'steer coder'", got)
+	}
+
+	// Finish resets the title to empty (never left stuck on steer ...).
+	sc.applyOrchEvents(finishEvents)
+	if got := inp.Title(); got != "" {
+		t.Errorf("prompt after run_finished = %q, want empty", got)
 	}
 }
 

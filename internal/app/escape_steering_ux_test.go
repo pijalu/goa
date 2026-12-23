@@ -440,6 +440,12 @@ func newOrchViewCleanupApp(t *testing.T) (*App, *tui.Editor) {
 	subs.agentView = orchpanel.NewMultiAgentView("orchestration")
 	subs.agentStreams = newAgentStreamRegistry()
 	subs.statusMsg.Clear()
+	// updateOrchInputPrompt only shows a steer title for a live runtime; give
+	// this live-run chrome test a real running (open Done()) runtime holder so
+	// the pre-finish setup exercises the live path, then run_finished clears it.
+	rt, _ := newSteerSubmitRuntime(t)
+	subs.orchActive = orchestrator.NewActiveRuntime()
+	subs.orchActive.Set(rt)
 	return &App{subs: subs}, inp
 }
 

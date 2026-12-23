@@ -37,6 +37,9 @@ func (a *App) runOrchestratorViewForwarder(done <-chan struct{}) {
 		case <-a.subs.orchActive.Notify():
 			src := a.subs.orchActive.Get()
 			if src == nil {
+				// ActiveRuntime cleared (or Set(nil)): reset steer title promptly
+				// rather than leaving a stale steer divider on the editor.
+				a.apply(a.updateOrchInputPrompt)
 				continue
 			}
 			a.attachOrchView(src)

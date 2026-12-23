@@ -193,28 +193,73 @@ func (a *App) displayUnattachedImages(chat *tui.ChatViewport, unreadable []strin
 	}
 }
 
+// maybeSteerOrchestrator routes non-slash input to a live orchestration run via
+// the typed commands.SteerRuntime API (never re-parsing commas or key=value
+// segments inside user text). Steering is gated on a genuinely running runtime
+// (orchActive.Get() with open Done()) and an attached, unfinished agent view;
+// once a run finishes (or its runtime is gone) it returns false and resets the
+// input prompt so normal user prompts flow to the main agent unswallowed.
 func (a *App) maybeSteerOrchestrator(engine *tui.TUI, chat *tui.ChatViewport, text string) bool {
 	subs := a.subs
-	if subs.agentView == nil || !subs.agentView.Active() {
+	if subs == nil {
+		return false
+	}
+	rt := liveOrchRuntime(subs)
+	agentView := subs.agentView
+	if !orchRuntimeRunning(rt) || agentView == nil || !agentView.Active() || agentView.Finished() {
+		a.updateOrchInputPrompt()
+		requestSteerRender(engine, subs)
 		return false
 	}
 	target := "all"
-	if id := subs.agentView.ActiveAgentID(); id != "" {
+	if id := agentView.ActiveAgentID(); id != "" {
 		target = id
 	}
+	// Trim outer whitespace so the queued message and chrome bubble match the
+	// trimmed text drainSteeringIntoHistory appends on mid-turn consumption;
+	// interior commas, spaces, '=' and 'message='/'id=' tokens stay byte-exact.
+	msg := strings.TrimSpace(text)
+	if _, err := commands.SteerRuntime(rt, commands.OrchestrateInput{ID: target, Message: msg}); err != nil {
+		a.restoreFailedOrchSteer(engine, chat, text, err)
+		return true
+	}
 	if subs.steeringChrome != nil {
-		subs.steeringChrome.Add(text)
+		subs.steeringChrome.Add(msg)
 	}
-	ctx := coreContextForCommand(subs, a)
-	cmd := &commands.OrchestrateCommand{
-		Builder:  subs.orchAdapter,
-		Active:   subs.orchActive,
-		RootDir:  filepath.Join(subs.projectDir, ".goa", "orchestrator"),
-		GoalMode: subs.goalManager.Mode,
-	}
-	_ = cmd.Run(ctx, []string{"steer", "id=" + target, "message=" + text})
-	engine.RequestRender()
+	requestSteerRender(engine, subs)
 	return true
+}
+
+// restoreFailedOrchSteer puts rejected steering text back into the input editor
+// and surfaces the honest error flash without showing a pending bubble.
+func (a *App) restoreFailedOrchSteer(engine *tui.TUI, chat *tui.ChatViewport, text string, err error) {
+	subs := a.subs
+	if inp := subs.getInput(); inp != nil {
+		inp.SetText(text)
+		if engine != nil {
+			engine.SetFocus(inp)
+		} else if subs.tuiEngine != nil {
+			subs.tuiEngine.SetFocus(inp)
+		}
+	}
+	flashTarget := chat
+	if flashTarget == nil {
+		flashTarget = subs.chat
+	}
+	if flashTarget != nil {
+		flashTarget.AddFlashMessage("⚡ " + err.Error())
+	}
+	requestSteerRender(engine, subs)
+}
+
+func requestSteerRender(engine *tui.TUI, subs *subsystems) {
+	if engine != nil {
+		engine.RequestRender()
+		return
+	}
+	if subs != nil && subs.tuiEngine != nil {
+		subs.tuiEngine.RequestRender()
+	}
 }
 
 // maybeSteerAgent buffers user input as steering while the main agent is

@@ -7,13 +7,25 @@ package app
 import (
 	"strings"
 
+	"github.com/pijalu/goa/core/orchestrator"
 	"github.com/pijalu/goa/tui"
 	orchpanel "github.com/pijalu/goa/tui/orchestrator"
 )
 
+// liveOrchRuntime returns the currently attached orchestration runtime from
+// the active-runtime holder (nil when subs or holder is unset). Callers check
+// liveness via orchRuntimeRunning.
+func liveOrchRuntime(subs *subsystems) *orchestrator.Runtime {
+	if subs == nil || subs.orchActive == nil {
+		return nil
+	}
+	return subs.orchActive.Get()
+}
+
 // updateOrchInputPrompt sets the input editor's title to reflect the current
 // steering target: "steer <role>" for a selected agent, "steer all" for the
-// broadcast target, and "" when no run is active. The label is rendered inside
+// broadcast target, and "" when no run is live (view nil, inactive or finished,
+// or active runtime nil / Done() closed). The label is rendered inside
 // the editor's bordered title (┨ steer <role> ┠), so it must not end with ":"
 // — the colon would collide with the closing ┠ bracket (see
 // Editor.SetTitle normalization). Must be called on the command loop (it
@@ -30,7 +42,7 @@ func (a *App) updateOrchInputPrompt() {
 		return
 	}
 	v := a.subs.agentView
-	if v == nil || !v.Active() {
+	if v == nil || !v.Active() || v.Finished() || !orchRuntimeRunning(liveOrchRuntime(a.subs)) {
 		inp.SetTitle("")
 		return
 	}
