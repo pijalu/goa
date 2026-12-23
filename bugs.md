@@ -47,29 +47,3 @@ per item with a short title, the observed behavior, and the expected behavior.
 
 ### Validation
 - `go test -race` on `core/commands`; filmstrip test in `internal/app` driving `Default template:` → `customized` → role model/level → review → save, verifying on-screen summary via `TermEmulator` and persisted `Templates`/`DefaultTemplate`.
-
-## F4 — Template creation: roles first via known-role dropdown + list add/remove
-
-### Observed behavior
-Creating a template goes `Template ID:` → `Topology` → hub with inline `Role: <name>` rows and `+ Add role`. `+ Add role` opens free-text `ShowInput("Role name:")` with no dropdown of known roles or preview of associated prompts, and roles are not managed in a dedicated list with add/remove hotkeys.
-
-### Expected behavior
-- New template create flow order: `Template ID:` (free-form per F2) → **Roles list first** (`Template roles (<id>):`) → `Topology` → template settings hub → `Save template`. Existing template edit opens hub with a `Roles` row (`Value: "roles"`) summarizing count and opening the same roles list.
-- Roles list selector uses standard list mechanics:
-  - Role rows: `Value: "role:<name>"`, `Editable: true` (`e edit` hint and hotkey), deletable (`-` / Delete emits `__delete__role:<name>`), description shows model/provider, thinking, prompt summary; `PreserveOrder: true`.
-  - Action rows: `+ Add role` (`Value: "__add__"`, `NonDeletable: true` so `+` hotkey and Enter on row both add), `Continue` / `Done` (`:done`, `NonDeletable: true`). Footer shows `+ add / - delete` and `e edit`.
-  - `-` / `__delete__` removes role from draft immediately (reversible via wizard Cancel, zero persistence until Save), reopens list highlighting a neighbor, clears `draft.EntryRole` if it pointed at removed role. Esc returns to `back` (`finish(false)` in create step before topology, `showHub` when opened from hub).
-- `+` / `__add__` opens **known-role dropdown** (`SelectOption`, not text input) proposing:
-  - Built-in known roles not yet in draft: `orchestrator`, `reviewer`, `executor` — each row shows its associated preset prompt summary in Description and full prompt in `SearchLabel`.
-  - User's configured global roles (`orchestrator.roles`) not yet in draft (`Value: ":global:<name>"`, showing configured model + prompt summary in Description; prefills model, provider, thinking, prompt, tools from global role).
-  - `Custom role name…` (`Value: ":custom"`) → `ShowInput("Role name:")` for arbitrary valid unique role name.
-- After choosing from dropdown: model picker (preselected, `main` default for built-in known roles) → thinking picker (preselected) → F1 prompt preset selector preloaded with the role's associated prompt (preselected preset or `Keep current prompt` for global role prompt) → adds role to draft and returns to roles list highlighting the new role. Cancel at any add sub-step returns to roles list without partial role.
-- Per-role editor `Back` returns to roles list when opened from roles list (or hub for legacy direct callers); Remove role from role editor removes from draft and returns to roles list.
-
-### Plan & test approach
-- New `core/commands/orchestrator_template_role_list.go` for list items, role-list page, and known-role dropdown; refactor `orchestrator_template_role_editor.go` to callback-only sub-steps with explicit return closures (`onCancel` / `back`) so `overlayStackUI` never stacks overlays or leaves inputs behind selectors.
-- Update existing template editor tests (`config_orchestrator_templates_*`, `orchestrate_template_picker_flow_test.go`, `orchestrator_template_shared_test.go`, `orchestrator_template_overlay_test.go`, `orchestrate_direct_flow_b7_test.go`) to drive the new flow while preserving and strengthening every invariant they check (draft isolation, zero writes before Save, single write on Save, atomic model validation, thinking vocabulary, cancel at every sub-step adds nothing, single overlay on stack, shared wizard parity between `/config` and `/orchestrate` picker).
-- Add new unit tests for: create order (ID → roles list → topology → hub), known-role dropdown contents (presets with associated prompts + global roles + custom; already-added roles omitted from presets), dropdown add prefills associated prompt, `-` / `__delete__` removes from list and keeps list open across multiple add/remove cycles (`+` add → `-` remove → `+` add → `-` remove), `-` on action rows impossible (`NonDeletable`), entry_role cleanup on delete.
-
-### Validation
-- `go test -race` on `core/commands` and `internal/app`; filmstrip test in `internal/app` typing `My orchestrator` into real editor prompt, pressing `+` key on real `Selector`, choosing `executor` then `reviewer` from dropdown via keys, pressing `-` to remove and re-adding, completing wizard Save, and verifying persisted template plus `TermEmulator`/`AgentFrame.Visible` screen rows.
