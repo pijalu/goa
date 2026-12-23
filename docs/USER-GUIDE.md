@@ -405,9 +405,11 @@ orchestrator:
         Implement the delegated task and run targeted tests.
     reviewer:
       model: claude-sonnet-4-20250514
-  # Named templates — topology + optional entry_role + role map. Non-main template
-  # roles must set provider + model; model: main may omit provider. Case-insensitive
-  # role names are stored lowercase. Fanout/pipeline need >=1 managed role.
+  # Named templates — topology + optional entry_role + role map. Template IDs
+  # allow 1-64 runes (letter/digit start; letters/digits/ASCII space/._- after,
+  # e.g. "My orchestrator"). Non-main template roles must set provider + model;
+  # model: main may omit provider. Role names canonicalized lowercase.
+  # Fanout/pipeline need >=1 managed role.
   default_template: review             # optional: noninteractive default and picker preselect
   templates:
     review:
@@ -439,12 +441,51 @@ reviewer tools) is included in effective templates unless you define
 `orchestrator.templates.default`.
 
 Role names are **case-insensitive** and canonicalized to lowercase (two keys that
-differ only in case are rejected). Manage roles, templates, and the global
+differ only in case are rejected; role names contain no whitespace, unlike
+template IDs). Manage roles, templates, the default template, and the global
 request-receiving role under `/config → Orchestrator` (`Roles`, `Templates`,
-`Request role (entry_role)`), via `/orchestrate:manage`, or `+` / `+ New template`
-in the `/orchestrate` picker. Adding a role asks `name → model (main offered
-first) → thinking → prompt` atomically; cancel at any step writes nothing. Saves
-write home config only on explicit `Save template` and update the running
+`Request role (entry_role)`), via `/orchestrate:manage`,
+or `+` / `+ New template` in the `/orchestrate` picker:
+
+- **Global roles** (`/config → Orchestrator → Roles`, `Orchestrator roles:`
+  list): `+` (with an empty filter, or the `— add role —` row) opens a buffered
+  `name → Model & provider → thinking → Role prompt (<role>):` flow; `-` confirms
+  removal and `e` opens `Edit role <name>:` (`Model & provider`, `Thinking
+  level`, `Instructions / prompt`, `Allowed tools`, `Remove role`). `Model &
+  provider` picks model and provider atomically (`main (same as default —
+  active session model)` first, then catalog models, then `— other model —`,
+  which must resolve to `main` or a configured `models[].id` or is rejected
+  with a flash). `Role prompt (<role>):` offers presets `orchestration` (preset
+  key `orchestrator`), `reviewer`, and `executor` — rendered for the actual role
+  name and reusing built-in role prompts plus reviewer checklist / coding-posture
+  sections — alongside `Keep current prompt` (when non-empty), `Custom prompt…`,
+  and `(no extra prompt)`.
+- **New templates (roles first)**: `Template ID:` (free-form, e.g. `My
+  orchestrator`) → `Template roles (<id>):` list (`+` opens the known-role
+  dropdown `Add role (<id>):` with `orchestrator`/`reviewer`/`executor` preset
+  entries showing prompt previews and omitting names already in the draft,
+  other global roles, and `Custom role name…`; `-` removes immediately from the
+  draft with neighbor highlight and `entry_role` cleanup; `e` edits on
+  `Editable` rows via `Role <name>:`; `Continue` proceeds) → `Template
+  topology:` → `New template <id>:` hub → `Save template`. The role add sub-flow
+  buffers `model → thinking → prompt` and commits only at the end (cancelling
+  any sub-step adds nothing); `Role <name>:` rows are `Model & provider`,
+  `Thinking level`, `Instructions / prompt`, `Allowed tools`, `Context window`,
+  `Max tokens`, `Remove role` (confirmed), and `Back to roles list`. Nothing
+  touches disk until `Save template`.
+- **Default template & customization**: `Default template:` (via the `Default
+  template` row on `Orchestrator templates:` or `Default template on save:` on
+  the draft hub) offers sorted effective IDs plus `customized` and `(none)`.
+  `customized` opens a model-customization wizard on the valid current
+  `default_template` (else built-in `default`): per-role `Role model` + `Role
+  thinking level` (or `same as default for all roles`), a multiline `Review &
+  save models (<baseID>):` summary, and three single-write save targets (`Save
+  as <baseID> user override & set default`, `Save as new template & set
+  default`, `Save as new template only` with non-existing validated new ID). It
+  never changes `active_model`/`active_provider` and warns when a
+  higher-precedence project/local layer overrides the saved home value.
+
+Saves write home config only on explicit confirmation and update the running
 session; higher-precedence project/local layers still override home values.
 Hand-edited YAML changes (such as `idle_summarize_seconds`) require restarting
 Goa (or `/config:reload` for the config cascade). Idle summarize keeps waiting
@@ -462,6 +503,23 @@ space-before-colon template marker `/orchestrate new :template:review` is a
 router-supported form). Tab completions emit clean `template:<id>` (or
 `new:template:<id>`) values — never `::` double colons or placeholder rows.
 
+Template IDs are free-form (`ValidateOrchestratorTemplateID`: 1–64 runes, no
+leading/trailing whitespace, first rune Unicode letter or digit, remaining runes
+letters, digits, ASCII space, `.`, `_`, or `-`; case-sensitive keys), so names
+like `My orchestrator` and `Équipe QA` work inline. Because options split at the
+first comma and the router head splits at the first `:`, these parse:
+`/orchestrate:template:My orchestrator`,
+`/orchestrate:template:My orchestrator,topology=fanout`,
+`/orchestrate:template=My orchestrator`,
+`/orchestrate:new:template=My orchestrator,topology=pipeline`, and
+`/orchestrate:new:template:My orchestrator`. Prefer a `:` before the template
+token (a space-only colon-less line is not routed). Tab completion crosses
+spaces when a real completion candidate still matches the entire command prefix
+up to the cursor: `/orchestrate:template:My ` → type `orche` → `Tab` yields
+`/orchestrate:template:My orchestrator` in one step with no duplicated
+`template:`, while free-text objective tokens such as
+`/orchestrate:new:objective=Fix race condition` keep last-word completion.
+
 ```
 /orchestrate                                                → Direct new run: template picker → objective → run
 /orchestrator                                               → Same direct flow (alias)
@@ -474,6 +532,8 @@ router-supported form). Tab completions emit clean `template:<id>` (or
 /orchestrate :template:review                               → Same template selection after a space
 /orchestrate new :template:review                           → Same with explicit "new"
 /orchestrate:new:template=review,objective=Review auth      → Template run with inline objective
+/orchestrate:template:My orchestrator                       → Template run with free-form spaced ID "My orchestrator"
+/orchestrate:template:My orchestrator,topology=fanout       → Spaced template ID with comma-separated options
 /orchestrate:list                                           → Interactive run selector (pick one to resume)
 /orchestrate:resume:id=<run-id>                             → Resume a persisted unfinished run
 /orchestrate:delete:id=<run-id>                             → Delete a run (confirm=true skips prompt)
@@ -502,9 +562,11 @@ For a new run without an explicit template:
   initially highlighted when `default_template` is unset), `<id> (default)` when
   `id` matches a valid `default_template` (and initially highlighted instead),
   then `Legacy roles / active model` and `+ New template` (both `NonDeletable`).
-  - Press `+` (or pick `+ New template`) to open the creation wizard: saves only
-    on explicit `Save template` and returns to the picker preselecting the new
-    ID **without** starting a run.
+  - Press `+` (or pick `+ New template`) to open the roles-first creation wizard
+    (`Template ID:` → `Template roles (<id>):` known-role dropdown list →
+    `Template topology:` → `New template <id>:` hub): saves only on explicit
+    `Save template` and returns to the picker preselecting the new ID **without**
+    starting a run.
   - Press `-` (or `Delete`) on a user template row to confirm `Delete template
     <id>?` (default `no`); confirming deletes it (atomically clearing
     `default_template` when deleting the default) and reopens the picker.
@@ -905,13 +967,14 @@ orchestrator:
       thinking_level: <level>      # optional: off|minimal|low|medium|high|xhigh
   default_template: <template-id>  # optional; noninteractive default + picker highlight
   templates:
-    <template-id>:                 # ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$; whole-template merge per ID
+    <template-id>:                 # 1-64 runes; letter/digit first, then letters/digits/ASCII space/._-; no lead/trail space; merge per ID
       topology: hub                # required: hub | fanout | pipeline
-      roles:                       # every role needs model AND provider; fanout/pipeline need a non-orchestrator role
+      roles:                       # non-main roles need model AND provider; fanout/pipeline need >=1 role other than orchestrator
         orchestrator:
-          provider: <provider-id>  # required for template roles
-          model: <model-id>        # required: models[].id (no active-model fallback)
+          provider: <provider-id>  # required unless model is main (must match model's provider when set)
+          model: <model-id>        # required: main or models[].id (non-main never falls back to active session model)
           thinking_level: <level>  # optional (omit = inherit model level)
+          prompt: <preset or text> # optional instructions; UI offers orchestration/reviewer/executor presets
           allowed_tools: [<names>] # optional
   pool:
     max_total_agents: <int>        # embedded default 8

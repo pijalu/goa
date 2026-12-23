@@ -121,14 +121,33 @@ Accepted forms for selecting template `<id>` for a **new** run:
 | `/orchestrate:new:template:<id>` | `["new", "template", "<id>"]` |
 | `/orchestrate:new:template=<id>,objective=<text>` | `["new", "template=<id>,objective=<text>"]` |
 | `/orchestrate:template:<id>,topology=fanout,objective=<text>` | Comma tail after ID parsed as `key=value` options |
+| `/orchestrate:template:My orchestrator` | `["template", "My orchestrator"]` → `new` with `template=My orchestrator` |
+| `/orchestrate:template:My orchestrator,topology=fanout` | Spaced ID followed by `,topology=fanout` → `template=My orchestrator`, `topology=fanout` |
+| `/orchestrate:template=My orchestrator` | `["template=My orchestrator"]` → `new` with `template=My orchestrator` |
+| `/orchestrate:new:template:My orchestrator` | `["new", "template", "My orchestrator"]` → `new` with `template=My orchestrator` |
+| `/orchestrate:new:template=My orchestrator,topology=pipeline` | `["new", "template=My orchestrator,topology=pipeline"]` → `template=My orchestrator`, `topology=pipeline` |
 
 **Tab completions are clean**: under `/orchestrate`, completion items emit only
 `template:<id>` (or `new:template:<id>` under `new:`) and clean subcommand tokens
 — **never** `::` double separators and **never**
 `"select an orchestration template"` placeholder rows. Completion candidates come from effective templates
-(configured `orchestrator.templates` plus built-in `default` unless user-overridden).
+(configured `orchestrator.templates` plus built-in `default` unless user-overridden)
+and are filtered **case-insensitively** by prefix.
 The parser still accepts every literal `:template:<id>` and `::template:<id>` form
 in the table above.
+
+**Completion works across spaces in template IDs**: typing
+`/orchestrate:template:My ` opens (or keeps open) the completion popup listing
+`template:My orchestrator` and other matching IDs, and continuing to type (e.g.
+`orche`) narrows them. Because `Editor.completionPrefix()`
+(`tui/editor_completion.go`) checks whether the completer returns a candidate
+starting with the whole slash line up to the cursor, it replaces the **entire**
+prefix from `/` through the cursor once on `Tab` — producing exactly
+`/orchestrate:template:My orchestrator` with no duplicated `template:` text and
+no leftover fragment after the cursor. Lines where the completer returns no
+full-line candidate (such as `/orchestrate:new:objective=Fix race condition`, or
+a slash command typed in the middle of prose) keep ordinary last-word completion
+(`condition`).
 
 Rules:
 
@@ -138,9 +157,24 @@ Rules:
   A bare `template` token takes its ID from the next token; a `key=value` or
   `key:value` token takes the value after the separator (trailing `,key=value`
   pairs in that same value are also parsed).
-- **Template IDs**: case-sensitive, must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`
-  (1–64 chars, starting with an ASCII letter or digit). Empty IDs, whitespace,
-  leading `.` or `-`, `:`, `/`, and `\` are rejected at parse time.
+- **Template IDs** are **free-form and case-sensitive** (`config.ValidateOrchestratorTemplateID`):
+  - Length **1–64 runes** (Unicode code points).
+  - **No leading or trailing whitespace** (`strings.TrimSpace(id) == id`).
+  - **First rune is a Unicode letter or digit** (`unicode.IsLetter` or `unicode.IsDigit`).
+  - **Subsequent runes** may only be Unicode letters, Unicode digits, ASCII
+    space (`' '`), `.`, `_`, or `-`.
+  - Valid examples: `review`, `My orchestrator`, `Équipe QA`, `build_review.v2`,
+    `2nd pass`. Template map lookup is by exact ID (`My orchestrator` is distinct
+    from `my orchestrator`; there is **no** case canonicalization for IDs).
+  - Empty IDs, >64-rune IDs, leading/trailing spaces, leading `.` or `-`, tabs
+    (or other internal whitespace beyond ASCII space), `:`, `/`, `\`, `=`, `,`,
+    and `$` are rejected at parse and config-validation time. On the command
+    line a comma after the ID starts trailing `key=value` options instead.
+  - Prefer the colon or `template=` forms above for spaced IDs
+    (`/orchestrate:template:My orchestrator` or
+    `/orchestrate:template=My orchestrator`). A line with **no** colon after the
+    command name — for example `/orchestrate new template My orchestrator` —
+    is not routed by the colon slash router at all (use `new:` colon syntax).
 - **Duplicate or misplaced arguments fail**:
   - Two template selections in one command (even the same ID twice) fail with a
     duplicate/conflict error.
@@ -195,15 +229,29 @@ Interactive picker details:
   and reopens the picker. `NonDeletable: true` rows (`Legacy roles / active
   model`, `+ New template`, and built-in non-overridden `default`) consume `-`/
   `Delete` without emitting or closing, and the Selector footer hides the
-  `- delete` hint when no row is deletable.
+  `- delete` hint when no row is deletable. General `Selector` hotkeys
+  (`tui/selector.go`, default keymap — in `ReorderMode` such as `/goal:manage`
+  `+`/`-` move items instead):
+  - With an **empty** search filter: `+` emits `__add__` and is always consumed;
+    `-` emits `__delete__`+value on deletable rows and is consumed (emitting
+    nothing) on `NonDeletable` or sentinel rows (`__add__`, `__custom__`,
+    `__add_first__`, `__add_last__`, `__done__`); `e` emits `__edit__`+value only
+    on `Editable: true` rows and otherwise types `e` into the filter.
+  - With a non-empty search filter: printable `+`/`-`/`e` type into the filter.
+  - The **`Delete` key** (`KeyDelete`) emits `__delete__`+value on deletable
+    rows regardless of filter text and is consumed without emitting on
+    non-deletable rows. `Backspace` never deletes — it only edits the filter.
 - Choosing a template or `Legacy roles / active model` prompts for `objective`
   (unless already supplied). An empty/whitespace objective at that prompt flashes
   `Objective is required; no orchestration started.` and starts nothing.
 - Saving from `+ New template` on explicit `Save template` persists the template
   to home config and returns to the picker **preselecting the new ID without
-  starting a run**. Cancelling the wizard discards the draft and returns to the
-  picker (preselecting the prior highlight where applicable); Escape/cancel on
-  the picker writes nothing and starts no run.
+  starting a run**. The wizard runs **roles-first**: `Template ID:` →
+  `Template roles (<id>):` roles list (`Continue`) → `Template topology:` →
+  draft hub `New template <id>:` → `Save template` (details below). Cancelling
+  the wizard discards the draft and returns to the picker (preselecting the
+  prior highlight where applicable); Escape/cancel on the picker writes
+  nothing and starts no run.
 - Choosing `Legacy roles / active model` runs legacy `orchestrator.roles`. If
   `orchestrator.roles` is empty and `active_model` is set, Goa synthesizes
   `orchestrator`, `coder`, and `reviewer` roles bound to `active_model` and
@@ -270,52 +318,290 @@ pickers, thinking-level pickers, and home-config section writers:
   `"auto (orchestrator)"` plus sorted canonical role names in `orchestrator.roles`,
   `NonDeletable`), `Pool`, `Defaults` (default topology picker only:
   `hub`/`fanout`/`pipeline`), and `Retention`.
-- `Templates` lists effective templates sorted by ID (with `<id> (default)` on
-  the current default and a description of topology and role count), including
-  built-in `default` labelled `default (built-in)` and marked `NonDeletable`
-  while it is not user-overridden, plus `+ New template` and `Default template`
-  (a picker over sorted IDs plus `(none)` to clear `default_template`).
-- Built-in non-overridden `default` detail offers **`Create user override in
-  editor`** instead of editing the shipped built-in in place: saving creates
-  `orchestrator.templates.default` in home config, after which `default` is a
-  normal user-owned template (deletable). Deleting a user `default` override
-  restores the built-in `default` in effective templates.
-- User template detail shows topology and per-role bindings, and offers
-  `Edit template`, `Request role (entry_role)`, `Set as default template` /
-  `Clear default template`, and `Delete template` (confirmed; deleting the
-  default template also clears `default_template` in the same atomic save).
-- `+` (or `+ New template`) and `-` / `Delete` work on template lists too:
-  `-` on a deletable user template asks `Delete template <id>?` (default `no`)
-  and reopens the list on confirm or cancel; in `/config` list deletes re-render
+- `Templates` opens `Orchestrator templates:` listing effective templates
+  sorted lexicographically by ID (`PreserveOrder: true`): current
+  `default_template` is labelled `<id> (default)`, built-in non-overridden
+  `default` is labelled `default (built-in)` and marked `NonDeletable: true`
+  (when `default_template` is also `"default"` and still non-overridden the
+  label is `default (default) (built-in)`), and descriptions show
+  `<topology> · <N> role(s)`. Action rows `+ New template` and
+  `Default template` (description = current default ID or `(none)`) are
+  `NonDeletable: true`.
+- Selecting `Default template` on that list opens the `Default template:`
+  selector (`m.open(m.openOrchestratorDefaultTemplate)`), which offers:
+  1. Every effective template ID in lexicographic order (`Value` = ID,
+     `Label` = ID, `NonDeletable: true`).
+  2. **`customized`** (`Value` `:customized`, `NonDeletable: true`) — opens
+     the **customized model wizard** (below) instead of setting a default
+     immediately.
+  3. **`(none)`** (`Value` `:clear`, `NonDeletable: true`) — clears
+     `default_template`. (`default_template: "default"` remains valid via
+     effective templates when selected by its ID `default`.)
+  The current row is `default_template` when present in effective templates,
+  else `(none)`. Selecting an existing ID or `(none)` writes once via
+  `setDefaultOrchestratorTemplateByID` (failure flashes and reopens
+  `Default template:`) and then calls `m.back()`. Selector rows in
+  `Default template:` are all `NonDeletable`, so `-`/`Delete` never close it.
+- **Customized model wizard (`Default template` → `customized`)** — lets you
+  customize provider/model and thinking level for the default template's
+  roles and save the result as a template without touching the active
+  session model (`active_model` / `active_provider` are never modified):
+  - **Base**: uses `orchestrator.default_template` when present in effective
+    templates (and non-empty), else built-in `default` (`<baseID>`). All
+    edits mutate a deep-copied `templateDraft`.
+  - **Bindings page** `Customize models (<baseID>):` lists each role sorted
+    by name with description `<binding> · <level>` (`level` =
+    `thinking_level` or `default`), followed by `same as default for all
+    roles` (sets every draft role to `model: main` and clears `provider` in
+    draft), `Review & save…`, and `Cancel`. All rows are `NonDeletable`.
+  - **Per-role flow**: choosing a role opens `Role model (<name>):` (the
+    atomic provider+model picker below) then `Role thinking level (<name>):`.
+    `model`, `provider`, and `thinking_level` are written to the draft role
+    **together only after both steps succeed** and the thinking level is a
+    valid level or `(inherit)`. Cancelling either step returns to
+    `Customize models (<baseID>):` with the role unchanged.
+  - **Review & save page** `Review & save models (<baseID>):` has a
+    **multiline title** showing every draft role on its own line
+    (`  <role>: <binding> · <level>`) and five options:
+    - `Save as <baseID> user override & set default` — writes
+      `orchestrator.templates.<baseID>` in home config (creating a user
+      override when `<baseID>` is built-in `default`) and sets
+      `default_template` to `<baseID>`.
+    - `Save as new template & set default` — prompts `Template ID:` (new
+      free-form ID, see validation below) and saves the draft under it
+      **and** sets `default_template` to it.
+    - `Save as new template only` — prompts `Template ID:` and saves the
+      draft under it while **keeping** current `default_template` unchanged.
+    - `Back to bindings` — returns to `Customize models (<baseID>):`.
+    - `Cancel` (or Esc) — returns to `Default template:` without saving.
+  - **New ID validation** for the two new-template targets trims input,
+    requires `ValidateOrchestratorTemplateID(id)` and checks that `id` is
+    **not already present in `EffectiveOrchestratorTemplates`** (so IDs
+    defined in higher-precedence layers are also rejected). Invalid input
+    flashes `Invalid template ID: <err>` and re-opens `Template ID:` with
+    the typed text preserved; Esc on `Template ID:` returns to Review.
+  - **Save & error semantics**: each save calls `saveOrchestratorTemplateDraft`
+    once (strict candidate validation + single home-config write of
+    `orchestrator`, updating live `ctx.Config` only after the write
+    succeeds). On failure it flashes `Cannot save template: <err>` and stays
+    on the review page for retry. If a higher-precedence project/local layer
+    overrides the effective template or `default_template` after reload, it
+    flashes a warning naming the higher-precedence override and reopens
+    `Default template:`. On success it flashes (`Template "<id>" saved and
+    set as default template.` when default was set, else `Template "<id>"
+    saved.`) and returns to the caller page (`m.back()` when opened from
+    the templates list, otherwise `Default template:`). `Cancel`/Esc on the
+    wizard never push extra `m.history` entries, so Esc on `Default template:`
+    backs out normally.
+- **Template detail page** (`Template <id>:` on `Orchestrator templates:`):
+  all rows are `NonDeletable: true`:
+  - `Edit template` (or **`Create user override in editor`** on built-in
+    non-overridden `default`) — opens the draft editor hub directly on a
+    deep copy of that template. Saving from `Create user override in
+    editor` creates `orchestrator.templates.default` in home config, after
+    which `default` is a normal user-owned template (deletable); deleting
+    that user `default` override restores the built-in `default`.
+  - `Set as default template` / `Clear default template` — toggles
+    `default_template` directly (`toggleTemplateDefaultFromDetail`) in one
+    validated write and reopens detail.
+  - `Delete template` — user-owned templates only; asks confirmation and on
+    confirm deletes in one atomic write (also clearing `default_template`
+    in the same save when deleting the default).
+  - `Topology` — opens `Template topology (<id>):` (`hub`/`fanout`/`pipeline`)
+    and persists a changed topology directly.
+  - `Request role (entry_role)` — flashes configured and effective request
+    role (informational; edit `entry_role` via `Edit template` hub or
+    `YAML`). `Role: <name>` rows similarly flash full role details.
+- `+` (or `+ New template`) and `-` / `Delete` work on template lists and the
+  `/orchestrate` picker too (template detail pages mark all rows
+  `NonDeletable` and use the explicit `Delete template` row): `-` on a
+  deletable user template asks `Delete template <id>?` (default `no`) and
+  reopens the list on confirm or cancel; in `/config` list deletes re-render
   the list directly so `Esc` still returns to `Orchestrator settings:`.
-  Non-deletable rows (action rows, detail rows, default-picker rows, built-in
-  non-overridden `default`) have `NonDeletable: true` and consume `-`/`Delete`.
-- The draft editor offers:
-  - `Topology` (`hub`, `fanout`, `pipeline`)
-  - `Request role (entry_role)` — per-template `entry_role` overriding global
-    `defaults.entry_role` (must match a role key in the template's roles
-    case-insensitively)
-  - One `Role: <name>` row per role in the draft plus `+ Add role`
-  - Per-role editor (`orchestrator_template_role_editor.go`): `Model & provider`
-    (picker offers **`main (active session model)` first**, then an atomic
-    provider+model picker over configured models so provider and model cannot
-    drift apart), `Thinking level` (`(inherit)` or `off`, `minimal`, `low`,
-    `medium`, `high`, `xhigh`), `Instructions / prompt`, `Allowed tools`,
-    `Context window`, `Max tokens`, and `Remove role` (confirmed)
-  - `Default template` choice on save: `Keep current default`,
-    `Set as default template`, or `Clear default template`
-  - `Save template` (validates and persists) and `Cancel` (discards changes).
-- **Role-add wizard** (both template editor and `/config → Orchestrator → Roles`
-  `— add role —`): collects `name → model → thinking → prompt` in one atomic
-  sequence ("a role = a prompt"). `main` is offered first in the model step.
-  Raw name input is validated via `checkNewRoleName(value)` **before** trimming:
-  leading or trailing whitespace is rejected, and the stored role name is
-  canonical lowercase. Cancel at any step (including the prompt step) writes
-  nothing. Global role detail (`/config → Orchestrator → Roles` → role) exposes
-  Model (with `main`), Provider, Thinking level, Prompt, Allowed tools, and
-  Remove role (confirm default `no`).
+  Non-deletable rows (action rows, detail rows, `Default template:` selector
+  rows, built-in non-overridden `default`) have `NonDeletable: true` and
+  consume `-`/`Delete`.
+- **Roles-first template creation vs edit flow** (shared
+  `launchTemplateEditor` in `core/commands/orchestrator_template_editor.go`):
+  - **Creating** (`+` / `+ New template`): asks `Template ID:` first
+    (`checkNewTemplateID` trims input, requires
+    `config.ValidateOrchestratorTemplateID`, and rejects IDs already in
+    `oCfg.Templates` user map — invalid input flashes and re-prompts). It
+    then opens the roles list `Template roles (<id>):` **before topology**
+    with a `Continue` action row. `Continue` opens `Template topology:`
+    (`hub`/`fanout`/`pipeline`) and then the draft hub `New template <id>:`.
+    Esc on `Template ID:`, the create-step roles list (where `back` is
+    `finish(false)`), `Template topology:`, or the draft hub (`Cancel`/Esc)
+    discards the draft without writing. Esc inside role sub-flows (adding a
+    role from the dropdown or editing an open role's fields) returns to
+    `Template roles (<id>):` instead of discarding the whole draft.
+  - **Editing** (`Edit template`): opens the draft hub `Edit template <id>:`
+    directly (ID already fixed); hub `Roles` row opens the roles list with a
+    `Done` action row that returns to the hub.
+  - **Draft hub rows** (all `NonDeletable: true`):
+    - `Topology` (`Template topology:` picker: `hub`, `fanout`, `pipeline`)
+    - `Request role (entry_role)` (`Template request role (<id>):` picker:
+      `auto (template default / orchestrator)` plus sorted draft role names
+      and `orchestrator`; sets per-template `entry_role` overriding global
+      `defaults.entry_role`, or clears it on `auto` so inheritance applies)
+    - `Roles` (description `rolesHubSummary`: `N role(s): <sorted names>` or
+      `0 roles — add from known roles on the Roles list`; opens
+      `Template roles (<id>):`)
+    - `Default template` (opens `Default template on save:` choice on save:
+      `Keep current default` / `Set as default template` / `Clear default
+      template`)
+    - `Save template` (validates and persists once) and `Cancel` (discards
+      all draft changes without writing).
+- **Template roles list (`Template roles (<id>):`) with add/remove/edit**
+  (`core/commands/orchestrator_template_role_list.go`):
+  - Sorted draft roles appear first as `role:<name>` rows (`Label` = role
+    name, `Description` = `formatRoleSummary(role)` + `" · "` +
+    `promptSummary(role.Prompt)` — binding/thinking summary plus an
+    80-char single-line prompt preview or `(none)`), with `Editable: true`
+    and `NonDeletable` unset (deletable). `CompactDescription` is left empty
+    so wide layouts never swap away the prompt summary. Two action rows
+    follow: `+ Add role` (`__add__`) and `Continue`/`Done` (`:done`), both
+    `NonDeletable: true`.
+  - Hotkeys with an empty filter: **`+`** (or `+ Add role`) opens the
+    known-role dropdown; **`-` or `Delete`** on a role row removes it from
+    the draft **immediately** (no confirmation prompt, no config write),
+    re-highlights the neighbor role, and clears `draft.EntryRole` when it
+    pointed to the removed role (`removeDraftRole`, case-insensitive match);
+    **`e`** (or Enter on the row) opens role detail.
+  - **Role detail** (`Role <name>:` in
+    `orchestrator_template_role_editor.go`) rows (all `NonDeletable`): `Model
+    & provider`, `Thinking level` (`(inherit)` or `off`, `minimal`, `low`,
+    `medium`, `high`, `xhigh`), `Instructions / prompt` (opens the role
+    prompt preset picker below), `Allowed tools`, `Context window`, `Max
+    tokens`, `Remove role` (confirmed — `Remove role <name> from draft?`
+    default `no`, then updates draft and clears matching `entry_role`), and
+    `Back to roles list` (or `Back to template draft` for direct callers).
+    Editing a role detail field updates only `draft.Roles`.
+  - **Known-role dropdown** (`Add role (<id>):`) proposes, in order:
+    1. **Built-in known roles** `orchestrator`, `reviewer`, `executor` —
+       each **omitted** if its canonical name is already in `draft.Roles`.
+       `Label` is the role key (`orchestrator`, `reviewer`, `executor`) and
+       `Description` previews the associated rendered role prompt
+       (`promptSummary` of its preset text). Typing filters by role key,
+       preset summary, and prompt body (`SearchLabel`).
+    2. **Global roles** from `orchestrator.roles` (sorted) not already in
+       `draft.Roles` (canonical match) — `Label` = role name, description
+       `<binding> · <prompt summary>`.
+    3. `Custom role name…` — prompts `Role name:`.
+    All dropdown rows are `PreserveOrder: true` and `NonDeletable: true`.
+  - **Role-add sub-flow from the dropdown** runs buffered steps `model`
+    (`Role model (<name>):`) → `thinking` (`Role thinking level (<name>):`)
+    → `prompt` (`Role prompt (<name>):` preset picker) and commits to
+    `draft.Roles` only after the prompt step succeeds ("a role = a prompt"):
+    - Built-in known role starts with `model: main` and its associated
+      preset prompt prefilled.
+    - Choosing a global role copies its model/provider/thinking/prompt/
+      tools/token limits (filling `main` if model is blank and the matching
+      preset prompt if its prompt is blank and its name maps to a default
+      preset), then steps through the same pickers prefilled from those values.
+    - `Custom role name…` validates raw input via `checkNewRoleName(value)`
+      (`ValidateOrchestratorRoleName` before trimming — leading/trailing
+      whitespace rejected; duplicate canonical names in `draft.Roles`
+      rejected) and stores canonical lowercase, starting from `model: main`.
+    - Cancel at **any** sub-step (model, thinking, or prompt, including
+      custom prompt input) returns to `Template roles (<id>):` with **no
+      partial role added** and writes nothing to config.
+- **Role prompt presets** (`Instructions / prompt` on global and template
+  role detail, and the prompt step of every role-add flow —
+  `pickRolePromptPreset` in `core/commands/orchestrator_role_presets.go`):
+  - Selector `Role prompt (<role>):` offers three presets **targeted at the
+    actual role name** (`{{.Role}}` = role name in the template), in order:
+    - **`orchestration`** (preset key `orchestrator`, template
+      `prompts/orchestrate/preset_orchestrator.md`): coordinator ownership
+      (intake/plan, delegate to `executor`/specialist, route to `reviewer`,
+      bounded rework on `STATUS: ISSUES`, honest synthesis/`STATUS: BLOCKED`)
+      reusing the built-in default orchestrator prompt (`BasePrompt` from
+      `BuiltinOrchestratorTemplate().Roles["orchestrator"].Prompt`).
+    - **`reviewer`** (preset key `reviewer`, template
+      `prompts/orchestrate/preset_reviewer.md`): independent read-only
+      review, reusing the built-in default reviewer prompt plus the
+      `When reviewing:` checklist from the embedded `reviewer` mode
+      (`prompts.LoadModeBody("reviewer")`) and mapping verdicts to
+      `STATUS: PASS`/`APPROVE` vs `STATUS: ISSUES`/`CHANGES_REQUESTED`.
+    - **`executor`** (preset key `executor`, template
+      `prompts/orchestrate/preset_executor.md`): implementation specialist,
+      reusing the built-in default executor prompt plus an adapted coding
+      posture from the embedded `coding-posture` mode — pick a risk posture
+      for non-trivial coding and report it in `Summary` rather than pausing
+      interactively, plus the `Priority:` section of `coding-posture`
+      (`prompts.LoadModeBody("coding-posture")`).
+    - Note the label/key difference: in the prompt preset selector the
+      first option's **label is `orchestration`** while its preset key is
+      `orchestrator`; in the template known-role dropdown the role itself
+      is named `orchestrator`.
+  - After the presets come `Keep current prompt` (only when current prompt
+    is non-empty), `Custom prompt…` (opens `Custom role prompt (<role>):`
+    input starting from current prompt or the role's default preset), and
+    `(no extra prompt)` (clears inline `role.prompt` to `""`).
+  - Preset Markdown templates load from `<prompts.dir>/orchestrate/preset_<key>.md`
+    when `prompts.dir` is configured and that file exists, otherwise from
+    embedded defaults (`LoadOrchestratePrompt`). Reused mode sections come
+    from **embedded** mode definitions (`LoadModeBody` uses an embedded-only
+    registry) so presets stay deterministic.
+  - Selecting a preset stores its rendered text as inline `role.prompt`
+    (ordinary prompt text — precedence rules below still apply). On new
+    roles with empty `allowed_tools`, choosing a preset (`presetKey != ""`)
+    also applies `rolePresetSuggestedTools`: the built-in reviewer read-only
+    `allowed_tools` for `reviewer`, and pool defaults (`nil`) for
+    `orchestrator`/`executor`. Initial preset highlight: exact rendered
+    match → that preset; otherwise non-empty current prompt → `Keep current
+    prompt`; empty current prompt → `defaultPresetKeyForRole`
+    (`orchestrator`/`coordinator`/`lead` → `orchestrator`, `reviewer`/`review`
+    → `reviewer`, `executor`/`coder`/`developer` → `executor`), else
+    `Custom prompt…`.
+- **Atomic model & provider picker** (`Model & provider` row on both global
+  and template role detail, `pickRoleModelCallback` +
+  `resolveCatalogRoleModel` in `core/commands/orchestrator_model_picker.go`):
+  - Rows: `main (same as default — active session model)` (`Value` `main`)
+    first, then configured catalog models (`models[].id`), then
+    `— other model —` (`__other__`, which opens provider/model browsing or
+    a model string prompt). All rows are `NonDeletable`.
+  - Choosing the top `main` row sets `Model: main` with an empty `provider`
+    override (`Provider: ""`, resolved from the session model at run start);
+    choosing a catalog model resolves its provider from `models[].provider`
+    (`providerIDForModel`). Every result is checked by `resolveCatalogRoleModel`
+    against `models:`: an
+    unknown non-`main` model ID flashes `Model "..." is not configured. Add
+    it under /config → Models first; role was not changed.` and leaves the
+    role's previous binding untouched. Role editors never add models to
+    `models:` and never write a free-text provider that drifts from the model.
+- **Global roles list and detail** (`/config → Orchestrator → Roles`,
+  `openOrchestratorRoles` in `core/commands/config_orchestrator.go`):
+  - Page `Orchestrator roles:` lists `orchestrator.roles` sorted by name
+    (descriptions `<binding> · <thinking>` plus `(<N> tools)` when
+    `allowed_tools` non-empty), all `Editable: true` and deletable, followed
+    by `— add role —` (`NonDeletable: true`, description `configure a new
+    orchestrator role (prompt presets or custom)`).
+  - With an empty search filter: `+` (or `— add role —`) starts the global
+    role-add wizard: `Role name:` → `model` (`main` offered first) →
+    `thinking` → `Role prompt (<name>):` preset picker. Raw role name input
+    is checked by `config.ValidateOrchestratorRoleName(value)` before
+    trimming/canonicalization (leading/trailing whitespace rejected,
+    duplicate canonical names rejected) and stored lowercase. Only after
+    the prompt step completes is the role added to `orchestrator.roles` and
+    `saveOrchestratorSection` called (one home-config write). Cancel at any
+    step (including prompt) writes nothing.
+  - `-` or `Delete` on a role row asks `Remove role <name>?` (default `no`),
+    saves on confirm, and reopens `Orchestrator roles:` without altering
+    `m.history` (so a later `Esc` still returns to `Orchestrator settings:`).
+  - `e` (on `Editable` rows) or Enter opens `Edit role <name>:` detail:
+    `Model & provider`, `Thinking level`, `Instructions / prompt` (preset
+    picker), `Allowed tools`, and `Remove role` (confirm default `no`) —
+    there is **no** separate free-text `Provider` row and no token-limit
+    rows on global roles. Edits save `orchestrator` to home config
+    immediately and return to role detail.
 - Validation on save (`ValidateOrchestratorTemplatesForUse` → per-template
-  `ValidateOrchestratorTemplate`) is strict and atomic:
+  `ValidateOrchestratorTemplate` plus draft catalog-model checks in
+  `buildTemplateDraftCandidate`) is strict and atomic:
+  - Template ID must pass `ValidateOrchestratorTemplateID` (free-form rules
+    above). Role names must pass `ValidateOrchestratorRoleName` (non-empty,
+    trimmed, no whitespace/control characters, no `:`, `/`, `\`) and have
+    no duplicate case variants (stored canonical lowercase).
   - Every role requires non-empty `model`: either a `models[].id` in the
     configured catalog OR the sentinel `"main"` (`config.ModelMain`). For
     non-`main` models, `provider` must be set, exist in configured providers,
@@ -331,13 +617,17 @@ pickers, thinking-level pickers, and home-config section writers:
     `orchestrator` (`orchestrator` alone is valid for `hub`).
   - `context_window` and `max_tokens` must be `>= 0` (`0` = model/default);
     `thinking_level` must be empty or one of the six canonical levels.
-  - Cancel at any step writes nothing. Failed validation or failed persistence
-    leaves the live template and files unchanged.
+  - Cancel at any step writes nothing. Failed validation or failed
+    persistence leaves the live template and files unchanged.
 - Writes go to **home config** (`$GOA_HOME/.goa/config.yaml` when `GOA_HOME` is set,
   else `~/.goa/config.yaml`) and update the running session's `ctx.Config` in
-  place. When a project (`.goa/config.yaml`) or local (`.goa/config.local.yaml`)
+  place only after the write succeeds (then reload from cascade). When a project (`.goa/config.yaml`) or local (`.goa/config.local.yaml`)
   layer still overrides a template ID or `default_template` after reload, the UI
-  warns and continues showing the effective merged value.
+  warns and continues showing the effective merged value. All template draft
+  pages mutate only the in-memory `templateDraft` — child pages are rendered
+  directly inside selector/input callbacks (never via `m.open` mid-flow) so
+  overlays never stack; Esc inside draft child pages navigates draft pages
+  rather than closing stacked overlays.
 
 ### Snapshot resume and provenance
 
@@ -461,6 +751,10 @@ lowercase at config validation/runtime boundaries (`CanonicalOrchestratorRoleNam
 `Executor` and `executor`) fails validation with a duplicate-role error.
 `CanonicalOrchestratorRoleName` lowercases and trims; role keys must be non-empty,
 trimmed, and exclude whitespace, control characters, and `:` `/` `\`.
+(Unlike template IDs — which are case-sensitive, validated per template key,
+and **may contain internal ASCII spaces** such as `"My orchestrator"` — role
+names never contain spaces because they are tool `delegate` role keys and file
+names under `orchestrate/roles/`.)
 
 The `hub` topology drives the **coordinator role** (`entry_role` resolved via
 `ResolveEntryRole` — `template.entry_role` → `defaults.entry_role` →

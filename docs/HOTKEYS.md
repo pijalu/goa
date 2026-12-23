@@ -84,13 +84,14 @@ terminal that never forwards the chord still pastes images with `Ctrl+V`.
 |-----|--------|
 | `↑` / `↓` | Navigate items in a selector |
 | `Enter` | Confirm selection |
-| `+` | Open add wizard (`__add__`) in template pickers and `/config → Orchestrator → Templates` |
-| `-` or `Delete` | Delete highlighted user template (`__delete__<id>`) after confirmation in deletable template lists; ignored on non-deletable rows |
+| `+` | With an empty filter: open add (`__add__`) in template pickers, `/config → Orchestrator → Templates`, and global `Orchestrator roles:` (add-role wizard), and open the known-role dropdown in template draft `Template roles (<id>):` lists. With non-empty filter text, types `+` into the filter. (In `ReorderMode` lists, emits `__moveup__` instead.) |
+| `-` or `Delete` | Delete/remove highlighted item (`__delete__<value>`): in template lists asks `Delete template <id>?` for user templates; in `Orchestrator roles:` asks `Remove role <name>?`; in template draft `Template roles (<id>):` lists removes the role immediately from the in-memory draft (highlighting neighbor and clearing `entry_role` if it pointed there). Printable `-` requires an empty filter; the `Delete` key also works with non-empty filter text. Ignored (consumed) on non-deletable rows. In `ReorderMode` lists, `-` emits `__movedown__` instead |
+| `e` | With an empty filter, on a highlighted `Editable` row: emit `__edit__<value>` and open edit (`Edit role <name>:` on global roles, `Role <name>:` on template draft roles). With non-empty filter text, or when the highlighted row is not `Editable`, `e` types into the filter instead |
 | `Esc` | Dismiss modal / close overlay / stop running models |
 | `Tab` | Next field or option |
 | `Shift+Tab` | Previous field or option |
 
-In **non-deletable** selector rows (`SelectorItem.NonDeletable` — action rows such as `+ New template`, `Default template`, `Legacy roles / active model`, built-in non-overridden `default`, template detail rows, and all `/orchestrate:manage` rows), `-` and `Delete` are consumed without emitting anything or closing the selector, and the `- delete` segment is hidden from the footer hint whenever no item is deletable. `+` still opens the add flow.
+In **non-deletable** selector rows (`SelectorItem.NonDeletable` — action rows such as `+ New template`, `Default template`, `+ Add role`, `Continue`/`Done`, `Legacy roles / active model`, built-in non-overridden `default`, template detail rows, and all `/orchestrate:manage` rows), `-` and `Delete` are consumed without emitting anything or closing the selector, and the `- delete` segment is hidden from the footer hint whenever no item is deletable. A non-deletable row can still be the `+` target (emits `__add__` with empty filter regardless of highlight). Printable `+`/`-`/`e` are handled only when `searchText == ""` (empty filter), so typing a letter or `+`/`-` while filtering searches instead of triggering actions; the `Delete` key is not gated on `searchText`, while `Backspace` only deletes filter characters and never deletes rows. Removing a role from a template draft `Template roles (<id>):` list changes only the in-memory draft — nothing is written to disk until `Save template` on the draft hub.
 
 ### `Esc` — hard stop for running models (including orchestration)
 
