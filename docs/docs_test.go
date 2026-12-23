@@ -114,6 +114,28 @@ func TestGet_StripsComments(t *testing.T) {
 	}
 }
 
+// TestGet_GoalsPlanningGuidance pins the goals-enabled planning guidance
+// subsection on the model-facing goa://GOALS path.
+func TestGet_GoalsPlanningGuidance(t *testing.T) {
+	content, err := Get("GOALS")
+	if err != nil {
+		t.Fatalf("Get(GOALS) failed: %v", err)
+	}
+	for _, want := range []string{
+		"Planning long work as micro-goal queues",
+		"completionCriterion",
+		"verifyCommand",
+		"add_todo",
+		"append-only",
+		"tools.enabled.goal",
+		"tooling off",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("GOALS.md must document %q for goals-enabled planning guidance", want)
+		}
+	}
+}
+
 func TestGet_CaseInsensitive(t *testing.T) {
 	content, err := Get("skills")
 	if err != nil {

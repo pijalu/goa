@@ -7,10 +7,9 @@ Copyright (C) 2026 Pierre Poissinger
 Goal list: 1 ACTIVE goal pursued autonomously; queue auto-starts next on complete.
 Cancel never starts the next goal (promotes PAUSED).
 
-Put non-trivial work in a goal even when nobody asked: the gate is the point —
-criterion + verifyCommand prove it (exit 0 + evidence) instead of you asserting
-it. Record both when a command can prove the work. If create is refused (tooling
-off), work without goals; never retry.
+Put non-trivial work in a goal even when nobody asked: the gate is the point — criterion + verifyCommand prove it (exit 0 + evidence), not your say-so; record both when a command can prove it.
+Plan long or multi-part work as ordered micro-goals (create with completionCriterion, verifyCommand, handover to a committed spec, add_todo inside each active goal), not prose-only plans.
+If create is refused (tooling off), work without goals; never retry.
 
 Drive the rest: create (queue/decompose), reorder, promote, postpone, todos,
 status, verifyTimeout — no approval needed, same turn. USER-ONLY: never remove or
@@ -28,9 +27,9 @@ only), handover (untrusted; ≤4096 chars).
 Actions:
 - create: goal(s); 1st active if none, rest queue.
 - list: active+queued.
-- cancel: USER-ONLY. omitted|"current"→ACTIVE; "all" wipes queue; ID|name→queued. Refused w/o interactive user.
+- cancel: USER-ONLY. omitted|"current"→ACTIVE; "all" wipes queue; ID|name→queued.
 - reorder: queued (goalId+direction up|down).
-- postpone: ACTIVE→queue BACK, next starts (keeps objective/criterion/verifyCommand/ctx/handover); empty→parks.
+- postpone: ACTIVE→queue BACK, next starts (keeps goal fields); empty→parks.
 - promote: queued→active NOW (goalId); current→queue FRONT.
 - get: current goal (+budget, todos, reason/expectation, handover); null if none.
 - set_budget: hard limit (value+unit turns|tokens|ms|s|min|hours); explicit user limits only; compound→1 unit.
@@ -44,4 +43,4 @@ none→immediate; verifyCommand fail→reject (fix, complete again); judge may a
 Only when work is done + no useful next action.
 
 Active goal w/o update keeps running. Stall watchdog: no progress→challenge→
-auto-block. Each turn must show progress — or end explicitly.
+auto-block.

@@ -4,7 +4,29 @@
 
 package goal
 
-import "strings"
+import (
+	_ "embed"
+	"strings"
+
+	"github.com/pijalu/goa/internal/embeddoc"
+)
+
+//go:embed todos_none_hint.md
+var todosNoneHintRaw string
+
+// todosNoneHint is the embedded Todos:none guidance line (SPDX stripped).
+// Kept in Markdown per the project prompt-embedding convention and self-
+// qualified on goal creation being enabled since an active goal can exist
+// while tools.enabled.goal is off.
+var todosNoneHint = embeddedBody(todosNoneHintRaw)
+
+func embeddedBody(raw string) string {
+	doc, err := embeddoc.ParseDocument([]byte(raw))
+	if err != nil {
+		return strings.TrimSpace(string(embeddoc.StripHTMLComments([]byte(raw))))
+	}
+	return doc.Body
+}
 
 // BuildStaticGoalReminder returns the cacheable portion of the active goal
 // reminder: the header, objective/completion-criterion, and static guidance.
@@ -108,7 +130,8 @@ func BuildDynamicGoalProgress(snapshot GoalSnapshot) string {
 		b.WriteString(todo)
 		b.WriteString("\nWork the next pending todo item; mark items done with the goal todo action as you complete them.\n")
 	} else {
-		b.WriteString("Todos: none. For multi-step work, decompose it into ordered todos with the goal tool's add_todo action and keep their statuses current.\n")
+		b.WriteString(todosNoneHint)
+		b.WriteByte('\n')
 	}
 	b.WriteString(BudgetBandGuidance(snapshot))
 	return b.String()

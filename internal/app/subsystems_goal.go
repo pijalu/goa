@@ -50,7 +50,7 @@ func configureGoalMode(cfg *config.Config, projectDir string, manager *core.Goal
 	}
 }
 
-func initGoalSystem(cfg *config.Config, projectDir string, eventBus *event.Bus, agentMgr *core.AgentManager, swarmState *swarm.State, providerMgr *provider.ProviderManager) (*core.GoalManager, *core.GoalDriver) {
+func initGoalSystem(cfg *config.Config, projectDir string, eventBus *event.Bus, agentMgr *core.AgentManager, swarmState *swarm.State, providerMgr *provider.ProviderManager, goalsEnabled func() bool) (*core.GoalManager, *core.GoalDriver) {
 	reminderFn := func(text string) {
 		if agentMgr != nil {
 			_ = agentMgr.InjectSystemMessage(text)
@@ -68,7 +68,7 @@ func initGoalSystem(cfg *config.Config, projectDir string, eventBus *event.Bus, 
 	// mode is active under a manual/task trigger.
 	agentMgr.SetGoalStateProvider(&core.ReminderProvider{
 		Sources: []core.GoalReminderSource{
-			&core.GoalInjector{Mode: manager.Mode},
+			&core.GoalInjector{Mode: manager.Mode, GoalsEnabled: goalsEnabled},
 			core.SwarmReminder{State: swarmState},
 		},
 	})

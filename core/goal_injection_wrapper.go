@@ -7,18 +7,27 @@ package core
 import (
 	"github.com/pijalu/goa/core/goal"
 	"github.com/pijalu/goa/core/swarm"
+	promptgoal "github.com/pijalu/goa/prompts/goal"
 )
 
 // GoalInjector implements agentic.GoalStateProvider.
 type GoalInjector struct {
 	Mode *goal.GoalMode
+	// GoalsEnabled optionally reports whether goal creation is enabled.
+	// When nil, no-goal reminders stay empty (legacy behavior).
+	GoalsEnabled func() bool
 }
 
-// ActiveGoalReminder returns the static goal context text for the
-// current goal status, or an empty string when there is no goal.
+// ActiveGoalReminder returns the static goal context text for the current
+// goal status. With no goal it returns GoalPlanningGuidance when GoalsEnabled
+// is non-nil and reports true; otherwise "" (legacy behavior for nil).
+// Delivery is via persistGoalReminder as an append-only user message.
 func (g *GoalInjector) ActiveGoalReminder() string {
 	result := g.Mode.GetGoal()
 	if result.Goal == nil {
+		if g.GoalsEnabled != nil && g.GoalsEnabled() {
+			return promptgoal.GoalPlanningGuidance()
+		}
 		return ""
 	}
 	switch result.Goal.Status {
