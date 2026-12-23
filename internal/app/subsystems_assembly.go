@@ -6,7 +6,6 @@ package app
 
 import (
 	"context"
-	orchpanel "github.com/pijalu/goa/tui/orchestrator"
 	"path/filepath"
 	"time"
 
@@ -23,7 +22,6 @@ import (
 	"github.com/pijalu/goa/prompts"
 	"github.com/pijalu/goa/tools"
 	toolsSwarm "github.com/pijalu/goa/tools/swarm"
-	"github.com/pijalu/goa/tui"
 )
 
 func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projectDir string, base baseSubsystems, ab agentBundle, sc skillCommandBundle, promptReg *prompts.Registry, workflowReg *multiagent.WorkflowRegistry, agentPool *multiagent.AgentPool, foregroundOrch *multiagent.ForegroundOrchestrator, requestReviewTool *multiagent.RequestReviewTool, delegateTool *multiagent.DelegateTool, pipelineRunner *multiagent.PipelineRunner, goalManager *core.GoalManager, goalDriver *core.GoalDriver, opts RuntimeOptions, registry *core.CommandRegistry, swarmState *swarm.State, taskBus *tasks.Bus) *subsystems {
@@ -146,9 +144,7 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 	}
 	s.orchCmd = orchCmd
 	orchCmd.ShowBrowser = func() {
-		b := orchpanel.NewBrowser(orchCmd.RootDir, nil)
-		handle := s.tuiEngine.ShowOverlay(b, tui.OverlayOptions{CaptureInput: true})
-		b.SetCloseFunc(func() { handle.Hide() })
+		showOrchestratorBrowserOverlay(s.tuiEngine, orchCmd.RootDir)
 	}
 	_ = s.registry.Register(orchCmd)
 
