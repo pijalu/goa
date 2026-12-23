@@ -1260,7 +1260,20 @@ resumable/replayable via `ReplaySnapshot`.
   Receivers must handle `ev, ok := <-sub` and stop reading on `!ok` (Go still
   delivers all buffered events before `!ok`); `drainOrchView` sets `sub = nil`
   on `!ok` when `Done()` is still open and waits for `src.Done()` without
-  spinning.
+  spinning. `SubscribeReplay()` is the lifecycle-primed variant used by
+  `drainOrchView` on live runtimes (via optional `SubscribeReplay` interface):
+  under `subsMu` it enqueues the active run's latest `run_started` (while no
+  `run_finished` has been emitted) followed by one `agent_started` per currently
+  active `AgentID` (in start-slot order, updated on repeat starts, removed on
+  `agent_finished`, cleared on `run_finished`) into a fresh `cap 64+len(base)`
+  channel BEFORE registering that channel in `r.subs`, then delivers subsequent
+  `fanout` events normally. Because priming and registration happen in one
+  `subsMu` critical section shared with `fanout`, a forwarder subscribing after
+  `rt.Run` already emitted `run_started`/`agent_started` never misses tabs, rows,
+  stream state or the `steer all` prompt and never receives duplicate baseline
+  events or reordered live events. Sources without `SubscribeReplay` (test
+  fakes) fall back to `src.Subscribe()`. `watchActivity` and other plain
+  `Subscribe()` callers are unchanged (no replay on `Subscribe()`).
 - **Activity watcher and `launch` cleanup**: `runContextWithActivityTimeout`
   subscribes once via `rt.Subscribe()` and starts `watchActivity(ctx, cancel,
   rt, events, activityTimeout, deadline)` with an atomic `lastActivity` int64

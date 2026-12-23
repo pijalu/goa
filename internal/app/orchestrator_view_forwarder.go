@@ -21,6 +21,20 @@ type orchEventSource interface {
 	Done() <-chan struct{}
 }
 
+// orchBaselineSource is the optional capability of a live orchestrator.Runtime
+// to prime a new subscription with the current run's active lifecycle events
+// atomically. Fake/test sources without it keep their plain Subscribe() feed.
+type orchBaselineSource interface {
+	SubscribeReplay() <-chan orchestrator.Event
+}
+
+func subscribeOrchViewEvents(src orchEventSource) <-chan orchestrator.Event {
+	if bs, ok := src.(orchBaselineSource); ok {
+		return bs.SubscribeReplay()
+	}
+	return src.Subscribe()
+}
+
 // runOrchestratorViewForwarder is the single owner of the persistent tabbed
 // multi-agent run view. It watches the active-runtime holder; whenever a new run
 // becomes active it attaches a fresh MultiAgentView to the AgentContent and
@@ -85,7 +99,10 @@ func (a *App) attachOrchView(src orchEventSource) {
 // the live spinner/title. Instead keep waiting on src.Done() / app stop so
 // finish cleanup runs only once the source actually finishes.
 func (a *App) drainOrchView(done <-chan struct{}, src orchEventSource) {
-	sub := src.Subscribe()
+	// Use baseline-primed SubscribeReplay when available: rt.Run may already
+	// have fanned out run_started/agent_started before this forwarder goroutine
+	// reached Subscribe (Active.Set notifies us before launch starts Run).
+	sub := subscribeOrchViewEvents(src)
 	for {
 		select {
 		case <-done:

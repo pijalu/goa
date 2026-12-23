@@ -119,6 +119,13 @@ type Runtime struct {
 	subsMu sync.Mutex
 	subs   []chan Event
 
+	// Subscription replay baseline (guarded by subsMu alongside subs/fanout):
+	// latest run_started while run active and one latest agent_started per
+	// currently active AgentID, so SubscribeReplay can atomically prime late
+	// subscribers without racing fanout (no gaps, no duplicates).
+	subRunStarted  *Event
+	subActiveStart []Event
+
 	// newID generates a unique run id. Override in tests for determinism.
 	newID func() string
 
@@ -278,12 +285,63 @@ func (r *Runtime) RecordAgentSteeringDrained(h *AgentHandle, text string) {
 func (r *Runtime) fanout(evt Event) {
 	r.subsMu.Lock()
 	defer r.subsMu.Unlock()
+	r.recordSubBaselineLocked(evt)
 	for _, ch := range r.subs {
 		select {
 		case ch <- evt:
 		default:
 		}
 	}
+}
+
+func (r *Runtime) recordSubBaselineLocked(evt Event) {
+	switch evt.Type {
+	case EventRunStarted:
+		e := evt
+		r.subRunStarted = &e
+		r.subActiveStart = nil
+	case EventAgentStarted:
+		r.upsertSubActiveStartLocked(evt)
+	case EventAgentFinished:
+		r.removeSubActiveStartLocked(evt.AgentID)
+	case EventRunFinished:
+		r.subRunStarted = nil
+		r.subActiveStart = nil
+	}
+}
+
+func (r *Runtime) upsertSubActiveStartLocked(evt Event) {
+	for i := range r.subActiveStart {
+		if r.subActiveStart[i].AgentID == evt.AgentID {
+			r.subActiveStart[i] = evt
+			return
+		}
+	}
+	r.subActiveStart = append(r.subActiveStart, evt)
+}
+
+func (r *Runtime) removeSubActiveStartLocked(agentID string) {
+	for i := 0; i < len(r.subActiveStart); i++ {
+		if r.subActiveStart[i].AgentID == agentID {
+			r.subActiveStart = append(r.subActiveStart[:i], r.subActiveStart[i+1:]...)
+			return
+		}
+	}
+}
+
+func (r *Runtime) subBaselineEventsLocked() []Event {
+	n := len(r.subActiveStart)
+	if r.subRunStarted != nil {
+		n++
+	}
+	if n == 0 {
+		return nil
+	}
+	out := make([]Event, 0, n)
+	if r.subRunStarted != nil {
+		out = append(out, *r.subRunStarted)
+	}
+	return append(out, r.subActiveStart...)
 }
 
 // Subscribe returns a fresh channel receiving every emitted event until
@@ -300,6 +358,31 @@ func (r *Runtime) Subscribe() <-chan Event {
 		r.subs = append(r.subs, ch)
 	}
 	r.subsMu.Unlock()
+	return ch
+}
+
+// SubscribeReplay is like Subscribe, except the returned channel is atomically
+// primed under subsMu with the current run's structural lifecycle baseline
+// (latest run_started while the run is active, then one agent_started per
+// currently active AgentID in start order) BEFORE the channel joins r.subs.
+// View forwarders that subscribe after rt.Run already emitted run_started and
+// agent_started still initialize tabs, rows, stream state and the steer prompt,
+// and all later live fanout events arrive after baseline with no gaps or
+// duplicates. Unsubscribe/closeBus close and remove it exactly like Subscribe.
+func (r *Runtime) SubscribeReplay() <-chan Event {
+	r.subsMu.Lock()
+	defer r.subsMu.Unlock()
+	if r.closed.Load() {
+		ch := make(chan Event)
+		close(ch)
+		return ch
+	}
+	base := r.subBaselineEventsLocked()
+	ch := make(chan Event, 64+len(base))
+	for _, evt := range base {
+		ch <- evt
+	}
+	r.subs = append(r.subs, ch)
 	return ch
 }
 
