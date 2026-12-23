@@ -28,32 +28,6 @@ per item with a short title, the observed behavior, and the expected behavior.
 
 # To fix
 
-## F1 — Role prompt presets targeted on actual role (orchestration / reviewer / executor)
-
-### Observed behavior
-Creating a role in orchestration (`/orchestrate:manage` → `roles` → `— add role —` or `/config → Orchestrator → Roles`, and template role add/edit) prompts for the prompt via single-line `ShowInput` prefilled with a short generic paragraph (`defaultRolePromptDraft`), with no prepopulated preset list and no reuse of the richer current prompts (built-in default role prompts, `coding-posture` mode, `reviewer` mode). Global `Orchestrator roles:` list also ignores `-`/`e` selector hotkeys (`__delete__*` emitted by `-` is mistaken for a role name and opens a non-existent role detail).
-
-### Expected behavior
-- Prompt step opens a prepopulated selector list with `orchestration`, `reviewer`, `executor` presets, plus `Keep current prompt` (when non-empty), `Custom prompt…`, and `(no extra prompt)`.
-- Presets target the actual role being edited/created (preselected preset matching role name/aliases; prompt body rendered with `{{.Role}}` = actual role name) and reuse elements of current prompts:
-  - `orchestration`: built-in default orchestrator prompt + coordinator ownership/workflow stages from `hub_orchestrator.md` context.
-  - `reviewer`: built-in default reviewer prompt + `reviewer` mode checklist (`prompts/mode/reviewer/definition.md`); recommends read-only `allowed_tools` on new roles.
-  - `executor`: built-in default executor prompt + adapted `coding-posture` mode body (`prompts/mode/coding-posture/definition.md`, `Priority:` through Modes, rendered under a Coding posture section).
-- Prompt text lives in embedded Markdown (`prompts/orchestrate/preset_orchestrator.md`, `preset_reviewer.md`, `preset_executor.md`), loaded via `prompts.LoadOrchestratePrompt` (supports `prompts.dir` user overrides); coding-posture/reviewer mode bodies loaded via exported `prompts.LoadModeBody` (no prompt prose hardcoded in Go).
-- Used by global role add wizard, global role detail `prompt` row, and template role add/edit `prompt` flow.
-- Global roles list uses standard list hotkeys: `+`/`__add__` adds, `-`/`__delete__<name>` confirms removal and returns to list (action rows `NonDeletable: true`), `e`/`__edit__<name>` or Enter edits role detail; global role detail Model+Provider row becomes one atomic model/provider picker (`pickRoleModelOption`) instead of two free-text inputs.
-
-### Plan & test approach
-- Add `prompts.LoadModeBody` + tests; add 3 embedded preset `.md` files; add `core/commands/orchestrator_role_presets.go` (`RenderRolePromptPreset`, `pickRolePromptPreset`, `defaultPresetKeyForRole`) with unit tests asserting:
-  - executor preset contains coding-posture `Core loop` and `Never weaken/skip/hard-code tests` text and built-in executor prompt fragment;
-  - reviewer preset contains review checklist and built-in reviewer prompt fragment;
-  - orchestration preset contains delegation/review ownership and role name substitution for custom role names (`{{.Role}}` → target role);
-  - preset picker preselects matching preset for `executor`/`reviewer`/`orchestrator` and renders `Keep current`/`Custom` paths, cancel atomicity.
-- Wire global role add/edit/list + template role prompt editor to shared preset picker; keep add atomic on draft/pending role (cancel at any step writes nothing).
-
-### Validation
-- `go test -race` on `prompts`, `config`, `core/commands`; filmstrip test in `internal/app` driving real TUI selector + editor keys and checking `TermEmulator` screen rows and `AgentFrame.Visible` order (presets listed `orchestration` → `reviewer` → `executor`, selected preset persisted).
-
 ## F2 — Free-form template IDs (e.g. `My orchestrator`)
 
 ### Observed behavior
