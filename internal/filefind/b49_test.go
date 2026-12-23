@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // B49 regression tests: the @-completion search must be bounded so it
@@ -111,7 +112,10 @@ func TestComplete_FDRescueBounded(t *testing.T) {
 	seedDeepB49Tree(t, root)
 	log := fakeFDLogging(t, "a/b/c/target.txt\n")
 
-	got := New(root).Complete("target")
+	// Assert on the bounded-fd contract, not on /bin/sh spawn + log loop
+	// latency: under -race the stub's per-arg file appends can exceed the
+	// 250 ms interactive budget (B54, cf. filefind_test.go).
+	got := New(root).WithTimeout(5 * time.Second).Complete("target")
 	if len(got) != 1 || got[0].Path != "a/b/c/target.txt" {
 		t.Fatalf("got %#v, want [a/b/c/target.txt]", got)
 	}
