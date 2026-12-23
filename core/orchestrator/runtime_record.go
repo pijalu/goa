@@ -269,10 +269,30 @@ func (r *Runtime) runDelegateTurnTracked(ctx context.Context, h *AgentHandle, ta
 		r.setLastMessage(h.Role, fmt.Sprintf("DELEGATION FAILED (error): %s", turnErrorMessage(runErr)))
 	}
 	r.emitAgentFinishedOnce(h, payload, emitted)
+	r.requeueLeftoverDelegateSteering(ctx, h, cancelled)
 	if retErr != nil {
 		return "", retErr
 	}
 	return msg, nil
+}
+
+// requeueLeftoverDelegateSteering returns steering pushed into the specialist
+// queue after RunTurn's pre-run flush (e.g. in the final stream window, too late
+// for SteeringSource or pre-turn RunTurn drain) to the coordinator loop inbox.
+// Runs BEFORE pool.Release / untrackPending on async paths (LIFO defers in
+// DelegateAsync), reusing M1.2's cancel classification plus ctx.Err() so a
+// cancelled run never receives leftovers on its next run while non-cancel
+// completions (including non-cancel crashes) never strand typed steering.
+// Emitted agent_finished ordering and outcome payloads are untouched.
+func (r *Runtime) requeueLeftoverDelegateSteering(ctx context.Context, h *AgentHandle, cancelled bool) {
+	if cancelled || h == nil || (ctx != nil && ctx.Err() != nil) {
+		return
+	}
+	leftover := h.DrainSteering()
+	if len(leftover) == 0 {
+		return
+	}
+	r.bufferCoordinatorSteering(leftover...)
 }
 
 // isTurnCancelled classifies cancellation before budget/gerr/runErr handling.

@@ -152,6 +152,28 @@ func (r *Runtime) bufferLoopSteer(text string) bool {
 	return true
 }
 
+// bufferCoordinatorSteering appends requeued leftover messages to the loop
+// inbox (r.orchSteer) only while the coordinator loop is active, waking any
+// delegating/plain-answer wait so the next boundary drains them once into the
+// coordinator handle's canonical h.Steering. Lock order: orchSteerMu -> loopMu.
+func (r *Runtime) bufferCoordinatorSteering(msgs ...string) bool {
+	if len(msgs) == 0 {
+		return false
+	}
+	r.orchSteerMu.Lock()
+	r.loopMu.Lock()
+	active := r.loopActive
+	r.loopMu.Unlock()
+	if !active {
+		r.orchSteerMu.Unlock()
+		return false
+	}
+	r.orchSteer = append(r.orchSteer, msgs...)
+	r.orchSteerMu.Unlock()
+	r.signalSteerWake()
+	return true
+}
+
 // resumePendingUser closes and nils resumeCh for the current pendingUser pause
 // (close-based broadcast wakes both already-waiting and late waiters on that
 // channel without blocking), records one consumable userAnswerReady token so

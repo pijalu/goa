@@ -36,6 +36,10 @@ const (
 	EvAgentStats AgentEventKind = "agent_stats"
 	// EvAgentSteered records a steering injection for transparency.
 	EvAgentSteered AgentEventKind = "agent_steered"
+	// EvAgentSteeringDrained records that queued steering was consumed by the
+	// agent mid-turn (distinct from EvAgentSteered, which marks enqueue). Live
+	// consumers clear the matching pending steering bubble and show the text once.
+	EvAgentSteeringDrained AgentEventKind = "agent_steering_drained"
 	// EvAgentFinished marks an agent terminal; Status carries the outcome.
 	EvAgentFinished AgentEventKind = "agent_finished"
 	// EvAskUser carries a question the orchestrator asks the user. The view

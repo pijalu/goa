@@ -1171,6 +1171,58 @@ Steering has an explicit target independent of tab selection:
   - Requires an active (non-finished) orchestration runtime (`no active orchestration to steer`
     otherwise).
 
+### Mid-turn delivery and leftover requeue
+
+Steering queued on a role handle (`h.Steering`) reaches the model exactly once,
+delivered in two disjoint ways:
+
+- **Mid-turn via `SteeringSource`** (coordinator and specialist roles alike):
+  each handle's `Run` binds `SetSteeringSource` over its canonical `h.Steering`
+  queue for the duration of that `agent.Run` call and resets it with
+  `defer SetSteeringSource(nil)` — pooled agents reused across handles never
+  drain a previous handle's queue or a post-run queue. Between provider stream
+  rounds (after the round's assistant and tool messages are appended and
+  before the next request), pending steering is appended as user messages at
+  the history tail carrying `steering_drained` metadata. Delivery is strictly
+  append-only: earlier request messages are never rewritten, and prompt-cache
+  keys stay stable across the turn.
+- **Turn-boundary prompt flush and specialist leftover requeue**: `RunTurn`
+  drains `h.Steering` before `h.Run` starts and appends it as the `[Steering]`
+  suffix of the prompt (disjoint in time from mid-turn polling). Steering that
+  arrives too late for mid-turn polling — for example during a specialist's
+  final stream window — stays on `h.Steering`; when `runDelegateTurn` completes
+  without cancellation (including non-cancel errors/crashes), it requeues that
+  leftover to the active coordinator loop inbox (`r.orchSteer`) and signals
+  `steerWake`. The loop's next boundary moves it via
+  `drainOrchestratorSteering` to the coordinator handle (emitting one
+  `EventAgentSteered` per item) so the very next coordinator prompt delivers it
+  once. On cancellation (`ctx` cancelled / Esc), leftover steering is NOT
+  requeued into a cancelled run.
+
+### Consumption events, pending bubble and persistence
+
+Mid-turn consumption is signalled separately from enqueue: when steering is
+appended to history, the agent emits a user `EventContent` with
+`Metadata["steering_drained"] == "true"`. The adapter detects this before its
+assistant-only content filter (never folding the text into assistant output)
+and emits a **live-only** `agent_steering_drained` (`EvAgentSteeringDrained`)
+event on the live bus/fanout only. It is never written to `events.jsonl`, never
+returned by durable event replay, and ignored by `run_snapshot.go`
+(`EventAgentSteered` remains the durable enqueue event). On the command loop,
+`EvAgentSteeringDrained`:
+
+- removes the **matching** entry from `SteeringChrome` via `RemoveMatching`
+  (never removing an unrelated oldest bubble when several messages are
+  queued), freeing the pending bubble band once its last entry is consumed;
+- ends the agent's current streaming content segment and renders the steering
+  text once as a user line (`[steer <role>] <text>`) in the chat transcript —
+  after pre-steering assistant output and before subsequent assistant chunks,
+  which are never duplicated when `agent_finished` reconciles the full turn; and
+- persists the line once to the session store as a `System` content event
+  (`[<role>] [steer] <text>`), which `EventsToHistory` skips on restore so
+  steering lines never enter the main agent's model context while still
+  replaying into the visible transcript.
+
 ## Goal binding
 
 In hosts with a goal manager (`GoalMode != nil`, such as the TUI and WebUI

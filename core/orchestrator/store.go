@@ -24,11 +24,16 @@ const (
 	EventAgentToolCall   EventType = "agent_tool_call"
 	EventAgentToolResult EventType = "agent_tool_result"
 	EventAgentSteered    EventType = "agent_steered"
-	EventAgentStats      EventType = "agent_stats"
-	EventAgentFinished   EventType = "agent_finished"
-	EventAskUser         EventType = "ask_user"
-	EventLoopState       EventType = "loop_state"
-	EventRunFinished     EventType = "run_finished"
+	// EventAgentSteeringDrained is a LIVE-ONLY consumption notification emitted
+	// when a role agent weaves mid-turn steering into its history. It is sent
+	// only on the live bus/fanout (never persisted to events.jsonl) and ignored
+	// by run_snapshot.go replay; consumption removes pending steering chrome.
+	EventAgentSteeringDrained EventType = "agent_steering_drained"
+	EventAgentStats           EventType = "agent_stats"
+	EventAgentFinished        EventType = "agent_finished"
+	EventAskUser              EventType = "ask_user"
+	EventLoopState            EventType = "loop_state"
+	EventRunFinished          EventType = "run_finished"
 )
 
 // Event is a single append-only record in a run's event log. The redundant

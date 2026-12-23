@@ -203,6 +203,26 @@ func (r *Runtime) emitLive(evt Event) {
 	r.fanout(evt)
 }
 
+// RecordAgentSteeringDrained publishes a LIVE-ONLY EventAgentSteeringDrained
+// notification when a role agent weaves mid-turn steering into its history.
+// It goes exclusively through emitLive (never r.emit / the durable store), so
+// replay and run_snapshot.go never see or replay a consumption event.
+func (r *Runtime) RecordAgentSteeringDrained(h *AgentHandle, text string) {
+	if r == nil || h == nil || text == "" {
+		return
+	}
+	evt := Event{
+		Type:    EventAgentSteeringDrained,
+		AgentID: h.ID,
+		Role:    h.Role,
+		Payload: map[string]any{"text": text},
+	}
+	if r.runID != "" {
+		evt.RunID = r.runID
+	}
+	r.emitLive(evt)
+}
+
 // fanout delivers a copy of the event to every Subscribe() consumer without
 // blocking the run; slow consumers drop (the on-disk store is the source of
 // truth). Callers other than emit do not need the lock.

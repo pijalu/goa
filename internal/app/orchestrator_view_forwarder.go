@@ -154,6 +154,8 @@ func (a *App) handleOrchViewEvent(ne orchpanel.AgentViewEvent) {
 		a.applySourceFinished(ne)
 	case orchpanel.EvAskUser:
 		a.displayOrchestratorQuestion(ne)
+	case orchpanel.EvAgentSteeringDrained:
+		a.applyAgentSteeringDrained(ne)
 	default:
 		a.applyToView(ne)
 	}
@@ -202,13 +204,6 @@ func orchLogText(ne orchpanel.AgentViewEvent) string {
 		return ne.Text
 	case orchpanel.EvAgentThinking:
 		return "(thinking) " + ne.Text
-	case orchpanel.EvAgentToolCall:
-		if ne.IsDelta {
-			return ""
-		}
-		return fmt.Sprintf("tool %s %s", ne.Tool, ne.ToolInput)
-	case orchpanel.EvAgentToolResult:
-		return fmt.Sprintf("tool result (%s): %s", ne.Tool, truncateOrchLog(ne.Text))
 	case orchpanel.EvAgentStarted:
 		if ne.Task != "" {
 			return fmt.Sprintf("— agent started (model=%s provider=%s) — task: %s", ne.Model, ne.Provider, ne.Task)
@@ -222,6 +217,27 @@ func orchLogText(ne orchpanel.AgentViewEvent) string {
 		return fmt.Sprintf("— run finished (%s) —", ne.Status)
 	case orchpanel.EvAskUser:
 		return "[orchestrator asks] " + ne.Question
+	default:
+		return orchLogActivityText(ne)
+	}
+}
+
+// orchLogActivityText formats tool and steering-consumption log lines (the
+// non-turn-text half of orchLogText, kept separate so both stay simple).
+func orchLogActivityText(ne orchpanel.AgentViewEvent) string {
+	switch ne.Kind {
+	case orchpanel.EvAgentToolCall:
+		if ne.IsDelta {
+			return ""
+		}
+		return fmt.Sprintf("tool %s %s", ne.Tool, ne.ToolInput)
+	case orchpanel.EvAgentToolResult:
+		return fmt.Sprintf("tool result (%s): %s", ne.Tool, truncateOrchLog(ne.Text))
+	case orchpanel.EvAgentSteeringDrained:
+		if ne.Text == "" {
+			return ""
+		}
+		return "[steer] " + ne.Text
 	}
 	return ""
 }
@@ -234,6 +250,43 @@ func truncateOrchLog(s string) string {
 		return s
 	}
 	return s[:max] + fmt.Sprintf("… (%d bytes elided)", len(s)-max)
+}
+
+// applyAgentSteeringDrained handles live consumption of mid-turn steering:
+// removes the MATCHING pending bubble from SteeringChrome (never a wrong
+// neighbour when several messages are queued), ends the agent's current
+// content segment so subsequent chunks start a fresh block AFTER the steering
+// line, and renders + persists (via handleOrchViewEvent's persistOrchViewEvent)
+// the steering user line exactly once.
+func (a *App) applyAgentSteeringDrained(ne orchpanel.AgentViewEvent) {
+	if ne.Text == "" {
+		return
+	}
+	if chrome := a.subs.steeringChrome; chrome != nil {
+		chrome.RemoveMatching(ne.Text)
+	}
+	if a.subs.agentStreams != nil {
+		if state := a.subs.agentStreams.get(ne.AgentID); state != nil {
+			state.endSegment()
+		}
+	}
+	if a.subs.chat != nil {
+		a.subs.chat.AddUserMessage(formatSteeringDrainedLine(ne))
+	}
+	if a.subs.tuiEngine != nil {
+		a.subs.tuiEngine.RequestRender()
+	}
+}
+
+func formatSteeringDrainedLine(ne orchpanel.AgentViewEvent) string {
+	label := ne.Role
+	if label == "" {
+		label = ne.AgentID
+	}
+	if label != "" {
+		return "[steer " + label + "] " + ne.Text
+	}
+	return "[steer] " + ne.Text
 }
 
 // displayOrchestratorQuestion surfaces the orchestrator's ask_user question in

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/pijalu/goa/config"
+	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/core/orchestrator"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
@@ -316,6 +317,21 @@ func (f *runtimeAgentFactory) release(role string, agent *agentic.Agent, maCfg m
 	f.mu.Unlock()
 }
 
+// handleSteeringSource adapts a handle's canonical Steering queue to
+// agentic.SteeringSource so mid-turn steering is polled from the same queue
+// RunTurn flushes at turn boundaries (M2.1 single-destination ownership).
+type handleSteeringSource struct {
+	q *core.SteeringQueue
+}
+
+// Drain flushes pending steering texts from the handle queue.
+func (s handleSteeringSource) Drain() []string {
+	if s.q == nil {
+		return nil
+	}
+	return s.q.Flush()
+}
+
 // newHandle creates a populated AgentHandle and, for the orchestrator role,
 // injects the delegate tool.
 func (f *runtimeAgentFactory) newHandle(role, model string, agent *agentic.Agent, maCfg multiagent.AgentConfig) *orchestrator.AgentHandle {
@@ -325,6 +341,11 @@ func (f *runtimeAgentFactory) newHandle(role, model string, agent *agentic.Agent
 	h.Provider = resolveRoleProvider(rcfg, f.adapter.cfg)
 	h.Thinking = string(agent.ReasoningEffort())
 	h.Run = func(ctx context.Context, prompt string) error {
+		// Bind the steering source strictly for THIS Run on this handle so a
+		// pooled agent reused by a later handle never drains a stale queue,
+		// including on error or cancellation exits.
+		agent.SetSteeringSource(handleSteeringSource{q: h.Steering})
+		defer agent.SetSteeringSource(nil)
 		return agent.Run(ctx, prompt)
 	}
 
@@ -384,8 +405,23 @@ func applyOutputEvent(h *orchestrator.AgentHandle, rt *orchestrator.Runtime, ev 
 	case agentic.EventContextStats:
 		applyContextStats(h, rt, ev)
 	case agentic.EventContent:
+		if isUserSteeringDrainedEvent(ev) {
+			if rt != nil {
+				rt.RecordAgentSteeringDrained(h, ev.Text)
+			}
+			return
+		}
 		applyContent(h, rt, ev)
 	}
+}
+
+// isUserSteeringDrainedEvent reports whether ev is the user message the agent
+// appends to its history tail when weaving mid-turn steering between stream
+// rounds. It must be detected BEFORE applyContent's assistant-role filter so
+// the live view retires the matching pending bubble and renders the steer line
+// once, without ever folding the text into assistant output.
+func isUserSteeringDrainedEvent(ev agentic.OutputEvent) bool {
+	return ev.Role == agentic.User && ev.Text != "" && isSteeringDrained(&ev)
 }
 
 func applyToolCall(h *orchestrator.AgentHandle, rt *orchestrator.Runtime, ev agentic.OutputEvent) {

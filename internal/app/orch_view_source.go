@@ -27,6 +27,23 @@ func translateOrchEvent(ev orchestrator.Event) (orchpanel.AgentViewEvent, bool) 
 		return translateAgentStarted(ev), true
 	case orchestrator.EventAgentMessage:
 		return translateAgentMessage(ev), true
+	case orchestrator.EventAgentSteered:
+		return translateAgentSteered(ev), true
+	case orchestrator.EventAgentSteeringDrained:
+		return translateAgentSteeringDrained(ev), true
+	case orchestrator.EventAgentFinished:
+		return translateAgentFinished(ev), true
+	case orchestrator.EventAskUser:
+		return translateAskUser(ev), true
+	default:
+		return translateOrchActivityEvent(ev)
+	}
+}
+
+// translateOrchActivityEvent translates thinking, tool and stats activity
+// events (returns ok=false for event kinds the view does not care about).
+func translateOrchActivityEvent(ev orchestrator.Event) (orchpanel.AgentViewEvent, bool) {
+	switch ev.Type {
 	case orchestrator.EventAgentThinking:
 		return translateAgentThinking(ev), true
 	case orchestrator.EventAgentToolCall:
@@ -35,12 +52,6 @@ func translateOrchEvent(ev orchestrator.Event) (orchpanel.AgentViewEvent, bool) 
 		return translateAgentToolResult(ev), true
 	case orchestrator.EventAgentStats:
 		return translateAgentStats(ev), true
-	case orchestrator.EventAgentSteered:
-		return translateAgentSteered(ev), true
-	case orchestrator.EventAgentFinished:
-		return translateAgentFinished(ev), true
-	case orchestrator.EventAskUser:
-		return translateAskUser(ev), true
 	}
 	return orchpanel.AgentViewEvent{}, false
 }
@@ -129,6 +140,14 @@ func translateAgentStats(ev orchestrator.Event) orchpanel.AgentViewEvent {
 func translateAgentSteered(ev orchestrator.Event) orchpanel.AgentViewEvent {
 	return orchpanel.AgentViewEvent{
 		Kind:    orchpanel.EvAgentSteered,
+		AgentID: ev.AgentID, Role: ev.Role,
+		Text: orchStr(ev.Payload, "text"),
+	}
+}
+
+func translateAgentSteeringDrained(ev orchestrator.Event) orchpanel.AgentViewEvent {
+	return orchpanel.AgentViewEvent{
+		Kind:    orchpanel.EvAgentSteeringDrained,
 		AgentID: ev.AgentID, Role: ev.Role,
 		Text: orchStr(ev.Payload, "text"),
 	}
