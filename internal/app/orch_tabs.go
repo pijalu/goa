@@ -37,34 +37,32 @@ func (a *App) updateOrchInputPrompt() {
 	inp.SetTitle(orchSteerPrompt(v))
 }
 
-// updateOrchFooterStats writes one rich stats line per active role into the
-// footer, mirroring the normal conversation stat/model line so the formats
-// match. Multiple handles for the same role are aggregated into a single
-// line ("minimal agents"). At most the last 5 distinct roles are shown so
-// the footer never grows unbounded.
+// updateOrchFooterStats writes structured role rows into the footer. Line 1
+// keeps location/branch and mode badge; each role row has spinner+label+stats on
+// the left and right-aligned (provider) model • level plus per-provider quota.
+// Multiple handles for the same role are aggregated into a single row ("minimal
+// agents"). At most the last 5 distinct roles are shown so the footer never
+// grows unbounded. Clears rows explicitly when no run is active.
 func (a *App) updateOrchFooterStats() {
 	if a.subs.footer == nil || a.subs.agentView == nil {
 		return
 	}
 	v := a.subs.agentView
 	if !v.Active() {
+		a.subs.footer.SetOrchestrationRows(nil)
 		a.subs.footer.SetData(tui.FooterData{OrchestrationStats: ""})
 		return
 	}
-	rows := v.Rows()
-	aggregated := aggregateByRole(rows)
+	aggregated := aggregateByRole(v.Rows())
 	if len(aggregated) > 5 {
 		aggregated = aggregated[len(aggregated)-5:]
 	}
-	lines := make([]string, 0, len(aggregated))
+	out := make([]tui.OrchestrationRow, 0, len(aggregated))
 	for _, r := range aggregated {
-		lines = append(lines, formatOrchAgentLine(r))
+		out = append(out, a.buildOrchFooterRow(r))
 	}
-	stats := strings.Join(lines, "\n")
-	if stats == "" {
-		stats = "orchestration running"
-	}
-	a.subs.footer.SetData(tui.FooterData{OrchestrationStats: stats})
+	a.subs.footer.SetOrchestrationRows(out)
+	a.subs.footer.SetData(tui.FooterData{OrchestrationStats: ""})
 }
 
 // aggregateByRole groups per-handle rows by role, summing token/cache/tool
@@ -112,12 +110,24 @@ func aggregateByRole(rows []orchpanel.AgentEnhancedRow) []orchpanel.AgentEnhance
 	return out
 }
 
-// formatOrchAgentLine renders one aggregated role footer line using the SAME
-// stats and model formatting as the normal footer line, prefixed with the
-// role label.
-func formatOrchAgentLine(r orchpanel.AgentEnhancedRow) string {
-	label := roleLabel(r)
-	stats := sessionStats{
+// buildOrchFooterRow converts one aggregated role row into a structured
+// OrchestrationRow without any " - " separator or model-side spinner.
+func (a *App) buildOrchFooterRow(r orchpanel.AgentEnhancedRow) tui.OrchestrationRow {
+	active := r.Status == "running"
+	return tui.OrchestrationRow{
+		Label:    roleLabel(r) + ":",
+		Stats:    formatFooterStats(orchSessionStats(r)),
+		Provider: r.Provider,
+		Model:    r.Model,
+		Thinking: r.Thinking,
+		Quota:    a.orchQuotaForProvider(r.Provider),
+		Busy:     active,
+		Active:   active,
+	}
+}
+
+func orchSessionStats(r orchpanel.AgentEnhancedRow) sessionStats {
+	return sessionStats{
 		PromptN:         r.TokensIn,
 		PredictedN:      r.TokensOut,
 		CacheReadTotal:  r.CacheRead,
@@ -131,9 +141,6 @@ func formatOrchAgentLine(r orchpanel.AgentEnhancedRow) string {
 		ContextProjected: r.ContextProjected,
 		ContextMax:       r.ContextMax,
 	}
-	active := r.Status == "running"
-	busy := active
-	return label + ": " + tui.FormatFooterLine(formatFooterStats(stats), r.Model, r.Provider, r.Thinking, "", busy, active)
 }
 
 // roleLabel returns a human-readable, title-cased label for the row's role.

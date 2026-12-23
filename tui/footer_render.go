@@ -16,9 +16,10 @@ import (
 	"github.com/pijalu/goa/internal/filefind"
 )
 
-// Render renders two status lines with adaptive width. During orchestration,
-// the chrome is replaced by one line per active agent (each carrying its own
-// model and role context).
+// Render renders two status lines with adaptive width. During orchestration
+// with structured rows (SetOrchestrationRows), line 1 (workdir/branch + mode
+// badge) stays and one full-width role row follows per role; legacy
+// OrchestrationStats without rows retains the legacy replacement behavior.
 //
 // The footer height is intentionally NOT padded to a constant value: the chat
 // viewport is the layout fill and absorbs any chrome-height change, so the
@@ -36,7 +37,12 @@ func (f *Footer) Render(width int) []string {
 	// visual boundary without a dedicated background.
 	styler := func(s string) string { return fg + s + ansi.Reset }
 
-	// Orchestration mode: render only the per-agent lines.
+	// Orchestration mode with structured rows: keep location/branch line 1 and
+	// render full-width per-role rows underneath.
+	if len(f.data.OrchestrationRows) > 0 {
+		return f.renderOrchestrationRows(width, fg, styler)
+	}
+	// Legacy orchestration stats: render only the per-agent lines.
 	if f.data.OrchestrationStats != "" {
 		return f.renderOrchStatsLines(width, styler)
 	}
@@ -78,6 +84,103 @@ func (f *Footer) Render(width int) []string {
 	lines = append(lines, f.renderOrchStatsLines(width, styler)...)
 	lines = append(lines, f.renderAgentStatsLine(width, styler)...)
 	return lines
+}
+
+// renderOrchestrationRows renders the structured orchestration footer block:
+// line 1 keeps location/branch (left) and mode badge (right), and each role row
+// spans full width with work spinner+label+stats on the left and right-aligned
+// (provider) model • level plus per-provider quota on the right.
+func (f *Footer) renderOrchestrationRows(width int, fg string, styler func(string) string) []string {
+	workdir := f.formatWorkdirAdaptive(width)
+	line1 := styler(renderTwoCol(workdir, f.modeBadgeText(fg), width, styler))
+	lines := make([]string, 1, len(f.data.OrchestrationRows)+1)
+	lines[0] = line1
+	for _, r := range f.data.OrchestrationRows {
+		lines = append(lines, styler(renderOrchRoleRowLine(r, width, fg)))
+	}
+	return lines
+}
+
+// renderOrchRoleRowLine renders one full-width role row. When left stats and
+// the right model/quota block cannot both fit, left stats drop first so the
+// right-aligned provider/model/level/quota survives without ellipsis (only
+// extreme narrow widths ellipsize the model via renderTwoCol).
+func renderOrchRoleRowLine(r OrchestrationRow, width int, fg string) string {
+	left := orchRowLeft(r, fg, true)
+	right := orchRowRight(r, fg)
+	if visibleWidth(left)+visibleWidth(right)+1 > width {
+		left = orchRowLeft(r, fg, false)
+	}
+	return renderTwoCol(left, right, width, func(s string) string { return s })
+}
+
+// orchRowLeft puts the work spinner (or matching-width blank indent) immediately
+// before the role label, never next to the model. Optional stats follow label.
+func orchRowLeft(r OrchestrationRow, fg string, includeStats bool) string {
+	prefix := strings.Repeat(" ", orchRolePrefixWidth())
+	if r.Busy {
+		prefix = busySpinnerPrefix()
+	}
+	left := prefix + fg + strings.TrimSpace(r.Label)
+	if stats := strings.TrimSpace(r.Stats); includeStats && stats != "" {
+		left += " " + stats
+	}
+	return left + ansi.Reset + fg
+}
+
+// orchRolePrefixWidth is the visible width of busySpinnerPrefix (glyph + space)
+// so non-busy labels align at the exact same screen column for any spinner glyph.
+func orchRolePrefixWidth() int {
+	g := CurrentSpinnerFrame()
+	if g == "" {
+		g = "⟳"
+	}
+	w := ansi.Width(g)
+	if w < 1 {
+		w = 1
+	}
+	return w + 1
+}
+
+func orchRowRight(r OrchestrationRow, fg string) string {
+	modelText := orchRowModelText(r, fg)
+	quota := strings.TrimSpace(r.Quota)
+	if quota == "" || modelText == "" {
+		if quota != "" {
+			return quota + ansi.Reset + fg
+		}
+		return modelText
+	}
+	return modelText + " " + quota + ansi.Reset + fg
+}
+
+func orchRowModelText(r OrchestrationRow, fg string) string {
+	provider := strings.TrimSpace(r.Provider)
+	model := strings.TrimSpace(r.Model)
+	color := modelColor(r.Active, peakStatusForProvider(provider, time.Now()))
+	head := orchProviderPrefix(provider, model, color, fg) + orchModelName(model, color, fg)
+	suf := orchThinkingSuffix(r.Thinking)
+	if head == "" {
+		return strings.TrimPrefix(suf, " • ")
+	}
+	return head + suf
+}
+
+func orchProviderPrefix(provider, model, color, fg string) string {
+	if provider == "" || model == "" {
+		return ""
+	}
+	if strings.Contains(model, "(") || strings.Contains(model, provider+"/") {
+		return ""
+	}
+	return color + "(" + provider + ") " + ansi.Reset + fg
+}
+
+func orchModelName(model, color, fg string) string {
+	if model == "" {
+		return ""
+	}
+	return color + model + ansi.Reset + fg
 }
 
 // renderAgentStatsLine renders the ACTIVE multi-agent tab's stat line (T5) as
@@ -180,10 +283,14 @@ func (f *Footer) formatWorkdirAdaptive(width int) string {
 }
 
 func appendThinkingLevel(modelPart, level string) string {
+	return modelPart + orchThinkingSuffix(level)
+}
+
+func orchThinkingSuffix(level string) string {
 	if level == "" || level == "off" {
-		return modelPart
+		return ""
 	}
-	return modelPart + " • " + level
+	return " • " + level
 }
 
 func renderTwoCol(left, right string, width int, styler func(string) string) string {
@@ -657,6 +764,13 @@ func peakStatusForProvider(providerID string, now time.Time) schema.PeakStatus {
 	return schema.PeakOff
 }
 
+func busySpinnerPrefix() string {
+	if frame := CurrentSpinnerFrame(); frame != "" {
+		return ansi.Fg("#d29922") + frame + " " + ansi.Reset
+	}
+	return ansi.Fg("#d29922") + "⟳ " + ansi.Reset
+}
+
 // FormatModelPart renders a model name with busy indicator and highlight.
 // It is the package-level shared formatter used by both the normal footer
 // and the per-agent orchestration lines. The peak status colors the name red
@@ -665,11 +779,7 @@ func peakStatusForProvider(providerID string, now time.Time) schema.PeakStatus {
 func FormatModelPart(model, level, activity string, busy, active bool, peak schema.PeakStatus) string {
 	busyPrefix := ""
 	if busy {
-		if frame := CurrentSpinnerFrame(); frame != "" {
-			busyPrefix = ansi.Fg("#d29922") + frame + " " + ansi.Reset
-		} else {
-			busyPrefix = ansi.Fg("#d29922") + "⟳ " + ansi.Reset
-		}
+		busyPrefix = busySpinnerPrefix()
 	}
 	color := modelColor(active, peak)
 	part := busyPrefix + color + model + ansi.Reset + ansi.Fg("#8b949e")

@@ -52,7 +52,43 @@ func (b *JSBridge) setupUI(goaObj *goja.Object, ui *UIBridge) {
 	// with the suspended runtime, while every other plugin keeps running — no
 	// global freeze, no corruption (item E).
 	b.setupConfirm(uiObj, ui)
+	b.setupProviderStatus(uiObj, ui)
 	goaObj.Set("ui", uiObj)
+}
+
+// setupProviderStatus registers goa.ui.registerProviderStatus(kind, fn), letting
+// a plugin expose a per-provider status renderer (e.g. "quota") the host can
+// query with an explicit provider ID without going through a fixed segment.
+func (b *JSBridge) setupProviderStatus(uiObj *goja.Object, ui *UIBridge) {
+	uiObj.Set("registerProviderStatus", func(call goja.FunctionCall) goja.Value {
+		kind := call.Argument(0).String()
+		fn, ok := goja.AssertFunction(call.Argument(1))
+		if kind == "" || !ok {
+			return b.vm.ToValue("error: registerProviderStatus expects a non-empty kind and a function(providerId)")
+		}
+		ui.RegisterProviderStatus(kind, b.buildProviderStatusRender(fn))
+		return b.vm.ToValue("provider status registered: " + kind)
+	})
+}
+
+// buildProviderStatusRender wraps a JS per-provider renderer with the same
+// non-blocking VM frame discipline as buildSegmentRender. ok=false signals
+// "skipped or failed — keep last-good" (busy VM frame, JS throw, or panic), while
+// ok=true with "" is an authoritative empty status (e.g. no_api_key).
+func (b *JSBridge) buildProviderStatusRender(fn goja.Callable) func(string) (string, bool) {
+	return func(providerID string) (out string, ok bool) {
+		leave, entered := b.tryEnterFrame()
+		if !entered {
+			return "", false
+		}
+		defer leave()
+		defer func() { _ = recover() }()
+		res, err := fn(goja.Undefined(), b.vm.ToValue(providerID))
+		if err != nil {
+			return "", false
+		}
+		return b.segmentText(res), true
+	}
 }
 
 // buildSegmentRender wraps the JS render function for goa.ui.addSegment.

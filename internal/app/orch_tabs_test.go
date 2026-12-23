@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pijalu/goa/internal/ansi"
+	"github.com/pijalu/goa/tui"
 	orchpanel "github.com/pijalu/goa/tui/orchestrator"
 )
 
@@ -69,9 +70,10 @@ func TestAggregateByRole_KeepsLatestContext(t *testing.T) {
 	}
 }
 
-// TestFormatOrchAgentLine_RendersContextAndActiveColor verifies that a running
-// agent line includes context usage and colors the model green.
-func TestFormatOrchAgentLine_RendersContextAndActiveColor(t *testing.T) {
+// TestBuildOrchFooterRow_RendersContextAndActiveColor verifies that a running
+// role produces a structured row (no " - ", no model-side spinner) that renders
+// context usage and colors the model green on the role row line.
+func TestBuildOrchFooterRow_RendersContextAndActiveColor(t *testing.T) {
 	r := orchpanel.AgentEnhancedRow{
 		Role:            "coder",
 		Model:           "gemma",
@@ -87,11 +89,20 @@ func TestFormatOrchAgentLine_RendersContextAndActiveColor(t *testing.T) {
 		ContextMax:      1000000,
 		ContextAutoMax:  true,
 	}
-	line := formatOrchAgentLine(r)
-	stripped := ansi.Strip(line)
+	a := &App{subs: &subsystems{}}
+	row := a.buildOrchFooterRow(r)
+	assertRunningRowFields(t, row)
 
-	if !strings.HasPrefix(stripped, "Coder: ") {
-		t.Errorf("expected title-cased role prefix, got %q", stripped)
+	f := tui.NewFooter()
+	f.SetData(tui.FooterData{Workdir: "/t", Mode: "yolo"})
+	f.SetOrchestrationRows([]tui.OrchestrationRow{row})
+	lines := f.Render(120)
+	if len(lines) != 2 {
+		t.Fatalf("expected line 1 + 1 role row, got %d lines", len(lines))
+	}
+	stripped := ansi.Strip(lines[1])
+	if !strings.HasPrefix(stripped, orchRowTestGlyph()+" Coder: ") {
+		t.Errorf("expected spinner next to role label prefix, got %q", stripped)
 	}
 	if !strings.Contains(stripped, "1.0M") {
 		t.Errorf("expected context usage, got %q", stripped)
@@ -99,35 +110,69 @@ func TestFormatOrchAgentLine_RendersContextAndActiveColor(t *testing.T) {
 	if strings.Contains(stripped, "(auto)") || strings.Contains(stripped, "(auto+") {
 		t.Errorf("context usage must not carry the (auto...) suffix, got %q", stripped)
 	}
-	if !strings.Contains(stripped, "google") || !strings.Contains(stripped, "gemma") {
-		t.Errorf("expected provider/model, got %q", stripped)
+	if !strings.Contains(stripped, "(google) gemma • medium") {
+		t.Errorf("expected right-aligned provider/model/level, got %q", stripped)
 	}
-	if !strings.Contains(stripped, "medium") {
-		t.Errorf("expected thinking level, got %q", stripped)
+	if strings.Contains(stripped, " - ") {
+		t.Errorf("unexpected ' - ' separator in role row: %q", stripped)
 	}
-	if !strings.Contains(line, ansi.Fg("#3fb950")) {
-		t.Errorf("expected green active color for running agent, got %q", line)
+	if !strings.Contains(lines[1], ansi.Fg("#3fb950")) {
+		t.Errorf("expected green active color for running agent, got %q", lines[1])
 	}
 }
 
-// TestFormatOrchAgentLine_IdleIsFaint verifies that an idle agent is rendered
-// in the faint (dim) color rather than green.
-func TestFormatOrchAgentLine_IdleIsFaint(t *testing.T) {
-	r := orchpanel.AgentEnhancedRow{Role: "coder", Model: "gemma", Status: "idle"}
-	line := formatOrchAgentLine(r)
+func assertRunningRowFields(t *testing.T, row tui.OrchestrationRow) {
+	t.Helper()
+	if row.Label != "Coder:" {
+		t.Errorf("row Label = %q, want Coder:", row.Label)
+	}
+	if !row.Busy || !row.Active {
+		t.Errorf("running row must be Busy and Active: %+v", row)
+	}
+	if row.Provider != "google" || row.Model != "gemma" || row.Thinking != "medium" {
+		t.Errorf("row model fields wrong: %+v", row)
+	}
+}
+
+func orchRowTestGlyph() string {
+	if f := tui.CurrentSpinnerFrame(); f != "" {
+		return f
+	}
+	return "⟳"
+}
+
+// TestBuildOrchFooterRow_IdleIsFaint verifies that an idle agent is rendered
+// without spinner and with faint model color rather than green.
+func TestBuildOrchFooterRow_IdleIsFaint(t *testing.T) {
+	a := &App{subs: &subsystems{}}
+	row := a.buildOrchFooterRow(orchpanel.AgentEnhancedRow{Role: "coder", Model: "gemma", Status: "idle"})
+	if row.Busy || row.Active {
+		t.Fatalf("idle row must not be Busy or Active: %+v", row)
+	}
+	f := tui.NewFooter()
+	f.SetData(tui.FooterData{Workdir: "/t", Mode: "yolo"})
+	f.SetOrchestrationRows([]tui.OrchestrationRow{row})
+	line := f.Render(100)[1]
 	if strings.Contains(line, ansi.Fg("#3fb950")) {
-		t.Errorf("idle agent should not be green, got %q", line)
+		t.Errorf("idle agent model should not be green, got %q", line)
 	}
 	if !strings.Contains(line, ansi.Faint) {
-		t.Errorf("idle agent should be faint, got %q", line)
+		t.Errorf("idle agent model should be faint, got %q", line)
+	}
+	if strings.Contains(line, orchRowTestGlyph()) {
+		t.Errorf("idle role row must not contain work spinner: %q", ansi.Strip(line))
 	}
 }
 
-// TestFormatOrchAgentLine_DropsOffThinking verifies that an "off" thinking
-// level is omitted from the rendered line.
-func TestFormatOrchAgentLine_DropsOffThinking(t *testing.T) {
-	r := orchpanel.AgentEnhancedRow{Role: "coder", Model: "gemma", Status: "finished", Thinking: "off"}
-	line := ansi.Strip(formatOrchAgentLine(r))
+// TestBuildOrchFooterRow_DropsOffThinking verifies that an "off" thinking level
+// is omitted from the rendered row.
+func TestBuildOrchFooterRow_DropsOffThinking(t *testing.T) {
+	a := &App{subs: &subsystems{}}
+	row := a.buildOrchFooterRow(orchpanel.AgentEnhancedRow{Role: "coder", Model: "gemma", Status: "finished", Thinking: "off"})
+	f := tui.NewFooter()
+	f.SetData(tui.FooterData{Workdir: "/t", Mode: "yolo"})
+	f.SetOrchestrationRows([]tui.OrchestrationRow{row})
+	line := ansi.Strip(f.Render(100)[1])
 	if strings.Contains(line, "off") {
 		t.Errorf("'off' thinking level should be omitted, got %q", line)
 	}

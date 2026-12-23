@@ -498,6 +498,11 @@ func (a *App) pushPluginSegments(engine *tui.TUI) {
 	data := a.subs.footer.Data()
 	data.PluginSegments = segs
 	a.subs.footer.SetData(data)
+	// Plugin refresh ticks also refresh orchestration row quota segments so
+	// quota changes appear even when no orchestration model event arrives.
+	if a.subs.footer.OrchestrationActive() || (a.subs.agentView != nil && a.subs.agentView.Active()) {
+		a.updateOrchFooterStats()
+	}
 	engine.RequestRender()
 }
 

@@ -58,7 +58,11 @@ type FooterData struct {
 	GoalCount           int    // total goals: 1 current + queued; drives the ◈ goal-count sign (1 → "◈", 3 → "◈◈◈", 25 → "25◈")
 	GoalPendingTodos    int    // count of not-done todos on the active goal; drives the ⬩ markers next to the mode
 	SessionPendingTodos int    // open standalone todo_list items; rendered only while no goal is active
-	OrchestrationStats  string // per-model orchestration stats rendered as an extra footer line
+	OrchestrationStats  string // legacy newline-joined orchestration stats (rendered only when OrchestrationRows is empty)
+	// OrchestrationRows is the structured orchestration status block written
+	// ONLY through Footer.SetOrchestrationRows (mirroring SetAgentStats):
+	// preserved across routine SetData rebuilds, cleared via SetOrchestrationRows(nil).
+	OrchestrationRows []OrchestrationRow
 	// AgentTabStats is the ACTIVE multi-agent tab's stat line (T5), rendered
 	// as one extra footer line below the chrome. Written ONLY through
 	// Footer.SetAgentStats (the sole writer, mirroring SetGoalStatus) so
@@ -71,6 +75,22 @@ type FooterData struct {
 	// model side, ordered by priority. Strings are cached by the app layer so
 	// footer rendering never calls back into JavaScript.
 	PluginSegments []PluginSegment
+}
+
+// OrchestrationRow is one structured role row on the orchestration status
+// footer. The footer renders line 1 (location/branch left, mode badge right)
+// plus one full-width two-column line per row: work spinner next to Label and
+// Stats on the left, and right-aligned "(provider) model • level" plus optional
+// per-provider Quota on the right.
+type OrchestrationRow struct {
+	Label    string
+	Stats    string
+	Provider string
+	Model    string
+	Thinking string
+	Quota    string
+	Busy     bool
+	Active   bool
 }
 
 // PluginSegment is one rendered plugin status-bar contribution. It mirrors
@@ -144,6 +164,17 @@ func preserveFooterData(prev, data FooterData) FooterData {
 	data = preserveFooterTeam(prev, data)
 	data = preserveFooterAgentStats(prev, data)
 	data = preserveFooterActiveAgent(prev, data)
+	data = preserveFooterOrchestrationRows(prev, data)
+	return data
+}
+
+// preserveFooterOrchestrationRows keeps structured orchestration rows across
+// routine SetData rebuilds (token stats, activity, plugin segments).
+// SetOrchestrationRows is the sole writer — including explicit clear via nil.
+func preserveFooterOrchestrationRows(prev, data FooterData) FooterData {
+	if data.OrchestrationRows == nil {
+		data.OrchestrationRows = prev.OrchestrationRows
+	}
 	return data
 }
 

@@ -66,6 +66,26 @@ func (f *Footer) SetTeam(name string, drifted bool) {
 // across routine stats rebuilds instead of flapping between them.
 func (f *Footer) SetAgentStats(line string) { f.data.AgentTabStats = line }
 
+// SetOrchestrationRows explicitly sets or clears the structured orchestration
+// role rows, bypassing SetData's preservation logic (mirroring SetAgentStats).
+// Passing nil or an empty slice clears the block; otherwise rows are copied so
+// caller buffer reuse cannot mutate footer state.
+func (f *Footer) SetOrchestrationRows(rows []OrchestrationRow) {
+	if len(rows) == 0 {
+		f.data.OrchestrationRows = nil
+		return
+	}
+	cp := make([]OrchestrationRow, len(rows))
+	copy(cp, rows)
+	f.data.OrchestrationRows = cp
+}
+
+// OrchestrationActive reports whether orchestration rows are currently shown
+// (structured rows, or legacy OrchestrationStats fallback).
+func (f *Footer) OrchestrationActive() bool {
+	return len(f.data.OrchestrationRows) > 0 || f.data.OrchestrationStats != ""
+}
+
 // SetModelBusy sets the main model busy indicator directly.
 func (f *Footer) SetModelBusy(busy bool) { f.data.ModelBusy = busy }
 
