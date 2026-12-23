@@ -148,7 +148,11 @@ func TestParseOrchestrateInputTemplateErrors(t *testing.T) {
 		{"extra component on key colon form", []string{"new", "template:xyz:extra"}},
 		{"router split extra trailing component", []string{"", "template", "xyz", "extra"}},
 		{"plural malformed marker", []string{"new", ":templates:xyz"}},
-		{"invalid template id whitespace", []string{"new", "template:has space"}},
+		{"invalid template id comma", []string{"new", "template:has,comma"}},
+		{"invalid template id leading space", []string{"new", "template: leading"}},
+		{"invalid template id trailing space", []string{"new", "template:trailing "}},
+		{"invalid template id inner tab", []string{"new", "template:has\ttab"}},
+		{"invalid template id equals", []string{"new", "template=has=eq"}},
 		{"invalid template id leading dash", []string{"new", ":template:-lead"}},
 		{"duplicate literal markers", []string{"new", ":template:a", ":template:b"}},
 		{"duplicate same id twice", []string{"new", ":template:a", "template:a"}},
@@ -197,6 +201,13 @@ func TestOrchestrateRouterAliasAndColonTemplateForms(t *testing.T) {
 		{"/orch:template:xyz", "orch", OrchestrateInput{Subcommand: "new", Template: "xyz"}},
 		{"/orchestration:template:xyz", "orchestration", OrchestrateInput{Subcommand: "new", Template: "xyz"}},
 		{"/orchestration:new:template=xyz,topology=fanout", "orchestration", OrchestrateInput{Subcommand: "new", Template: "xyz", Topology: "fanout"}},
+		{"/orchestrate:template:My orchestrator", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"/orchestrate:template:My orchestrator,topology=fanout", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "My orchestrator", Topology: "fanout"}},
+		{"/orchestrate::template:My orchestrator", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"/orchestrate:new:template:My orchestrator", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"/orchestrate:template=My orchestrator", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"/orchestrate:new:template=My orchestrator,topology=pipeline", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "My orchestrator", Topology: "pipeline"}},
+		{"/orchestrate:template:Équipe QA,topology=fanout", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "Équipe QA", Topology: "fanout"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.input, func(t *testing.T) {
@@ -247,6 +258,75 @@ func TestOrchestrateCommandAliasMetadataAndHelp(t *testing.T) {
 	for _, want := range []string{":template:", "active session model"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("usage output missing %q; got:\n%s", want, buf.String())
+		}
+	}
+}
+
+func TestParseOrchestrateInputSpacedTemplateForms(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want OrchestrateInput
+	}{
+		{"bare key=value", []string{"new", "template=My orchestrator"}, OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"bare colon token", []string{"new", "template:Refactor v2"}, OrchestrateInput{Subcommand: "new", Template: "Refactor v2"}},
+		{"literal marker token", []string{"new", ":template:My orchestrator"}, OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"bare key plus spaced value", []string{"new", "template", "My orchestrator"}, OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"router split comma tail", []string{"template", "My orchestrator,topology=fanout"}, OrchestrateInput{Subcommand: "new", Template: "My orchestrator", Topology: "fanout"}},
+		{"spaced id plus separate topology key", []string{"template", "My orchestrator", "topology=fanout"}, OrchestrateInput{Subcommand: "new", Template: "My orchestrator", Topology: "fanout"}},
+		{"unicode letters and space", []string{"template=Équipe QA"}, OrchestrateInput{Subcommand: "new", Template: "Équipe QA"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseOrchestrateInput(tc.args)
+			if err != nil {
+				t.Fatalf("parseOrchestrateInput(%q) error: %v", tc.args, err)
+			}
+			if got != tc.want {
+				t.Errorf("parseOrchestrateInput(%q) = %+v, want %+v", tc.args, got, tc.want)
+			}
+		})
+	}
+
+	for _, bad := range []string{"has,comma", " leading", "trailing ", ":leading", "a=b", "a/b", "bad$id", "-lead"} {
+		if _, err := parseOrchestrateInput([]string{"template", bad}); err == nil {
+			t.Errorf("router-split template %q accepted, want error", bad)
+		}
+	}
+}
+
+func TestOrchestrateSpacedTemplateCompletions(t *testing.T) {
+	ctx := core.Context{Config: &config.Config{Orchestrator: config.OrchestratorConfig{
+		Templates: map[string]config.OrchestratorTemplate{
+			"My orchestrator":   {Topology: "hub"},
+			"My orchestrator 2": {Topology: "fanout"},
+			"Équipe QA":         {Topology: "hub"},
+		},
+	}}}
+	cases := []struct {
+		prefix string
+		want   []string
+	}{
+		{"template:My ", []string{"template:My orchestrator", "template:My orchestrator 2"}},
+		{"template:my orchestrator", []string{"template:My orchestrator", "template:My orchestrator 2"}},
+		{"template:My orchestrator 2", []string{"template:My orchestrator 2"}},
+		{"new:template:My ", []string{"new:template:My orchestrator", "new:template:My orchestrator 2"}},
+		{"template:", []string{"template:My orchestrator", "template:My orchestrator 2", "template:default", "template:Équipe QA"}},
+	}
+	for _, tc := range cases {
+		got := orchestrateArgCompletions(ctx, tc.prefix)
+		var vals []string
+		for _, c := range got {
+			vals = append(vals, c.Value)
+		}
+		if len(vals) != len(tc.want) {
+			t.Errorf("orchestrateArgCompletions(%q) = %v, want %v", tc.prefix, vals, tc.want)
+			continue
+		}
+		for i := range vals {
+			if vals[i] != tc.want[i] {
+				t.Errorf("orchestrateArgCompletions(%q)[%d] = %q, want %q", tc.prefix, i, vals[i], tc.want[i])
+			}
 		}
 	}
 }

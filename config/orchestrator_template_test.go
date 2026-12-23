@@ -192,7 +192,7 @@ func TestOrchestratorTemplateValidationPaths(t *testing.T) {
 		})
 	}
 
-	for _, id := range []string{"", ".", "..", "has space", "has:colon", "has/slash", "-leading", strings.Repeat("x", 65)} {
+	for _, id := range []string{"", ".", "..", ".lead", "_lead", " leading", "trailing ", "has:colon", "has,comma", "has=eq", "has/slash", "has\\back", "bad$id", "has?query", "-leading", strings.Repeat("x", 65)} {
 		t.Run("invalid id "+id, func(t *testing.T) {
 			cfg := &Config{Models: []ModelConfig{{ID: "m1"}}, Orchestrator: OrchestratorConfig{
 				Templates: map[string]OrchestratorTemplate{id: {
@@ -204,6 +204,46 @@ func TestOrchestratorTemplateValidationPaths(t *testing.T) {
 				t.Fatalf("Validate() for ID %q = %v", id, err)
 			}
 		})
+	}
+}
+
+func TestValidateOrchestratorTemplateIDFreeForm(t *testing.T) {
+	valid := []string{
+		"My orchestrator", "Refactor v2", "Équipe QA", "build.v2_beta-1",
+		"A", "1 template", "name with  double space inside",
+		strings.Repeat("a", 63) + "x", strings.Repeat("é", 63) + "Q", // 64 runes (>64 bytes for é)
+	}
+	for _, id := range valid {
+		if err := ValidateOrchestratorTemplateID(id); err != nil {
+			t.Errorf("ValidateOrchestratorTemplateID(%q) = %v, want nil", id, err)
+		}
+		cfg := &Config{
+			Providers: []ProviderConfig{{ID: "p1"}},
+			Models:    []ModelConfig{{ID: "m1", ProviderID: "p1"}},
+			Orchestrator: OrchestratorConfig{Templates: map[string]OrchestratorTemplate{
+				id: {Topology: OrchestratorTopologyHub, Roles: map[string]OrchestratorRole{"worker": {Model: "m1", Provider: "p1"}}},
+			}},
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("cfg.Validate() with template key %q = %v, want nil", id, err)
+		}
+	}
+
+	invalid := []string{
+		"", " ", " leading", "trailing ", " leading and trailing ",
+		".", "..", ".lead", "-lead", "_lead", "- My",
+		"has:colon", "has,comma", "has=eq", "has/slash", "has\\backslash",
+		"bad$id", "has?query", "tab\there", "new\nline", "cr\rhere", "non\u00a0breaking",
+		"bad\x00nul", strings.Repeat("x", 65), strings.Repeat("é", 65),
+	}
+	for _, id := range invalid {
+		if err := ValidateOrchestratorTemplateID(id); err == nil {
+			t.Errorf("ValidateOrchestratorTemplateID(%q) = nil, want error", id)
+		}
+		tmpl := OrchestratorTemplate{Topology: OrchestratorTopologyHub, Roles: map[string]OrchestratorRole{"worker": {Model: ModelMain}}}
+		if err := (&Config{}).ValidateOrchestratorTemplate(id, tmpl); err == nil {
+			t.Errorf("ValidateOrchestratorTemplate(%q) = nil, want error", id)
+		}
 	}
 }
 

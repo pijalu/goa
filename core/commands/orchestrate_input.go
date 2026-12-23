@@ -6,7 +6,6 @@ package commands
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/pijalu/goa/config"
@@ -40,11 +39,6 @@ var orchestrateKnownKeys = map[string][]string{
 	"tab":     {},
 	"browser": {},
 }
-
-// orchestrateTemplateIDRe mirrors config's template ID rule so malformed
-// markers fail at parse time while valid-but-unconfigured IDs reach template
-// resolution (which reports sorted available IDs).
-var orchestrateTemplateIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // parseOrchestrateInput parses the arguments after the /orchestrate command name.
 // Both key=value pairs (colon- or comma-separated) and the literal template
@@ -181,8 +175,8 @@ func validateOrchestrateTemplateID(id string) error {
 	if id == "" {
 		return fmt.Errorf("template ID must not be empty (expected :template:<id> or template:<id>)")
 	}
-	if !orchestrateTemplateIDRe.MatchString(id) {
-		return fmt.Errorf("malformed or invalid template ID %q (must match %s)", id, orchestrateTemplateIDRe.String())
+	if err := config.ValidateOrchestratorTemplateID(id); err != nil {
+		return err
 	}
 	return nil
 }

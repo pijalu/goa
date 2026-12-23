@@ -42,8 +42,8 @@ func TestSharedTemplateWizardUsedByConfigAndOrchestrate(t *testing.T) {
 	}
 
 	// Same ID validation behavior on invalid input.
-	hA.ir.onSub("bad id", true)
-	psB.ir.onSub("bad id", true)
+	hA.ir.onSub("bad:id", true)
+	psB.ir.onSub("bad:id", true)
 	if hA.ir.prompt != psB.ir.prompt || hA.ir.prompt != "Template ID:" {
 		t.Fatal("wizard ID validation differs between entry points")
 	}

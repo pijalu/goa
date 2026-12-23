@@ -146,7 +146,7 @@ func (e *Editor) updateAutoComp() {
 }
 
 func (e *Editor) resolveAutoCompPrefix() string {
-	prefix := e.currentPrefix()
+	prefix := e.completionPrefix()
 	if prefix != "" {
 		// Command completion (/) is only triggered when / is at the very start
 		// of the input buffer (position 0), not when it appears mid-text

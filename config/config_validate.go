@@ -5,7 +5,6 @@ package config
 import (
 	"fmt"
 	"net/url"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -557,8 +556,6 @@ const (
 	OrchestratorTopologyPipeline = "pipeline"
 )
 
-var orchestratorTemplateIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
 func (c *Config) validateOrchestrator(ve *internal.ValidationError) {
 	oc := c.Orchestrator
 	validateTopology(ve, "orchestrator.defaults.topology", oc.Defaults.Topology)
@@ -602,8 +599,8 @@ func validateOrchestratorTemplates(ve *internal.ValidationError, oc Orchestrator
 	sort.Strings(ids)
 	for _, id := range ids {
 		prefix := "orchestrator.templates." + id
-		if !orchestratorTemplateIDPattern.MatchString(id) {
-			ve.Add(fmt.Sprintf("%s: template ID must match %s", prefix, orchestratorTemplateIDPattern.String()))
+		if err := ValidateOrchestratorTemplateID(id); err != nil {
+			ve.Add(fmt.Sprintf("%s: %v", prefix, err))
 		}
 		validateOrchestratorTemplate(ve, prefix, oc.Templates[id], known, skipModelCheck)
 	}

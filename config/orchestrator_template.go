@@ -9,18 +9,41 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/pijalu/goa/internal"
 )
 
-// ValidateOrchestratorTemplateID checks a template map key against the
-// orchestrator template ID grammar (1-64 ASCII alphanumerics plus '.', '_', '-').
-// Leading/trailing whitespace, '.', '..', ':', '/', and '\\' all fail.
+const maxOrchestratorTemplateIDRunes = 64
+
+// ValidateOrchestratorTemplateID checks a template map key. Template IDs are
+// free-form display names (for example "My orchestrator"): 1-64 runes, no
+// leading/trailing whitespace, starting with a letter or digit, and otherwise
+// containing only letters, digits, ASCII spaces, '.', '_', or '-'.
 func ValidateOrchestratorTemplateID(id string) error {
-	if !orchestratorTemplateIDPattern.MatchString(id) {
-		return fmt.Errorf("template ID must match %s (got %q)", orchestratorTemplateIDPattern.String(), id)
+	n := utf8.RuneCountInString(id)
+	if n == 0 || n > maxOrchestratorTemplateIDRunes {
+		return fmt.Errorf("template ID must be 1-%d characters (got %d)", maxOrchestratorTemplateIDRunes, n)
+	}
+	if strings.TrimSpace(id) != id {
+		return fmt.Errorf("template ID %q must not have leading or trailing whitespace", id)
+	}
+	for i, r := range id {
+		if i == 0 {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+				return fmt.Errorf("template ID %q must start with a letter or digit", id)
+			}
+			continue
+		}
+		if !isOrchestratorTemplateIDRune(r) {
+			return fmt.Errorf("template ID %q has invalid character %q (allowed: letters, digits, spaces, '.', '_', '-')", id, r)
+		}
 	}
 	return nil
+}
+
+func isOrchestratorTemplateIDRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == ' ' || r == '.' || r == '_' || r == '-'
 }
 
 // ValidateOrchestratorRoleName checks a template role map key. Role names must
@@ -50,8 +73,8 @@ func ValidateOrchestratorRoleName(name string) error {
 func (c *Config) ValidateOrchestratorTemplate(name string, tmpl OrchestratorTemplate) error {
 	var ve internal.ValidationError
 	prefix := "orchestrator.templates." + name
-	if !orchestratorTemplateIDPattern.MatchString(name) {
-		ve.Add(fmt.Sprintf("%s: template ID must match %s", prefix, orchestratorTemplateIDPattern.String()))
+	if err := ValidateOrchestratorTemplateID(name); err != nil {
+		ve.Add(fmt.Sprintf("%s: %v", prefix, err))
 	}
 	known := modelIDs(c.Models)
 	validateOrchestratorTemplate(&ve, prefix, tmpl, known, len(known) == 0)
