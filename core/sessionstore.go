@@ -50,6 +50,7 @@ type SessionStore struct {
 	tokenTotal   int
 	writerBroken bool
 	logger       *agentic.Logger
+	beforeClose  func()
 }
 
 // sessionWriter owns a single session file and flushes events asynchronously.
@@ -174,8 +175,31 @@ func (s *SessionStore) CurrentSessionPath() string {
 	return filepath.Join(s.dir, "sessions", s.sessionID+".jsonl")
 }
 
+// SetBeforeCloseHook registers an optional callback run immediately before
+// StartSession, StartSessionWithID, SaveCurrent or Close closes/replaces the
+// active session writer. The hook runs OUTSIDE s.mu so it may call WriteEvent to
+// flush queued async producer events into sessionWriter's channel; sessionWriter
+// is still running at that point and drains them before closing. Passing nil
+// clears the hook. sessionWriter's contract itself is unchanged.
+func (s *SessionStore) SetBeforeCloseHook(fn func()) {
+	s.mu.Lock()
+	s.beforeClose = fn
+	s.mu.Unlock()
+}
+
+// runBeforeCloseHook reads beforeClose under s.mu and invokes it outside s.mu.
+func (s *SessionStore) runBeforeCloseHook() {
+	s.mu.Lock()
+	fn := s.beforeClose
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 // StartSession creates a new session file and returns the session ID.
 func (s *SessionStore) StartSession() string {
+	s.runBeforeCloseHook()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -194,6 +218,7 @@ func (s *SessionStore) StartSession() string {
 // (filename without .jsonl). Used by session restore so the restored
 // conversation keeps its original identity.
 func (s *SessionStore) StartSessionWithID(id string) string {
+	s.runBeforeCloseHook()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -283,6 +308,7 @@ func (s *SessionStore) updateTokenTotalsLocked(event agentic.OutputEvent) {
 
 // Close flushes and closes the current session writer.
 func (s *SessionStore) Close() error {
+	s.runBeforeCloseHook()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.writer == nil {
@@ -295,6 +321,7 @@ func (s *SessionStore) Close() error {
 
 // SaveCurrent creates a named save point for the current session.
 func (s *SessionStore) SaveCurrent(name string) error {
+	s.runBeforeCloseHook()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

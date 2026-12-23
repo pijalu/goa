@@ -10,7 +10,6 @@ import (
 	orchpanel "github.com/pijalu/goa/tui/orchestrator"
 
 	"github.com/pijalu/goa/core/orchestrator"
-	"github.com/pijalu/goa/internal/agentic"
 )
 
 // orchEventSource is the runtime surface the view forwarder depends on. It is
@@ -30,6 +29,7 @@ type orchEventSource interface {
 // single-owner invariant. Unlike the old panel overlay, the view is PERSISTENT:
 // it stays after the run finishes until a new run replaces it.
 func (a *App) runOrchestratorViewForwarder(done <-chan struct{}) {
+	defer a.stopOrchSessionPersister()
 	for {
 		select {
 		case <-done:
@@ -63,6 +63,7 @@ func (a *App) attachOrchView(src orchEventSource) {
 		a.subs.agentStreams = newAgentStreamRegistry()
 		a.updateOrchInputPrompt()
 		a.updateOrchFooterStats()
+		a.orchLastChromeBuild = a.orchNow()
 	})
 }
 
@@ -72,11 +73,17 @@ func (a *App) attachOrchView(src orchEventSource) {
 // stopping.
 //
 // Runtime closes Done() AFTER closeBus (all fanout complete), while Subscribe()
-// channels are never closed. When src.Done() closes, remaining run_finished /
+// channels are never closed today. When src.Done() closes, remaining run_finished /
 // agent_finished events may still sit unread in sub's buffer and select could
 // otherwise pick src.Done() first — dropping terminal cancelled outcomes and
 // stranding the spinner/title. On src.Done() we therefore drain everything
 // already buffered on sub before final cleanup.
+//
+// If sub IS closed (ev, ok == false): set sub = nil so select never busy-spins
+// on a closed channel, and never call finishOrchViewCleanup while src.Done() is
+// still open — premature cleanup would mark agentStreams run-finished and clear
+// the live spinner/title. Instead keep waiting on src.Done() / app stop so
+// finish cleanup runs only once the source actually finishes.
 func (a *App) drainOrchView(done <-chan struct{}, src orchEventSource) {
 	sub := src.Subscribe()
 	for {
@@ -89,11 +96,24 @@ func (a *App) drainOrchView(done <-chan struct{}, src orchEventSource) {
 			return
 		case ev, ok := <-sub:
 			if !ok {
-				a.apply(a.finishOrchViewCleanup)
-				return
+				sub = nil
+				if orchSourceDone(src) {
+					a.apply(a.finishOrchViewCleanup)
+					return
+				}
+				continue
 			}
 			a.applyOrchViewSourceEvent(ev)
 		}
+	}
+}
+
+func orchSourceDone(src orchEventSource) bool {
+	select {
+	case <-src.Done():
+		return true
+	default:
+		return false
 	}
 }
 
@@ -109,11 +129,10 @@ func (a *App) applyOrchViewSourceEvent(ev orchestrator.Event) {
 			// follows run_finished, plus any trailing chunks) must not restore
 			// the "steer all" title or status spinner via updateOrchInputPrompt.
 			a.finishOrchViewCleanup()
-			a.updateOrchFooterStats()
+			a.updateOrchFooterForEvent(ne)
 			return
 		}
-		a.updateOrchInputPrompt()
-		a.updateOrchFooterStats()
+		a.updateOrchChromeForEvent(ne)
 	})
 }
 
@@ -164,39 +183,29 @@ func (a *App) handleOrchViewEvent(ne orchpanel.AgentViewEvent) {
 	}
 }
 
-// persistOrchViewEvent writes sub-agent work to the session store so a saved
-// session holds the FULL orchestration run — not just the bare /orchestrate
-// command line (item K: "orchestrate must log more — all sub agents
-// work must exist in the session").
+// persistOrchViewEvent hands sub-agent work to the forwarder-local segment
+// persister so a saved session holds the FULL orchestration run — not just the
+// bare /orchestrate command line (item K: "orchestrate must log more — all sub
+// agents work must exist in the session") — without blocking commandLoop on
+// per-token WriteEvent channel pushes.
 //
-// Sub-agent turns are persisted as SYSTEM content tagged with the agent id,
+// Sub-agent turns are persisted as SYSTEM content tagged with the role/agent id,
 // NOT as assistant turns: on restore, EventsToHistory folds assistant/tool
 // events into the MAIN agent's conversation history, and sub-agent output is
 // not the main agent's own words — injecting it there would poison the
 // restored model context. System content is skipped by EventsToHistory (no
 // history pollution) yet still replays into the chat transcript via
 // ReplayAgentEvent, so a restored session shows every sub-agent's work.
+// Thinking and text deltas are coalesced into segment blocks (never 1-token
+// lines); final assistant text from agent_finished is reconciled so complete
+// final text appears exactly once.
 //
 // Session-store writes are local JSONL appends, not prompt bytes, so this is
 // cache-hit-first neutral (guideline #9).
 func (a *App) persistOrchViewEvent(ne orchpanel.AgentViewEvent) {
-	store := a.subs.sessionStore
-	if store == nil {
-		return
+	if p := a.getOrchSessionPersister(); p != nil {
+		p.record(ne)
 	}
-	text := orchLogText(ne)
-	if text == "" {
-		return
-	}
-	tag := ne.Role
-	if tag == "" {
-		tag = ne.AgentID
-	}
-	store.WriteEvent(agentic.OutputEvent{
-		Type: agentic.EventContent,
-		Role: agentic.System,
-		Text: fmt.Sprintf("[%s] %s", tag, text),
-	})
 }
 
 // orchLogText maps a sub-agent view event to the line persisted in the

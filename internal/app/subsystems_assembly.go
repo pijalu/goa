@@ -84,6 +84,7 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 		perfLoadDuration:  opts.PerfLoadDuration,
 		perfLoadGrow:      opts.PerfLoadGrow,
 		agentStreams:      newAgentStreamRegistry(),
+		orchQuota:         orchQuotaStatusCache{ttl: defaultOrchQuotaTTL},
 		registry:          registry,
 		bgMgr:             base.bgMgr,
 		sshMgr:            base.sshMgr,

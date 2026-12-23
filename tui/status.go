@@ -75,6 +75,10 @@ type StatusMsg struct {
 	// it flips (Show starts, Clear stops). The app layer uses it to drive the
 	// animated window title (Animated title bar while working).
 	onSpinStateChange func(spinning bool)
+	// now and logf are optional test seams (nil → time.Now / log.Printf).
+	now     func() time.Time
+	logf    func(string, ...any)
+	lastLog time.Time
 }
 
 // NewStatusMsg creates a StatusMsg component.
@@ -114,13 +118,35 @@ func (s *StatusMsg) notifySpinState() {
 	}
 }
 
+// statusLogMinInterval bounds StatusMsg log lines to at most one per window so
+// interleaved agent labels can never flood crash.log on every token chunk.
+const statusLogMinInterval = time.Second
+
+// logStatus emits one rate-limited log line for this StatusMsg instance.
+func (s *StatusMsg) logStatus(format string, args ...any) {
+	nowFn := s.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+	if !s.lastLog.IsZero() && now.Sub(s.lastLog) < statusLogMinInterval {
+		return
+	}
+	s.lastLog = now
+	logf := s.logf
+	if logf == nil {
+		logf = log.Printf
+	}
+	logf(format, args...)
+}
+
 // Show sets the status text and starts the spinner animation.
 // If the session has ended, Show() is a no-op so late events cannot restart
 // the spinner after the turn is finished. In-turn Clear() calls do NOT block
 // Show(), so the spinner can survive across sequential tool calls.
 func (s *StatusMsg) Show(text string) {
 	if s.sessionEnded {
-		log.Printf("[StatusMsg] Show(%q) ignored: sessionEnded=true", text)
+		s.logStatus("[StatusMsg] Show(%q) ignored: sessionEnded=true", text)
 		return
 	}
 	if s.text == text && s.spinning {
@@ -128,7 +154,7 @@ func (s *StatusMsg) Show(text string) {
 	}
 	oldText := s.text
 	s.text = text
-	log.Printf("[StatusMsg] Show(%q) oldText=%q spinning=%v", text, oldText, s.spinning)
+	s.logStatus("[StatusMsg] Show(%q) oldText=%q spinning=%v", text, oldText, s.spinning)
 	frames, _ := getSpinner()
 	updateCurrentSpinnerFrame(frames, s.frameIdx)
 	if s.onFrameChange != nil {
@@ -157,7 +183,9 @@ func (s *StatusMsg) Show(text string) {
 // do not block future Show() calls; only SessionEnd() arms the guard that
 // prevents late events from re-starting the spinner.
 func (s *StatusMsg) Clear() {
-	log.Printf("[StatusMsg] Clear() oldText=%q spinning=%v", s.text, s.spinning)
+	if s.text != "" || s.spinning {
+		s.logStatus("[StatusMsg] Clear() oldText=%q spinning=%v", s.text, s.spinning)
+	}
 	s.text = ""
 	if s.spinning {
 		s.spinning = false
@@ -179,7 +207,7 @@ func (s *StatusMsg) Clear() {
 // SessionEnd marks the session as finished and clears the status. After
 // SessionEnd(), Show() is a no-op until Reset() is called.
 func (s *StatusMsg) SessionEnd() {
-	log.Printf("[StatusMsg] SessionEnd()")
+	s.logStatus("[StatusMsg] SessionEnd()")
 	s.Clear()
 	s.sessionEnded = true
 }

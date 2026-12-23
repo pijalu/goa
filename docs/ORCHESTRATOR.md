@@ -1021,16 +1021,82 @@ The footer below the input line uses structured orchestration role rows
     model name are colored by `modelColor(r.Active, peakStatusForProvider(...))`
     (red in a peak window, orange in peak grace margin, otherwise green when
     active and faint when idle); quota text keeps its plugin-provided ANSI colors.
-- **Quota source and last-good caching**: per-provider status comes from the
+- **Quota source, TTL and last-good caching**: per-provider status comes from the
   plugin's registered `"quota"` status renderer reading its cache (never fetching
   from JS on render). Local providers show `[∞]`; non-local providers without a
-  quota fetcher show nothing; a cold cache shows `[…]`. If the plugin VM is busy
-  or render is skipped (`ok=false`), the footer keeps the last-good quota string
-  cached for that provider (`orchQuotaStatusCache`); authoritative empty results
-  (`ok=true`, `""` such as `no_api_key`) clear it. Plugin segment refreshes also
-  refresh role-row quotas.
+  quota fetcher show nothing; a cold cache shows `[…]`. `orchQuotaStatusCache`
+  caches each `ok=true` quota string per provider ID for a short TTL (5s in
+  production, `defaultOrchQuotaTTL`), so footer rebuilds driven by orchestration
+  events do not enter goja (`RenderProviderStatus`) on every rebuild. Skipped or
+  busy plugin renders (`ok=false`) are not cached and never extend the TTL: they
+  return the last-good string for that provider and retry on the next lookup.
+  Authoritative empty results (`ok=true`, `""` such as `no_api_key`) clear it.
+  Explicit plugin segment refreshes (`pushPluginSegments`) bypass the TTL via
+  `forProviderFresh` so plugin-driven refresh ticks always show fresh quota, and
+  `reset` or replacing the plugin `UIBridge` invalidates cached entries. Setting
+  `ttl <= 0` (zero value) disables TTL caching and keeps pure last-good behavior.
 - When the run ends, orchestration rows clear explicitly and the footer returns
   to its normal idle lines.
+
+**Per-event chrome and status throttling**: while a run is attached, the forwarder
+does not rebuild the footer or input prompt on every token chunk. Stats,
+lifecycle, and discrete interaction events refresh immediately; token stream
+chunks (`EvAgentThinking`, `EvAgentMessage`, partial `EvAgentToolCall` deltas)
+refresh chrome at most once per `liveStatsInterval` (200ms), using an injectable
+clock (`App.orchChromeNow` in tests). `Editor.SetTitle` no-ops when the title is
+unchanged. Status spinner labels come from the active-agent set on
+`agentStreamRegistry` rather than per-chunk labels: the earliest-joined active
+agent is chosen deterministically (preferring tool-calling agents so tool names
+stay visible during interleaved thinking), `Show` runs only when the chosen text
+changes (or the spinner was cleared), finishing an agent switches to the next
+active agent or clears the spinner when none remain, and M1.3 run-finish cleanup
+still clears spinner and title (`runFinished` / finished agents never re-show a
+label). `tui.StatusMsg` additionally rate-limits its `log.Printf` lines to at most
+one per second per instance (including `sessionEnded` rejections), while keeping
+its `Show` equality guard (`s.text == text && s.spinning` fires no frame callback).
+
+### Session transcript persistence during orchestration
+
+Sub-agent work is written to the session JSONL through `orchSessionPersister`
+(`internal/app/orch_session_persist.go`), a forwarder-local background worker
+that decouples `commandLoop` from per-token `SessionStore.WriteEvent` channel
+pushes. `commandLoop` only appends to a mutex-protected FIFO queue and signals a
+cap-1 wake channel non-blockingly; only the worker goroutine calls
+`WriteEvent`. `sessionWriter` in `core/sessionstore.go` is unchanged.
+
+- **JSONL line format (schema unchanged)**: every persisted line is an
+  `OutputEvent{Type: EventContent, Role: System, Text: "[<tag>] <body>"}` with
+  `<tag>` = role (fallback AgentID). Tool calls (non-delta), tool results,
+  lifecycle lines (`— run started: <objective> —`, `— agent started —`,
+  `— agent finished (<status>) —`, `— run finished (<status>) —`), `[steer]`, and
+  `[orchestrator asks]` bodies come from the unchanged `orchLogText`. Keeping
+  `Role: System` means `EventsToHistory` skips them on resume (no main-agent
+  context pollution) while session replay renders every sub-agent line.
+- **Coherent thinking blocks instead of per-token fragments**: thinking deltas
+  are buffered per agent and persisted as one or more aggregated
+  `[<tag>] (thinking) <text>` blocks (leading whitespace prefix of each
+  aggregated block trimmed, inner and trailing whitespace untouched — thinking
+  is never silently dropped). Thinking is *non-critical*: if the unwritten
+  queue exceeds the soft bound (`defaultOrchPersistSoftMaxQueue` = 1024 items)
+  because the disk/writer is backed up, only non-critical thinking blocks are
+  dropped above that bound (counted by `DroppedCount()`); the UI never blocks.
+- **Content and final text guaranteed**: assistant content and lifecycle/tool
+  events are *critical* and never dropped. `agent_finished` reconciles any
+  unflushed content against the authoritative turn text (`ne.Text`, i.e.
+  `AgentHandle.Message()`) using `owedFinishContent` so complete final assistant
+  text is persisted exactly once without repeating already-flushed segments.
+- **Flush boundaries**: open thinking/content buffers flush before non-stream
+  lines for that agent (preserving chronological text-before-tool/steer order),
+  on `EvSourceFinished` / run boundary, when a segment reaches 32 KiB
+  (`defaultOrchPersistMaxSegment`), periodically every 2s
+  (`defaultOrchPersistFlushInterval`) so a crash loses at most ~2s of open
+  segment text, and on clean shutdown. `Stop()` (idempotent) flushes all open
+  segments and drains the queue before joining the worker. The forwarder stops
+  its persister on shutdown, and `SessionStore.SetBeforeCloseHook` registers
+  `Stop` so `store.Close()`, `StartSession()`, `StartSessionWithID()`, and
+  `SaveCurrent()` flush and join the persister *before* closing the session
+  writer — the hook runs outside the store mutex while `sessionWriter` is still
+  draining its channel.
 
 A per-delegation tab strip also sits above the input editor when delegation views
 are registered:
@@ -1330,10 +1396,12 @@ returned by durable event replay, and ignored by `run_snapshot.go`
   `[steer]` when role is empty) in the chat transcript — after pre-steering
   assistant output and before subsequent assistant chunks, which are never
   duplicated when `agent_finished` reconciles the full turn; and
-- persists the line once to the session store as a `System` content event
-  (`[<role>] [steer] <text>`), which `EventsToHistory` skips on restore so
-  steering lines never enter the main agent's model context while still
-  replaying into the visible transcript.
+- persists the line once to the session store (enqueued on the persister's
+  guaranteed critical queue after flushing open segments for that agent — see
+  `### Session transcript persistence during orchestration`) as a `System`
+  content event (`[<role>] [steer] <text>`), which `EventsToHistory` skips on
+  restore so steering lines never enter the main agent's model context while
+  still replaying into the visible transcript.
 
 ### `Alt+E` and `Esc` steering contract
 

@@ -59,6 +59,13 @@ type App struct {
 	// Set on Esc only when a run is live; cleared on run finish/cancel.
 	orchStopping atomic.Bool
 
+	// Orchestrator view chrome throttling (commandLoop-owned) + session persister.
+	orchChromeNow       func() time.Time
+	orchLastChromeBuild time.Time
+	orchPersistMu       sync.Mutex
+	orchPersister       *orchSessionPersister
+	orchSessionWriter   orchSessionEventWriter // optional test override
+
 	// Token tracking for conversation statistics in footer.
 	tokenPromptTotal     int
 	tokenPredictedTotal  int
@@ -507,7 +514,7 @@ func (a *App) pushPluginSegments(engine *tui.TUI) {
 	// Plugin refresh ticks also refresh orchestration row quota segments so
 	// quota changes appear even when no orchestration model event arrives.
 	if a.subs.footer.OrchestrationActive() || (a.subs.agentView != nil && a.subs.agentView.Active()) {
-		a.updateOrchFooterStats()
+		a.updateOrchFooterStatsWithQuota(true)
 	}
 	engine.RequestRender()
 }

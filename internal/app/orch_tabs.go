@@ -6,6 +6,7 @@ package app
 
 import (
 	"strings"
+	"time"
 
 	"github.com/pijalu/goa/core/orchestrator"
 	"github.com/pijalu/goa/tui"
@@ -49,6 +50,56 @@ func (a *App) updateOrchInputPrompt() {
 	inp.SetTitle(orchSteerPrompt(v))
 }
 
+// orchNow returns the current time (injectable via App.orchChromeNow for tests).
+func (a *App) orchNow() time.Time {
+	if a.orchChromeNow != nil {
+		return a.orchChromeNow()
+	}
+	return time.Now()
+}
+
+// orchChromeRefreshDue reports whether an orchestration event warrants rebuilding
+// input prompt/footer chrome. Stats, lifecycle and discrete interaction events
+// refresh immediately (token stats are already throttled upstream via
+// liveStatsInterval). High-frequency stream chunks only refresh once per
+// interval since their last rebuild.
+func orchChromeRefreshDue(kind orchpanel.AgentEventKind, isDelta bool, now, last time.Time, interval time.Duration) bool {
+	if last.IsZero() {
+		return true
+	}
+	switch kind {
+	case orchpanel.EvAgentThinking, orchpanel.EvAgentMessage:
+		return now.Sub(last) >= interval
+	case orchpanel.EvAgentToolCall:
+		return !isDelta || now.Sub(last) >= interval
+	default:
+		return true
+	}
+}
+
+// updateOrchChromeForEvent refreshes steer title and footer on stats/lifecycle/
+// throttle interval, never on every token chunk. Must run on the command loop.
+func (a *App) updateOrchChromeForEvent(ne orchpanel.AgentViewEvent) {
+	now := a.orchNow()
+	if !orchChromeRefreshDue(ne.Kind, ne.IsDelta, now, a.orchLastChromeBuild, liveStatsInterval) {
+		return
+	}
+	a.orchLastChromeBuild = now
+	a.updateOrchInputPrompt()
+	a.updateOrchFooterStats()
+}
+
+// updateOrchFooterForEvent refreshes footer rows on stats/lifecycle/throttle
+// interval (used post-run-finish where title must stay cleared).
+func (a *App) updateOrchFooterForEvent(ne orchpanel.AgentViewEvent) {
+	now := a.orchNow()
+	if !orchChromeRefreshDue(ne.Kind, ne.IsDelta, now, a.orchLastChromeBuild, liveStatsInterval) {
+		return
+	}
+	a.orchLastChromeBuild = now
+	a.updateOrchFooterStats()
+}
+
 // updateOrchFooterStats writes structured role rows into the footer. Line 1
 // keeps location/branch and mode badge; each role row has spinner+label+stats on
 // the left and right-aligned (provider) model • level plus per-provider quota.
@@ -56,6 +107,12 @@ func (a *App) updateOrchInputPrompt() {
 // agents"). At most the last 5 distinct roles are shown so the footer never
 // grows unbounded. Clears rows explicitly when no run is active.
 func (a *App) updateOrchFooterStats() {
+	a.updateOrchFooterStatsWithQuota(false)
+}
+
+// updateOrchFooterStatsWithQuota rebuilds footer rows; forceQuota bypasses the
+// quota TTL cache (used by explicit plugin segment refresh ticks).
+func (a *App) updateOrchFooterStatsWithQuota(forceQuota bool) {
 	if a.subs.footer == nil || a.subs.agentView == nil {
 		return
 	}
@@ -71,7 +128,7 @@ func (a *App) updateOrchFooterStats() {
 	}
 	out := make([]tui.OrchestrationRow, 0, len(aggregated))
 	for _, r := range aggregated {
-		out = append(out, a.buildOrchFooterRow(r))
+		out = append(out, a.buildOrchFooterRowMode(r, forceQuota))
 	}
 	a.subs.footer.SetOrchestrationRows(out)
 	a.subs.footer.SetData(tui.FooterData{OrchestrationStats: ""})
@@ -125,14 +182,22 @@ func aggregateByRole(rows []orchpanel.AgentEnhancedRow) []orchpanel.AgentEnhance
 // buildOrchFooterRow converts one aggregated role row into a structured
 // OrchestrationRow without any " - " separator or model-side spinner.
 func (a *App) buildOrchFooterRow(r orchpanel.AgentEnhancedRow) tui.OrchestrationRow {
+	return a.buildOrchFooterRowMode(r, false)
+}
+
+func (a *App) buildOrchFooterRowMode(r orchpanel.AgentEnhancedRow, forceQuota bool) tui.OrchestrationRow {
 	active := r.Status == "running"
+	quota := a.orchQuotaForProvider(r.Provider)
+	if forceQuota {
+		quota = a.orchQuotaForProviderFresh(r.Provider)
+	}
 	return tui.OrchestrationRow{
 		Label:    roleLabel(r) + ":",
 		Stats:    formatFooterStats(orchSessionStats(r)),
 		Provider: r.Provider,
 		Model:    r.Model,
 		Thinking: r.Thinking,
-		Quota:    a.orchQuotaForProvider(r.Provider),
+		Quota:    quota,
 		Busy:     active,
 		Active:   active,
 	}

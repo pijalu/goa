@@ -74,13 +74,22 @@ type agentStreamRegistry struct {
 	finished    map[string]bool              // agentIDs whose agent_finished was applied
 	runFinished bool                         // source run finished (run_finished / src.Done)
 	tail        tailStreamTracker            // segment currently at transcript tail
+
+	// Active-set status tracking: membership + per-agent activity suffix
+	// ("thinking...", "answering...", "tool calling: <name>"). Status text is
+	// derived deterministically from the set so interleaved token chunks from
+	// different agents never alternate labels on statusMsg.Show.
+	statusActive map[string]string
+	statusOrder  []string
+	statusText   string
 }
 
 // newAgentStreamRegistry returns an empty registry.
 func newAgentStreamRegistry() *agentStreamRegistry {
 	return &agentStreamRegistry{
-		streams:  map[string]*agentStreamState{},
-		finished: map[string]bool{},
+		streams:      map[string]*agentStreamState{},
+		finished:     map[string]bool{},
+		statusActive: map[string]string{},
 	}
 }
 
@@ -241,6 +250,9 @@ func (r *agentStreamRegistry) markRunFinished() {
 	r.mu.Lock()
 	r.runFinished = true
 	r.tail.clear()
+	r.statusActive = make(map[string]string)
+	r.statusOrder = nil
+	r.statusText = ""
 	var trackers []*tooltracker.Tracker
 	for id, s := range r.streams {
 		if s.tracker != nil {
@@ -361,10 +373,22 @@ func (a *App) beginAgentStream(role, agentID string) {
 }
 
 func (a *App) endAgentStream(agentID string) {
-	if a.subs.agentStreams == nil {
+	reg := a.subs.agentStreams
+	if reg == nil {
 		return
 	}
-	a.subs.agentStreams.end(agentID)
+	reg.end(agentID)
+	text, changed, empty := reg.endStatusAgent(agentID)
+	if a.subs.statusMsg == nil {
+		return
+	}
+	if empty {
+		a.subs.statusMsg.Clear()
+		return
+	}
+	if changed && text != "" {
+		a.showAgentStreamStatus(text)
+	}
 }
 
 // thinkingStreamEnabled reports whether agent thinking deltas may update the
@@ -431,12 +455,12 @@ func (a *App) handleAgentThinking(agentID, text string, isDelta bool) {
 		appendSegmentText(&state.thinking, text, isDelta)
 		body = state.thinking.String()
 		if a.updateLastAgentThinking(state, body) {
-			a.showAgentStreamStatus(state.label + " thinking...")
+			a.showStreamActivity(agentID, "thinking...")
 			return
 		}
 	}
 	a.openThinkingSegment(agentID, state, body)
-	a.showAgentStreamStatus(state.label + " thinking...")
+	a.showStreamActivity(agentID, "thinking...")
 }
 
 // continueContentSegment accumulates a delta (or replaces current segment text
@@ -487,12 +511,12 @@ func (a *App) handleAgentContent(agentID, text string, isDelta bool) {
 		reg.canContinueTail(a.subs.chat, agentID, tui.ConsoleAgentMessage, state.contentView) {
 		body = continueContentSegment(state, text, isDelta)
 		if a.updateLastAgentContent(state, body) {
-			a.showAgentStreamStatus(state.label + " answering...")
+			a.showStreamActivity(agentID, "answering...")
 			return
 		}
 	}
 	a.openContentSegment(agentID, state, body)
-	a.showAgentStreamStatus(state.label + " answering...")
+	a.showStreamActivity(agentID, "answering...")
 }
 
 func (a *App) handleAgentToolCall(agentID, name, input, callID string, isDelta bool) {
@@ -516,7 +540,7 @@ func (a *App) handleAgentToolCall(agentID, name, input, callID string, isDelta b
 		ToolCallID: callID,
 		IsDelta:    isDelta,
 	})
-	a.showToolStatus(state, name)
+	a.showToolStatus(agentID, name)
 }
 
 // agentTracker returns the per-agent tool-call tracker, lazily binding it to
@@ -537,12 +561,102 @@ func (a *App) agentTracker(state *agentStreamState) *tooltracker.Tracker {
 }
 
 // showToolStatus updates the status bar to identify the tool being called.
-func (a *App) showToolStatus(state *agentStreamState, name string) {
+func (a *App) showToolStatus(agentID, name string) {
 	// Include the tool name so the spinner identifies which tool the agent
 	// is invoking (e.g. "coder tool calling: bash"), not just the generic
 	// "tool calling". Keeps the "tool calling" substring so existing
 	// footer/status assertions still match.
-	a.showAgentStreamStatus(state.label + " tool calling: " + name)
+	a.showStreamActivity(agentID, "tool calling: "+name)
+}
+
+// noteStatus records agentID's activity in the active status set and returns
+// the chosen status text plus whether it changed since the last chosen text.
+// Never adds activity for finished agents or after run finish (M1.3 guard).
+func (r *agentStreamRegistry) noteStatus(agentID, suffix string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.runFinished || r.finished[agentID] || r.streams[agentID] == nil {
+		return "", false
+	}
+	if r.statusActive == nil {
+		r.statusActive = map[string]string{}
+	}
+	if _, exists := r.statusActive[agentID]; !exists {
+		r.statusOrder = append(r.statusOrder, agentID)
+	}
+	r.statusActive[agentID] = suffix
+	text := r.chosenStatusLocked()
+	changed := text != r.statusText
+	r.statusText = text
+	return text, changed
+}
+
+func (r *agentStreamRegistry) chosenStatusLocked() string {
+	if label, suffix, ok := r.pickStatusLocked(true); ok {
+		return label + " " + suffix
+	}
+	if label, suffix, ok := r.pickStatusLocked(false); ok {
+		return label + " " + suffix
+	}
+	return ""
+}
+
+// pickStatusLocked returns the earliest-joined still-active agent (optionally
+// restricted to tool-calling agents) so interleaved chunks from non-selected
+// agents never change the chosen status string.
+func (r *agentStreamRegistry) pickStatusLocked(toolOnly bool) (string, string, bool) {
+	for _, id := range r.statusOrder {
+		suffix, ok := r.statusActive[id]
+		if !ok {
+			continue
+		}
+		if toolOnly && !strings.HasPrefix(suffix, "tool calling:") {
+			continue
+		}
+		if s := r.streams[id]; s != nil {
+			return s.label, suffix, true
+		}
+	}
+	return "", "", false
+}
+
+// endStatusAgent removes agentID from the active status set and returns the
+// next chosen status text (changed flag, empty=true when no active agent left).
+func (r *agentStreamRegistry) endStatusAgent(agentID string) (string, bool, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.statusActive[agentID]; !exists {
+		return "", false, len(r.statusActive) == 0
+	}
+	delete(r.statusActive, agentID)
+	pruned := r.statusOrder[:0]
+	for _, id := range r.statusOrder {
+		if id != agentID {
+			pruned = append(pruned, id)
+		}
+	}
+	r.statusOrder = pruned
+	next := r.chosenStatusLocked()
+	changed := next != r.statusText
+	r.statusText = next
+	return next, changed, next == ""
+}
+
+// showStreamActivity updates statusMsg only when the active-set chosen status
+// text changes (or spinner was cleared externally), never per token chunk.
+func (a *App) showStreamActivity(agentID, suffix string) {
+	reg := a.subs.agentStreams
+	if reg == nil || a.subs.statusMsg == nil {
+		return
+	}
+	visible := a.subs.statusMsg.IsVisible()
+	text, changed := reg.noteStatus(agentID, suffix)
+	if text != "" && (changed || !visible) {
+		a.showAgentStreamStatus(text)
+	}
 }
 
 // showAgentStreamStatus updates the shared status spinner for an orchestrator
