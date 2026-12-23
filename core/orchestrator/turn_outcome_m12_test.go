@@ -115,7 +115,10 @@ func m12DrainSub(ch <-chan Event) []Event {
 	var out []Event
 	for {
 		select {
-		case ev := <-ch:
+		case ev, ok := <-ch:
+			if !ok {
+				return out
+			}
 			out = append(out, ev)
 		default:
 			return out

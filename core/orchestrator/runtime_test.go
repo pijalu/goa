@@ -382,7 +382,10 @@ func countStats(sub <-chan Event) int {
 	n := 0
 	for {
 		select {
-		case ev := <-sub:
+		case ev, ok := <-sub:
+			if !ok {
+				return n
+			}
 			if ev.Type == EventAgentStats {
 				n++
 			}

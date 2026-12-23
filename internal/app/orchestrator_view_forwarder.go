@@ -72,8 +72,8 @@ func (a *App) attachOrchView(src orchEventSource) {
 // finishes (leaving the view attached and persistent) or when the app is
 // stopping.
 //
-// Runtime closes Done() AFTER closeBus (all fanout complete), while Subscribe()
-// channels are never closed today. When src.Done() closes, remaining run_finished /
+// Runtime closes Done() AFTER closeBus (all fanout complete); closeBus closes
+// Subscribe() channels after their final fanout, and Done() closes last. When src.Done() closes, remaining run_finished /
 // agent_finished events may still sit unread in sub's buffer and select could
 // otherwise pick src.Done() first — dropping terminal cancelled outcomes and
 // stranding the spinner/title. On src.Done() we therefore drain everything

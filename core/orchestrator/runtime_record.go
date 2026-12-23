@@ -52,7 +52,7 @@ func (r *Runtime) RecordAgentMessage(h *AgentHandle, text string) {
 		return
 	}
 	h.AppendMessage(text)
-	r.emit(Event{Type: EventAgentMessage, AgentID: h.ID, Role: h.Role,
+	r.recordChunk(Event{Type: EventAgentMessage, AgentID: h.ID, Role: h.Role,
 		Payload: map[string]any{"text": text}})
 }
 
@@ -62,7 +62,7 @@ func (r *Runtime) RecordAgentThinking(h *AgentHandle, text string) {
 	if h == nil || text == "" {
 		return
 	}
-	r.emit(Event{Type: EventAgentThinking, AgentID: h.ID, Role: h.Role,
+	r.recordChunk(Event{Type: EventAgentThinking, AgentID: h.ID, Role: h.Role,
 		Payload: map[string]any{"text": text}})
 }
 

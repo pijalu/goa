@@ -78,6 +78,9 @@ func (r *Runtime) persistRunStarted(evt Event) error {
 		if err := r.store.Append(evt); err != nil {
 			return err
 		}
+		if f, ok := r.store.(flusher); ok {
+			f.Flush()
+		}
 	}
 	r.emitLive(evt)
 	return nil

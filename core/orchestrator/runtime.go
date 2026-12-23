@@ -52,6 +52,9 @@ type Runtime struct {
 	// sink persists events off the streaming hot path (R1). nil when no store
 	// is configured (in-memory runs); emit then skips durable persistence.
 	sink *durableSink
+	// coalescer batches streamed thinking/message chunks per handle; nil-safe
+	// (emit/recordChunk fall back to direct emission when nil).
+	coalescer *streamCoalescer
 
 	doneCh chan struct{}
 
@@ -107,8 +110,8 @@ type Runtime struct {
 	// blocking callers or losing the wake.
 	steerWake chan struct{}
 
-	subMu sync.Mutex
-	subs  []chan Event
+	subsMu sync.Mutex
+	subs   []chan Event
 
 	// newID generates a unique run id. Override in tests for determinism.
 	newID func() string
@@ -143,7 +146,7 @@ func NewRuntime(cfg config.OrchestratorConfig, pool *BoundedAgentPool, store Eve
 	if pool == nil {
 		return nil, errors.New("orchestrator: nil pool")
 	}
-	return &Runtime{
+	r := &Runtime{
 		cfg:        CanonicalResolvedConfig(cfg),
 		pool:       pool,
 		store:      store,
@@ -157,7 +160,9 @@ func NewRuntime(cfg config.OrchestratorConfig, pool *BoundedAgentPool, store Eve
 		telemetry:  nopTelemetry{},
 		sink:       newDurableSink(store),
 		steerWake:  make(chan struct{}, 1),
-	}, nil
+	}
+	r.coalescer = newStreamCoalescer(defaultCoalesceWindow, defaultCoalesceMaxBytes, r.emitDirect)
+	return r, nil
 }
 
 // Events returns a subscription channel for live TUI consumption. The channel
@@ -169,12 +174,31 @@ func (r *Runtime) Events() <-chan Event { return r.bus }
 // SetIDGenerator overrides the run-id generator (tests).
 func (r *Runtime) SetIDGenerator(fn func() string) { r.newID = fn }
 
-// emit persists the event (best-effort, off the hot path via the durable
-// sink) and fans it out to live subscribers. It never blocks the run: the
-// durable submit is non-blocking (overflow is counted, not waited on), and
-// the live send is non-blocking. This is the R1 invariant: emitting an event
-// — which happens per streamed token — must not stall the agent's reader.
+// emit persists a non-chunk event (best-effort, off the hot path via the
+// durable sink) and fans it out to live subscribers after flushing any pending
+// coalesced chunks for the event's handle. It never blocks the run: durable
+// submit and live sends are non-blocking (the R1 invariant).
 func (r *Runtime) emit(evt Event) {
+	if r.coalescer == nil {
+		r.emitDirect(evt)
+		return
+	}
+	r.coalescer.beforeEvent(evt, r.emitDirect)
+}
+
+// recordChunk records a streamed thinking/message chunk into the coalescer
+// (or emits directly when no coalescer is configured).
+func (r *Runtime) recordChunk(evt Event) {
+	if r.coalescer == nil {
+		r.emitDirect(evt)
+		return
+	}
+	r.coalescer.add(evt)
+}
+
+// emitDirect persists and live-fans an event immediately without re-entering
+// the coalescer. Used as the coalescer's chunk sink and for pre-flushed events.
+func (r *Runtime) emitDirect(evt Event) {
 	if r.runID != "" && evt.RunID == "" {
 		evt.RunID = r.runID
 	}
@@ -183,14 +207,25 @@ func (r *Runtime) emit(evt Event) {
 	} else if r.store != nil {
 		_ = r.store.Append(evt)
 	}
-	r.emitLive(evt)
+	r.emitLiveDirect(evt)
 }
 
-// emitLive fans an event out to live subscribers (bus + Subscribe channels)
-// WITHOUT persisting it. Used for high-frequency in-flight updates (live token
-// stats) that must reach the TUI but should not bloat the durable event log —
-// the turn-end EventAgentStats is the persisted record.
+// emitLive fans a non-chunk live-only event out to live subscribers (bus +
+// Subscribe channels) WITHOUT persisting it, flushing pending coalesced
+// chunks first so live-only updates never overtake earlier text. Used for
+// high-frequency in-flight updates (live token stats, tool input deltas,
+// steering consumption) that must not bloat the durable event log.
 func (r *Runtime) emitLive(evt Event) {
+	if r.coalescer == nil {
+		r.emitLiveDirect(evt)
+		return
+	}
+	r.coalescer.beforeLiveEvent(evt, r.emitLiveDirect)
+}
+
+// emitLiveDirect delivers a live-only event to the bus and subscribers without
+// touching the coalescer (non-reentrant leaf helper).
+func (r *Runtime) emitLiveDirect(evt Event) {
 	r.emitMu.Lock()
 	defer r.emitMu.Unlock()
 	if r.closed.Load() {
@@ -201,6 +236,13 @@ func (r *Runtime) emitLive(evt Event) {
 	default:
 	}
 	r.fanout(evt)
+}
+
+// stopCoalescer drains and joins the runtime's chunk coalescer (idempotent).
+func (r *Runtime) stopCoalescer() {
+	if r != nil && r.coalescer != nil {
+		r.coalescer.stop()
+	}
 }
 
 // RecordAgentSteeringDrained publishes a LIVE-ONLY EventAgentSteeringDrained
@@ -225,10 +267,11 @@ func (r *Runtime) RecordAgentSteeringDrained(h *AgentHandle, text string) {
 
 // fanout delivers a copy of the event to every Subscribe() consumer without
 // blocking the run; slow consumers drop (the on-disk store is the source of
-// truth). Callers other than emit do not need the lock.
+// truth). Holding subsMu across the non-blocking select guarantees a channel
+// cannot be closed by Unsubscribe/closeBus mid-send.
 func (r *Runtime) fanout(evt Event) {
-	r.subMu.Lock()
-	defer r.subMu.Unlock()
+	r.subsMu.Lock()
+	defer r.subsMu.Unlock()
 	for _, ch := range r.subs {
 		select {
 		case ch <- evt:
@@ -237,20 +280,57 @@ func (r *Runtime) fanout(evt Event) {
 	}
 }
 
-// Subscribe returns a fresh channel receiving every emitted event for the
-// remainder of this run. Used by the TUI panel forwarder; the command's chat
-// forwarder continues to use Events() (the legacy single bus). Closing the
-// runtime's bus at run end does not close subscriber channels — consumers
-// should also select on Done().
+// Subscribe returns a fresh channel receiving every emitted event until
+// Unsubscribe is called or the run's bus closes. Callers should use Unsubscribe
+// when they stop listening early, and handle channel closure (ok == false).
+// After closeBus, Subscribe returns an already-closed channel that is never
+// registered in r.subs.
 func (r *Runtime) Subscribe() <-chan Event {
 	ch := make(chan Event, 64)
-	r.subMu.Lock()
-	r.subs = append(r.subs, ch)
-	r.subMu.Unlock()
+	r.subsMu.Lock()
+	if r.closed.Load() {
+		close(ch)
+	} else {
+		r.subs = append(r.subs, ch)
+	}
+	r.subsMu.Unlock()
 	return ch
 }
 
-// closeBus seals the event bus at run end.
+// Unsubscribe removes ch from r.subs and closes it. It is idempotent and safe
+// to call with nil, an unknown/already-unsubscribed channel, or after closeBus.
+// Removal and close happen under subsMu while fanout holds subsMu for its
+// non-blocking sends, so send-on-closed-channel is impossible.
+func (r *Runtime) Unsubscribe(ch <-chan Event) {
+	if r == nil || ch == nil {
+		return
+	}
+	r.subsMu.Lock()
+	defer r.subsMu.Unlock()
+	for i, sub := range r.subs {
+		if sub == ch {
+			copy(r.subs[i:], r.subs[i+1:])
+			r.subs[len(r.subs)-1] = nil
+			r.subs = r.subs[:len(r.subs)-1]
+			close(sub)
+			return
+		}
+	}
+}
+
+// SubscriberCount returns the number of currently registered subscribers.
+func (r *Runtime) SubscriberCount() int {
+	if r == nil {
+		return 0
+	}
+	r.subsMu.Lock()
+	defer r.subsMu.Unlock()
+	return len(r.subs)
+}
+
+// closeBus seals the event bus at run end. After the final fanout (serialized
+// with emitLiveDirect via emitMu) it closes and removes all remaining Subscribe
+// channels under subsMu, leaving r.subs empty. Idempotent.
 func (r *Runtime) closeBus() {
 	r.emitMu.Lock()
 	defer r.emitMu.Unlock()
@@ -258,6 +338,13 @@ func (r *Runtime) closeBus() {
 		return
 	}
 	close(r.bus)
+	r.subsMu.Lock()
+	for _, sub := range r.subs {
+		close(sub)
+	}
+	clear(r.subs)
+	r.subs = nil
+	r.subsMu.Unlock()
 }
 
 // Run drives the configured topology against the objective: pipeline runs
@@ -267,11 +354,13 @@ func (r *Runtime) closeBus() {
 func (r *Runtime) Run(ctx context.Context, objective string) error {
 	// Guarantee teardown on EVERY exit path (normal, early return, or panic
 	// unwind). LIFO runs in this order: cancel cleanup (registered below) ->
-	// closeBus -> Stop (drain sink) -> closeDone last, so <-Done() implies bus
-	// closed and sink drained. closeBus/Stop/closeDone are all idempotent.
+	// stopCoalescer (flush pending chunks) -> closeBus (close bus + subs) ->
+	// Stop (drain sink + close store) -> closeDone last, so <-Done() implies
+	// bus/subs closed and sink drained. All are idempotent.
 	defer r.closeDone()
 	defer r.Stop()
 	defer r.closeBus()
+	defer r.stopCoalescer()
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -331,6 +420,9 @@ func (r *Runtime) Run(ctx context.Context, objective string) error {
 	if cancelled {
 		r.drainPendingAfterCancel(cancelDrainGraceTimeout)
 	}
+	// Flush and stop the coalescer so every buffered chunk reaches bus/subs and
+	// the durable sink before run_finished and before closeBus/Stop.
+	r.stopCoalescer()
 	r.emit(Event{Type: EventRunFinished, Payload: map[string]any{"ok": err == nil && !cancelled, "cancelled": cancelled}})
 	r.telemetry.Track(TelemetryRunFinished, map[string]any{"ok": err == nil && !cancelled, "cancelled": cancelled})
 	r.finalizeGoal(err == nil && !cancelled, runFinishReason(err))

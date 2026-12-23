@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+	"weak"
 )
 
 // EventType enumerates the state transitions appended to a run's event log.
@@ -63,26 +65,64 @@ type EventStore interface {
 	Path() string
 }
 
+const storeBufferSize = 32 * 1024
+
+// sharedStore is the per-log state shared by every FileEventStore handle for the
+// same events.jsonl path in this process. Sharing one mutex, seq counter, and
+// bufio.Writer prevents two handles from interleaving seq numbers or losing each
+// other's unflushed tail bytes.
+type sharedStore struct {
+	mu     sync.Mutex
+	seq    int64
+	bw     *bufio.Writer
+	closer io.Closer
+}
+
+var (
+	storeRegistryMu sync.Mutex
+	storeRegistry   = make(map[string]weak.Pointer[sharedStore])
+)
+
+// sharedStoreFor returns the live shared state for path, creating it on first
+// use. Entries are weak pointers so unused stores (and their open fds via the
+// os.File finalizer) are reclaimed by GC rather than pinned for process life.
+func sharedStoreFor(path string) *sharedStore {
+	key := filepath.Clean(path)
+	storeRegistryMu.Lock()
+	defer storeRegistryMu.Unlock()
+	if len(storeRegistry) > 64 {
+		for k, p := range storeRegistry {
+			if p.Value() == nil {
+				delete(storeRegistry, k)
+			}
+		}
+	}
+	if p, ok := storeRegistry[key]; ok {
+		if st := p.Value(); st != nil {
+			return st
+		}
+	}
+	st := &sharedStore{}
+	storeRegistry[key] = weak.Make(st)
+	return st
+}
+
 // FileEventStore is a file-backed EventStore using newline-delimited JSON
 // under .goa/orchestrator/<run-id>/events.jsonl.
 //
-// The file is opened lazily on the first Append and KEPT OPEN, so Append is a
-// single write syscall (no open/close per event). Writes are write-through to
-// the OS page cache, so a concurrent reader (e.g. the run snapshot opening the
-// same path) sees appended events immediately, matching the previous
-// open/write/close semantics at a fraction of the cost.
-//
-// This matters because Append is invoked (via the async durable sink) for
-// every streamed token turned into an event — the previous open/write/close
-// per call blocked the agent's stream reader (the "LM Studio freeze"). The
-// sink (not the store) is what takes that write off the streaming goroutine.
+// The file is opened lazily on the first Append and KEPT OPEN, wrapped in a
+// bufio.Writer protected by the shared store mutex. Append assigns Seq and
+// writes the JSON line into the buffer in one critical section (so line order
+// always matches seq order), while the durable sink's Flush() calls write
+// batched bytes to the OS file descriptor in far fewer write syscalls. Close
+// flushes then closes; Replay flushes before reading so readers never miss
+// buffered tail lines. The JSONL line schema is unchanged.
 type FileEventStore struct {
 	path string
 	dir  string
-
-	mu  sync.Mutex
-	seq int64
-	f   *os.File
+	st   *sharedStore
+	// openSink, when non-nil, overrides file opening for package-internal tests.
+	openSink func() (io.Writer, io.Closer, error)
 }
 
 // NewFileEventStore constructs a store for the given run id rooted at rootDir
@@ -90,45 +130,60 @@ type FileEventStore struct {
 // simply constructing a store never fails on a read-only filesystem.
 func NewFileEventStore(rootDir, runID string) *FileEventStore {
 	dir := filepath.Join(rootDir, runID)
+	path := filepath.Join(dir, "events.jsonl")
 	return &FileEventStore{
-		path: filepath.Join(dir, "events.jsonl"),
+		path: path,
 		dir:  dir,
+		st:   sharedStoreFor(path),
 	}
 }
 
 // Path returns the absolute event-log path.
 func (s *FileEventStore) Path() string { return s.path }
 
-// ensureOpenLocked opens the output file for append. It is idempotent;
-// caller must hold s.mu.
-func (s *FileEventStore) ensureOpenLocked() error {
-	if s.f != nil {
+// ensureOpenLocked opens the buffered output for append. It is idempotent;
+// caller must hold st.mu.
+func (st *sharedStore) ensureOpenLocked(dir, path string, openSink func() (io.Writer, io.Closer, error)) error {
+	if st.bw != nil {
 		return nil
 	}
-	if err := os.MkdirAll(s.dir, 0o755); err != nil {
-		return fmt.Errorf("orchestrator: create event dir: %w", err)
-	}
-	f, err := os.OpenFile(s.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	w, c, err := openStoreSink(dir, path, openSink)
 	if err != nil {
 		return err
 	}
-	s.f = f
+	st.closer = c
+	st.bw = bufio.NewWriterSize(w, storeBufferSize)
 	return nil
 }
 
-// Append writes a single event as a JSON line. Seq and Timestamp are stamped
-// if unset; Seq is always assigned monotonically by the store so callers may
-// leave it zero. The write is write-through (page cache), so it is visible to
-// concurrent readers immediately.
-func (s *FileEventStore) Append(evt Event) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func openStoreSink(dir, path string, openSink func() (io.Writer, io.Closer, error)) (io.Writer, io.Closer, error) {
+	if openSink != nil {
+		return openSink()
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, nil, fmt.Errorf("orchestrator: create event dir: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, f, nil
+}
 
-	if err := s.ensureOpenLocked(); err != nil {
+// Append writes a single event as a JSON line into the store's buffer. Seq and
+// Timestamp are stamped if unset; Seq is always assigned monotonically under
+// the store lock alongside the buffered write. Flush (called per sink batch
+// and on Stop/Close/Replay) writes buffered lines through to the OS fd.
+func (s *FileEventStore) Append(evt Event) error {
+	st := s.st
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	if err := st.ensureOpenLocked(s.dir, s.path, s.openSink); err != nil {
 		return err
 	}
-	s.seq++
-	evt.Seq = s.seq
+	st.seq++
+	evt.Seq = st.seq
 	if evt.Timestamp.IsZero() {
 		evt.Timestamp = time.Now()
 	}
@@ -137,29 +192,47 @@ func (s *FileEventStore) Append(evt Event) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.f.Write(append(data, '\n')); err != nil {
+	if _, err := st.bw.Write(append(data, '\n')); err != nil {
 		return err
 	}
 	return nil
 }
 
-// Flush is a no-op: writes are already write-through to the page cache. It
-// exists so the durable sink can treat all stores uniformly via its flusher
-// type assertion. True fsync is intentionally not performed, matching the
-// durability of the previous open/write/close implementation.
-func (s *FileEventStore) Flush() {}
+// Flush writes all buffered JSON lines to the underlying file descriptor (or
+// test sink). It intentionally does not fsync, matching the durability of the
+// previous implementation (OS page cache visibility).
+func (s *FileEventStore) Flush() {
+	if s == nil || s.st == nil {
+		return
+	}
+	st := s.st
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.bw != nil {
+		_ = st.bw.Flush()
+	}
+}
 
-// Close closes the open file. After Close the store can no longer be appended
-// to (subsequent Append reopens the file). Safe to call multiple times.
+// Close flushes any buffered bytes to the file descriptor and then closes it.
+// Safe to call multiple times; a subsequent Append lazily reopens the file and
+// continues the monotonic Seq sequence.
 func (s *FileEventStore) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.f == nil {
+	if s == nil || s.st == nil {
 		return nil
 	}
-	err := s.f.Close()
-	s.f = nil
-	return err
+	st := s.st
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var flushErr, closeErr error
+	if st.bw != nil {
+		flushErr = st.bw.Flush()
+	}
+	if st.closer != nil {
+		closeErr = st.closer.Close()
+	}
+	st.bw = nil
+	st.closer = nil
+	return errors.Join(flushErr, closeErr)
 }
 
 // Replay reads all events in seq order. A missing file yields nil (fresh run).
@@ -167,6 +240,7 @@ func (s *FileEventStore) Close() error {
 // core/goal/store.go. Any buffered-but-unflushed events are flushed first so
 // the snapshot includes in-flight writes.
 func (s *FileEventStore) Replay() ([]Event, error) {
+	s.Flush()
 	f, err := os.Open(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -194,12 +268,13 @@ func (s *FileEventStore) Replay() ([]Event, error) {
 		return events, err
 	}
 
-	s.mu.Lock()
+	st := s.st
+	st.mu.Lock()
 	for _, evt := range events {
-		if evt.Seq > s.seq {
-			s.seq = evt.Seq
+		if evt.Seq > st.seq {
+			st.seq = evt.Seq
 		}
 	}
-	s.mu.Unlock()
+	st.mu.Unlock()
 	return events, nil
 }

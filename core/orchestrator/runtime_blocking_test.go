@@ -6,6 +6,7 @@ package orchestrator
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,12 +22,15 @@ type slowStore struct {
 	delay  time.Duration
 	count  atomic.Int64
 	types  []EventType
+	texts  []string
 	closed atomic.Int64
 }
 
 func (s *slowStore) Append(evt Event) error {
+	txt, _ := evt.Payload["text"].(string)
 	s.mu.Lock()
 	s.types = append(s.types, evt.Type)
+	s.texts = append(s.texts, txt)
 	s.mu.Unlock()
 	time.Sleep(s.delay)
 	s.count.Add(1)
@@ -93,17 +97,19 @@ func TestRuntime_EmitDoesNotBlockOnSlowStore(t *testing.T) {
 		t.Fatalf("RecordAgentMessage blocked on the store: 20 emits took %v (want non-blocking; sync would be ~1s)", elapsed)
 	}
 
-	// All events must still be persisted — durability is decoupled, not
-	// dropped. Wait for the async writer to drain.
-	deadline := time.Now().Add(5 * time.Second)
-	for store.count.Load() < 20 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if got := store.count.Load(); got != 20 {
-		t.Errorf("durable persistence lost events: stored %d, want 20", got)
-	}
-
+	// All text must still be persisted — durability is decoupled, not dropped.
+	// rt.Stop synchronously joins the sink writer (channel close, no sleep-poll)
+	// and drains pending coalesced chunks into the sink before closing it.
 	rt.Stop()
+	store.mu.Lock()
+	persistedText := strings.Join(store.texts, "")
+	store.mu.Unlock()
+	if persistedText != strings.Repeat("x", 20) {
+		t.Errorf("durable persistence lost text: persisted %q (%d chars), want 20 x's", persistedText, len(persistedText))
+	}
+	if got := store.count.Load(); got >= 20 {
+		t.Errorf("expected coalesced message appends (< 20 store Append calls for 20 chunk emits), got %d", got)
+	}
 }
 
 // TestRuntime_EmitPreservesOrder guards the async writer's FIFO invariant:

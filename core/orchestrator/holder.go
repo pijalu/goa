@@ -45,11 +45,16 @@ func (a *ActiveRuntime) Set(rt *Runtime) *Runtime {
 	prev := a.rt
 	a.rt = rt
 	a.mu.Unlock()
+	a.signalNotify()
+	return prev
+}
+
+// signalNotify non-blockingly wakes Notify listeners. Always called outside a.mu.
+func (a *ActiveRuntime) signalNotify() {
 	select {
 	case a.notify <- struct{}{}:
 	default:
 	}
-	return prev
 }
 
 // Get returns the active runtime, or nil if no run is active.
@@ -59,12 +64,17 @@ func (a *ActiveRuntime) Get() *Runtime {
 	return a.rt
 }
 
-// Clear drops the active runtime if (and only if) it is still the one passed.
+// Clear drops the active runtime if (and only if) it is still the one passed,
+// then signals Notify outside a.mu so listeners can re-enter Get safely.
 // This avoids a late clearer wiping a freshly-started newer run.
 func (a *ActiveRuntime) Clear(rt *Runtime) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.rt == rt {
+	cleared := a.rt != nil && a.rt == rt
+	if cleared {
 		a.rt = nil
+	}
+	a.mu.Unlock()
+	if cleared {
+		a.signalNotify()
 	}
 }

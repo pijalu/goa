@@ -696,7 +696,7 @@ Orchestrator merging does not follow plain recursive map merging for every key
 | `defaults.entry_role` | Higher layer wins when non-empty; canonicalized to lowercase at run resolution (`ResolveEntryRole`). | `""` (resolves to `orchestrator`) |
 | `defaults.idle_summarize_seconds` | `*int` pointer merged by deep copy: non-nil value in a higher layer overrides inherited value **including explicit `0`** (`0` disables orchestration idle summarize). Unset (`nil`) leaves inherited value, then explicit `context_compression.idle_summarize.delay_seconds` or `300` applies at run time. Must be `>= 0`. | `nil` (300s fallback) |
 | `defaults.run_timeout` | Higher layer wins when non-empty; run launcher falls back to `1h` when empty, unparseable, or `<= 0`. | `"10m"` |
-| `defaults.activity_timeout` | Higher layer wins when non-empty; run launcher falls back to `2m` when empty, unparseable, or `<= 0` (timer resets on runtime events). | unset (`2m` fallback) |
+| `defaults.activity_timeout` | Higher layer wins when non-empty; run launcher falls back to `2m` when empty, unparseable, or `<= 0` (atomic `lastActivity` updated on runtime events, checked by one ticker; subscription removed via `Unsubscribe` on watcher exit). | unset (`2m` fallback) |
 | `retention` | **Not merged from YAML layers**: `mergeOrchestrator` omits `Retention`, so `orchestrator.retention.*` in YAML files is ignored on load and `/config:reload`. `/config → Orchestrator → Retention` updates the live session (and writes YAML) until restart/reload. Cleanup deletes **finished** runs whose `UpdatedAt` is older than `days` at startup and every hour when `enabled` and `days > 0`. | `enabled: true, days: 7` |
 
 Scalar environment overrides (`GOA_` reflection walk over struct fields with
@@ -1206,6 +1206,79 @@ streamed input deltas stay on the live bus), `agent_tool_result`,
 `agent_stats`, `agent_finished`, `run_finished`) are appended to
 `.goa/orchestrator/<run-id>/events.jsonl`, so every run is persisted and
 resumable/replayable via `ReplaySnapshot`.
+
+### Event store, fanout coalescing, and subscription lifecycle
+
+- **Buffered durable store (`FileEventStore`)**: each open log is wrapped in a
+  32 KiB `bufio.Writer` guarded by a shared per-path mutex (`sharedStore`,
+  shared by handles for the same `events.jsonl` path via weak registry entries
+  so closed/unreferenced stores never pin file descriptors). `Append` assigns
+  monotonic `Seq` in the same critical section as the buffered write, so file
+  line order always matches `Seq` order. `Flush()` (void, no `fsync`) writes
+  buffered lines to the file descriptor; the durable sink calls `Flush()`
+  after each drained batch, on its 100 ms ticker, and on shutdown. `Close()`
+  flushes then closes the fd (idempotent; a later `Append` lazily reopens and
+  continues `Seq`). `Replay()` flushes before reading, so fresh handles and
+  `ReplaySnapshot` observe all appended lines without seeing partial lines.
+  JSONL line schema and `ReplaySnapshot` text/state are unchanged.
+- **Flush-before-close ordering**: `persistRunStarted` appends and flushes
+  `run_started` before live fanout and before any agent runs. `Runtime.Stop()`
+  is idempotent: it stops/drains the chunk coalescer, closes the durable sink
+  (which drains `sink.ch` completely and calls store `Flush()` before joining
+  its writer goroutine), and then closes the store if it implements
+  `io.Closer`. Store `Close` therefore runs strictly after all queued sink
+  batches are flushed — zero lost tail lines. On normal completion `Run`
+  stops the coalescer, emits `run_finished`, then runs `closeBus` → `Stop` →
+  `closeDone`; on early return/panic deferred LIFO runs `stopCoalescer` →
+  `closeBus` → `Stop` → `closeDone`, so `Done()` still closes once last.
+- **Stream chunk coalescing**: `RecordAgentThinking` and `RecordAgentMessage`
+  route through the per-handle `streamCoalescer` (20 ms ticker window, 2 KiB
+  per-handle size threshold, one background goroutine per `Runtime`). Chunks
+  for one handle merge only into the last adjacent segment of identical
+  `EventType` and `Role`, concatenating `Payload["text"]`. Every non-chunk
+  event — through either `r.emit` (persisted + live) or `emitLive` (live-only
+  tool deltas, live stats, steering-drained) — synchronously flushes pending
+  chunks for its handle (`AgentID`, or all handles when `AgentID == ""`)
+  through durable + live emission **before** the non-chunk event is emitted,
+  so coalesced text never appears after a tool call/result, stats, or
+  `agent_finished`, and M2.2 live-only non-chunk events are never persisted.
+  Per-handle state is cleaned on `agent_finished` and on coalescer `stop()`;
+  late chunks after `agent_finished` or after `stop()` pass through directly
+  (never buffered, never dropped, never restarting the stopped goroutine).
+  `runDelegateTurn` paths are untouched.
+- **Subscription lifecycle (`Subscribe` / `Unsubscribe` / `closeBus`)**:
+  `Subscribe()` returns a buffered `<-chan Event` (cap 64) registered under
+  `subsMu`; after `closeBus` it returns an already-closed channel that is
+  never added to `r.subs`. `Unsubscribe(ch <-chan Event)` removes `ch` from
+  `r.subs` and closes it while holding `subsMu`; it is idempotent, nil-safe,
+  and safe to call before or after `closeBus`. `fanout` holds `subsMu` across
+  its non-blocking channel sends so removal+close can never race into
+  `send on closed channel` (no lock is ever held across blocking work).
+  `SubscriberCount()` returns `len(r.subs)` under `subsMu`. `closeBus` (called
+  after the final `run_finished` fanout, still before `Done()` closes) closes
+  `r.bus` and every remaining `sub` channel and leaves `r.subs` empty.
+  Receivers must handle `ev, ok := <-sub` and stop reading on `!ok` (Go still
+  delivers all buffered events before `!ok`); `drainOrchView` sets `sub = nil`
+  on `!ok` when `Done()` is still open and waits for `src.Done()` without
+  spinning.
+- **Activity watcher and `launch` cleanup**: `runContextWithActivityTimeout`
+  subscribes once via `rt.Subscribe()` and starts `watchActivity(ctx, cancel,
+  rt, events, activityTimeout, deadline)` with an atomic `lastActivity` int64
+  timestamp, one single `time.Ticker` at `activityTimeout/4` clamped to
+  `[1ms, 5s]`, one absolute `maxTimer` to `deadline` (no `time.AfterFunc`
+  timer leak), and `case _, ok := <-events:` returning immediately on `!ok`.
+  Defers run `rt.Unsubscribe(events)` before `cancel()` (LIFO), so observing
+  `<-ctx.Done()` guarantees the subscription is already removed from `r.subs`
+  and `events` is closed. `launch` / `runLaunched` therefore leave zero
+  watcher subscriptions on normal completion, activity-timeout cancel,
+  run finish, or external `cancel`.
+- **`ActiveRuntime.Clear` notification**: `Clear(rt)` clears `a.rt` only when
+  it is non-nil and equals `rt`, then signals `Notify()` (non-blocking token)
+  **outside** `a.mu`, so listeners waking on `Notify()` may re-enter `Get()`
+  immediately without deadlock; stale or repeated `Clear` calls do not emit
+  spurious notifications. `runOrchestratorViewForwarder` reacts to this
+  notification with `src == nil` and refreshes the input prompt immediately
+  when a run detaches.
 
 ## Steering
 

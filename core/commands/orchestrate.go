@@ -11,6 +11,7 @@ import (
 	"log"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/pijalu/goa/config"
@@ -796,62 +797,80 @@ func runLaunchedRuntime(runCtx context.Context, rt *orchestrator.Runtime, object
 	_ = rt.Run(runCtx, objective)
 }
 
-// runContextWithActivityTimeout returns a context that is cancelled only when
-// no orchestrator events flow for activityTimeout, or when the absolute
-// maxTimeout is reached. Any event from the runtime (agent messages, stats,
-// tool calls, thinking, ...) resets the activity timer, so long-running runs
-// that keep producing output are not killed by a fixed wall-clock limit.
+// runContextWithActivityTimeout returns a context that is cancelled when no
+// orchestrator events flow for activityTimeout, or when the absolute maxTimeout
+// is reached (or the caller cancels). Any event from the runtime (agent messages,
+// stats, tool calls, thinking, ...) updates the atomic last-activity timestamp,
+// so long-running runs that keep producing output are not killed by a fixed
+// wall-clock limit. The watcher unsubscribes its runtime subscription on every
+// exit path (no timer goroutine or subscription leaks).
 func runContextWithActivityTimeout(rt *orchestrator.Runtime, activityTimeout, maxTimeout time.Duration) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
 	events := rt.Subscribe()
 	deadline := time.Now().Add(maxTimeout)
-
-	// Absolute maximum guard: no run may exceed maxTimeout, even with activity.
-	time.AfterFunc(maxTimeout, cancel)
-	go watchActivity(ctx, cancel, events, activityTimeout, deadline)
-
+	go watchActivity(ctx, cancel, rt, events, activityTimeout, deadline)
 	return ctx, cancel
 }
 
-// watchActivity resets the activity timer whenever an event arrives, and
-// cancels the context on either inactivity or context cancellation.
-func watchActivity(ctx context.Context, cancel context.CancelFunc, events <-chan orchestrator.Event, activityTimeout time.Duration, deadline time.Time) {
+// watchActivity records event arrival times in an atomic lastActivity timestamp
+// (one atomic store per event, zero per-event timer syscalls) and checks it from
+// a single ticker alongside maxTimeout, ctx.Done(), and a guarded <-events read.
+//
+// Defer LIFO order: Unsubscribe runs BEFORE cancel, so once ctx.Done() is
+// observable the subscription is already removed from the runtime and events
+// is closed.
+func watchActivity(ctx context.Context, cancel context.CancelFunc, rt *orchestrator.Runtime, events <-chan orchestrator.Event, activityTimeout time.Duration, deadline time.Time) {
 	defer cancel()
-	activityTimer := time.NewTimer(activityTimeout)
-	defer activityTimer.Stop()
+	defer rt.Unsubscribe(events)
+
+	var lastActivity atomic.Int64
+	lastActivity.Store(time.Now().UnixNano())
+	maxTimer := time.NewTimer(time.Until(deadline))
+	defer maxTimer.Stop()
+	ticker := time.NewTicker(activityTickInterval(activityTimeout))
+	defer ticker.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-activityTimer.C:
+		case <-maxTimer.C:
 			return
-		case ev, ok := <-events:
+		case <-ticker.C:
+			if activityDeadlineReached(lastActivity.Load(), time.Now(), deadline, activityTimeout) {
+				return
+			}
+		case _, ok := <-events:
 			if !ok {
 				return
 			}
-			if activityDeadlineReached(ev, deadline, activityTimer, activityTimeout) {
-				return
-			}
+			lastActivity.Store(time.Now().UnixNano())
 		}
 	}
 }
 
-// activityDeadlineReached reports whether the absolute deadline has passed and,
-// if not, resets the activity timer. It discards a stale timer fire so the
-// reset is safe.
-func activityDeadlineReached(ev orchestrator.Event, deadline time.Time, timer *time.Timer, timeout time.Duration) bool {
-	_ = ev
-	if time.Now().After(deadline) {
-		return true
+// activityTickInterval derives the single watcher ticker period from the
+// inactivity budget (timeout/4, clamped to [1ms, 5s]) so both sub-second and
+// multi-minute budgets are checked promptly without busy spinning.
+func activityTickInterval(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		return time.Millisecond
 	}
-	if !timer.Stop() {
-		select {
-		case <-timer.C:
-		default:
-		}
+	tick := timeout / 4
+	if tick < time.Millisecond {
+		return time.Millisecond
 	}
-	timer.Reset(timeout)
-	return false
+	if tick > 5*time.Second {
+		return 5 * time.Second
+	}
+	return tick
+}
+
+// activityDeadlineReached reports whether the absolute deadline has passed or
+// at least timeout nanoseconds elapsed since the last observed event. Pure
+// function over atomic timestamp value — safe to call concurrently.
+func activityDeadlineReached(lastUnixNano int64, now time.Time, deadline time.Time, timeout time.Duration) bool {
+	return now.After(deadline) || now.UnixNano()-lastUnixNano >= int64(timeout)
 }
 
 // orchestrateRunTimeout derives the per-run absolute wall-clock budget from

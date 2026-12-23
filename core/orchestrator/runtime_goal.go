@@ -4,20 +4,29 @@
 
 package orchestrator
 
-import "github.com/pijalu/goa/internal"
+import (
+	"io"
+
+	"github.com/pijalu/goa/internal"
+)
 
 func defaultRunID() string {
 	return internal.PrefixedHexID("run", 4)
 }
 
-// Stop tears down the durable sink, flushing any buffered events to disk.
-// It should be called when the runtime is no longer needed (after Run
-// returns and any final snapshot/Replay). It is idempotent and does not
-// cancel an in-flight run — use Cancel for that. Stopping the sink keeps a
-// long-lived process from leaking a writer goroutine per run (R7).
+// Stop tears down the durable sink and store, flushing any buffered events to
+// disk before closing the store. It should be called when the runtime is no
+// longer needed (after Run returns and any final snapshot/Replay). It is
+// idempotent and does not cancel an in-flight run — use Cancel for that.
+// Stopping the sink keeps a long-lived process from leaking a writer goroutine
+// per run (R7).
 func (r *Runtime) Stop() {
+	r.stopCoalescer()
 	if r.sink != nil {
 		r.sink.close()
+	}
+	if c, ok := r.store.(io.Closer); ok {
+		_ = c.Close()
 	}
 }
 
