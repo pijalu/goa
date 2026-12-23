@@ -129,9 +129,10 @@ func (r *Runtime) afterDelegationBoundary(ctx context.Context, h *AgentHandle, t
 
 // afterPlainAnswerBoundary handles a turn that called no tools. Normally that
 // output is the final answer (returns ""). If steering arrived during the turn
-// (still queued on h.Steering) or async specialists are still running after a
-// steer-woken early reply, keep the conversation alive rather than stranding
-// steering or abandoning pending specialists.
+// (still queued on h.Steering), async specialists are still running after a
+// steer-woken early reply, or specialists completed after this turn's prompt
+// was built (not yet presented to the coordinator), keep the conversation
+// alive so steering and completed specialist reports are never stranded.
 func (r *Runtime) afterPlainAnswerBoundary(ctx context.Context, h *AgentHandle, tokensBefore int) (int, string, error) {
 	r.drainOrchestratorSteering(h)
 	waited := false
@@ -143,10 +144,18 @@ func (r *Runtime) afterPlainAnswerBoundary(ctx context.Context, h *AgentHandle, 
 		}
 		r.drainOrchestratorSteering(h)
 	}
-	if waited || pendingHandleSteeringLen(h) > 0 {
+	if waited || pendingHandleSteeringLen(h) > 0 || r.hasUnreportedSpecialistResults() {
 		return tokensBefore, r.buildSpecialistResultsPrompt(), nil
 	}
 	return tokensBefore, "", nil
+}
+
+// hasUnreportedSpecialistResults reports whether a tracked async delegation
+// finished after the last synthesis prompt's completion snapshot.
+func (r *Runtime) hasUnreportedSpecialistResults() bool {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	return r.pendingCompleted > r.resultsPromptCompleted
 }
 
 func pendingHandleSteeringLen(h *AgentHandle) int {
@@ -267,6 +276,13 @@ func (r *Runtime) clearUserPause(ch chan struct{}) {
 // plot after the first delegation and its confused reply is mistaken for the
 // final answer (e2e T1: the reviewer delegation was silently skipped).
 func (r *Runtime) buildSpecialistResultsPrompt() string {
+	// Snapshot under pendingMu BEFORE reading outputs so every completion
+	// counted in the snapshot is already visible to collectSpecialistOutputs
+	// (happens-before via pendingMu + message locks); a completion after the
+	// snapshot simply leaves pendingCompleted ahead for the next boundary.
+	r.pendingMu.Lock()
+	r.resultsPromptCompleted = r.pendingCompleted
+	r.pendingMu.Unlock()
 	specialists := r.collectSpecialistOutputs()
 	section := "No specialist outputs yet."
 	if specialists != "" {

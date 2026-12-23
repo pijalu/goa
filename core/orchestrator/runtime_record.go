@@ -381,7 +381,10 @@ func (r *Runtime) trackPending(id string) {
 // delegation finishes, it closes the pendingDone channel.
 func (r *Runtime) untrackPending(id string) {
 	r.pendingMu.Lock()
-	delete(r.pending, id)
+	if _, ok := r.pending[id]; ok {
+		delete(r.pending, id)
+		r.pendingCompleted++
+	}
 	if len(r.pending) == 0 && r.pendingDone != nil {
 		close(r.pendingDone)
 		r.pendingDone = nil

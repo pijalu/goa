@@ -84,6 +84,12 @@ type Runtime struct {
 	pendingMu   sync.Mutex
 	pending     map[string]struct{}
 	pendingDone chan struct{}
+	// pendingCompleted counts untracked async delegations and
+	// resultsPromptCompleted records the pendingCompleted value last baked
+	// into a synthesis prompt (both under pendingMu) so a plain-answer turn
+	// never ends while newer specialist outputs have not been presented.
+	pendingCompleted       uint64
+	resultsPromptCompleted uint64
 
 	// conversationLoop state for the persistent hub orchestrator (guarded by loopMu).
 	// userAnswerReady records an un-consumed resume signal for the current pause
