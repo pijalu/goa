@@ -394,6 +394,7 @@ func finishIncidentEscCycle(t *testing.T, inc *incidentHarness, changeMode, othe
 		t.Fatalf("Kitty Esc press+release triggered OnEscape %d times, want exactly 1", got)
 	}
 	waitChannelClosedWithTimeout(t, inc.rt.Done(), "rt.Done() after Esc cancel")
+	runsAtDone := inc.coordRuns.Load()
 
 	// engine.Stopped() must NOT close across the 300ms post-cancel settle window.
 	timer := time.NewTimer(300 * time.Millisecond)
@@ -408,7 +409,7 @@ func finishIncidentEscCycle(t *testing.T, inc *incidentHarness, changeMode, othe
 	assertIncidentEditorAlive(t, inc)
 	evs := drainRuntimeBusEvents(inc.rt)
 	assertIncidentCancelledEvents(t, evs, inc.execH.ID)
-	assertIncidentRuntimeSettled(t, inc)
+	assertIncidentRuntimeSettled(t, inc, evs, runsAtDone)
 	assertIncidentGoalOutcome(t, inc, changeMode, otherGoalID)
 }
 
@@ -551,11 +552,21 @@ func assertIncidentCancelledEvents(t *testing.T, evs []orchestrator.Event, execI
 	}
 }
 
-func assertIncidentRuntimeSettled(t *testing.T, inc *incidentHarness) {
+func assertIncidentRuntimeSettled(t *testing.T, inc *incidentHarness, evs []orchestrator.Event, runsAtDone int32) {
 	t.Helper()
-	if inc.coordRuns.Load() != 1 {
-		t.Errorf("coordinator Run called %d times, want 1 (no new coordinator turn after delegating/after cancel)", inc.coordRuns.Load())
+	// Steering wake semantics: SteerAll before Esc now wakes delegation wait and
+	// may run one pre-cancel steered coordinator turn (delivering the steering
+	// instead of starving it until run end). The hard-stop invariant is:
+	// (1) bounded turn count (initial delegate turn + at most one steer-wake turn),
+	// (2) zero new coordinator turns after cancellation/Done(), and
+	// (3) clean terminal outcomes only (never crashed / never after run_finished).
+	if now := inc.coordRuns.Load(); now != runsAtDone {
+		t.Errorf("coordinator started %d turns AFTER cancellation (runsAtDone=%d, now=%d)", now-runsAtDone, runsAtDone, now)
 	}
+	if runsAtDone < 1 || runsAtDone > 2 {
+		t.Errorf("coordinator Run called %d times up to Done, want 1 (initial turn) or at most 2 (+SteerAll steer turn)", runsAtDone)
+	}
+	assertIncidentCoordinatorFinishesClean(t, evs)
 	if total, _ := inc.pool.Counts(); total != 0 || len(inc.pool.Live()) != 0 {
 		t.Errorf("pool not drained: total=%d live=%d", total, len(inc.pool.Live()))
 	}
@@ -568,6 +579,31 @@ func assertIncidentRuntimeSettled(t *testing.T, inc *incidentHarness) {
 		if msg := inc.rt.MessageFor(role); strings.Contains(msg, "DELEGATION FAILED") {
 			t.Errorf("role %s recorded DELEGATION FAILED on cancel: %q", role, msg)
 		}
+	}
+}
+
+func assertIncidentCoordinatorFinishesClean(t *testing.T, evs []orchestrator.Event) {
+	t.Helper()
+	runFinishedIdx := -1
+	coordFinishes := 0
+	for i, ev := range evs {
+		if ev.Type == orchestrator.EventRunFinished {
+			runFinishedIdx = i
+		}
+		if ev.Type != orchestrator.EventAgentFinished || ev.Role != "orchestrator" {
+			continue
+		}
+		coordFinishes++
+		outcome, _ := ev.Payload["outcome"].(string)
+		if outcome != "ok" && outcome != "cancelled" {
+			t.Errorf("coordinator agent_finished outcome = %q, want ok or cancelled (never crashed/blocked)", outcome)
+		}
+		if runFinishedIdx >= 0 && i > runFinishedIdx {
+			t.Errorf("coordinator agent_finished emitted AFTER run_finished (idx=%d > %d)", i, runFinishedIdx)
+		}
+	}
+	if coordFinishes < 1 || coordFinishes > 2 {
+		t.Errorf("coordinator agent_finished count = %d, want 1 or 2 (one per started turn, none lost)", coordFinishes)
 	}
 }
 

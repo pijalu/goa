@@ -124,17 +124,29 @@ func testM12RuntimeClearSteering(t *testing.T) {
 	rt.SteerOrchestrator("orch bubble 2")
 	rt.SteerAll("broadcast")
 	handles[1].Steer("direct executor steer")
+	// Canonical single-destination ownership: SteerOrchestrator stores
+	// ONLY on the live coordinator handle's Steering queue (not duplicated into
+	// r.orchSteer). Seed r.orchSteer explicitly too so this test still verifies
+	// ClearSteering drains BOTH canonical loop-inbox and handle queues.
+	rt.orchSteerMu.Lock()
+	rt.orchSteer = append(rt.orchSteer, "loop-inbox item")
+	rt.orchSteerMu.Unlock()
 
-	if m12OrchSteerLen(rt) == 0 || handles[1].Steering.Len() == 0 {
-		t.Fatal("precondition: steering queues should be non-empty before ClearSteering")
+	if m12OrchSteerLen(rt) == 0 || handles[0].Steering.Len() != 3 || handles[1].Steering.Len() == 0 {
+		t.Fatalf("precondition: queues should be non-empty before ClearSteering (inbox=%d orch=%d exec=%d)",
+			m12OrchSteerLen(rt), handles[0].Steering.Len(), handles[1].Steering.Len())
 	}
 	rt.ClearSteering()
 	assertM12SteeringEmpty(t, rt, handles)
 
-	// Clearing is non-destructive to subsequent steering.
-	rt.SteerOrchestrator("fresh steer")
-	if m12OrchSteerLen(rt) != 1 {
-		t.Errorf("SteerOrchestrator after ClearSteering left len(orchSteer) = %d, want 1", m12OrchSteerLen(rt))
+	// Clearing is non-destructive to subsequent steering: with a live coordinator
+	// handle, fresh steering lands once on that handle and leaves r.orchSteer empty.
+	if !rt.SteerOrchestrator("fresh steer") {
+		t.Error("SteerOrchestrator returned false with live coordinator handle")
+	}
+	if handles[0].Steering.Len() != 1 || m12OrchSteerLen(rt) != 0 {
+		t.Errorf("after fresh SteerOrchestrator: orch handle len=%d inbox=%d, want handle=1 inbox=0",
+			handles[0].Steering.Len(), m12OrchSteerLen(rt))
 	}
 	rt.ClearSteering()
 	assertM12SteeringEmpty(t, rt, handles)

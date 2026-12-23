@@ -155,9 +155,12 @@ Actions:
   /orchestrate:delete:id=<run-id>  Delete a run (asks Yes/No unless confirm=true).
   /orchestrate:delete:id=*         Delete all runs (asks Yes/No unless confirm=true).
   /orchestrate:steer:id=<agent-id|all|orchestrator>,message=<text>
-                                   Steer "all" (broadcast), "orchestrator" (alias "orch"),
-                                   or a live agent ID. Missing id or message prompts
-                                   interactively in UI hosts.
+                                   Steer "all" (broadcast, wakes delegation wait and
+                                   ask_user), "orchestrator" (aliases "orch", coordinator
+                                   entry role, or live coordinator AgentID such as
+                                   "orchestrator-1"; resumes ask_user), or a live specialist
+                                   agent ID (buffers without ask_user resume). Missing id
+                                   or message prompts interactively in UI hosts.
   /orchestrate:tab:<stats|conversation|1|2>
                                    Select internal run-view tab key stats/conversation
                                    (or 1-based index 1/2) and flash its label. The main

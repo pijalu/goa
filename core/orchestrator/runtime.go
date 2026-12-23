@@ -82,18 +82,30 @@ type Runtime struct {
 	pending     map[string]struct{}
 	pendingDone chan struct{}
 
-	// conversationLoop state for the persistent hub orchestrator.
+	// conversationLoop state for the persistent hub orchestrator (guarded by loopMu).
+	// userAnswerReady records an un-consumed resume signal for the current pause
+	// so an answer arriving between AskUser and waitForUserAnswer is never lost;
+	// it is consumed once and never skips a subsequent ask_user.
 	loopMu          sync.Mutex
 	loopActive      bool
 	lastAction      toolAction
 	pendingUser     bool
+	userAnswerReady bool
 	pendingQuestion string
 	resumeCh        chan struct{}
 
-	// orchSteer buffers user answers (and other steering) for the orchestrator
-	// when no orchestrator handle is live (e.g., while the loop is paused).
+	// orchSteer buffers steering for the coordinator loop when no coordinator
+	// handle is live. When a live coordinator handle exists, coordinator steering
+	// is stored ONLY in that handle's Steering queue (single canonical queue per
+	// destination — never both). orchSteerMu guards orchSteer; lock order is
+	// always orchSteerMu -> loopMu when both are held.
 	orchSteerMu sync.Mutex
 	orchSteer   []string
+
+	// steerWake (cap 1, thread-safe) coalesces steering bursts into a single wake
+	// token so waits such as waitForDelegationsOrSteer wake promptly without
+	// blocking callers or losing the wake.
+	steerWake chan struct{}
 
 	subMu sync.Mutex
 	subs  []chan Event
@@ -144,6 +156,7 @@ func NewRuntime(cfg config.OrchestratorConfig, pool *BoundedAgentPool, store Eve
 		newID:      defaultRunID,
 		telemetry:  nopTelemetry{},
 		sink:       newDurableSink(store),
+		steerWake:  make(chan struct{}, 1),
 	}, nil
 }
 

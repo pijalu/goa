@@ -1156,12 +1156,19 @@ Steering has an explicit target independent of tab selection:
   commands as usual.
 - **Explicit command** (prompts for missing fields when interactive):
   `/orchestrate:steer:id=<agent-id|all|orchestrator>,message=<text>`
-  - `id=all` broadcasts via `SteerAll`.
-  - `id=orchestrator` (or alias `orch`) steers the orchestrator if one is live
-    (otherwise flashes `No orchestrator agent is live right now.`).
-  - Any other `id` calls `SteerAgent` and must be a live agent ID, otherwise
-    returns `no live agent with id "<id>"`.
-  - Requires an active orchestration runtime (`no active orchestration to steer`
+  - `id=all` broadcasts via `SteerAll` to every live agent handle, wakes a
+    delegation wait without cancelling specialists, and resumes a paused
+    `ask_user` loop.
+  - `id=orchestrator` (aliases `orch`, the configured coordinator `entry_role`
+    name, or a live coordinator AgentID such as `orchestrator-1`) steers the
+    coordinator via `SteerOrchestrator` (stored on the live coordinator handle,
+    or buffered in the loop inbox when no coordinator handle is live during an
+    active loop) and resumes a paused `ask_user` loop. When no coordinator can
+    receive it, returns error `no orchestrator agent is live right now`.
+  - Any other `id` calls `SteerAgent` and must be a live specialist agent ID
+    (buffers without resuming a paused `ask_user`), otherwise returns
+    `no live agent with id "<id>"`.
+  - Requires an active (non-finished) orchestration runtime (`no active orchestration to steer`
     otherwise).
 
 ## Goal binding

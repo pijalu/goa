@@ -6,6 +6,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"runtime/debug"
@@ -610,28 +611,73 @@ func (c *OrchestrateCommand) deleteAll(ctx core.Context) error {
 	return nil
 }
 
-func (c *OrchestrateCommand) doSteer(ctx core.Context, in OrchestrateInput) error {
-	rt := c.Active.Get()
-	if rt == nil {
-		return fmt.Errorf("no active orchestration to steer")
+// ResolveSteerTarget maps a steering target selector to the canonical routing
+// key used by SteerRuntime: "all" (broadcast), "orchestrator" (coordinator
+// semantics — "orchestrator", "orch", configured entry role name, or a live
+// coordinator handle's AgentID such as "orchestrator-1"), or the specialist
+// agent ID for SteerAgent. Nil-safe on rt for static aliases.
+func ResolveSteerTarget(rt *orchestrator.Runtime, id string) string {
+	if rt != nil {
+		return rt.ResolveSteerTarget(id)
 	}
-	switch strings.ToLower(in.ID) {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "", "all":
+		return "all"
+	case "orchestrator", "orch":
+		return "orchestrator"
+	default:
+		return id
+	}
+}
+
+// SteerRuntime delivers typed steering to rt without passing Message through
+// the slash key=value parser, so commas and key=value text arrive byte-exact.
+// It validates a live rt, resolves the canonical target, and calls SteerAll,
+// SteerOrchestrator, or SteerAgent, returning the exact user-facing flash text
+// on success or an honest error when the target could not receive the message.
+func SteerRuntime(rt *orchestrator.Runtime, in OrchestrateInput) (string, error) {
+	if !steerRuntimeLive(rt) {
+		return "", errors.New("no active orchestration to steer")
+	}
+	switch ResolveSteerTarget(rt, in.ID) {
 	case "all":
 		rt.SteerAll(in.Message)
-		flashFmt(ctx, "Broadcast steering to all agents: %s\n", in.Message)
-	case "orchestrator", "orch":
-		if rt.SteerOrchestrator(in.Message) {
-			flashStr(ctx, "Steered orchestrator.\n")
-		} else {
-			flashStr(ctx, "No orchestrator agent is live right now.\n")
+		return fmt.Sprintf("Broadcast steering to all agents: %s\n", in.Message), nil
+	case "orchestrator":
+		if !rt.SteerOrchestrator(in.Message) {
+			return "", errors.New("no orchestrator agent is live right now")
 		}
+		return "Steered orchestrator.\n", nil
 	default:
-		if rt.SteerAgent(in.ID, in.Message) {
-			flashFmt(ctx, "Steered %s.\n", in.ID)
-		} else {
-			return fmt.Errorf("no live agent with id %q", in.ID)
+		if !rt.SteerAgent(in.ID, in.Message) {
+			return "", fmt.Errorf("no live agent with id %q", in.ID)
 		}
+		return fmt.Sprintf("Steered %s.\n", in.ID), nil
 	}
+}
+
+func steerRuntimeLive(rt *orchestrator.Runtime) bool {
+	if rt == nil {
+		return false
+	}
+	select {
+	case <-rt.Done():
+		return false
+	default:
+		return true
+	}
+}
+
+func (c *OrchestrateCommand) doSteer(ctx core.Context, in OrchestrateInput) error {
+	var rt *orchestrator.Runtime
+	if c.Active != nil {
+		rt = c.Active.Get()
+	}
+	msg, err := SteerRuntime(rt, in)
+	if err != nil {
+		return err
+	}
+	flashStr(ctx, msg)
 	return nil
 }
 

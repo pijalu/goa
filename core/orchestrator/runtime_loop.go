@@ -17,14 +17,6 @@ func (r *Runtime) runOrchestratorLoop(ctx context.Context, objective string) err
 	r.loopMu.Lock()
 	r.loopActive = true
 	r.loopMu.Unlock()
-	defer func() {
-		r.loopMu.Lock()
-		r.loopActive = false
-		r.pendingUser = false
-		r.pendingQuestion = ""
-		r.lastAction = actionNone
-		r.loopMu.Unlock()
-	}()
 
 	// One orchestrator handle for the whole run (C1): the same agent — hence
 	// the same conversation and the same provider cache namespace — serves
@@ -35,9 +27,13 @@ func (r *Runtime) runOrchestratorLoop(ctx context.Context, objective string) err
 	coord := r.coordinatorRole()
 	h, err := r.acquireRole(ctx, coord)
 	if err != nil {
+		r.resetOrchestratorLoopState()
 		return err
 	}
-	defer r.pool.Release(h)
+	defer func() {
+		r.resetOrchestratorLoopState()
+		r.pool.Release(h)
+	}()
 
 	prompt := r.renderRolePrompt(coord, objective)
 	if prompt == "" {
@@ -51,40 +47,146 @@ func (r *Runtime) runOrchestratorLoop(ctx context.Context, objective string) err
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-
-		// Reset the action recorder for this turn.
-		r.loopMu.Lock()
-		r.lastAction = actionNone
-		r.loopMu.Unlock()
-
-		tokensBefore, err = r.runTurn(ctx, h, prompt, tokensBefore)
+		var nextPrompt string
+		tokensBefore, nextPrompt, err = r.steerLoopTurn(ctx, h, prompt, tokensBefore)
 		if err != nil {
 			return err
 		}
-
-		action, _ := r.loopAction()
-		if action == actionAskUser {
-			if err := r.waitForUserAnswer(ctx); err != nil {
-				return err
-			}
-			r.drainOrchestratorSteering(h)
-			prompt = r.buildSpecialistResultsPrompt()
-			continue
+		if nextPrompt == "" {
+			return nil
 		}
+		prompt = nextPrompt
+	}
+}
 
-		if action == actionDelegate || action == actionRework {
-			// Wait for all async specialists to finish before the next turn,
-			// unless the run context is cancelled (ESC must never stay blocked
-			// on a specialist that ignores cancellation).
-			if err := r.WaitForDelegationsContext(ctx); err != nil {
-				return err
-			}
-			prompt = r.buildSpecialistResultsPrompt()
-			continue
+// resetOrchestratorLoopState clears per-loop state on every loop exit so stale
+// pause/inbox state can never auto-skip a later ask_user or leak into a later
+// run on the same Runtime. Lock order: orchSteerMu -> loopMu.
+func (r *Runtime) resetOrchestratorLoopState() {
+	r.orchSteerMu.Lock()
+	r.loopMu.Lock()
+	r.loopActive = false
+	r.pendingUser = false
+	r.userAnswerReady = false
+	r.pendingQuestion = ""
+	r.lastAction = actionNone
+	if r.resumeCh != nil {
+		close(r.resumeCh)
+		r.resumeCh = nil
+	}
+	r.loopMu.Unlock()
+	r.orchSteer = nil
+	r.drainSteerWake()
+	r.orchSteerMu.Unlock()
+}
+
+// steerLoopTurn runs one coordinator turn plus its post-turn loop boundary.
+// It drains r.orchSteer into h.Steering before the turn and after pause /
+// delegation boundaries so buffered steering reaches the very next model turn
+// exactly once. A "" nextPrompt tells the caller the loop can terminate.
+func (r *Runtime) steerLoopTurn(ctx context.Context, h *AgentHandle, prompt string, tokensBefore int) (int, string, error) {
+	r.loopMu.Lock()
+	r.lastAction = actionNone
+	r.loopMu.Unlock()
+	r.drainOrchestratorSteering(h)
+
+	nextTokens, err := r.runTurn(ctx, h, prompt, tokensBefore)
+	if err != nil {
+		return nextTokens, "", err
+	}
+	action, _ := r.loopAction()
+	switch action {
+	case actionAskUser:
+		return r.afterAskUserBoundary(ctx, h, nextTokens)
+	case actionDelegate, actionRework:
+		return r.afterDelegationBoundary(ctx, h, nextTokens)
+	default:
+		return r.afterPlainAnswerBoundary(ctx, h, nextTokens)
+	}
+}
+
+func (r *Runtime) afterAskUserBoundary(ctx context.Context, h *AgentHandle, tokensBefore int) (int, string, error) {
+	if err := r.waitForUserAnswer(ctx); err != nil {
+		return tokensBefore, "", err
+	}
+	r.drainOrchestratorSteering(h)
+	return tokensBefore, r.buildSpecialistResultsPrompt(), nil
+}
+
+func (r *Runtime) afterDelegationBoundary(ctx context.Context, h *AgentHandle, tokensBefore int) (int, string, error) {
+	// Steering wakes the wait without cancelling in-flight specialists so the
+	// coordinator can re-plan promptly; user cancellation still aborts via ctx.
+	r.waitForDelegationsOrSteer(ctx)
+	if err := ctx.Err(); err != nil {
+		return tokensBefore, "", err
+	}
+	// Drain at the post-WaitForDelegations boundary BEFORE building prompt /
+	// running the next model turn (RunTurn flushes h.Steering once into the
+	// [Steering] suffix appended to basePrompt before calling h.Run).
+	r.drainOrchestratorSteering(h)
+	return tokensBefore, r.buildSpecialistResultsPrompt(), nil
+}
+
+// afterPlainAnswerBoundary handles a turn that called no tools. Normally that
+// output is the final answer (returns ""). If steering arrived during the turn
+// (still queued on h.Steering) or async specialists are still running after a
+// steer-woken early reply, keep the conversation alive rather than stranding
+// steering or abandoning pending specialists.
+func (r *Runtime) afterPlainAnswerBoundary(ctx context.Context, h *AgentHandle, tokensBefore int) (int, string, error) {
+	r.drainOrchestratorSteering(h)
+	waited := false
+	for r.hasPendingDelegations() && pendingHandleSteeringLen(h) == 0 {
+		waited = true
+		r.waitForDelegationsOrSteer(ctx)
+		if err := ctx.Err(); err != nil {
+			return tokensBefore, "", err
 		}
+		r.drainOrchestratorSteering(h)
+	}
+	if waited || pendingHandleSteeringLen(h) > 0 {
+		return tokensBefore, r.buildSpecialistResultsPrompt(), nil
+	}
+	return tokensBefore, "", nil
+}
 
-		// No tools called: the orchestrator's output is the final answer.
-		return nil
+func pendingHandleSteeringLen(h *AgentHandle) int {
+	if h == nil || h.Steering == nil {
+		return 0
+	}
+	return h.Steering.Len()
+}
+
+func (r *Runtime) hasPendingDelegations() bool {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	return len(r.pending) > 0
+}
+
+// waitForDelegationsOrSteer blocks on in-flight delegations (pendingDone),
+// steerWake, or ctx.Done(). It returns steered=true when woken by steering so
+// the coordinator loop runs a steering turn promptly WITHOUT cancelling running
+// specialists or untracking/closing pendingDone. Callers re-invoke it to resume
+// waiting: pendingDone is read under pendingMu and untrackPending closes+nils it
+// atomically, so re-waiting never selects a stale closed channel (no busy-spin).
+// User cancellation via ctx still returns promptly (steered=false, ctx.Err()!=nil).
+func (r *Runtime) waitForDelegationsOrSteer(ctx context.Context) (steered bool) {
+	r.pendingMu.Lock()
+	done := r.pendingDone
+	r.pendingMu.Unlock()
+	if done == nil {
+		return false
+	}
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+	select {
+	case <-done:
+		return false
+	case <-r.steerWake:
+		return true
+	case <-ctxDone:
+		return false
 	}
 }
 
@@ -96,41 +198,65 @@ func (r *Runtime) loopAction() (toolAction, string) {
 	return r.lastAction, r.pendingQuestion
 }
 
-// waitForUserAnswer blocks until the user answers via SteerOrchestrator or the
-// run context is cancelled. It emits a loop_state event so observers know the
-// orchestrator is paused.
+// waitForUserAnswer blocks until the user answers via SteerOrchestrator /
+// SteerAll (closing resumeCh) or the run context is cancelled. It emits a
+// loop_state event when actually pausing so observers know the loop is paused.
+// It NEVER truncates or discards steering queues (r.orchSteer or h.Steering):
+// queued steering is left intact for the immediately following loop turn.
+// A resume that arrived between AskUser and this call is recorded in
+// userAnswerReady and consumed once here; the steerWake token emitted with
+// that answer is drained so a subsequent delegation wait never wakes on a
+// stale token. Stale steering from earlier turns does not auto-skip a later
+// ask_user.
 func (r *Runtime) waitForUserAnswer(ctx context.Context) error {
 	r.loopMu.Lock()
+	if r.userAnswerReady {
+		r.userAnswerReady = false
+		r.pendingUser = false
+		r.loopMu.Unlock()
+		r.drainSteerWake()
+		return nil
+	}
 	r.pendingUser = true
 	if r.resumeCh == nil {
 		r.resumeCh = make(chan struct{})
 	}
 	ch := r.resumeCh
-
-	// Race-safety: an answer may already be buffered if SteerOrchestrator was
-	// called between AskUser (which created the channel) and this wait. In
-	// that case the channel was closed and set to nil, and a new one would be
-	// created above; consume the buffered answer and resume immediately.
-	r.orchSteerMu.Lock()
-	if len(r.orchSteer) > 0 {
-		r.orchSteer = r.orchSteer[:0]
-		r.orchSteerMu.Unlock()
-		r.pendingUser = false
-		r.loopMu.Unlock()
-		return nil
-	}
-	r.orchSteerMu.Unlock()
 	r.loopMu.Unlock()
 
 	r.emit(Event{Type: EventLoopState, Role: r.coordinatorRole(),
 		Payload: map[string]any{"state": "paused_for_user"}})
 
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
 	select {
 	case <-ch:
+		r.clearUserPause(ch)
 		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	case <-ctxDone:
+		r.clearUserPause(ch)
+		if ctx != nil {
+			return ctx.Err()
+		}
+		return context.Canceled
 	}
+}
+
+// clearUserPause resets pause flags and closes/resets resumeCh only when it
+// still refers to ch (non-nil resumeCh is invariantly open under loopMu, so it
+// is never closed twice).
+func (r *Runtime) clearUserPause(ch chan struct{}) {
+	r.loopMu.Lock()
+	defer r.loopMu.Unlock()
+	r.pendingUser = false
+	r.userAnswerReady = false
+	if r.resumeCh == ch {
+		close(r.resumeCh)
+		r.resumeCh = nil
+	}
+	r.drainSteerWake()
 }
 
 // buildSpecialistResultsPrompt builds the prompt for the next orchestrator turn
@@ -168,6 +294,7 @@ func (r *Runtime) AskUser(question string) {
 	r.loopMu.Lock()
 	r.pendingQuestion = question
 	r.pendingUser = true
+	r.userAnswerReady = false
 	r.lastAction = actionAskUser
 	if r.resumeCh == nil {
 		r.resumeCh = make(chan struct{})
@@ -336,18 +463,24 @@ func rolePromptSummary(prompt string) string {
 	return line
 }
 
-// drainOrchestratorSteering moves buffered user steering for the orchestrator
-// onto the handle (it is consumed by the handle's next turn) and records each
-// message as an AgentSteered event.
+// drainOrchestratorSteering moves buffered loop-inbox steering (r.orchSteer)
+// onto the coordinator handle's Steering queue (consumed once by its next
+// RunTurn) and emits one EventAgentSteered per moved message. Steering already
+// stored directly on h.Steering by SteerOrchestrator is untouched, so nothing is
+// ever duplicated. A nil handle leaves the inbox untouched (nothing dropped).
 func (r *Runtime) drainOrchestratorSteering(h *AgentHandle) {
+	if h == nil {
+		return
+	}
 	r.orchSteerMu.Lock()
-	defer r.orchSteerMu.Unlock()
-	for _, text := range r.orchSteer {
+	pending := r.orchSteer
+	r.orchSteer = nil
+	r.orchSteerMu.Unlock()
+	for _, text := range pending {
 		h.Steer(text)
 		r.emit(Event{Type: EventAgentSteered, AgentID: h.ID, Role: h.Role,
 			Payload: map[string]any{"from": "user", "text": text}})
 	}
-	r.orchSteer = nil
 }
 
 // runTurn drives ONE turn on an already-acquired handle and emits its
