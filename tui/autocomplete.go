@@ -156,49 +156,87 @@ func (c *CommandCompleter) Complete(prefix string) []Completion {
 	return result
 }
 
+// joinCommandValue joins a slash command and a relative argument completion
+// with exactly one colon separator, trimming redundant colons on either side
+// so `/cmd:` + `:template:x` yields `/cmd:template:x`, never `/cmd::...`.
+func joinCommandValue(cmdName, val string) string {
+	cmd := strings.TrimRight(cmdName, ":")
+	v := strings.TrimLeft(val, ":")
+	if v == "" {
+		return cmd
+	}
+	return cmd + ":" + v
+}
+
 // completeArgs handles colon-triggered argument completion (/cmd:argprefix),
-// expanding one level plus its nested level.
+// expanding one level plus its nested level and deduplicating by Value.
 func (c *CommandCompleter) completeArgs(prefix string) []Completion {
 	colonIdx := strings.Index(prefix, ":")
-	cmdName := prefix[:colonIdx]
+	cmdName := strings.TrimRight(prefix[:colonIdx], ":")
 	if !strings.HasPrefix(cmdName, "/") {
 		return nil
 	}
-	argPrefix := prefix[colonIdx+1:]
+	// Trim leading colons from the arg prefix so legacy/double-colon input like
+	// `/orchestrate::template:` still queries its arg completer with "template:".
+	argPrefix := strings.TrimLeft(prefix[colonIdx+1:], ":")
 	results := c.argCompleter(cmdName, argPrefix)
-	// Fallback for a partially-typed nested segment: /goal:cancel typed as
-	// argPrefix "cancel" (no trailing colon) may complete to nothing at its
-	// own level, while the parent scope ("goal:") still matches it. Complete
-	// the parent and keep the entries that extend the typed text, so a
-	// command's sub-parameters still propose their nested scopes.
 	if len(results) == 0 {
-		if lastColon := strings.LastIndex(argPrefix, ":"); lastColon >= 0 {
-			parent := argPrefix[:lastColon+1]
-			for _, p := range c.argCompleter(cmdName, parent) {
-				if strings.HasPrefix(p.Value, argPrefix) {
-					results = append(results, p)
-				}
-			}
+		results = c.parentFallbackCompletions(cmdName, argPrefix)
+	}
+	return c.expandUniqueArgs(cmdName, results)
+}
+
+// parentFallbackCompletions handles a partially-typed nested segment (e.g.
+// /goal:cancel typed without its trailing colon): completes the parent scope
+// and keeps entries extending the typed text.
+func (c *CommandCompleter) parentFallbackCompletions(cmdName, argPrefix string) []Completion {
+	lastColon := strings.LastIndex(argPrefix, ":")
+	if lastColon < 0 {
+		return nil
+	}
+	parent := argPrefix[:lastColon+1]
+	var out []Completion
+	for _, p := range c.argCompleter(cmdName, parent) {
+		if strings.HasPrefix(strings.TrimLeft(p.Value, ":"), argPrefix) {
+			out = append(out, p)
 		}
 	}
+	return out
+}
+
+// expandUniqueArgs expands each arg completion and deduplicates by Value.
+func (c *CommandCompleter) expandUniqueArgs(cmdName string, results []Completion) []Completion {
 	var expanded []Completion
+	seen := make(map[string]bool)
 	for _, r := range results {
-		expanded = append(expanded, c.expandArg(cmdName, r)...)
+		for _, item := range c.expandArg(cmdName, r) {
+			if item.Value == "" || seen[item.Value] {
+				continue
+			}
+			seen[item.Value] = true
+			expanded = append(expanded, item)
+		}
 	}
 	return expanded
 }
 
-// expandArg prefixes one argument completion with its command and appends any
-// nested (level-2) completions reachable from it.
+// expandArg prefixes one argument completion with its command (single colon)
+// and appends any nested (level-2) completions reachable from it.
 func (c *CommandCompleter) expandArg(cmdName string, r Completion) []Completion {
-	r.Value = cmdName + ":" + r.Value
+	rawVal := strings.TrimLeft(r.Value, ":")
+	r.Value = joinCommandValue(cmdName, rawVal)
 	r.Display = r.Value
 	r.Category = CatModifier
 	out := []Completion{r}
-	rawVal := strings.TrimPrefix(r.Value, cmdName+":")
+	seen := map[string]bool{r.Value: true}
 	for _, d := range c.argCompleter(cmdName, rawVal+":") {
-		d.Value = cmdName + ":" + d.Value
-		d.Display = d.Value
+		val := joinCommandValue(cmdName, d.Value)
+		if seen[val] {
+			continue
+		}
+		seen[val] = true
+		d.Value = val
+		d.Display = val
 		d.Category = CatModifier
 		out = append(out, d)
 	}
@@ -265,15 +303,15 @@ func (c *CommandCompleter) appendMostUsedForCommand(items []Completion, seen map
 		return items
 	}
 	for _, p := range c.argCompleter(cmd, "") {
-		full := cmd + ":" + p.Value
+		full := joinCommandValue(cmd, p.Value)
 		if score := c.freqOrder[full]; score >= c.minThreshold {
 			items = appendIfNotSeen(items, seen, Completion{
 				Value: full, Display: full, Description: p.Description,
 				Category: CatMostUsed, Score: score,
 			})
 		}
-		for _, n := range c.argCompleter(cmd, p.Value+":") {
-			fullNested := cmd + ":" + n.Value
+		for _, n := range c.argCompleter(cmd, strings.TrimLeft(p.Value, ":")+":") {
+			fullNested := joinCommandValue(cmd, n.Value)
 			if score := c.freqOrder[fullNested]; score >= c.minThreshold {
 				items = appendIfNotSeen(items, seen, Completion{
 					Value: fullNested, Display: fullNested, Description: n.Description,
@@ -341,37 +379,32 @@ func (c *CommandCompleter) appendModifiersForCommand(items []Completion, exclude
 	var fuzzyItems []Completion
 
 	for _, p := range c.argCompleter(cmd, "") {
-		full := cmd + ":" + p.Value
-		if excluded[full] {
-			continue
-		}
-		if strings.HasPrefix(full, prefix) {
-			prefixItems = append(prefixItems, Completion{
-				Value: full, Display: full, Description: p.Description, Category: CatModifier,
-			})
-		} else if fuzzyMatch(prefix, full) {
-			fuzzyItems = append(fuzzyItems, Completion{
-				Value: full, Display: full, Description: p.Description, Category: CatModifier,
-			})
-		}
-		for _, n := range c.argCompleter(cmd, p.Value+":") {
-			fullNested := cmd + ":" + n.Value
-			if excluded[fullNested] {
-				continue
-			}
-			if strings.HasPrefix(fullNested, prefix) {
-				prefixItems = append(prefixItems, Completion{
-					Value: fullNested, Display: fullNested, Description: n.Description, Category: CatModifier,
-				})
-			} else if fuzzyMatch(prefix, fullNested) {
-				fuzzyItems = append(fuzzyItems, Completion{
-					Value: fullNested, Display: fullNested, Description: n.Description, Category: CatModifier,
-				})
-			}
+		prefixItems, fuzzyItems = appendModifierIfMatch(prefixItems, fuzzyItems, cmd, p.Value, p.Description, prefix, excluded)
+		for _, n := range c.argCompleter(cmd, strings.TrimLeft(p.Value, ":")+":") {
+			prefixItems, fuzzyItems = appendModifierIfMatch(prefixItems, fuzzyItems, cmd, n.Value, n.Description, prefix, excluded)
 		}
 	}
 
 	return append(items, append(prefixItems, fuzzyItems...)...)
+}
+
+// appendModifierIfMatch appends a modifier completion to the prefix or fuzzy
+// tier when it matches and is not excluded or already appended.
+func appendModifierIfMatch(prefixItems, fuzzyItems []Completion, cmd, val, desc, prefix string, excluded map[string]bool) ([]Completion, []Completion) {
+	full := joinCommandValue(cmd, val)
+	if excluded[full] {
+		return prefixItems, fuzzyItems
+	}
+	item := Completion{Value: full, Display: full, Description: desc, Category: CatModifier}
+	if strings.HasPrefix(full, prefix) {
+		excluded[full] = true
+		return append(prefixItems, item), fuzzyItems
+	}
+	if fuzzyMatch(prefix, full) {
+		excluded[full] = true
+		return prefixItems, append(fuzzyItems, item)
+	}
+	return prefixItems, fuzzyItems
 }
 
 func sortCompletions(result []Completion) {

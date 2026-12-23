@@ -570,13 +570,13 @@ func TestOrchestrateCommandInteractiveTemplatePicker(t *testing.T) {
 		if gotCurrent != "review" {
 			t.Errorf("initial highlight = %q, want default review", gotCurrent)
 		}
-		if len(gotItems) != 5 { // alpha, review, zeta, legacy, + New template
-			t.Fatalf("picker items = %d, want 5", len(gotItems))
+		if len(gotItems) != 6 { // alpha, default (built-in), review, zeta, legacy, + New template
+			t.Fatalf("picker items = %d, want 6", len(gotItems))
 		}
-		if gotItems[0].Value != "alpha" || gotItems[1].Value != "review" || gotItems[2].Value != "zeta" {
+		if gotItems[0].Value != "alpha" || gotItems[1].Value != "default" || gotItems[2].Value != "review" || gotItems[3].Value != "zeta" {
 			t.Errorf("picker template order not sorted: %+v", gotItems)
 		}
-		if !strings.Contains(gotItems[1].Label, "default") && !strings.Contains(gotItems[1].Description, "default") {
+		if !strings.Contains(gotItems[2].Label, "default") && !strings.Contains(gotItems[2].Description, "default") {
 			t.Errorf("default template not marked as default: %+v", gotItems[1])
 		}
 		legacy := gotItems[len(gotItems)-2]

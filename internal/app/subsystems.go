@@ -152,6 +152,7 @@ type subsystems struct {
 	goalBubble         *goaltui.Bubble
 	steeringChrome     *tui.SteeringChrome
 	footer             *tui.Footer
+	orchQuota          orchQuotaStatusCache
 	tuiEngine          *tui.TUI
 	// replayRunner emits a switched-to agent's committed transcript rows into
 	// the real terminal scrollback on a tab switch (plan T3). Nil unless the

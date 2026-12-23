@@ -395,11 +395,18 @@ func (c *Config) mergeOrchestrator(other *Config) {
 	if other.Orchestrator.Defaults.Topology != "" {
 		c.Orchestrator.Defaults.Topology = other.Orchestrator.Defaults.Topology
 	}
+	if other.Orchestrator.Defaults.EntryRole != "" {
+		c.Orchestrator.Defaults.EntryRole = other.Orchestrator.Defaults.EntryRole
+	}
 	if other.Orchestrator.Defaults.RunTimeout != "" {
 		c.Orchestrator.Defaults.RunTimeout = other.Orchestrator.Defaults.RunTimeout
 	}
 	if other.Orchestrator.Defaults.ActivityTimeout != "" {
 		c.Orchestrator.Defaults.ActivityTimeout = other.Orchestrator.Defaults.ActivityTimeout
+	}
+	if other.Orchestrator.Defaults.IdleSummarizeSeconds != nil {
+		v := *other.Orchestrator.Defaults.IdleSummarizeSeconds
+		c.Orchestrator.Defaults.IdleSummarizeSeconds = &v
 	}
 }
 

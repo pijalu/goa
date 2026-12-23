@@ -6,6 +6,7 @@ package commands
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/pijalu/goa/config"
@@ -87,7 +88,7 @@ func (e *templateEditor) promptNewID() {
 			return
 		}
 		e.draft.ID = id
-		e.pickInitialTopology()
+		e.showRoleList(func() { e.finish(false) }, e.pickInitialTopology, "", roleListContinueDone)
 	})
 }
 
@@ -121,27 +122,15 @@ func (e *templateEditor) pickInitialTopology() {
 
 func (e *templateEditor) showHub() {
 	e.m.current = e.showHub
-	items := []tui.SelectorItem{
-		{Value: "topology", Label: "Topology", Description: e.draft.Topology, PreserveOrder: true},
-	}
-	for _, name := range sortedTemplateRoleNames(e.draft.Roles) {
-		role := e.draft.Roles[name]
-		items = append(items, tui.SelectorItem{
-			Value:              "role:" + name,
-			Label:              "Role: " + name,
-			Description:        formatRoleSummary(role),
-			CompactDescription: formatBindingLabel(role),
-			SearchLabel:        "role " + name + " " + formatRoleSummary(role),
-			PreserveOrder:      true,
-		})
-	}
 	defaultDesc, defaultCompact := e.defaultDraftSummary()
-	items = append(items,
-		tui.SelectorItem{Value: "__add_role__", Label: "+ Add role", Description: "add a role binding to the draft", PreserveOrder: true},
-		tui.SelectorItem{Value: "__default__", Label: "Default template", Description: defaultDesc, CompactDescription: defaultCompact, PreserveOrder: true},
-		tui.SelectorItem{Value: "__save__", Label: "Save template", Description: "validate and save template", PreserveOrder: true},
-		tui.SelectorItem{Value: "__cancel__", Label: "Cancel", Description: "discard changes without saving", PreserveOrder: true},
-	)
+	items := []tui.SelectorItem{
+		{Value: "topology", Label: "Topology", Description: e.draft.Topology, PreserveOrder: true, NonDeletable: true},
+		{Value: "entry_role", Label: "Request role (entry_role)", Description: entryRoleLabel(e.draft.EntryRole), PreserveOrder: true, NonDeletable: true},
+		{Value: "roles", Label: "Roles", Description: rolesHubSummary(e.draft.Roles), PreserveOrder: true, NonDeletable: true},
+		tui.SelectorItem{Value: "__default__", Label: "Default template", Description: defaultDesc, CompactDescription: defaultCompact, PreserveOrder: true, NonDeletable: true},
+		tui.SelectorItem{Value: "__save__", Label: "Save template", Description: "validate and save template", PreserveOrder: true, NonDeletable: true},
+		tui.SelectorItem{Value: "__cancel__", Label: "Cancel", Description: "discard changes without saving", PreserveOrder: true, NonDeletable: true},
+	}
 	kind := "Edit"
 	if e.draft.IsNew {
 		kind = "New"
@@ -172,17 +161,14 @@ func (e *templateEditor) onHubSelected(v string, ok bool) {
 	switch v {
 	case "topology":
 		e.pickTopologyField()
-	case "__add_role__":
-		e.promptAddRoleName()
+	case "entry_role":
+		e.pickEntryRoleField()
+	case "roles":
+		e.showRoleList(e.showHub, nil, "", roleListDefaultDone)
 	case "__default__":
 		e.pickDefaultMode()
 	case "__save__":
 		e.saveDraft()
-	default:
-		if strings.HasPrefix(v, "role:") {
-			name := strings.TrimPrefix(v, "role:")
-			e.showRoleEditor(name)
-		}
 	}
 }
 
@@ -215,6 +201,48 @@ func (e *templateEditor) pickTopologyField() {
 	e.m.ctx.SelectOption("Template topology:", templateTopologyItems(), e.draft.Topology, func(v string, ok bool) {
 		if ok && v != "" {
 			e.draft.Topology = v
+		}
+		e.showHub()
+	})
+}
+
+func (e *templateEditor) pickEntryRoleField() {
+	e.m.current = e.pickEntryRoleField
+	seen := map[string]bool{}
+	var names []string
+	for name := range e.draft.Roles {
+		canon := config.CanonicalOrchestratorRoleName(name)
+		if canon == "" || seen[canon] {
+			continue
+		}
+		seen[canon] = true
+		names = append(names, canon)
+	}
+	if !seen["orchestrator"] {
+		names = append(names, "orchestrator")
+	}
+	items := []tui.SelectorItem{{
+		Value: ":auto", Label: "auto (template default / orchestrator)",
+		Description: "inherit orchestrator.defaults.entry_role, else orchestrator", PreserveOrder: true, NonDeletable: true,
+	}}
+	sort.Strings(names)
+	for _, name := range names {
+		items = append(items, tui.SelectorItem{
+			Value: name, Label: name, Description: "this role receives the user objective in hub runs",
+			PreserveOrder: true, NonDeletable: true,
+		})
+	}
+	cur := e.draft.EntryRole
+	if cur == "" {
+		cur = ":auto"
+	}
+	e.m.ctx.SelectOption("Template request role ("+e.draft.ID+"):", items, cur, func(v string, ok bool) {
+		if ok && v != "" {
+			if v == ":auto" {
+				e.draft.EntryRole = ""
+			} else {
+				e.draft.EntryRole = v
+			}
 		}
 		e.showHub()
 	})

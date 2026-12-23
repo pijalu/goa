@@ -285,46 +285,72 @@ function cacheAuthRequiredStates() {
 // footer still shows something meaningful (session tokens).
 function activeFetcherId() {
 	var active = (goa.config() && goa.config().activeProvider) || "";
-	if (!active) {
-		return _fallbackId;
+	return fetcherIdForProvider(active) || _fallbackId;
+}
+
+// fetcherIdForProvider maps an explicit config provider ID to a non-fallback
+// quota fetcher ID using normalization, branding aliases, and the provider's
+// configured identity field (provider/id). Returns "" when providerId is empty
+// or no quota fetcher serves that provider. Deterministic even when several
+// config entries alias the same fetcher (never relies on providerConfigFor's
+// first-match map iteration).
+function fetcherIdForProvider(providerId) {
+	if (!providerId) {
+		return "";
 	}
-	var wanted = normalizeId(active);
+	var wanted = normalizeId(providerId);
+	var direct = fetcherIdForNormIdentity(wanted);
+	if (direct) {
+		return direct;
+	}
+	var providers = (goa.config() && goa.config().providers) || {};
+	for (var key in providers) {
+		var p = providers[key];
+		if (!p) {
+			continue;
+		}
+		if (normalizeId(key) === wanted || (p.id && normalizeId(p.id) === wanted)) {
+			return fetcherIdForNormIdentity(normalizeId(p.provider || p.id || key));
+		}
+	}
+	return "";
+}
+
+// fetcherIdForNormIdentity matches an already-normalized identity string
+// against non-fallback fetcher ids and branding aliases.
+function fetcherIdForNormIdentity(wantedNorm) {
+	if (!wantedNorm) {
+		return "";
+	}
 	for (var id in _fetchers) {
 		if (id === _fallbackId) {
 			continue;
 		}
-		if (normalizeId(id) === wanted || fetcherAliases(normalizeId(id), wanted)) {
+		if (normalizeId(id) === wantedNorm || fetcherAliases(normalizeId(id), wantedNorm)) {
 			return id;
 		}
 	}
-	// The active provider id may be a config alias (e.g. "my-kimi") whose
-	// identity field carries the real provider; match via providerConfigFor.
-	for (var fid in _fetchers) {
-		if (fid === _fallbackId) {
-			continue;
-		}
-		var cfg = providerConfigFor(fid);
-		if (cfg && cfg.id && normalizeId(cfg.id) === wanted) {
-			return fid;
-		}
-	}
-	// Active provider has no quota API (or none configured): local fallback.
-	return _fallbackId;
+	return "";
 }
 // isLocalProvider reports whether the currently active provider is a genuine
-// local provider: config provider type lm-studio / ollama / local, or a
-// localhost/127.0.0.1 endpoint (mirrors Goa's own local detection). A
-// NON-local provider that merely has no quota fetcher is NOT local — it must
-// not show the infinity segment.
+// local provider (mirrors isLocalProviderFor("")).
 function isLocalProvider() {
-	var active = (goa.config() && goa.config().activeProvider) || "";
+	return isLocalProviderFor("");
+}
+
+// isLocalProviderFor reports whether providerId (or active provider when empty)
+// is a genuine local provider: config provider type lm-studio / ollama / local,
+// or a localhost/127.0.0.1 endpoint. A NON-local provider that merely has no
+// quota fetcher is NOT local — it must not show the infinity segment.
+function isLocalProviderFor(providerId) {
+	var active = providerId || (goa.config() && goa.config().activeProvider) || "";
 	if (!active) {
 		return false;
 	}
 	var providers = (goa.config() && goa.config().providers) || {};
 	var p = providers[active];
 	if (!p) {
-		// The active id may be an alias: find the entry whose id matches.
+		// The id may be an alias: find the entry whose id matches.
 		for (var key in providers) {
 			if (normalizeId(key) === normalizeId(active)) {
 				p = providers[key];
@@ -346,22 +372,44 @@ function isLocalProvider() {
 
 
 // statusRender returns the compact quota segment for the footer, tracking
-// ONLY the active provider. Local providers show "[∞]" (no quota). API
-// providers show "[8%|24%]" or "[8%|24%|85%]" (session|weekly|monthly —
-// three windows when the provider reports a monthly limit, as opencode-go
-// does), each percentage colored by its OWN projected window-end usage
-// (green in-budget, orange close, red overrun, default when still pending)
-// via goa.segmentColor. Reads the cache only — fetching is the scheduler's
-// job.
+// ONLY the active provider (delegates to statusRenderForProvider("")).
 function statusRender() {
-	var id = activeFetcherId();
-	if (!id) {
+	return statusRenderForProvider("");
+}
+
+// statusRenderForProvider returns the compact quota segment for an explicit
+// provider ID (or the active provider when providerId is empty), reading ONLY
+// the cache (never fetching). Local providers show "[∞]"; non-local providers
+// with no quota fetcher return "" so the footer omits quota cleanly.
+function statusRenderForProvider(providerId) {
+	if (!providerId) {
+		var id = activeFetcherId();
+		if (!id) {
+			return "";
+		}
+		var entry = _cache[id];
+		if (!entry) {
+			return { text: "[…]", color: "pending" };
+		}
+		return statusEntryRender(entry, isLocalProvider());
+	}
+	var fid = fetcherIdForProvider(providerId);
+	if (!fid) {
+		if (isLocalProviderFor(providerId)) {
+			return { text: "[∞]", color: "ok" };
+		}
 		return "";
 	}
-	var entry = _cache[id];
-	if (!entry) {
+	var centry = _cache[fid];
+	if (!centry) {
 		return { text: "[…]", color: "pending" };
 	}
+	return statusEntryRender(centry, isLocalProviderFor(providerId));
+}
+
+// statusEntryRender renders one cached fetcher entry. localOK reports whether
+// the target provider is genuinely local (for [∞] eligibility).
+function statusEntryRender(entry, localOK) {
 	if (entry.error) {
 		if (entry.error === "auth_required") {
 			return { text: "[∇ auth]", color: "warn" };
@@ -371,17 +419,13 @@ function statusRender() {
 		}
 		return { text: "[⚠]", color: "warn" };
 	}
-	// Local fallback: only genuine local providers show "[∞]". A NON-local
-	// provider with no quota API must hide the segment entirely.
 	if (entry.local) {
-		if (!isLocalProvider()) {
+		if (!localOK) {
 			return ""; // unsupported non-local provider — remove the section
 		}
 		return { text: "[∞]", color: "ok" };
 	}
-	// B47: the z.ai Coding Plan reset suffix ("+N↻") was removed from this
-	// segment — the status bar shows quota windows only; reset availability
-	// stays on /quota:resets.
+	// B47: the z.ai Coding Plan reset suffix ("+N↻") stays on /quota:resets.
 	return colorizedSegment(entry);
 }
 
@@ -1809,6 +1853,14 @@ goa.ui.addSegment({
 		return seg;
 	}
 });
+
+// Expose per-provider quota status for host surfaces (orchestration role footer
+// rows) that need quota for an explicit provider ID, not just the active one.
+if (goa.ui && typeof goa.ui.registerProviderStatus === "function") {
+	goa.ui.registerProviderStatus("quota", function(providerId) {
+		return statusRenderForProvider(providerId);
+	});
+}
 
 goa.registerHotkey({
 	key: "q",

@@ -404,6 +404,12 @@ func (a *Agent) stream(model provider.Model, ctx provider.Context, opts provider
 	seq := a.cacheSeqID(model)
 	opts.PromptCacheKey = key
 	opts.CacheSeqID = seq
+	if opts.SessionID == "" {
+		// Gateways (e.g. OpenCode) require a session id for sticky routing.
+		// Default to the per-conversation sequence id: unique per agent
+		// context, stable across appends, rotated on non-append rewrites.
+		opts.SessionID = seq
+	}
 	a.mu.Lock()
 	a.activeCacheKey = seq
 	a.mu.Unlock()

@@ -82,6 +82,13 @@ func (t *AgentTool) Schema() agentic.ToolSchema {
 
 // Execute runs the sub-agent and returns its result.
 func (t *AgentTool) Execute(input string) (string, error) {
+	return t.ExecuteContext(context.Background(), input)
+}
+
+// ExecuteContext is the context-aware variant invoked by agentic for tool calls:
+// foreground sub-agent turns derive from ctx so ESC / parent cancellation stops
+// the child model run instead of leaving it running on context.Background().
+func (t *AgentTool) ExecuteContext(ctx context.Context, input string) (string, error) {
 	p, err := t.parseAndValidate(input)
 	if err != nil {
 		return "", err
@@ -120,7 +127,7 @@ func (t *AgentTool) Execute(input string) (string, error) {
 	if p.RunInBackground {
 		return t.startBackground(taskID, role, agent, p.Description, p.Prompt)
 	}
-	return t.runForeground(role, agent, agentType, p.Description, p.Prompt)
+	return t.runForeground(ctx, role, agent, agentType, p.Description, p.Prompt)
 }
 
 func (t *AgentTool) parseAndValidate(input string) (agentToolInput, error) {
@@ -182,11 +189,14 @@ func (t *AgentTool) startBackground(taskID, role string, agent *agentic.Agent, d
 	return fmt.Sprintf("[agent] Background task started: %s\nDescription: %s", taskID, description), nil
 }
 
-func (t *AgentTool) runForeground(role string, agent *agentic.Agent, agentType, description, prompt string) (string, error) {
+func (t *AgentTool) runForeground(parentCtx context.Context, role string, agent *agentic.Agent, agentType, description, prompt string) (string, error) {
 	// Foreground path: evict the one-shot agent once the task completes so it
 	// does not accumulate in the pool (BUG-10).
 	defer t.Pool.Evict(role)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Minute)
 	defer cancel()
 	orch := t.orchestrator()
 	if orch != nil {

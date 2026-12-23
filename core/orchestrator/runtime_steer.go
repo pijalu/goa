@@ -46,7 +46,7 @@ func (r *Runtime) SteerOrchestrator(text string) bool {
 
 	consumed := false
 	for _, h := range r.pool.Live() {
-		if h.Role == "orchestrator" {
+		if h.Role == r.coordinatorRole() {
 			h.Steer(text)
 			r.emit(Event{Type: EventAgentSteered, AgentID: h.ID, Role: h.Role,
 				Payload: map[string]any{"from": "user", "text": text}})

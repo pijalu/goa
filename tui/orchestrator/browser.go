@@ -19,6 +19,19 @@ import (
 
 // Browser is a two-pane overlay: left pane lists runs, right pane shows details
 // of the selected run. It implements tui.Component and tui.Focusable.
+//
+// Geometry contract: Render(width) always returns lines whose display width is
+// exactly width (for width >= 4), forming a single closed box:
+//
+//	┌────...────┬────...────┐   <- "│" columns: 0, L+1, width-1
+//	│ header    │ details   │
+//	├───────────┼───────────┤
+//	│ body      │ body      │
+//	│ loaded... │           │   <- footer inside the box
+//	└───────────┴───────────┘
+//
+// Left content cells have width L, right content cells width R, with
+// L + R + 3 == width so every pane divider lines up with ┬/┼/┴.
 type Browser struct {
 	mu       sync.Mutex
 	runs     []orchestrator.RunSummary
@@ -59,183 +72,193 @@ func (b *Browser) reload(rootDir string) {
 
 // Render implements tui.Component.
 func (b *Browser) Render(width int) []string {
-	if width < 20 {
-		width = 20
+	if width <= 0 {
+		return nil
+	}
+	if width < 4 {
+		return []string{strings.Repeat(" ", width)}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	leftW := width / 3
-	if leftW < 12 {
-		leftW = 12
-	}
-	if leftW > width/2 {
-		leftW = width / 2
-	}
-	rightW := width - leftW - 1
-	if rightW < 10 {
-		rightW = 10
-	}
-
-	lines := []string{b.renderTopBorder(width, leftW)}
+	lw, rw := browserPaneWidths(width)
 	bodyH := b.renderBodyHeight(width)
+	leftLines := b.renderLeftPane(bodyH)
+	rightLines := b.renderRightPane(bodyH)
 
-	leftLines := b.renderLeftPane(leftW, bodyH)
-	midLines := b.renderMidBorder(bodyH)
-	rightLines := b.renderRightPane(rightW, bodyH)
+	leftBar := ansi.RepeatHorizontal(lw)
+	rightBar := ansi.RepeatHorizontal(rw)
 
+	lines := make([]string, 0, bodyH+5)
+	lines = append(lines, ansi.BoxTopLeft+leftBar+ansi.BoxJunctionDown+rightBar+ansi.BoxTopRight)
+	lines = append(lines, paneRow(
+		" "+ansi.Bold+"Orchestrator Runs"+ansi.BoldReset,
+		" "+ansi.Bold+"Run details"+ansi.BoldReset,
+		lw, rw,
+	))
+	lines = append(lines, ansi.BoxJunctionRight+leftBar+ansi.BoxCross+rightBar+ansi.BoxJunctionLeft)
 	for i := 0; i < bodyH; i++ {
-		var parts []string
+		var left, right string
 		if i < len(leftLines) {
-			parts = append(parts, leftLines[i])
-		} else {
-			parts = append(parts, strings.Repeat(" ", leftW))
-		}
-		if i < len(midLines) {
-			parts = append(parts, midLines[i])
-		} else {
-			parts = append(parts, " ")
+			left = leftLines[i]
 		}
 		if i < len(rightLines) {
-			parts = append(parts, rightLines[i])
-		} else {
-			parts = append(parts, strings.Repeat(" ", rightW))
+			right = rightLines[i]
 		}
-		line := strings.Join(parts, "")
-		lines = append(lines, clip(line, width))
+		lines = append(lines, paneRow(left, right, lw, rw))
 	}
-
-	lines = append(lines, b.renderBottomBorder(width, leftW))
-	lines = append(lines, b.renderFooter(width))
+	lines = append(lines, b.footerRow(width))
+	lines = append(lines, ansi.BoxBottomLeft+leftBar+ansi.BoxJunctionUp+rightBar+ansi.BoxBottomRight)
 	return lines
 }
 
-func (b *Browser) renderTopBorder(width, leftW int) string {
-	title := ansi.BoxHorizontal + " Orchestrator Runs "
-	left := ansi.BoxTopLeft + strings.Repeat(ansi.BoxHorizontal, leftW-2) + ansi.BoxJunctionDown
-	fill := width - visibleLen(left) - visibleLen(title) - 1
-	if fill < 0 {
-		fill = 0
+// browserPaneWidths splits the inner cells (width minus 3 verticals) between
+// the left and right panes at roughly 2:3, keeping the left pane wide enough
+// for " no runs" (8 columns) on terminals of width 20 and up.
+func browserPaneWidths(width int) (int, int) {
+	inner := width - 3
+	if inner <= 1 {
+		return inner, 0
 	}
-	return left + strings.Repeat(ansi.BoxHorizontal, fill) + title + ansi.BoxTopRight
+	lw := inner * 2 / 5
+	minL := 1
+	if inner >= 17 {
+		minL = 8
+	} else if inner >= 9 {
+		minL = 4
+	}
+	if lw < minL {
+		lw = minL
+	}
+	if lw > inner-1 {
+		lw = inner - 1
+	}
+	return lw, inner - lw
 }
 
 func (b *Browser) renderBodyHeight(width int) int {
 	// Conservative: header + border + footer + a few rows; callers clip to terminal.
-	h := 8
 	if width > 40 {
-		h = 12
+		return 12
 	}
-	return h
+	return 8
 }
 
-func (b *Browser) renderMidBorder(height int) []string {
-	lines := make([]string, height)
-	for i := range lines {
-		lines[i] = ansi.BoxVertical
-	}
-	return lines
+// paneRow joins pre-padded left and right cells between aligned vertical bars.
+func paneRow(left, right string, lw, rw int) string {
+	return ansi.BoxVertical + padCell(left, lw) + ansi.BoxVertical + padCell(right, rw) + ansi.BoxVertical
 }
 
-func (b *Browser) renderBottomBorder(width, leftW int) string {
-	left := ansi.BoxBottomLeft + strings.Repeat(ansi.BoxHorizontal, leftW-2) + ansi.BoxJunctionUp
-	fill := width - visibleLen(left) - 1
-	if fill < 0 {
-		fill = 0
+// padCell flattens line breaks, truncates ANSI/grapheme-safely, resets any open
+// SGR style before the trailing spaces, and pads to exactly n display columns.
+// Never slices bytes of an ANSI escape sequence or multi-byte rune.
+func padCell(s string, n int) string {
+	if n <= 0 {
+		return ""
 	}
-	return left + strings.Repeat(ansi.BoxHorizontal, fill) + ansi.BoxBottomRight
+	t := ansi.Truncate(sanitizeBrowserText(s), n)
+	w := ansi.Width(t)
+	if w > n {
+		t = ansi.Truncate(ansi.Strip(t), n)
+		w = ansi.Width(t)
+	}
+	if strings.Contains(t, "\x1b") {
+		t += ansi.Reset
+	}
+	if w < n {
+		t += strings.Repeat(" ", n-w)
+	}
+	return t
 }
 
-func (b *Browser) renderLeftPane(width, height int) []string {
-	if width < 2 {
-		width = 2
+func sanitizeBrowserText(s string) string {
+	if !strings.ContainsAny(s, "\r\n\t") {
+		return s
 	}
-	var lines []string
-	inner := width - 2
-	if inner < 0 {
-		inner = 0
-	}
+	return strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", " ").Replace(s)
+}
+
+// renderLeftPane returns up to height raw left-pane content cells (no border
+// glyphs); Render pads/truncates each to exact lw via paneRow.
+func (b *Browser) renderLeftPane(height int) []string {
 	if len(b.runs) == 0 {
-		msg := "no runs"
-		lines = append(lines, ansi.BoxVertical+" "+padOrTrunc(msg, inner))
-		for i := 1; i < height; i++ {
-			lines = append(lines, ansi.BoxVertical+" "+strings.Repeat(" ", inner))
-		}
-		return lines
+		return []string{" no runs"}
 	}
+	maxRows := height
+	if maxRows < 1 {
+		maxRows = 1
+	}
+	start := b.leftWindowStart(maxRows)
+	out := make([]string, 0, maxRows)
+	for i := start; i < len(b.runs) && len(out) < maxRows; i++ {
+		r := b.runs[i]
+		status := statusLabel(r.Finished)
+		prefix := "   "
+		if i == b.selected {
+			prefix = " " + ansi.Fg(colPrimary) + "▶" + ansi.Reset + " "
+		}
+		// paneRow enforces the exact cell width lw (ANSI/grapheme-safe).
+		label := sanitizeBrowserText(r.NameOrID())
+		line := prefix + label + " " + ansi.Fg(colDim) + status + ansi.Reset
+		out = append(out, line)
+	}
+	return out
+}
 
-	maxRows := height - 1
+func (b *Browser) leftWindowStart(maxRows int) int {
 	start := 0
 	if b.selected >= maxRows {
 		start = b.selected - maxRows + 1
 	}
-	for i := start; i < len(b.runs) && len(lines) < maxRows; i++ {
-		r := b.runs[i]
-		label := r.NameOrID()
-		if len(label) > inner-4 {
-			label = label[:inner-5] + "…"
-		}
-		prefix := "  "
-		if i == b.selected {
-			prefix = ansi.Fg(colPrimary) + "▶ " + ansi.Reset
-		}
-		status := string(statusLabel(r.Finished))
-		line := fmt.Sprintf("%s%s %s", prefix, label, status)
-		lines = append(lines, ansi.BoxVertical+" "+padOrTrunc(line, inner))
+	if start > len(b.runs)-maxRows {
+		start = len(b.runs) - maxRows
 	}
-	for len(lines) < height {
-		lines = append(lines, ansi.BoxVertical+" "+strings.Repeat(" ", inner))
+	if start < 0 {
+		start = 0
 	}
-	return lines
+	return start
 }
 
-func (b *Browser) renderRightPane(width, height int) []string {
-	if width < 2 {
-		width = 2
-	}
-	inner := width - 2
-	if inner < 0 {
-		inner = 0
-	}
-	var lines []string
+// renderRightPane returns up to height raw right-pane content cells (no border
+// glyphs); Render pads/truncates each to exact rw via paneRow.
+func (b *Browser) renderRightPane(height int) []string {
 	if len(b.runs) == 0 {
-		lines = append(lines, "  No runs found.")
-		for len(lines) < height {
-			lines = append(lines, strings.Repeat(" ", width))
-		}
-		return lines
+		return []string{" no runs", " No runs found."}
 	}
-
 	r := b.runs[b.selected]
-	lines = append(lines, "  "+ansi.Bold+r.NameOrID()+ansi.BoldReset)
-	lines = append(lines, "  "+padOrTrunc(fmt.Sprintf("topology: %s", r.Topology), inner))
-	lines = append(lines, "  "+padOrTrunc(fmt.Sprintf("status:   %s", statusLabel(r.Finished)), inner))
-	lines = append(lines, "  "+padOrTrunc(fmt.Sprintf("agents:   %d", r.AgentCount), inner))
-	lines = append(lines, "  "+padOrTrunc(fmt.Sprintf("updated:  %s", r.UpdatedAt.Format("2006-01-02 15:04")), inner))
-	obj := r.Objective
-	if len(obj) > inner-12 {
-		obj = obj[:inner-13] + "…"
+	name := sanitizeBrowserText(r.NameOrID())
+	lines := []string{
+		" " + ansi.Bold + name + ansi.BoldReset,
+		" topology: " + string(r.Topology),
+		" status:   " + statusLabel(r.Finished),
+		fmt.Sprintf(" agents:   %d", r.AgentCount),
+		" updated:  " + r.UpdatedAt.Format("2006-01-02 15:04"),
+		" objective: " + sanitizeBrowserText(r.Objective),
 	}
-	lines = append(lines, "  objective: "+obj)
-	for len(lines) < height-2 {
-		lines = append(lines, strings.Repeat(" ", width))
+	hints := []string{
+		"",
+		" " + ansi.Faint + "resume: /orchestrate:resume:id=" + name + ansi.Reset,
+		" " + ansi.Faint + "delete: /orchestrate:delete:id=" + name + ansi.Reset,
+		" " + ansi.Faint + "↑↓ select · q/esc close" + ansi.Reset,
 	}
-	lines = append(lines, "  "+ansi.Faint+"resume: /orchestrate:resume:id="+r.NameOrID()+ansi.Reset)
-	lines = append(lines, "  "+ansi.Faint+"delete: /orchestrate:delete:id="+r.NameOrID()+ansi.Reset)
-	lines = append(lines, "  "+ansi.Faint+"q: close"+ansi.Reset)
-	for len(lines) < height {
-		lines = append(lines, strings.Repeat(" ", width))
+	if len(lines)+len(hints) <= height {
+		lines = append(lines, hints...)
+	}
+	if len(lines) > height {
+		lines = lines[:height]
 	}
 	return lines
 }
 
-func (b *Browser) renderFooter(width int) string {
-	if width < 2 {
-		width = 2
+func (b *Browser) footerRow(width int) string {
+	inner := width - 2
+	left := fmt.Sprintf(" loaded %s · %d run(s)", b.loadedAt.Format("15:04:05"), len(b.runs))
+	right := "↑↓ select · q/esc close "
+	text := left
+	if wLeft, wRight := ansi.Width(left), ansi.Width(right); wLeft+wRight+2 <= inner {
+		text = left + strings.Repeat(" ", inner-wLeft-wRight) + right
 	}
-	loaded := b.loadedAt.Format("15:04:05")
-	text := fmt.Sprintf("loaded %s · %d run(s)", loaded, len(b.runs))
-	return padOrTrunc(text, width)
+	return ansi.BoxVertical + padCell(text, inner) + ansi.BoxVertical
 }
 
 func statusLabel(finished bool) string {
@@ -243,14 +266,6 @@ func statusLabel(finished bool) string {
 		return "finished"
 	}
 	return "running"
-}
-
-func padOrTrunc(s string, n int) string {
-	v := visibleLen(s)
-	if v > n {
-		return s[:n]
-	}
-	return s + strings.Repeat(" ", n-v)
 }
 
 // HandleInput processes navigation keys.

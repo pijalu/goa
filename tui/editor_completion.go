@@ -13,7 +13,7 @@ func (e *Editor) triggerCompletion() {
 		e.insertString("  ")
 		return
 	}
-	prefix := e.currentPrefix()
+	prefix := e.completionPrefix()
 	comps := e.completer.Complete(prefix)
 	if len(comps) == 0 {
 		return
@@ -113,6 +113,31 @@ func (e *Editor) currentPrefix() string {
 		return text[last+1:]
 	}
 	return text
+}
+
+// completionPrefix returns the prefix to replace on completion. Normally this
+// is currentPrefix(), but free-form slash-command arguments (such as template
+// IDs like "/orchestrate:template:My orchestrator") contain spaces. Adopt the
+// whole slash-command line up to the cursor as the prefix ONLY when the command
+// completer confirms it by returning candidates that start with that full line
+// (case-insensitive). Non-matching lines (e.g. spaces typed inside an objective
+// value) keep currentPrefix() behavior so completion is never hijacked.
+func (e *Editor) completionPrefix() string {
+	prefix := e.currentPrefix()
+	if strings.HasPrefix(prefix, "/") || e.completer == nil {
+		return prefix
+	}
+	full := string(e.buf[:e.pos])
+	if !strings.HasPrefix(full, "/") || !strings.Contains(full, ":") {
+		return prefix
+	}
+	lowerFull := strings.ToLower(full)
+	for _, it := range e.completer.Complete(full) {
+		if strings.HasPrefix(strings.ToLower(it.Value), lowerFull) {
+			return full
+		}
+	}
+	return prefix
 }
 
 // findUnclosedQuote scans for an unclosed double-quote in text.

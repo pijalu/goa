@@ -126,9 +126,12 @@ func applyEvent(snap *RunSnapshot, e Event) {
 		a.ToolCalls = intVal(e.Payload, "tool_calls", a.ToolCalls)
 	case EventAgentFinished:
 		a := getAgent(snap, e.AgentID)
-		if outcome := stringVal(e.Payload, "outcome"); outcome == "crashed" {
+		switch stringVal(e.Payload, "outcome") {
+		case "crashed":
 			a.Status = AgentCrashed
-		} else {
+		case "cancelled":
+			a.Status = AgentCancelled
+		default:
 			a.Status = AgentFinished
 		}
 		a.UpdatedAt = e.Timestamp

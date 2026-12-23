@@ -5,7 +5,6 @@ package config
 import (
 	"fmt"
 	"net/url"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -557,8 +556,6 @@ const (
 	OrchestratorTopologyPipeline = "pipeline"
 )
 
-var orchestratorTemplateIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
 func (c *Config) validateOrchestrator(ve *internal.ValidationError) {
 	oc := c.Orchestrator
 	validateTopology(ve, "orchestrator.defaults.topology", oc.Defaults.Topology)
@@ -569,6 +566,9 @@ func (c *Config) validateOrchestrator(ve *internal.ValidationError) {
 	validatePool(ve, oc.Pool)
 	if oc.Retention.Days < 0 {
 		ve.Add(fmt.Sprintf("orchestrator.retention.days: must be >= 0 (got %d)", oc.Retention.Days))
+	}
+	if s := oc.Defaults.IdleSummarizeSeconds; s != nil && *s < 0 {
+		ve.Add(fmt.Sprintf("orchestrator.defaults.idle_summarize_seconds: must be >= 0 (got %d; 0 disables)", *s))
 	}
 }
 
@@ -583,8 +583,13 @@ func validateTopology(ve *internal.ValidationError, path, topology string) {
 
 func validateOrchestratorTemplates(ve *internal.ValidationError, oc OrchestratorConfig, known map[string]struct{}, skipModelCheck bool) {
 	if oc.DefaultTemplate != "" {
-		if _, ok := oc.Templates[oc.DefaultTemplate]; !ok {
+		if _, ok := EffectiveOrchestratorTemplates(oc)[oc.DefaultTemplate]; !ok {
 			ve.Add(fmt.Sprintf("orchestrator.default_template: template %q not found", oc.DefaultTemplate))
+		}
+	}
+	if oc.Defaults.EntryRole != "" {
+		if err := ValidateOrchestratorRoleName(oc.Defaults.EntryRole); err != nil {
+			ve.Add(fmt.Sprintf("orchestrator.defaults.entry_role: %v", err))
 		}
 	}
 	ids := make([]string, 0, len(oc.Templates))
@@ -594,8 +599,8 @@ func validateOrchestratorTemplates(ve *internal.ValidationError, oc Orchestrator
 	sort.Strings(ids)
 	for _, id := range ids {
 		prefix := "orchestrator.templates." + id
-		if !orchestratorTemplateIDPattern.MatchString(id) {
-			ve.Add(fmt.Sprintf("%s: template ID must match %s", prefix, orchestratorTemplateIDPattern.String()))
+		if err := ValidateOrchestratorTemplateID(id); err != nil {
+			ve.Add(fmt.Sprintf("%s: %v", prefix, err))
 		}
 		validateOrchestratorTemplate(ve, prefix, oc.Templates[id], known, skipModelCheck)
 	}
@@ -610,6 +615,19 @@ func validateOrchestratorTemplate(ve *internal.ValidationError, prefix string, t
 	}
 	if len(tmpl.Roles) == 0 {
 		ve.Add(fmt.Sprintf("%s.roles: must contain at least one role", prefix))
+	}
+	if tmpl.EntryRole != "" {
+		want := CanonicalOrchestratorRoleName(tmpl.EntryRole)
+		found := false
+		for name := range tmpl.Roles {
+			if CanonicalOrchestratorRoleName(name) == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			ve.Add(fmt.Sprintf("%s.entry_role: role %q not found in template roles", prefix, tmpl.EntryRole))
+		}
 	}
 	validateRoles(ve, prefix+".roles", tmpl.Roles, known, skipModelCheck)
 }
@@ -647,6 +665,9 @@ func validateThinkingLevelValue(level string) error {
 }
 
 func validateRoles(ve *internal.ValidationError, prefix string, roles map[string]OrchestratorRole, known map[string]struct{}, skipModelCheck bool) {
+	if dup, ok := DuplicateOrchestratorRoleName(roles); ok {
+		ve.Add(fmt.Sprintf("%s: duplicate role name %q (role names are case-insensitive)", prefix, dup))
+	}
 	names := make([]string, 0, len(roles))
 	for name := range roles {
 		names = append(names, name)
@@ -659,7 +680,7 @@ func validateRoles(ve *internal.ValidationError, prefix string, roles map[string
 			ve.Add(fmt.Sprintf("%s.model: must be set", rolePath))
 			continue
 		}
-		if !skipModelCheck {
+		if !skipModelCheck && role.Model != ModelMain {
 			if _, ok := known[role.Model]; !ok {
 				ve.Add(fmt.Sprintf("%s.model: model %q not found in models list", rolePath, role.Model))
 			}

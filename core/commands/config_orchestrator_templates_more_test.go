@@ -19,180 +19,231 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func assertThinkingLevelRoundTrip(t *testing.T, h *templateMenuHarness, lvl string) {
+	t.Helper()
+	h.sr.onSel("thinking", true)
+	if h.sr.title != "Role thinking level (worker):" {
+		t.Fatalf("thinking selector title = %q", h.sr.title)
+	}
+	h.sr.onSel(lvl, true)
+	wantLvl := lvl
+	if lvl == inheritClearValue {
+		wantLvl = ""
+	}
+	got := findSelectorOption(h.sr.options, "thinking").Description
+	wantDesc := thinkingLabel(wantLvl)
+	if got != wantDesc {
+		t.Errorf("after selecting %q description = %q, want %q", lvl, got, wantDesc)
+	}
+	// Verify stored draft value (not just description).
+	// Re-open thinking picker to check `current` highlight matches stored value.
+	h.sr.onSel("thinking", true)
+	if h.sr.current != thinkingPickerCurrent(wantLvl) {
+		t.Errorf("stored draft ThinkingLevel current = %q, want %q", h.sr.current, thinkingPickerCurrent(wantLvl))
+	}
+	h.sr.onSel("", false) // cancel thinking picker leaves value intact
+	if got2 := findSelectorOption(h.sr.options, "thinking").Description; got2 != wantDesc {
+		t.Errorf("cancelled thinking picker changed draft value: %q", got2)
+	}
+}
+
+func assertThinkingVocabularyAndDraftIsolation(t *testing.T) {
+	t.Helper()
+	items, inheritVal := templateThinkingItems()
+	if inheritVal != inheritClearValue || items[0].Value != inheritClearValue {
+		t.Fatalf("first thinking item must be non-empty inheritClearValue: %+v", items)
+	}
+	want := []string{inheritClearValue}
+	for _, lvl := range internal.AllThinkingLevels() {
+		want = append(want, string(lvl))
+	}
+	if got := selectorValues(items); !reflect.DeepEqual(got, want) {
+		t.Fatalf("thinking options = %v, want %v", got, want)
+	}
+
+	// Drive each level through role editor thinking selector on draft.
+	cfg := templateCatalogFixture()
+	h := newTemplateMenuHarness(t, cfg)
+	h.openConfigTemplatesPath(t)
+	h.sr.onSel("review", true)
+	h.sr.onSel(orchTplActionEdit, true)
+	h.sr.onSel("roles", true)
+	h.sr.onSel("role:worker", true)
+
+	for _, lvl := range append([]string{inheritClearValue}, "off", "minimal", "low", "medium", "high", "xhigh") {
+		assertThinkingLevelRoundTrip(t, h, lvl)
+	}
+	// Live config still untouched and zero writes.
+	if cfg.Orchestrator.Templates["review"].Roles["worker"].ThinkingLevel != "high" || h.rec.totalWrites() != 0 {
+		t.Error("thinking edits touched live config or wrote before Save")
+	}
+}
+
+func assertUnknownModelRejectedWithoutUpsert(t *testing.T) {
+	t.Helper()
+	cfg := templateCatalogFixture()
+	modelsBefore := append([]config.ModelConfig(nil), cfg.Models...)
+	h := newTemplateMenuHarness(t, cfg)
+	h.openConfigTemplatesPath(t)
+	h.sr.onSel("review", true)
+	h.sr.onSel(orchTplActionEdit, true)
+	h.sr.onSel("roles", true)
+	h.sr.onSel("role:orchestrator", true)
+
+	// Cancel model picker: no change.
+	h.sr.onSel("model", true)
+	h.sr.onSel("", false)
+	if got := findSelectorOption(h.sr.options, "model").Description; got != "p1/m1" {
+		t.Fatalf("cancelled model picker changed model: %q", got)
+	}
+
+	// Direct unknown model value (even if UI didn't list it): rejected.
+	drainFlashes(t, h.ctx)
+	h.sr.onSel("model", true)
+	h.sr.onSel("ghost-model", true)
+	flashes := drainFlashes(t, h.ctx)
+	if !flashesContain(flashes, "not configured") || !flashesContain(flashes, "Models") {
+		t.Errorf("unknown model flash missing explanation: %v", flashes)
+	}
+	if got := findSelectorOption(h.sr.options, "model").Description; got != "p1/m1" {
+		t.Errorf("unknown model altered draft binding to %q", got)
+	}
+	if !reflect.DeepEqual(cfg.Models, modelsBefore) || h.rec.totalWrites() != 0 {
+		t.Fatal("unknown model upserted model catalog or wrote config")
+	}
+
+	// __other__ custom typed model flow also refuses unknown model without touching draft.
+	h.sr.onSel("model", true)
+	h.sr.onSel("__other__", true)
+	if h.sr.title != "Select provider:" {
+		t.Fatalf("expected Select provider after __other__, got %q", h.sr.title)
+	}
+	h.sr.onSel("p2", true)
+	if h.ir.prompt != "Model string:" {
+		t.Fatalf("expected Model string input for custom model, got %q", h.ir.prompt)
+	}
+	drainFlashes(t, h.ctx)
+	h.ir.onSub("custom-unconfigured-wire", true)
+	if !flashesContain(drainFlashes(t, h.ctx), "not configured") {
+		t.Fatal("custom unknown model did not explain missing catalog configuration")
+	}
+	if got := findSelectorOption(h.sr.options, "model").Description; got != "p1/m1" {
+		t.Errorf("custom unknown model altered draft binding to %q", got)
+	}
+	if !reflect.DeepEqual(cfg.Models, modelsBefore) {
+		t.Fatal("custom model path silently added model to cfg.Models")
+	}
+}
+
+func openAddDropdownForCustomName(t *testing.T, h *templateMenuHarness, bad string) {
+	t.Helper()
+	h.sr.onSel("__add__", true)
+	if h.sr.title != "Add role (review):" {
+		t.Fatalf("expected known-role dropdown, got %q", h.sr.title)
+	}
+	h.sr.onSel(rolePromptValueCustom, true)
+	h.ir.onSub(bad, true)
+}
+
+func assertRoleAddCancelAtomicity(t *testing.T) {
+	t.Helper()
+	cfg := templateCatalogFixture()
+	h := newTemplateMenuHarness(t, cfg)
+	h.openConfigTemplatesPath(t)
+	h.sr.onSel("review", true)
+	h.sr.onSel(orchTplActionEdit, true)
+	h.sr.onSel("roles", true)
+	origRoles := len(h.sr.options)
+
+	// Cancel at known-role dropdown.
+	h.sr.onSel("__add__", true)
+	h.sr.onSel("", false)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Cancel at custom role name input.
+	h.sr.onSel("__add__", true)
+	h.sr.onSel(rolePromptValueCustom, true)
+	h.ir.onSub("", false)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Invalid and duplicate custom role names rejected without adding partial role.
+	for _, bad := range []string{"", " leading", "trailing ", "has space", "a:b", "worker"} {
+		openAddDropdownForCustomName(t, h, bad)
+		assertHubWithoutRole(t, h, "temp-role", origRoles)
+	}
+
+	// Cancel at model picker.
+	openAddDropdownForCustomName(t, h, "temp-role")
+	h.sr.onSel("", false)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Unknown model at model picker.
+	openAddDropdownForCustomName(t, h, "temp-role")
+	h.sr.onSel("nonexistent-model", true)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Cancel at thinking picker AFTER picking a valid model: still no partial role.
+	openAddDropdownForCustomName(t, h, "temp-role")
+	h.sr.onSel("m2", true)
+	if h.sr.title != "Role thinking level (temp-role):" {
+		t.Fatalf("expected thinking picker, got %q", h.sr.title)
+	}
+	h.sr.onSel("", false)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Cancel at prompt preset step AFTER valid model + thinking: still no partial role.
+	openAddDropdownForCustomName(t, h, "temp-role")
+	h.sr.onSel("m2", true)
+	h.sr.onSel("medium", true)
+	if h.sr.title != "Role prompt (temp-role):" {
+		t.Fatalf("expected role prompt preset selector after thinking, got %q", h.sr.title)
+	}
+	h.sr.onSel("", false)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Cancel inside Custom prompt input also adds nothing.
+	openAddDropdownForCustomName(t, h, "temp-role")
+	h.sr.onSel("m2", true)
+	h.sr.onSel("medium", true)
+	h.sr.onSel(rolePromptValueCustom, true)
+	h.ir.onSub("should not be saved", false)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Complete add returns to roles list (already on roles list -> stays on list).
+	driveAddRole(t, h, "temp-role", "m2", "medium")
+	if findSelectorOption(h.sr.options, "role:temp-role") == nil {
+		t.Fatal("completed role add missing from roles list")
+	}
+	if cfg.Orchestrator.Templates["review"].Roles["temp-role"].Model != "" {
+		t.Fatal("uncommitted role leaked into live template map")
+	}
+	if h.rec.totalWrites() != 0 {
+		t.Fatal("draft role operations wrote to config")
+	}
+}
+
 func TestConfigMenu_AtomicModelAndThinkingSelectionRules(t *testing.T) {
 	t.Run("thinking vocabulary matches AllThinkingLevels and inherit clears", func(t *testing.T) {
-		items, inheritVal := templateThinkingItems()
-		if inheritVal != inheritClearValue || items[0].Value != inheritClearValue {
-			t.Fatalf("first thinking item must be non-empty inheritClearValue: %+v", items)
-		}
-		want := []string{inheritClearValue}
-		for _, lvl := range internal.AllThinkingLevels() {
-			want = append(want, string(lvl))
-		}
-		if got := selectorValues(items); !reflect.DeepEqual(got, want) {
-			t.Fatalf("thinking options = %v, want %v", got, want)
-		}
-
-		// Drive each level through role editor thinking selector on draft.
-		cfg := templateCatalogFixture()
-		h := newTemplateMenuHarness(t, cfg)
-		h.openConfigTemplatesPath(t)
-		h.sr.onSel("review", true)
-		h.sr.onSel(orchTplActionEdit, true)
-		h.sr.onSel("role:worker", true)
-
-		for _, lvl := range append([]string{inheritClearValue}, "off", "minimal", "low", "medium", "high", "xhigh") {
-			h.sr.onSel("thinking", true)
-			if h.sr.title != "Role thinking level (worker):" {
-				t.Fatalf("thinking selector title = %q", h.sr.title)
-			}
-			h.sr.onSel(lvl, true)
-			wantLvl := lvl
-			if lvl == inheritClearValue {
-				wantLvl = ""
-			}
-			got := findSelectorOption(h.sr.options, "thinking").Description
-			wantDesc := thinkingLabel(wantLvl)
-			if got != wantDesc {
-				t.Errorf("after selecting %q description = %q, want %q", lvl, got, wantDesc)
-			}
-			// Verify stored draft value (not just description).
-			// Re-open thinking picker to check `current` highlight matches stored value.
-			h.sr.onSel("thinking", true)
-			if h.sr.current != thinkingPickerCurrent(wantLvl) {
-				t.Errorf("stored draft ThinkingLevel current = %q, want %q", h.sr.current, thinkingPickerCurrent(wantLvl))
-			}
-			h.sr.onSel("", false) // cancel thinking picker leaves value intact
-			if got2 := findSelectorOption(h.sr.options, "thinking").Description; got2 != wantDesc {
-				t.Errorf("cancelled thinking picker changed draft value: %q", got2)
-			}
-		}
-		// Live config still untouched and zero writes.
-		if cfg.Orchestrator.Templates["review"].Roles["worker"].ThinkingLevel != "high" || h.rec.totalWrites() != 0 {
-			t.Error("thinking edits touched live config or wrote before Save")
-		}
+		assertThinkingVocabularyAndDraftIsolation(t)
 	})
-
 	t.Run("unknown model rejected via direct emit and __other__ custom input without catalog upsert", func(t *testing.T) {
-		cfg := templateCatalogFixture()
-		modelsBefore := append([]config.ModelConfig(nil), cfg.Models...)
-		h := newTemplateMenuHarness(t, cfg)
-		h.openConfigTemplatesPath(t)
-		h.sr.onSel("review", true)
-		h.sr.onSel(orchTplActionEdit, true)
-		h.sr.onSel("role:orchestrator", true)
-
-		// Cancel model picker: no change.
-		h.sr.onSel("model", true)
-		h.sr.onSel("", false)
-		if got := findSelectorOption(h.sr.options, "model").Description; got != "p1/m1" {
-			t.Fatalf("cancelled model picker changed model: %q", got)
-		}
-
-		// Direct unknown model value (even if UI didn't list it): rejected.
-		drainFlashes(t, h.ctx)
-		h.sr.onSel("model", true)
-		h.sr.onSel("ghost-model", true)
-		flashes := drainFlashes(t, h.ctx)
-		if !flashesContain(flashes, "not configured") || !flashesContain(flashes, "Models") {
-			t.Errorf("unknown model flash missing explanation: %v", flashes)
-		}
-		if got := findSelectorOption(h.sr.options, "model").Description; got != "p1/m1" {
-			t.Errorf("unknown model altered draft binding to %q", got)
-		}
-		if !reflect.DeepEqual(cfg.Models, modelsBefore) || h.rec.totalWrites() != 0 {
-			t.Fatal("unknown model upserted model catalog or wrote config")
-		}
-
-		// __other__ custom typed model flow also refuses unknown model without touching draft.
-		h.sr.onSel("model", true)
-		h.sr.onSel("__other__", true)
-		if h.sr.title != "Select provider:" {
-			t.Fatalf("expected Select provider after __other__, got %q", h.sr.title)
-		}
-		h.sr.onSel("p2", true)
-		if h.ir.prompt != "Model string:" {
-			t.Fatalf("expected Model string input for custom model, got %q", h.ir.prompt)
-		}
-		drainFlashes(t, h.ctx)
-		h.ir.onSub("custom-unconfigured-wire", true)
-		if !flashesContain(drainFlashes(t, h.ctx), "not configured") {
-			t.Fatal("custom unknown model did not explain missing catalog configuration")
-		}
-		if got := findSelectorOption(h.sr.options, "model").Description; got != "p1/m1" {
-			t.Errorf("custom unknown model altered draft binding to %q", got)
-		}
-		if !reflect.DeepEqual(cfg.Models, modelsBefore) {
-			t.Fatal("custom model path silently added model to cfg.Models")
-		}
+		assertUnknownModelRejectedWithoutUpsert(t)
 	})
-
-	t.Run("cancel at name, model, or thinking never leaves partial role in draft", func(t *testing.T) {
-		cfg := templateCatalogFixture()
-		h := newTemplateMenuHarness(t, cfg)
-		h.openConfigTemplatesPath(t)
-		h.sr.onSel("review", true)
-		h.sr.onSel(orchTplActionEdit, true)
-		origRoles := len(h.sr.options)
-
-		// Cancel at role name.
-		h.sr.onSel("__add_role__", true)
-		h.ir.onSub("", false)
-		assertHubWithoutRole(t, h, "temp-role", origRoles)
-
-		// Invalid and duplicate role names rejected without adding partial role.
-		for _, bad := range []string{"", " leading", "trailing ", "has space", "a:b", "worker"} {
-			h.sr.onSel("__add_role__", true)
-			h.ir.onSub(bad, true)
-			assertHubWithoutRole(t, h, "temp-role", origRoles)
-		}
-
-		// Cancel at model picker.
-		h.sr.onSel("__add_role__", true)
-		h.ir.onSub("temp-role", true)
-		h.sr.onSel("", false)
-		assertHubWithoutRole(t, h, "temp-role", origRoles)
-
-		// Unknown model at model picker.
-		h.sr.onSel("__add_role__", true)
-		h.ir.onSub("temp-role", true)
-		h.sr.onSel("nonexistent-model", true)
-		assertHubWithoutRole(t, h, "temp-role", origRoles)
-
-		// Cancel at thinking picker AFTER picking a valid model: still no partial role.
-		h.sr.onSel("__add_role__", true)
-		h.ir.onSub("temp-role", true)
-		h.sr.onSel("m2", true)
-		if h.sr.title != "Role thinking level (temp-role):" {
-			t.Fatalf("expected thinking picker, got %q", h.sr.title)
-		}
-		h.sr.onSel("", false)
-		assertHubWithoutRole(t, h, "temp-role", origRoles)
-
-		// Complete add then remove draft role; zero writes and live unchanged.
-		driveAddRole(t, h, "temp-role", "m2", "medium")
-		if findSelectorOption(h.sr.options, "role:temp-role") == nil {
-			t.Fatal("completed role add missing from draft hub")
-		}
-		if cfg.Orchestrator.Templates["review"].Roles["temp-role"].Model != "" {
-			t.Fatal("uncommitted role leaked into live template map")
-		}
-		if h.rec.totalWrites() != 0 {
-			t.Fatal("draft role operations wrote to config")
-		}
+	t.Run("cancel at name, model, thinking, or prompt never leaves partial role in draft", func(t *testing.T) {
+		assertRoleAddCancelAtomicity(t)
 	})
 }
 
 func assertHubWithoutRole(t *testing.T, h *templateMenuHarness, roleName string, wantLen int) {
 	t.Helper()
-	if !strings.Contains(h.sr.title, "template ") {
-		t.Fatalf("expected template hub after cancelled/invalid add step, got %q (prompt %q)", h.sr.title, h.ir.prompt)
+	if !strings.HasPrefix(h.sr.title, "Template roles (") {
+		t.Fatalf("expected template roles list after cancelled/invalid add step, got %q (prompt %q)", h.sr.title, h.ir.prompt)
 	}
 	if findSelectorOption(h.sr.options, "role:"+roleName) != nil {
-		t.Fatalf("partial role %q leaked into draft hub", roleName)
+		t.Fatalf("partial role %q leaked into draft roles list", roleName)
 	}
 	if len(h.sr.options) != wantLen {
-		t.Fatalf("hub option count changed from %d to %d after cancelled add", wantLen, len(h.sr.options))
+		t.Fatalf("roles list option count changed from %d to %d after cancelled add", wantLen, len(h.sr.options))
 	}
 }
 
@@ -226,10 +277,12 @@ func TestConfigMenu_CancellationCausesZeroWritesEverywhere(t *testing.T) {
 		{"cancel edit hub after draft changes", func(h *templateMenuHarness) {
 			h.sr.onSel("review", true)
 			h.sr.onSel(orchTplActionEdit, true)
+			h.sr.onSel("roles", true)
 			h.sr.onSel("role:worker", true)
 			h.sr.onSel("thinking", true)
 			h.sr.onSel("off", true)
 			h.sr.onSel("back", true)
+			h.sr.onSel(":done", true)
 			h.sr.onSel("__cancel__", true)
 		}},
 		{"escape edit hub after draft changes", func(h *templateMenuHarness) {
@@ -256,19 +309,26 @@ func TestConfigMenu_CancellationCausesZeroWritesEverywhere(t *testing.T) {
 		{"cancel role sub prompts", func(h *templateMenuHarness) {
 			h.sr.onSel("review", true)
 			h.sr.onSel(orchTplActionEdit, true)
+			h.sr.onSel("roles", true)
 			h.sr.onSel("role:worker", true)
 			for _, field := range []string{"prompt", "tools", "context_window", "max_tokens"} {
 				h.sr.onSel(field, true)
+				if field == "prompt" {
+					h.sr.onSel("", false) // cancel prompt preset selector discards
+					continue
+				}
 				h.ir.onSub("999", false) // ok=false must discard input
 			}
 			h.sr.onSel("thinking", true)
 			h.sr.onSel(inheritClearValue, true) // draft thinking now ""
 			h.sr.onSel("back", true)
+			h.sr.onSel(":done", true)
 			h.sr.onSel("", false) // escape hub -> discard all draft changes
 		}},
 		{"cancel new template create flow after draft built", func(h *templateMenuHarness) {
 			h.sr.onSel(orchTplActionNew, true)
 			h.ir.onSub("should-never-exist", true)
+			h.sr.onSel(":done", true)
 			h.sr.onSel("hub", true)
 			driveAddRole(t, h, "worker", "m2", "high")
 			h.sr.onSel("__cancel__", true)
@@ -277,9 +337,16 @@ func TestConfigMenu_CancellationCausesZeroWritesEverywhere(t *testing.T) {
 			h.sr.onSel(orchTplActionNew, true)
 			h.ir.onSub("", false)
 		}},
+		{"escape create roles list before topology", func(h *templateMenuHarness) {
+			h.sr.onSel(orchTplActionNew, true)
+			h.ir.onSub("never-roles", true)
+			addRoleOnCurrentRoleList(t, h.sr, h.ir, "executor", "m2", "low")
+			h.sr.onSel("", false)
+		}},
 		{"cancel new template at topology prompt", func(h *templateMenuHarness) {
 			h.sr.onSel(orchTplActionNew, true)
 			h.ir.onSub("temp-id", true)
+			h.sr.onSel(":done", true)
 			h.sr.onSel("", false)
 		}},
 	}
@@ -311,36 +378,51 @@ func TestConfigMenu_DefaultSetClearAndDeleteConfirmationFlows(t *testing.T) {
 	h := newTemplateMenuHarness(t, cfg)
 	h.openConfigTemplatesPath(t)
 
+	driveDefaultPickerSetZeta(t, h)
+	driveDetailClearZetaDefault(t, h)
+	driveZetaDeleteConfirmAndHistoryBack(t, h)
+}
+
+func driveDefaultPickerSetZeta(t *testing.T, h *templateMenuHarness) {
+	t.Helper()
 	// Set default via list Default template row.
 	h.sr.onSel(orchTplActionDefault, true)
 	if h.sr.title != "Default template:" {
 		t.Fatalf("default picker title = %q", h.sr.title)
 	}
-	if got := selectorValues(h.sr.options); !reflect.DeepEqual(got, []string{"alpha", "review", "zeta", orchTplClearDefault}) {
+	if got := selectorValues(h.sr.options); !reflect.DeepEqual(got, []string{"alpha", "default", "review", "zeta", ":customized", orchTplClearDefault}) {
 		t.Fatalf("default picker options = %v", got)
 	}
 	h.sr.onSel("zeta", true)
 	if h.cfg.Orchestrator.DefaultTemplate != "zeta" || h.rec.totalWrites() != 1 {
 		t.Fatalf("set default failed: default=%q writes=%d", h.cfg.Orchestrator.DefaultTemplate, h.rec.totalWrites())
 	}
-	if h.sr.title != "Orchestrator templates:" || !strings.Contains(findSelectorOption(h.sr.options, "zeta").Label, "default") {
+	zetaIt := findSelectorOption(h.sr.options, "zeta")
+	if h.sr.title != "Orchestrator templates:" || zetaIt == nil || !strings.Contains(zetaIt.Label, "default") {
 		t.Errorf("template list not refreshed with new default: %+v", h.sr.options)
 	}
+}
 
+func driveDetailClearZetaDefault(t *testing.T, h *templateMenuHarness) {
+	t.Helper()
 	// Clear default via detail button.
 	h.sr.onSel("zeta", true)
 	defRow := findSelectorOption(h.sr.options, orchTplActionDefault)
-	if defRow.Label != "Clear default template" {
-		t.Fatalf("detail default action label = %q, want Clear default template", defRow.Label)
+	if defRow == nil || defRow.Label != "Clear default template" {
+		t.Fatalf("detail default action label wrong: %+v", defRow)
 	}
 	h.sr.onSel(orchTplActionDefault, true)
 	if h.cfg.Orchestrator.DefaultTemplate != "" || h.rec.totalWrites() != 2 {
 		t.Fatalf("clear default failed: default=%q writes=%d", h.cfg.Orchestrator.DefaultTemplate, h.rec.totalWrites())
 	}
-	if findSelectorOption(h.sr.options, orchTplActionDefault).Label != "Set as default template" {
+	afterIt := findSelectorOption(h.sr.options, orchTplActionDefault)
+	if afterIt == nil || afterIt.Label != "Set as default template" {
 		t.Error("detail label did not update after clearing default")
 	}
+}
 
+func driveZetaDeleteConfirmAndHistoryBack(t *testing.T, h *templateMenuHarness) {
+	t.Helper()
 	// Delete confirmation cancel -> yes deletes and lands on list.
 	h.sr.onSel(orchTplActionDelete, true)
 	h.sr.onSel("no", true)
@@ -374,10 +456,12 @@ func TestConfigMenu_FailedSaveLeavesPriorStateAndAllowsRetry(t *testing.T) {
 	h.openConfigTemplatesPath(t)
 	h.sr.onSel("review", true)
 	h.sr.onSel(orchTplActionEdit, true)
+	h.sr.onSel("roles", true)
 	h.sr.onSel("role:worker", true)
 	h.sr.onSel("thinking", true)
 	h.sr.onSel("off", true)
 	h.sr.onSel("back", true)
+	h.sr.onSel(":done", true)
 
 	drainFlashes(t, h.ctx)
 	h.sr.onSel("__save__", true)
@@ -391,10 +475,12 @@ func TestConfigMenu_FailedSaveLeavesPriorStateAndAllowsRetry(t *testing.T) {
 	if !reflect.DeepEqual(cfg.Orchestrator, before.Orchestrator) {
 		t.Fatal("failed save changed live orchestrator config")
 	}
-	// Draft preserved on hub so user can retry without losing edits: worker thinking still off in hub summary.
+	// Draft preserved on failed save so user can retry: worker thinking still off in draft roles list.
+	h.sr.onSel("roles", true)
 	if opt := findSelectorOption(h.sr.options, "role:worker"); opt == nil || !strings.Contains(opt.Description, "off") {
 		t.Errorf("draft edits lost after failed save: %+v", opt)
 	}
+	h.sr.onSel(":done", true)
 
 	// Retry succeeds once writer recovers.
 	rec.saveErr = nil
@@ -417,163 +503,184 @@ func TestConfigMenu_FailedSaveLeavesPriorStateAndAllowsRetry(t *testing.T) {
 	}
 }
 
+func newTemplateCRUDRealEnv(t *testing.T) (*config.Config, string, string, *config.CascadeLoader) {
+	t.Helper()
+	seed := templateCatalogFixture()
+	homeDir := t.TempDir()
+	projectDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	homePath := filepath.Join(homeDir, ".goa", "config.yaml")
+
+	payload := map[string]any{
+		"theme":            "dark",
+		"custom_unrelated": map[string]any{"keep": "yes"},
+		"providers":        seed.Providers,
+		"models":           seed.Models,
+		"orchestrator":     seed.Orchestrator,
+	}
+	data, err := yaml.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestConfig(t, homePath, "# unrelated-header-comment\n"+string(data))
+
+	loader := config.NewCascadeLoader(projectDir, "", nil)
+	loaded, err := loader.Load()
+	if err != nil {
+		t.Fatalf("initial Load: %v", err)
+	}
+	loaded.ActiveModel = "session-m" // match fixture expectation explicitly
+	return loaded, homePath, projectDir, loader
+}
+
 func TestTemplateCRUDPersistsYAMLAndHonorsHigherLayerOverrides(t *testing.T) {
-	newRealEnv := func(t *testing.T) (*config.Config, string, string, *config.CascadeLoader) {
-		t.Helper()
-		seed := templateCatalogFixture()
-		homeDir := t.TempDir()
-		projectDir := t.TempDir()
-		t.Setenv("HOME", homeDir)
-		t.Setenv("USERPROFILE", homeDir)
-		homePath := filepath.Join(homeDir, ".goa", "config.yaml")
+	t.Run("create update default delete preserve unrelated YAML and round trip", runTemplateCRUDRoundTripCase)
+	t.Run("project layer default_template override is reported honestly", runProjectDefaultOverrideReportedCase)
+	t.Run("deleting project-defined template reports override and keeps effective entry", runDeleteProjectTemplateOverrideCase)
+}
 
-		payload := map[string]any{
-			"theme":            "dark",
-			"custom_unrelated": map[string]any{"keep": "yes"},
-			"providers":        seed.Providers,
-			"models":           seed.Models,
-			"orchestrator":     seed.Orchestrator,
-		}
-		data, err := yaml.Marshal(payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeTestConfig(t, homePath, "# unrelated-header-comment\n"+string(data))
+func driveYAMLTemplateCreateAndEdit(t *testing.T, h *templateMenuHarness) {
+	h.sr.onSel(orchTplActionNew, true)
+	h.ir.onSub("yaml-tmpl", true)
+	h.sr.onSel(":done", true)
+	h.sr.onSel("hub", true)
+	driveAddRole(t, h, "worker", "m2", "high")
+	h.sr.onSel("__save__", true)
 
-		loader := config.NewCascadeLoader(projectDir, "", nil)
-		loaded, err := loader.Load()
-		if err != nil {
-			t.Fatalf("initial Load: %v", err)
+	// Update it via detail edit.
+	h.sr.onSel("yaml-tmpl", true)
+	h.sr.onSel(orchTplActionEdit, true)
+	h.sr.onSel("roles", true)
+	h.sr.onSel("role:worker", true)
+	h.sr.onSel("prompt", true)
+	h.sr.onSel(rolePromptValueCustom, true)
+	h.ir.onSub("persisted prompt text", true)
+	h.sr.onSel("back", true)
+	h.sr.onSel(":done", true)
+	h.sr.onSel("__save__", true)
+}
+
+func assertYAMLPreservedAfterEdit(t *testing.T, homePath string) {
+	t.Helper()
+	rawAfterEdit, err := os.ReadFile(homePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeText := string(rawAfterEdit)
+	for _, want := range []string{"unrelated-header-comment", "theme: dark", "custom_unrelated", "keep: \"yes\"", "yaml-tmpl", "persisted prompt text"} {
+		if !strings.Contains(homeText, want) {
+			t.Errorf("home YAML missing %q after CRUD:\n%s", want, homeText)
 		}
-		loaded.ActiveModel = "session-m" // match fixture expectation explicitly
-		return loaded, homePath, projectDir, loader
+	}
+}
+
+func assertYAMLTemplatePersistedAfterReload(t *testing.T, ctx core.Context, loader *config.CascadeLoader) {
+	t.Helper()
+	if _, err := setDefaultOrchestratorTemplateByID(ctx, "yaml-tmpl"); err != nil {
+		t.Fatalf("set default: %v", err)
+	}
+	reloaded, err := loader.Load()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if reloaded.Orchestrator.DefaultTemplate != "yaml-tmpl" ||
+		reloaded.Orchestrator.Templates["yaml-tmpl"].Roles["worker"].Prompt != "persisted prompt text" {
+		t.Fatalf("reloaded config missing persisted changes: default=%q roles=%+v",
+			reloaded.Orchestrator.DefaultTemplate, reloaded.Orchestrator.Templates["yaml-tmpl"].Roles)
+	}
+}
+
+func assertYAMLTemplateDeletedAndClean(t *testing.T, ctx core.Context, loader *config.CascadeLoader, homePath string) {
+	t.Helper()
+	if _, err := deleteOrchestratorTemplateByID(ctx, "yaml-tmpl"); err != nil {
+		t.Fatalf("delete default: %v", err)
+	}
+	rawAfterDel, err := os.ReadFile(homePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawAfterDel), "default_template:") {
+		t.Errorf("default_template key not removed from home YAML on delete:\n%s", rawAfterDel)
+	}
+	if !strings.Contains(string(rawAfterDel), "custom_unrelated") || !strings.Contains(string(rawAfterDel), "unrelated-header-comment") {
+		t.Errorf("unrelated YAML not preserved after delete:\n%s", rawAfterDel)
+	}
+	reloaded2, err := loader.Load()
+	if err != nil {
+		t.Fatalf("reload after delete: %v", err)
+	}
+	if _, ok := reloaded2.Orchestrator.Templates["yaml-tmpl"]; ok || reloaded2.Orchestrator.DefaultTemplate != "" {
+		t.Errorf("reloaded config still has deleted template or default: %+v", reloaded2.Orchestrator)
+	}
+}
+
+func runTemplateCRUDRoundTripCase(t *testing.T) {
+	cfg, homePath, _, loader := newTemplateCRUDRealEnv(t)
+	h := newTemplateMenuHarnessWithSaver(t, cfg, loader)
+	h.openConfigTemplatesPath(t)
+
+	driveYAMLTemplateCreateAndEdit(t, h)
+	assertYAMLPreservedAfterEdit(t, homePath)
+	assertYAMLTemplatePersistedAfterReload(t, *h.ctx, loader)
+	assertYAMLTemplateDeletedAndClean(t, *h.ctx, loader, homePath)
+}
+
+func runProjectDefaultOverrideReportedCase(t *testing.T) {
+	_, _, projectDir, loader := newTemplateCRUDRealEnv(t)
+	writeTestConfig(t, filepath.Join(projectDir, ".goa", "config.yaml"), "orchestrator:\n  default_template: alpha\n")
+	loaded, err := loader.Load()
+	if err != nil {
+		t.Fatalf("Load with project override: %v", err)
+	}
+	if loaded.Orchestrator.DefaultTemplate != "alpha" {
+		t.Fatalf("expected project default alpha, got %q", loaded.Orchestrator.DefaultTemplate)
 	}
 
-	t.Run("create update default delete preserve unrelated YAML and round trip", func(t *testing.T) {
-		cfg, homePath, _, loader := newRealEnv(t)
-		h := newTemplateMenuHarnessWithSaver(t, cfg, loader)
-		h.openConfigTemplatesPath(t)
+	h := newTemplateMenuHarnessWithSaver(t, loaded, loader)
+	overridden, err := setDefaultOrchestratorTemplateByID(*h.ctx, "review")
+	if err != nil {
+		t.Fatalf("set default to home: %v", err)
+	}
+	if !overridden {
+		t.Fatal("expected overridden=true when project default_template still wins")
+	}
+	if loaded.Orchestrator.DefaultTemplate != "alpha" {
+		t.Errorf("effective DefaultTemplate falsely reported as %q, want project override alpha", loaded.Orchestrator.DefaultTemplate)
+	}
 
-		// Create through shared editor and save.
-		h.sr.onSel(orchTplActionNew, true)
-		h.ir.onSub("yaml-tmpl", true)
-		h.sr.onSel("hub", true)
-		driveAddRole(t, h, "worker", "m2", "high")
-		h.sr.onSel("__save__", true)
+	// Through UI: warning flash mentions higher-precedence layer.
+	drainFlashes(t, h.ctx)
+	h.menu.openOrchestratorDefaultTemplate()
+	h.sr.onSel("review", true)
+	flashes := drainFlashes(t, h.ctx)
+	if !flashesContain(flashes, "higher-precedence") {
+		t.Errorf("override warning flash missing: %v", flashes)
+	}
+}
 
-		// Update it via detail edit.
-		h.sr.onSel("yaml-tmpl", true)
-		h.sr.onSel(orchTplActionEdit, true)
-		h.sr.onSel("role:worker", true)
-		h.sr.onSel("prompt", true)
-		h.ir.onSub("persisted prompt text", true)
-		h.sr.onSel("back", true)
-		h.sr.onSel("__save__", true)
+func runDeleteProjectTemplateOverrideCase(t *testing.T) {
+	_, _, projectDir, loader := newTemplateCRUDRealEnv(t)
+	tmplYAML := "orchestrator:\n  templates:\n    alpha:\n      topology: fanout\n      roles:\n        worker:\n          provider: p1\n          model: m1\n"
+	writeTestConfig(t, filepath.Join(projectDir, ".goa", "config.yaml"), tmplYAML)
+	loaded, err := loader.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, ok := loaded.Orchestrator.Templates["alpha"]; !ok {
+		t.Fatal("expected project alpha in merged templates")
+	}
 
-		rawAfterEdit, err := os.ReadFile(homePath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		homeText := string(rawAfterEdit)
-		for _, want := range []string{"unrelated-header-comment", "theme: dark", "custom_unrelated", "keep: \"yes\"", "yaml-tmpl", "persisted prompt text"} {
-			if !strings.Contains(homeText, want) {
-				t.Errorf("home YAML missing %q after CRUD:\n%s", want, homeText)
-			}
-		}
-
-		// Set default to yaml-tmpl, reload from disk, verify persisted.
-		if _, err := setDefaultOrchestratorTemplateByID(*h.ctx, "yaml-tmpl"); err != nil {
-			t.Fatalf("set default: %v", err)
-		}
-		reloaded, err := loader.Load()
-		if err != nil {
-			t.Fatalf("reload: %v", err)
-		}
-		if reloaded.Orchestrator.DefaultTemplate != "yaml-tmpl" ||
-			reloaded.Orchestrator.Templates["yaml-tmpl"].Roles["worker"].Prompt != "persisted prompt text" {
-			t.Fatalf("reloaded config missing persisted changes: default=%q roles=%+v",
-				reloaded.Orchestrator.DefaultTemplate, reloaded.Orchestrator.Templates["yaml-tmpl"].Roles)
-		}
-
-		// Delete default template: default_template key removed in home YAML, unrelated keys kept.
-		if _, err := deleteOrchestratorTemplateByID(*h.ctx, "yaml-tmpl"); err != nil {
-			t.Fatalf("delete default: %v", err)
-		}
-		rawAfterDel, _ := os.ReadFile(homePath)
-		if strings.Contains(string(rawAfterDel), "default_template:") {
-			t.Errorf("default_template key not removed from home YAML on delete:\n%s", rawAfterDel)
-		}
-		if !strings.Contains(string(rawAfterDel), "custom_unrelated") || !strings.Contains(string(rawAfterDel), "unrelated-header-comment") {
-			t.Errorf("unrelated YAML not preserved after delete:\n%s", rawAfterDel)
-		}
-		reloaded2, err := loader.Load()
-		if err != nil {
-			t.Fatalf("reload after delete: %v", err)
-		}
-		if _, ok := reloaded2.Orchestrator.Templates["yaml-tmpl"]; ok {
-			t.Error("reloaded config still has deleted template")
-		}
-		if reloaded2.Orchestrator.DefaultTemplate != "" {
-			t.Error("reloaded config still has cleared default_template")
-		}
-	})
-
-	t.Run("project layer default_template override is reported honestly", func(t *testing.T) {
-		_, _, projectDir, loader := newRealEnv(t)
-		writeTestConfig(t, filepath.Join(projectDir, ".goa", "config.yaml"), "orchestrator:\n  default_template: alpha\n")
-		loaded, err := loader.Load()
-		if err != nil {
-			t.Fatalf("Load with project override: %v", err)
-		}
-		if loaded.Orchestrator.DefaultTemplate != "alpha" {
-			t.Fatalf("expected project default alpha, got %q", loaded.Orchestrator.DefaultTemplate)
-		}
-
-		h := newTemplateMenuHarnessWithSaver(t, loaded, loader)
-		overridden, err := setDefaultOrchestratorTemplateByID(*h.ctx, "review")
-		if err != nil {
-			t.Fatalf("set default to home: %v", err)
-		}
-		if !overridden {
-			t.Fatal("expected overridden=true when project default_template still wins")
-		}
-		if loaded.Orchestrator.DefaultTemplate != "alpha" {
-			t.Errorf("effective DefaultTemplate falsely reported as %q, want project override alpha", loaded.Orchestrator.DefaultTemplate)
-		}
-
-		// Through UI: warning flash mentions higher-precedence layer.
-		drainFlashes(t, h.ctx)
-		h.menu.openOrchestratorDefaultTemplate()
-		h.sr.onSel("review", true)
-		flashes := drainFlashes(t, h.ctx)
-		if !flashesContain(flashes, "higher-precedence") {
-			t.Errorf("override warning flash missing: %v", flashes)
-		}
-	})
-
-	t.Run("deleting project-defined template reports override and keeps effective entry", func(t *testing.T) {
-		_, _, projectDir, loader := newRealEnv(t)
-		tmplYAML := "orchestrator:\n  templates:\n    alpha:\n      topology: fanout\n      roles:\n        worker:\n          provider: p1\n          model: m1\n"
-		writeTestConfig(t, filepath.Join(projectDir, ".goa", "config.yaml"), tmplYAML)
-		loaded, err := loader.Load()
-		if err != nil {
-			t.Fatalf("Load: %v", err)
-		}
-		if _, ok := loaded.Orchestrator.Templates["alpha"]; !ok {
-			t.Fatal("expected project alpha in merged templates")
-		}
-
-		overridden, err := deleteOrchestratorTemplateByID(core.Context{Config: loaded, ConfigSaver: loader}, "alpha")
-		if err != nil {
-			t.Fatalf("delete alpha: %v", err)
-		}
-		if !overridden {
-			t.Fatal("expected overridden=true when project still provides deleted template")
-		}
-		if _, ok := loaded.Orchestrator.Templates["alpha"]; !ok {
-			t.Error("effective in-memory catalog falsely dropped project-provided template")
-		}
-	})
+	overridden, err := deleteOrchestratorTemplateByID(core.Context{Config: loaded, ConfigSaver: loader}, "alpha")
+	if err != nil {
+		t.Fatalf("delete alpha: %v", err)
+	}
+	if !overridden {
+		t.Fatal("expected overridden=true when project still provides deleted template")
+	}
+	if _, ok := loaded.Orchestrator.Templates["alpha"]; !ok {
+		t.Error("effective in-memory catalog falsely dropped project-provided template")
+	}
 }
 
 func TestTemplateDeleteDoesNotAlterExistingRunBindings(t *testing.T) {

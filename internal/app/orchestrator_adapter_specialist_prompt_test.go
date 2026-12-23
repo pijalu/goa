@@ -128,8 +128,11 @@ func TestRuntimeAgentFactory_AgentConfigCarriesRolePromptAndBinding(t *testing.T
 	}
 
 	orch := f.agentConfig("orchestrator", "glm-5-4")
-	if orch.SystemPrompt != "" {
-		t.Errorf("orchestrator system prompt should be left to the pool; got %q", orch.SystemPrompt)
+	if orch.SystemPrompt == "" || !strings.Contains(orch.SystemPrompt, "Workflow stages") {
+		t.Errorf("orchestrator system prompt must carry coordinator workflow; got %q", orch.SystemPrompt)
+	}
+	if !orch.ExactAllowedTools {
+		t.Errorf("orchestrator must use ExactAllowedTools so read-only defaults never fall back to all pool tools")
 	}
 	if orch.ProviderID != "zai" {
 		t.Errorf("orchestrator provider = %q, want zai", orch.ProviderID)
@@ -166,8 +169,10 @@ func TestRuntimeAgentFactory_AgentConfigCarriesRoleInstructions(t *testing.T) {
 	if strings.Contains(coder.SystemPrompt, "go test") {
 		t.Errorf("role instructions leaked into another role: %q", coder.SystemPrompt)
 	}
-	if orch := f.agentConfig("orchestrator", "m"); orch.SystemPrompt != "" {
-		t.Errorf("orchestrator system prompt should be left to the pool; got %q", orch.SystemPrompt)
+	if orch := f.agentConfig("orchestrator", "m"); orch.SystemPrompt == "" ||
+		strings.Contains(orch.SystemPrompt, "Your role instructions:") ||
+		strings.Contains(orch.SystemPrompt, "Your coordinator role instructions") {
+		t.Errorf("orchestrator must get its own coordinator prompt without adopting tester instructions; got %q", orch.SystemPrompt)
 	}
 }
 

@@ -267,36 +267,148 @@ overlays — there is no separate web-only template syntax.
 * **Slash commands**: submit `/orchestrate` commands in the page's input line just
   like terminal commands (the browser sends key descriptors and the server
   session runs the command):
-  * `/orchestrate` — action menu (`new`, `resume`, `delete`, `list`)
+  * `/orchestrate` (or `/orchestrator`) — bare interactive direct flow: opens the
+    `Orchestration template:` picker, then prompts for the objective in the page
+    input, then starts the run on the active session model for `model: main` roles.
+    There is no intermediate action menu.
+  * `/orchestrate:manage` — opens `Orchestrate manage:` (new, templates, roles,
+    entry_role, resume, list, delete, browser, steer) as an overlay. Use the colon
+    form: space-only `/orchestrate manage` is not resolved by the slash router.
   * `/orchestrate:new` — opens the `Orchestration template:` picker (interactive
     host: `goa server` provides selector and input prompts)
   * `/orchestrate:template:<id>` or `/orchestrate :template:<id>` or
     `/orchestrate:new:template=<id>,objective=<text>` — start with an explicit
-    template (skips the picker, prompts for `objective` if omitted)
+    template (skips the picker, prompts for `objective` if omitted). Free-form
+    template IDs (`ValidateOrchestratorTemplateID`: 1–64 runes, no leading or
+    trailing whitespace, first rune Unicode letter or digit, remaining runes
+    letters, digits, ASCII space, `.`, `_`, or `-`; case-sensitive) work inline:
+    `/orchestrate:template:My orchestrator`,
+    `/orchestrate:template:My orchestrator,topology=fanout`,
+    `/orchestrate:template=My orchestrator`, and
+    `/orchestrate:new:template=My orchestrator,topology=pipeline`
   * `/orchestrate:resume:id=<run-id>`, `/orchestrate:list`,
     `/orchestrate:steer:id=all,message=<text>`, `/orchestrate:delete:id=<id>,confirm=true`
-  Space-only forms (`/orchestrate new hub ...`) fail because the router splits on
-  `:` only.
-* **Picker and wizard overlays**: `Orchestration template:` and the template draft
-  wizard (`Template ID`, `Template topology:`, role editor, `Save template`,
-  `Cancel`) render as capturing overlays in the page (in the `blocks` plane they
-  appear in the live grid/overlay area; `goa attach` shows the same cells). Page
-  keys (`press` / typing characters, `Enter`, `Escape`, `Ctrl+C`) drive them
-  exactly like terminal keys — see [HOTKEYS.md](HOTKEYS.md).
-* **Saving templates**: picking `+ New template` in the picker or opening
-  `/config` → `Orchestrator` → `Templates` uses the shared draft editor. A save
-  writes `$GOA_HOME/.goa/config.yaml` (or `~/.goa/config.yaml` on the **server
-  host**) only on explicit `Save template` confirmation and returns to the picker
-  preselecting the new template **without** starting a run. Cancel or `Escape`
-  writes nothing and starts nothing. Provider+model are chosen together from the
-  server's configured `models:`; template roles require `model` and `provider`,
-  and `fanout`/`pipeline` require at least one non-`orchestrator` role.
-* **Template runs**: template roles use their own configured provider, model,
-  and thinking level; selecting a template never changes the session's active
-  model (`(provider) model` in the status band stays on the session's active
-  model). On `run_started`, provenance and `resolved_config` are persisted under
+  Space-only forms (`/orchestrate new hub ...`, `/orchestrate list`) fail because
+  the router splits on `:` only (keep the `:` before the template token for
+  spaced IDs). Tab completions in the page offer clean `template:<id>` entries
+  only (no `::` or placeholder rows) and cross spaces when a real completion
+  candidate still matches the whole command prefix up to the cursor:
+  `/orchestrate:template:My ` then typing `orche` and pressing `Tab` yields
+  `/orchestrate:template:My orchestrator` once, while
+  `/orchestrate:new:objective=Fix race condition` completes only `condition`.
+  Built-in template `default` (`orchestrator`, `executor`, `reviewer` on
+  `model: main`, adapted prompts, `entry_role: orchestrator`, read-only reviewer
+  tools) is included unless a user `default` template overrides it.
+* **Picker and wizard overlays**: `Orchestration template:` and the roles-first
+  template draft wizard (`Template ID:`, then `Template roles (<id>):` with a
+  `Continue` row, then `Template topology:`, then the `New template <id>:` hub
+  with `Save template` and `Cancel`) render as capturing overlays in the page
+  (in the `blocks` plane they appear in the live grid/overlay area; `goa attach`
+  shows the same cells). Page keys (`press` / typing characters, `Enter`,
+  `Escape`, `Ctrl+C`) drive them exactly like terminal keys — see
+  [HOTKEYS.md](HOTKEYS.md). Printable `+`, `-`, and `e` act as hotkeys only when
+  the selector filter is empty (otherwise they type into the filter): `+` opens
+  creation in template pickers/lists, the global role add flow in `Orchestrator
+  roles:`, and the known-role dropdown in `Template roles (<id>):`. `-` (with
+  empty filter) or `Delete` (works with any filter text) on a user template asks
+  `Delete template <id>?` and on a global role asks `Remove role <name>?`, while
+  on draft role rows removes the role from the in-memory draft immediately.
+  `e` on a role row (`Editable`) opens `Edit role <name>:` (global) or
+  `Role <name>:` (draft); `Backspace` only edits the filter. Non-deletable rows
+  (built-in non-overridden `default`, action rows, `+ Add role`, `Continue`/`Done`,
+  legacy row) ignore `-`/`Delete`.
+* **Roles-first creation and role editing in WebUI**: picking `+ New template` or
+  pressing `+` (empty filter) in the picker, or opening `/config` → `Orchestrator`
+  → `Templates`, uses the shared draft editor. `Template ID:` is validated by
+  `ValidateOrchestratorTemplateID` (and must not already exist in
+  `Orchestrator.Templates`; invalid input flashes and re-prompts). `Template
+  roles (<id>):` (`roleListItems`) lists draft role rows plus `NonDeletable`
+  `+ Add role` and `Continue` (during initial creation) or `Done` (from the hub
+  `Roles` row). `+` (or `+ Add role`) opens the known-role dropdown `Add role
+  (<id>):`:
+  * `orchestrator`, `reviewer`, `executor` entries (labels = keys, descriptions =
+    associated preset prompt previews), omitting preset keys already in the draft
+    (case-insensitive match);
+  * configured global roles not already in the draft (description shows their
+    model binding and prompt summary);
+  * `Custom role name…`, which first asks `Role name:` (`ValidateOrchestratorRoleName`:
+    no whitespace or `:/\`, canonicalized lowercase).
+  Adding any role buffers `Role model (<name>):` → `Role thinking level
+  (<name>):` → `Role prompt (<role>):` and commits to `draft.Roles` only on the
+  final step; cancelling any sub-step returns to `Template roles (<id>):` with
+  nothing added. Selecting a role row or pressing `e` opens `Role <name>:` with
+  `Model & provider`, `Thinking level`, `Instructions / prompt`, `Allowed tools`,
+  `Context window`, `Max tokens`, `Remove role` (confirmed), and `Back to roles
+  list`. Nothing is written until `Save template`.
+* **Model & provider and prompt presets in WebUI**: `Model & provider` uses the
+  shared atomic picker (`Role model (<name>):`) against the **server's**
+  configured `models:` plus `main`: `main (same as default — active session
+  model)` first, then catalog models, then `— other model —` (provider picker →
+  provider model list or custom model input). `resolveCatalogRoleModel` accepts
+  only `main` (from the `main` row, provider cleared to `""`) or a `models[].id`
+  from the server's `models:` list and never upserts into `models:`; an unknown model ID flashes an
+  error on the server session and leaves the role unchanged. There is no
+  separate free-text Provider row. `Role prompt (<role>):` offers `orchestration`
+  (preset key `orchestrator`), `reviewer`, and `executor` presets — rendered with
+  the actual role name and reusing the built-in role prompt plus reviewer
+  checklist / coding-posture sections (preset templates overridable under the
+  server host's `<prompts.dir>/orchestrate/`) — plus `Keep current prompt` (when
+  non-empty), `Custom prompt…` (`Custom role prompt (<role>):` text input), and
+  `(no extra prompt)`. Choosing a preset on a new role with empty `allowed_tools`
+  suggests read-only tools for `reviewer`.
+* **Saving templates**: A save writes `$GOA_HOME/.goa/config.yaml` (or
+  `~/.goa/config.yaml` on the **server host**) only on explicit `Save template`
+  confirmation (one validated candidate orchestrator write) and returns to the
+  picker preselecting the new template **without** starting a run. Cancel or
+  `Escape` on `Template ID:`, `Template roles (<id>):` (initial creation), or
+  `Template topology:` aborts creation and writes nothing; `Cancel`/Esc on the
+  hub discards draft edits and returns to the opener without saving. Non-`main`
+  template roles require `model` (a `models[].id`) and matching `provider`, and
+  `fanout`/`pipeline` require at least one role other than `orchestrator`.
+* **Default template and `customized` model wizard in WebUI**: opening `/config`
+  → `Orchestrator` → `Templates` and picking `Default template` on `Orchestrator
+  templates:` opens `Default template:` with sorted effective template IDs,
+  `customized`, and `(none)`. Picking an ID or `(none)` writes `default_template`
+  once via `setDefaultOrchestratorTemplateByID` (home config on the **server
+  host**). Picking `customized` opens a model-customization wizard on base =
+  `default_template` when valid in effective templates, else built-in `default`:
+  `Customize models (<baseID>):` (per-role rows commit `Role model (<name>):` and
+  `Role thinking level (<name>):` together; `same as default for all roles` sets
+  every role to `main` with empty provider in the wizard draft; `Review & save…`
+  and `Cancel`), then a multiline `Review & save models (<baseID>):` summary with
+  `Save as <baseID> user override & set default`, `Save as new template & set
+  default`, `Save as new template only`, `Back to bindings`, and `Cancel`. New
+  template IDs are validated and must not exist in
+  `EffectiveOrchestratorTemplates`. Each save is one `saveOrchestratorTemplateDraft`
+  write on the server host; failure stays on Review, success returns back, and a
+  higher-precedence project/local override flashes a warning and reopens
+  `Default template:`. Cancel/`Escape` reopens `Default template:` without
+  touching `m.history`. Customizing models never changes the browser session's
+  `active_model` or `active_provider`.
+* **Template runs**: non-`main` template roles use their own configured provider,
+  model, and thinking level; `model: main` roles resolve to the session's active
+  model at run start on a cloned run configuration. Selecting a template never
+  changes the session's `active_model` or `active_provider`. On `run_started`,
+  provenance and `resolved_config` are persisted under
   `<project>/.goa/orchestrator/<run-id>/events.jsonl`; later template edits or
   deletion do not affect resumed runs.
+* **Run view, footer, browser, and Escape in the page**:
+  * The main chat streams labelled agent blocks and the footer keeps line 1
+    (workdir/git branch left, mode badge right) plus per-role rows (work spinner
+    next to busy role label, right-aligned `(provider) model • level` and
+    per-provider quota from the server host's provider-quota plugin).
+  * Pressing `Escape` in the page sends key `Escape` (`\x1b`) to the server TUI.
+    Even when the completion popup is open, `Escape` closes the popup **and**
+    stops running models (main turn, orchestration runtime, foreground
+    orchestrator), flashing `⏹ orchestration stop requested (Esc)` and reporting
+    cancelled runs/agents as `cancelled` (not `crashed`).
+  * `/orchestrate:browser` (or `browser` in `Orchestrate manage:`) renders a
+    centered, exact-width two-pane box with aligned borders and its `loaded …`
+    footer inside the box. Use `↑`/`↓` to select a run; press `q`, `Escape`, or
+    `Ctrl+C` to close it.
+  * `/orchestrate` non-interactive guard: bare `/orchestrate` in a host without
+    picker/input prompts prints usage; `goa server` sessions are interactive and
+    provide both prompts.
 * **CLI resume**: `goa --orchestrate <run-id>` runs in a separate headless
   process on the server host (it is not a browser command) and only resumes
   existing runs.

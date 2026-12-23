@@ -26,6 +26,14 @@ type AgentConfig struct {
 	Temperature     float64
 	ReasoningEffort agentic.ReasoningEffort
 	AllowedTools    []string // if non-empty, restrict available tools to these names
+	// ExactAllowedTools, when true, applies AllowedTools verbatim even when
+	// empty: an empty list then yields ZERO pool tools instead of all pool
+	// tools. Used by orchestration coordinators whose default allow-list is
+	// the read-only pool tools (which may be empty in a minimal pool).
+	ExactAllowedTools bool
+	// IdleSummarize, when non-nil, overrides the pool's inherited idle-summarize
+	// policy for this role (nil keeps CompressionConfigFor settings).
+	IdleSummarize *agentic.IdleSummarizeConfig
 }
 
 // AgentPool lazily creates and caches agents for different roles.
@@ -291,7 +299,7 @@ func (p *AgentPool) GetOrCreate(role string) (*agentic.Agent, error) {
 func (p *AgentPool) CreateEphemeralAgent(role string, cfg AgentConfig) (*agentic.Agent, error) {
 	systemPrompt := p.resolveSystemPrompt(role, cfg)
 	mdl := p.resolveRoleModel(cfg)
-	tools := p.baseToolsForRole(role, cfg.AllowedTools)
+	tools := p.baseToolsForConfig(role, cfg)
 	ac := p.assembleConfig(mdl, cfg, systemPrompt, tools, false)
 	return agentic.NewAgent(ac), nil
 }
@@ -402,6 +410,9 @@ func (p *AgentPool) assembleConfig(mdl provider.Model, cfg AgentConfig, systemPr
 	ac.StickyProvider = p.stickyProvider
 	p.mu.Unlock()
 	p.inheritGoaConfig(&ac, cfg)
+	if cfg.IdleSummarize != nil {
+		ac.ContextCompression.IdleSummarize = *cfg.IdleSummarize
+	}
 	return ac
 }
 
@@ -446,6 +457,15 @@ func (p *AgentPool) toolsForRole(role string, allowed []string) []agentic.Tool {
 		})
 	}
 	return result
+}
+
+// baseToolsForConfig applies cfg.AllowedTools for CreateEphemeralAgent, honoring
+// ExactAllowedTools so an explicit empty allow-list grants zero pool tools.
+func (p *AgentPool) baseToolsForConfig(role string, cfg AgentConfig) []agentic.Tool {
+	if cfg.ExactAllowedTools && len(cfg.AllowedTools) == 0 {
+		return []agentic.Tool{}
+	}
+	return p.baseToolsForRole(role, cfg.AllowedTools)
 }
 
 // baseToolsForRole returns the allow-listed tool set WITHOUT the workflow and

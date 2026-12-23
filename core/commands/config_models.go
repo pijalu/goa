@@ -67,27 +67,6 @@ func (m *configMenu) selectModelPageForProviderFull(title, current string, onSel
 	})
 }
 
-// selectModelPageFullCallback is the callback-only form of selectModelPageFull
-// for multi-step wizards (such as the template editor) that render their own
-// next screen in onResult. It never calls m.returnTo or m.back() and never
-// mutates m.history, so the parent screen is not rendered a second time before
-// onResult runs (which would stack two capturing overlays). It invokes onResult
-// exactly once: (modelID, providerID, true) on a choice, ("", "", false) on
-// cancel (including cancelling any sub-step).
-func (m *configMenu) selectModelPageFullCallback(title, current string, onResult func(modelID, providerID string, ok bool)) {
-	m.ctx.SelectOption(title, configuredModelPickerItems(m.ctx.Config), current, func(selected string, ok bool) {
-		if !ok || selected == "" {
-			onResult("", "", false)
-			return
-		}
-		if selected == "__other__" {
-			m.pickOtherModelCallback(onResult, "")
-			return
-		}
-		onResult(selected, providerIDForModel(m.ctx.Config, selected), true)
-	})
-}
-
 func (m *configMenu) pickOtherModelCallback(onResult func(string, string, bool), knownProviderID string) {
 	if knownProviderID != "" {
 		m.pickProviderModelCallback(knownProviderID, "", onResult)

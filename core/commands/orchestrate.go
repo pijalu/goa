@@ -42,10 +42,12 @@ type OrchestrateCommand struct {
 	SelectAgentTab func(key string) (label string, ok bool)
 }
 
-func (c *OrchestrateCommand) Name() string      { return "orchestrate" }
-func (c *OrchestrateCommand) Aliases() []string { return []string{"orch", "orchestration"} }
+func (c *OrchestrateCommand) Name() string { return "orchestrate" }
+func (c *OrchestrateCommand) Aliases() []string {
+	return []string{"orch", "orchestration", "orchestrator"}
+}
 func (c *OrchestrateCommand) ShortHelp() string {
-	return "Run a multi-agent orchestration (hub/fanout/pipeline or :template:<id>)"
+	return "Run a multi-agent orchestration (bare /orchestrate or :template:<id>; manage with :manage)"
 }
 func (c *OrchestrateCommand) LongHelp() string { return help.LongHelp(c.Name()) }
 
@@ -79,7 +81,19 @@ func (c *OrchestrateCommand) Run(ctx core.Context, args []string) error {
 	}
 	switch in.Subcommand {
 	case "":
-		return c.showMenu(ctx)
+		if isInteractive(ctx) {
+			return c.runNewInteractive(ctx, OrchestrateInput{})
+		}
+		return c.usage(ctx)
+	case "manage":
+		return c.showManageMenu(ctx)
+	default:
+		return c.runSubcommand(ctx, in)
+	}
+}
+
+func (c *OrchestrateCommand) runSubcommand(ctx core.Context, in OrchestrateInput) error {
+	switch in.Subcommand {
 	case "new":
 		return c.runNewInteractive(ctx, in)
 	case "list":
@@ -102,10 +116,12 @@ func (c *OrchestrateCommand) Run(ctx core.Context, args []string) error {
 
 func (c *OrchestrateCommand) usage(ctx core.Context) error {
 	writeStr(ctx, "Usage:\n")
+	writeStr(ctx, "  /orchestrate (or /orchestrator)   Select template → objective → run (active session model for model: main roles).\n")
+	writeStr(ctx, "  /orchestrate:manage              Open orchestration management (new/templates/roles/entry role/resume/list/delete/browser/steer).\n")
 	writeStr(ctx, "  /orchestrate:template:xyz        New run using template xyz (literal :template:xyz marker).\n")
 	writeStr(ctx, "  /orchestrate:new:template=xyz[,topology=hub][,name=alias][,objective=<text>]\n")
 	writeStr(ctx, "  /orchestrate:new:[topology=hub][,name=alias][,objective=<text>]\n")
-	writeStr(ctx, "  Template selection never changes the active session model. Aliases: /orch, /orchestration.\n")
+	writeStr(ctx, "  Template selection never changes the active session model. Aliases: /orch, /orchestration, /orchestrator.\n")
 	writeStr(ctx, "  /orchestrate:list\n")
 	writeStr(ctx, "  /orchestrate:resume:id=<run-id>\n")
 	writeStr(ctx, "  /orchestrate:delete:id=<run-id|*>[,confirm=true]\n")
@@ -121,33 +137,78 @@ func isInteractive(ctx core.Context) bool {
 	return ctx.SelectOptionFunc != nil && ctx.ShowInputFunc != nil
 }
 
-func (c *OrchestrateCommand) showMenu(ctx core.Context) error {
+// showManageMenu renders management actions under /orchestrate:manage (and
+// /orchestrate manage when invoked through argument parsing). Bare interactive
+// /orchestrate and /orchestrator go straight to template selection instead.
+func (c *OrchestrateCommand) showManageMenu(ctx core.Context) error {
 	if !isInteractive(ctx) {
 		return c.usage(ctx)
 	}
 	items := []tui.SelectorItem{
-		{Value: "new", Label: "new", Description: "start a new orchestration"},
-		{Value: "resume", Label: "resume", Description: "resume an existing run"},
-		{Value: "delete", Label: "delete", Description: "delete a run or all runs"},
-		{Value: "list", Label: "list", Description: "list all runs"},
+		{Value: "new", Label: "new", Description: "start a new orchestration (template → objective → run)", PreserveOrder: true, NonDeletable: true},
+		{Value: "templates", Label: "templates", Description: "manage orchestration templates and built-in default", PreserveOrder: true, NonDeletable: true},
+		{Value: "roles", Label: "roles", Description: "manage global roles (name / provider / model / thinking / prompt / tools)", PreserveOrder: true, NonDeletable: true},
+		{Value: "entry_role", Label: "request role (entry_role)", Description: "choose the role that receives the user objective", PreserveOrder: true, NonDeletable: true},
+		{Value: "resume", Label: "resume", Description: "resume an existing run", PreserveOrder: true, NonDeletable: true},
+		{Value: "list", Label: "list", Description: "list all runs", PreserveOrder: true, NonDeletable: true},
+		{Value: "delete", Label: "delete", Description: "delete a run or all runs", PreserveOrder: true, NonDeletable: true},
+		{Value: "browser", Label: "browser", Description: "open the orchestrator browser overlay", PreserveOrder: true, NonDeletable: true},
+		{Value: "steer", Label: "steer", Description: "steer a live agent or role", PreserveOrder: true, NonDeletable: true},
 	}
-	ctx.SelectOption("Orchestrate:", items, "", func(selected string, ok bool) {
-		if !ok || selected == "" {
-			return
-		}
-		in := OrchestrateInput{Subcommand: selected}
-		switch selected {
-		case "new":
-			c.runNewInteractive(ctx, in)
-		case "resume":
-			c.runResumeInteractive(ctx, in)
-		case "delete":
-			c.runDeleteInteractive(ctx, in)
-		case "list":
-			c.runListInteractive(ctx)
-		}
+	ctx.SelectOption("Orchestrate manage:", items, "", func(selected string, ok bool) {
+		c.onManageMenuSelected(ctx, selected, ok)
 	})
 	return nil
+}
+
+// manageConfigOpeners maps manage-menu keys to config sub-page methods (method
+// expressions keep the mapping declarative without per-item closures).
+var manageConfigOpeners = map[string]func(*configMenu){
+	"templates":  (*configMenu).openOrchestratorTemplates,
+	"roles":      (*configMenu).openOrchestratorRoles,
+	"entry_role": (*configMenu).openOrchestratorEntryRole,
+}
+
+func (c *OrchestrateCommand) onManageMenuSelected(ctx core.Context, selected string, ok bool) {
+	if !ok || selected == "" {
+		return
+	}
+	if openPage, found := manageConfigOpeners[selected]; found {
+		c.openManageConfigPage(ctx, openPage)
+		return
+	}
+	if err := c.runManageAction(ctx, selected); err != nil {
+		flashStr(ctx, err.Error())
+	}
+}
+
+func (c *OrchestrateCommand) runManageAction(ctx core.Context, selected string) error {
+	in := OrchestrateInput{Subcommand: selected}
+	switch selected {
+	case "new":
+		return c.runNewInteractive(ctx, in)
+	case "resume":
+		return c.runResumeInteractive(ctx, in)
+	case "delete":
+		return c.runDeleteInteractive(ctx, in)
+	case "list":
+		return c.runListInteractive(ctx)
+	case "browser":
+		return c.runBrowser(ctx)
+	case "steer":
+		return c.runSteerInteractive(ctx, in)
+	}
+	return nil
+}
+
+// openManageConfigPage opens a config sub-page on a standalone menu stack whose
+// single parent is this management menu, so Escape returns cleanly to
+// "Orchestrate manage:" instead of a /config root page.
+func (c *OrchestrateCommand) openManageConfigPage(ctx core.Context, openPage func(*configMenu)) {
+	m := newConfigMenu(ctx)
+	m.history = []func(){func() { _ = c.showManageMenu(ctx) }}
+	m.current = nil
+	openPage(m)
 }
 
 func (c *OrchestrateCommand) runNewInteractive(ctx core.Context, in OrchestrateInput) error {
@@ -416,8 +477,9 @@ func (c *OrchestrateCommand) startResolvedNew(ctx core.Context, in OrchestrateIn
 	rt.SetName(name)
 	rt.SetProvenance(res.Source, res.Template)
 
-	if _, exists := oCfg.Roles["orchestrator"]; !exists && topology == config.OrchestratorTopologyHub {
-		flashStr(ctx, "Note: hub topology works best with an 'orchestrator' role; running fanout-style fallback.\n")
+	entryRole := config.ResolveEntryRole(oCfg, oCfg.Roles)
+	if _, exists := oCfg.Roles[entryRole]; !exists && topology == config.OrchestratorTopologyHub {
+		flashStr(ctx, fmt.Sprintf("Note: hub topology works best with an %q entry role; running fanout-style fallback.\n", entryRole))
 	}
 
 	if c.GoalMode != nil {
@@ -792,7 +854,29 @@ func (c *OrchestrateCommand) handleOrchEvent(ctx core.Context, rt *orchestrator.
 // system-role follow-up for this.
 func emitAgentFinished(ctx core.Context, ev orchestrator.Event) {
 	outcome := stringValOr(ev.Payload, "outcome", "done")
-	ctx.InterAgent("system", "user", fmt.Sprintf("■ %s %s", ev.Role, outcome))
+	if outcome == "cancelled" {
+		ctx.InterAgent("system", "user", fmt.Sprintf("■ %s cancelled", ev.Role))
+		return
+	}
+	msg := fmt.Sprintf("■ %s %s", ev.Role, outcome)
+	if outcome != "ok" {
+		if reason := agentFailureReason(ev.Payload); reason != "" {
+			msg += ": " + reason
+		}
+	}
+	ctx.InterAgent("system", "user", msg)
+}
+
+// agentFailureReason extracts a concise non-ok outcome explanation from the
+// event payload so crashes like MissingSessionID are visible in chat instead
+// of a bare "■ executor crashed".
+func agentFailureReason(p map[string]any) string {
+	for _, k := range []string{"error", "reason"} {
+		if s := strings.TrimSpace(stringValOr(p, k, "")); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func emitRunFinished(ctx core.Context, rt *orchestrator.Runtime, ev orchestrator.Event) {
@@ -800,6 +884,9 @@ func emitRunFinished(ctx core.Context, rt *orchestrator.Runtime, ev orchestrator
 	status := "finished"
 	if !ok {
 		status = "finished with errors"
+	}
+	if boolValOr(ev.Payload, "cancelled", false) {
+		status = "cancelled"
 	}
 	ctx.Flash("■ orchestration " + rt.NameOrID() + " " + status)
 	for _, r := range rt.Snapshot() {
@@ -835,6 +922,7 @@ var orchestrateSubcommands = []struct {
 	value, desc string
 }{
 	{"new", "start a new run: /orchestrate:new:[template=<id>|:template:<id>][,topology=...][,name=...][,objective=...]"},
+	{"manage", "open orchestration management: /orchestrate:manage (new/templates/roles/entry_role/resume/list/delete/browser/steer)"},
 	{"list", "list all runs"},
 	{"resume", "resume a run: /orchestrate:resume:id=<run-id>"},
 	{"delete", "delete: /orchestrate:delete:id=<run-id|*>[,confirm=true]"},

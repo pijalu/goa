@@ -345,7 +345,14 @@ func (e *Editor) handleCompletionInput(data string) bool {
 			e.exitSearchMode()
 			return true
 		}
+		// Close the popup AND run OnEscape (same as handleControlKeys when no
+		// popup is open): otherwise an open completion menu swallows ESC and a
+		// running orchestration / model turn keeps going.
 		e.clearCompletion()
+		if e.OnEscape != nil {
+			cb := e.OnEscape
+			e.queueCallback(func() { cb() })
+		}
 		return true
 	}
 	return false

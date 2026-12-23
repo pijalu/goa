@@ -31,14 +31,19 @@ type OrchestratorConfig struct {
 // OrchestratorTemplate is a named topology plus a complete role map. The map
 // key in OrchestratorConfig.Templates is the template identity.
 type OrchestratorTemplate struct {
-	Topology string                      `yaml:"topology" json:"topology"`
-	Roles    map[string]OrchestratorRole `yaml:"roles" json:"roles"`
+	Topology  string                      `yaml:"topology" json:"topology"`
+	Roles     map[string]OrchestratorRole `yaml:"roles" json:"roles"`
+	EntryRole string                      `yaml:"entry_role,omitempty" json:"entry_role,omitempty"`
 }
 
 // Clone returns a deep copy of the orchestrator section, including role tools
 // and per-model pool maps.
 func (c OrchestratorConfig) Clone() OrchestratorConfig {
 	out := c
+	if c.Defaults.IdleSummarizeSeconds != nil {
+		v := *c.Defaults.IdleSummarizeSeconds
+		out.Defaults.IdleSummarizeSeconds = &v
+	}
 	out.Roles = cloneOrchestratorRoles(c.Roles)
 	out.Templates = make(map[string]OrchestratorTemplate, len(c.Templates))
 	if c.Templates == nil {
@@ -58,7 +63,7 @@ func (c OrchestratorConfig) Clone() OrchestratorConfig {
 
 // Clone returns a deep copy of a named template.
 func (t OrchestratorTemplate) Clone() OrchestratorTemplate {
-	return OrchestratorTemplate{Topology: t.Topology, Roles: cloneOrchestratorRoles(t.Roles)}
+	return OrchestratorTemplate{Topology: t.Topology, Roles: cloneOrchestratorRoles(t.Roles), EntryRole: t.EntryRole}
 }
 
 func cloneOrchestratorRoles(roles map[string]OrchestratorRole) map[string]OrchestratorRole {
@@ -100,7 +105,8 @@ type OrchestratorRole struct {
 	// system prompt so the team/reporting contract is kept. A user override
 	// file <prompts dir>/orchestrate/roles/<role>.md is used when this is empty
 	// (the inline prompt wins when both exist). Applies to specialist roles;
-	// the reserved "orchestrator" role keeps the hub orchestrator prompt.
+	// the request-receiving role (defaults.entry_role or "orchestrator") gets
+	// the hub orchestrator prompt with Prompt appended as instructions.
 	Prompt string `yaml:"prompt,omitempty" json:"prompt,omitempty"`
 }
 
@@ -112,9 +118,11 @@ type OrchestratorPoolConfig struct {
 
 // OrchestratorDefaultsConfig holds default topology selection for new runs.
 type OrchestratorDefaultsConfig struct {
-	Topology        string `yaml:"topology" json:"topology"`
-	RunTimeout      string `yaml:"run_timeout,omitempty" json:"run_timeout,omitempty"`           // per-run absolute wall-clock budget, e.g. "1h"; empty/invalid falls back to 1h
-	ActivityTimeout string `yaml:"activity_timeout,omitempty" json:"activity_timeout,omitempty"` // reset while events flow; empty/invalid falls back to 2m
+	Topology             string `yaml:"topology" json:"topology"`
+	EntryRole            string `yaml:"entry_role,omitempty" json:"entry_role,omitempty"`                         // hub request-receiving role; empty or missing role falls back to "orchestrator"
+	RunTimeout           string `yaml:"run_timeout,omitempty" json:"run_timeout,omitempty"`                       // per-run absolute wall-clock budget, e.g. "1h"; empty/invalid falls back to 1h
+	ActivityTimeout      string `yaml:"activity_timeout,omitempty" json:"activity_timeout,omitempty"`             // reset while events flow; empty/invalid falls back to 2m
+	IdleSummarizeSeconds *int   `yaml:"idle_summarize_seconds,omitempty" json:"idle_summarize_seconds,omitempty"` // idle wait before summarize compression (default 300 = 5m; explicit 0 disables)
 }
 
 // GoalsConfig controls the durable goal subsystem.

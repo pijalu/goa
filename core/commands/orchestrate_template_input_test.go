@@ -148,7 +148,11 @@ func TestParseOrchestrateInputTemplateErrors(t *testing.T) {
 		{"extra component on key colon form", []string{"new", "template:xyz:extra"}},
 		{"router split extra trailing component", []string{"", "template", "xyz", "extra"}},
 		{"plural malformed marker", []string{"new", ":templates:xyz"}},
-		{"invalid template id whitespace", []string{"new", "template:has space"}},
+		{"invalid template id comma", []string{"new", "template:has,comma"}},
+		{"invalid template id leading space", []string{"new", "template: leading"}},
+		{"invalid template id trailing space", []string{"new", "template:trailing "}},
+		{"invalid template id inner tab", []string{"new", "template:has\ttab"}},
+		{"invalid template id equals", []string{"new", "template=has=eq"}},
 		{"invalid template id leading dash", []string{"new", ":template:-lead"}},
 		{"duplicate literal markers", []string{"new", ":template:a", ":template:b"}},
 		{"duplicate same id twice", []string{"new", ":template:a", "template:a"}},
@@ -197,6 +201,13 @@ func TestOrchestrateRouterAliasAndColonTemplateForms(t *testing.T) {
 		{"/orch:template:xyz", "orch", OrchestrateInput{Subcommand: "new", Template: "xyz"}},
 		{"/orchestration:template:xyz", "orchestration", OrchestrateInput{Subcommand: "new", Template: "xyz"}},
 		{"/orchestration:new:template=xyz,topology=fanout", "orchestration", OrchestrateInput{Subcommand: "new", Template: "xyz", Topology: "fanout"}},
+		{"/orchestrate:template:My orchestrator", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"/orchestrate:template:My orchestrator,topology=fanout", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "My orchestrator", Topology: "fanout"}},
+		{"/orchestrate::template:My orchestrator", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"/orchestrate:new:template:My orchestrator", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"/orchestrate:template=My orchestrator", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"/orchestrate:new:template=My orchestrator,topology=pipeline", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "My orchestrator", Topology: "pipeline"}},
+		{"/orchestrate:template:Équipe QA,topology=fanout", "orchestrate", OrchestrateInput{Subcommand: "new", Template: "Équipe QA", Topology: "fanout"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.input, func(t *testing.T) {
@@ -221,7 +232,7 @@ func TestOrchestrateRouterAliasAndColonTemplateForms(t *testing.T) {
 func TestOrchestrateCommandAliasMetadataAndHelp(t *testing.T) {
 	cmd := &OrchestrateCommand{}
 	aliases := cmd.Aliases()
-	wantAliases := []string{"orch", "orchestration"}
+	wantAliases := []string{"orch", "orchestration", "orchestrator"}
 	if len(aliases) != len(wantAliases) {
 		t.Fatalf("Aliases() = %v, want %v", aliases, wantAliases)
 	}
@@ -251,6 +262,75 @@ func TestOrchestrateCommandAliasMetadataAndHelp(t *testing.T) {
 	}
 }
 
+func TestParseOrchestrateInputSpacedTemplateForms(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want OrchestrateInput
+	}{
+		{"bare key=value", []string{"new", "template=My orchestrator"}, OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"bare colon token", []string{"new", "template:Refactor v2"}, OrchestrateInput{Subcommand: "new", Template: "Refactor v2"}},
+		{"literal marker token", []string{"new", ":template:My orchestrator"}, OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"bare key plus spaced value", []string{"new", "template", "My orchestrator"}, OrchestrateInput{Subcommand: "new", Template: "My orchestrator"}},
+		{"router split comma tail", []string{"template", "My orchestrator,topology=fanout"}, OrchestrateInput{Subcommand: "new", Template: "My orchestrator", Topology: "fanout"}},
+		{"spaced id plus separate topology key", []string{"template", "My orchestrator", "topology=fanout"}, OrchestrateInput{Subcommand: "new", Template: "My orchestrator", Topology: "fanout"}},
+		{"unicode letters and space", []string{"template=Équipe QA"}, OrchestrateInput{Subcommand: "new", Template: "Équipe QA"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseOrchestrateInput(tc.args)
+			if err != nil {
+				t.Fatalf("parseOrchestrateInput(%q) error: %v", tc.args, err)
+			}
+			if got != tc.want {
+				t.Errorf("parseOrchestrateInput(%q) = %+v, want %+v", tc.args, got, tc.want)
+			}
+		})
+	}
+
+	for _, bad := range []string{"has,comma", " leading", "trailing ", ":leading", "a=b", "a/b", "bad$id", "-lead"} {
+		if _, err := parseOrchestrateInput([]string{"template", bad}); err == nil {
+			t.Errorf("router-split template %q accepted, want error", bad)
+		}
+	}
+}
+
+func TestOrchestrateSpacedTemplateCompletions(t *testing.T) {
+	ctx := core.Context{Config: &config.Config{Orchestrator: config.OrchestratorConfig{
+		Templates: map[string]config.OrchestratorTemplate{
+			"My orchestrator":   {Topology: "hub"},
+			"My orchestrator 2": {Topology: "fanout"},
+			"Équipe QA":         {Topology: "hub"},
+		},
+	}}}
+	cases := []struct {
+		prefix string
+		want   []string
+	}{
+		{"template:My ", []string{"template:My orchestrator", "template:My orchestrator 2"}},
+		{"template:my orchestrator", []string{"template:My orchestrator", "template:My orchestrator 2"}},
+		{"template:My orchestrator 2", []string{"template:My orchestrator 2"}},
+		{"new:template:My ", []string{"new:template:My orchestrator", "new:template:My orchestrator 2"}},
+		{"template:", []string{"template:My orchestrator", "template:My orchestrator 2", "template:default", "template:Équipe QA"}},
+	}
+	for _, tc := range cases {
+		got := orchestrateArgCompletions(ctx, tc.prefix)
+		var vals []string
+		for _, c := range got {
+			vals = append(vals, c.Value)
+		}
+		if len(vals) != len(tc.want) {
+			t.Errorf("orchestrateArgCompletions(%q) = %v, want %v", tc.prefix, vals, tc.want)
+			continue
+		}
+		for i := range vals {
+			if vals[i] != tc.want[i] {
+				t.Errorf("orchestrateArgCompletions(%q)[%d] = %q, want %q", tc.prefix, i, vals[i], tc.want[i])
+			}
+		}
+	}
+}
+
 func TestOrchestrateTemplateCompletions(t *testing.T) {
 	ctx := core.Context{Config: &config.Config{Orchestrator: config.OrchestratorConfig{
 		Templates: map[string]config.OrchestratorTemplate{
@@ -261,57 +341,140 @@ func TestOrchestrateTemplateCompletions(t *testing.T) {
 	}}}
 	cmd := &OrchestrateCommand{}
 
-	t.Run("root offers literal form and sorted IDs", func(t *testing.T) {
+	// assertCleanCompletions enforces the B1 contract on any completion list:
+	// no `::` separators, no leading `:`, no bare `template:` / `:template:`
+	// placeholders, no duplicate values, and every template entry names an
+	// existing template ID.
+	assertCleanCompletions := func(label string, comps []core.ArgCompletion, wantOnlyTemplates bool) {
+		t.Helper()
+		assertCleanOrchTemplateCompletions(t, ctx.Config, label, comps, wantOnlyTemplates)
+	}
+
+	t.Run("root offers clean subcommands and template:<id> entries", func(t *testing.T) {
 		comps := cmd.CompleteArgs(ctx, "")
 		vals := orchCompletionValues(comps)
 		if !sort.StringsAreSorted(vals) {
 			t.Errorf("completions not sorted: %v", vals)
 		}
-		for _, want := range []string{"new", ":template:", ":template:alpha", ":template:beta", ":template:zeta"} {
+		assertCleanCompletions("root", comps, false)
+		for _, want := range []string{"new", "manage", "list", "resume", "delete", "steer", "tab", "browser", "template:alpha", "template:beta", "template:default", "template:zeta"} {
 			if !orchContainsString(vals, want) {
 				t.Errorf("root completions missing %q: %v", want, vals)
 			}
 		}
 	})
 
-	t.Run("literal prefix returns literal template entries sorted", func(t *testing.T) {
-		got := orchCompletionValues(cmd.CompleteArgs(ctx, ":template:"))
-		want := []string{":template:", ":template:alpha", ":template:beta", ":template:zeta"}
-		if strings.Join(got, "|") != strings.Join(want, "|") {
-			t.Errorf("CompleteArgs(:template:) = %v, want %v", got, want)
-		}
-	})
-
-	t.Run("template: prefix returns template entries sorted", func(t *testing.T) {
-		got := orchCompletionValues(cmd.CompleteArgs(ctx, "template:"))
-		want := []string{"template:", "template:alpha", "template:beta", "template:zeta"}
-		if strings.Join(got, "|") != strings.Join(want, "|") {
-			t.Errorf("CompleteArgs(template:) = %v, want %v", got, want)
-		}
-	})
-
-	t.Run("new subcommand scope offers template: and literal forms", func(t *testing.T) {
-		for _, p := range []string{"new:", "new"} {
+	t.Run("template, template:, and legacy colon forms return only existing templates", func(t *testing.T) {
+		want := []string{"template:alpha", "template:beta", "template:default", "template:zeta"}
+		for _, p := range []string{"template", "template:", ":template:", ":template", "::template:"} {
 			comps := cmd.CompleteArgs(ctx, p)
-			vals := orchCompletionValues(comps)
-			hasTemplateKey := false
-			for _, v := range vals {
-				if strings.Contains(v, "template:") {
-					hasTemplateKey = true
+			assertCleanCompletions(p, comps, true)
+			got := orchCompletionValues(comps)
+			if strings.Join(got, "|") != strings.Join(want, "|") {
+				t.Errorf("CompleteArgs(%q) = %v, want %v", p, got, want)
+			}
+		}
+	})
+
+	t.Run("template ID prefix filters to matching existing templates", func(t *testing.T) {
+		got := orchCompletionValues(cmd.CompleteArgs(ctx, "template:al"))
+		if len(got) != 1 || got[0] != "template:alpha" {
+			t.Errorf("CompleteArgs(template:al) = %v, want [template:alpha]", got)
+		}
+		if got := cmd.CompleteArgs(ctx, "template:unknown"); len(got) != 0 {
+			t.Errorf("unknown template prefix must return no entries, got %v", got)
+		}
+	})
+
+	t.Run("new subcommand scope offers clean new:template:<id> forms", func(t *testing.T) {
+		got := orchCompletionValues(cmd.CompleteArgs(ctx, "new:"))
+		want := []string{"new:template:alpha", "new:template:beta", "new:template:default", "new:template:zeta"}
+		assertCleanCompletions("new:", cmd.CompleteArgs(ctx, "new:"), true)
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("CompleteArgs(new:) = %v, want %v", got, want)
+		}
+		gotNew := orchCompletionValues(cmd.CompleteArgs(ctx, "new"))
+		assertCleanCompletions("new", cmd.CompleteArgs(ctx, "new"), false)
+		if !orchContainsString(gotNew, "new") || !orchContainsString(gotNew, "new:template:alpha") {
+			t.Errorf("CompleteArgs(new) missing new or new:template:alpha: %v", gotNew)
+		}
+	})
+
+	t.Run("nil config and empty user catalog propose only built-in template entry and no placeholders", func(t *testing.T) {
+		for _, cctx := range []core.Context{{}, {Config: &config.Config{}}} {
+			for _, p := range []string{"", "template", "template:", ":template:", "new:"} {
+				comps := cmd.CompleteArgs(cctx, p)
+				assertCleanCompletions("empty catalog "+p, comps, p == "template" || strings.Contains(p, "template:"))
+				for _, c := range comps {
+					if !strings.Contains(c.Value, "template") {
+						continue
+					}
+					wantBuiltin := "template:default"
+					if p == "new:" {
+						wantBuiltin = "new:template:default"
+					}
+					if c.Value != wantBuiltin {
+						t.Errorf("empty user catalog proposed non-built-in template entry %q for %q", c.Value, p)
+					}
 				}
 			}
-			if !hasTemplateKey {
-				t.Errorf("CompleteArgs(%q) missing template: form: %v", p, vals)
-			}
 		}
 	})
 
-	t.Run("nil config still offers literal template form", func(t *testing.T) {
-		got := orchCompletionValues((&OrchestrateCommand{}).CompleteArgs(core.Context{}, ":template:"))
-		if len(got) != 1 || got[0] != ":template:" {
-			t.Errorf("nil config completions = %v, want [:template:]", got)
+	t.Run("parser still accepts legacy and space-separated template forms", func(t *testing.T) {
+		for _, args := range [][]string{
+			{":template:alpha"}, {"template:alpha"}, {"template", "alpha"},
+			{"new", "template:alpha"}, {"new", ":template:alpha"}, {"new", "template", "alpha"},
+			{"", "template", "alpha"},
+		} {
+			in, err := parseOrchestrateInput(args)
+			if err != nil || in.Subcommand != "new" || in.Template != "alpha" {
+				t.Errorf("parseOrchestrateInput(%q) = %+v err=%v, want new template alpha", args, in, err)
+			}
 		}
 	})
+}
+
+func assertCleanOrchTemplateCompletions(t *testing.T, cfg *config.Config, label string, comps []core.ArgCompletion, wantOnlyTemplates bool) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, c := range comps {
+		assertCleanOrchCompletionValue(t, cfg, label, c, wantOnlyTemplates, seen)
+	}
+}
+
+func assertCleanOrchCompletionValue(t *testing.T, cfg *config.Config, label string, c core.ArgCompletion, wantOnlyTemplates bool, seen map[string]bool) {
+	t.Helper()
+	v := c.Value
+	if strings.Contains(v, "::") || strings.HasPrefix(v, ":") {
+		t.Errorf("%s: unclean value %q (must have no `::` and no leading colon)", label, v)
+	}
+	if v == "template:" || v == ":template:" || v == "template" {
+		t.Errorf("%s: bare placeholder row %q must not be proposed", label, v)
+	}
+	if strings.Contains(c.Description, "select an orchestration template") || strings.Contains(c.Description, "select a template for") {
+		t.Errorf("%s: placeholder description on %q: %q", label, v, c.Description)
+	}
+	if seen[v] {
+		t.Errorf("%s: duplicate value %q", label, v)
+	}
+	seen[v] = true
+	if strings.Contains(v, "template:") {
+		assertOrchTemplateCompletionID(t, cfg, label, v)
+	} else if wantOnlyTemplates {
+		t.Errorf("%s: non-template entry %q proposed under template scope", label, v)
+	}
+}
+
+func assertOrchTemplateCompletionID(t *testing.T, cfg *config.Config, label, v string) {
+	t.Helper()
+	id := strings.TrimPrefix(strings.TrimPrefix(v, "new:"), "template:")
+	if _, ok := cfg.Orchestrator.Templates[id]; !ok && id != config.BuiltinDefaultTemplateID {
+		t.Errorf("%s: proposed template ID %q from %q does not exist", label, id, v)
+	}
+	if !strings.HasPrefix(v, "template:") && !strings.HasPrefix(v, "new:template:") {
+		t.Errorf("%s: unexpected template value form %q", label, v)
+	}
 }
 
 func orchCompletionValues(comps []core.ArgCompletion) []string {

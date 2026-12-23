@@ -280,13 +280,21 @@ func (a *App) handleEscape() {
 	// their contexts are detached from the main agent turn, so Interrupt()
 	// alone does not reach them. Cancel the foreground orchestrator's run
 	// context and any durable multi-agent runtime registered as active.
+	orchStopping := false
 	if subs.foregroundOrch != nil {
+		if subs.foregroundOrch.Running() {
+			orchStopping = true
+		}
 		subs.foregroundOrch.Cancel()
 	}
 	if subs.orchActive != nil {
 		if rt := subs.orchActive.Get(); rt != nil {
+			orchStopping = true
 			rt.Cancel()
 		}
+	}
+	if orchStopping && subs.chat != nil {
+		subs.chat.AddFlashMessage("⏹ orchestration stop requested (Esc)")
 	}
 	if subs.ptyMgr != nil {
 		subs.ptyMgr.Cleanup()

@@ -50,6 +50,7 @@ func TestOrchestratorEmbeddedDefaultsMatchDocs(t *testing.T) {
 func TestOrchestratorEnvOverridesMatchDocs(t *testing.T) {
 	t.Setenv("GOA_ORCHESTRATOR_DEFAULT_TEMPLATE", "env-tmpl")
 	t.Setenv("GOA_ORCHESTRATOR_DEFAULTS_TOPOLOGY", "fanout")
+	t.Setenv("GOA_ORCHESTRATOR_DEFAULTS_ENTRY_ROLE", "lead")
 	t.Setenv("GOA_ORCHESTRATOR_DEFAULTS_RUN_TIMEOUT", "15m")
 	t.Setenv("GOA_ORCHESTRATOR_DEFAULTS_ACTIVITY_TIMEOUT", "45s")
 	t.Setenv("GOA_ORCHESTRATOR_POOL_MAX_TOTAL_AGENTS", "12")
@@ -68,7 +69,8 @@ func TestOrchestratorEnvOverridesMatchDocs(t *testing.T) {
 	if o.DefaultTemplate != "env-tmpl" {
 		t.Errorf("DefaultTemplate = %q, want env-tmpl", o.DefaultTemplate)
 	}
-	if o.Defaults.Topology != "fanout" || o.Defaults.RunTimeout != "15m" || o.Defaults.ActivityTimeout != "45s" {
+	if o.Defaults.Topology != "fanout" || o.Defaults.EntryRole != "lead" ||
+		o.Defaults.RunTimeout != "15m" || o.Defaults.ActivityTimeout != "45s" {
 		t.Errorf("defaults env overrides not applied: %+v", o.Defaults)
 	}
 	if o.Pool.MaxTotalAgents != 12 {

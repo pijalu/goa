@@ -47,6 +47,9 @@ type UIBridge struct {
 	panes    []UIPaneDef
 	segments []UISegmentDef
 	modals   []UIDialogDef
+	// providerStatus maps status kind (e.g. "quota") to a per-provider renderer
+	// taking an explicit provider ID. Invoked OUTSIDE b.mu.
+	providerStatus map[string]func(string) (string, bool)
 	// refresh broadcasts segment re-render requests (goa.ui.refreshSegment)
 	// to the TUI. Buffered so a plugin never blocks the runner on a render.
 	refresh chan string
@@ -120,6 +123,36 @@ func (b *UIBridge) Modals() []UIDialogDef {
 	out := make([]UIDialogDef, len(b.modals))
 	copy(out, b.modals)
 	return out
+}
+
+// RegisterProviderStatus registers (or replaces) a named per-provider status
+// renderer (e.g. "quota") invoked with an explicit provider ID. nil renderers
+// are ignored.
+func (b *UIBridge) RegisterProviderStatus(kind string, r func(providerID string) (string, bool)) {
+	if r == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.providerStatus == nil {
+		b.providerStatus = make(map[string]func(string) (string, bool))
+	}
+	b.providerStatus[kind] = r
+}
+
+// RenderProviderStatus renders kind for providerID. The renderer is looked up
+// under RLock and invoked OUTSIDE the lock so concurrent renders or re-entrant
+// bridge calls never deadlock. Returns ok=false when no renderer is registered
+// or the render failed/panicked so callers can keep their last-good value.
+func (b *UIBridge) RenderProviderStatus(kind, providerID string) (text string, ok bool) {
+	b.mu.RLock()
+	r := b.providerStatus[kind]
+	b.mu.RUnlock()
+	if r == nil {
+		return "", false
+	}
+	defer func() { _ = recover() }()
+	return r(providerID)
 }
 
 // RequestRefresh signals that a segment's rendered content changed. The

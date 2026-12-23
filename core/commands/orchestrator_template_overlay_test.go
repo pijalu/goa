@@ -137,13 +137,23 @@ func TestTemplateEditor_SequentialRoleAddKeepsSingleOverlay(t *testing.T) {
 	}
 	ui.assertSingleHubOrInput(t, "id prompt")
 	ui.typeSubmit("gamma-new")
-	ui.chooseTop("hub")
-	ui.assertSingleHubOrInput(t, "initial hub")
+	ui.assertSingleHubOrInput(t, "initial create roles list")
+	if ui.topTitle() != roleListTitle("gamma-new") {
+		t.Fatalf("expected roles list before topology, got %q", ui.topTitle())
+	}
 
 	addRoleWithRealInputRouting(t, ui, "orchestrator", "m1", "xhigh")
 	ui.assertSingleHubOrInput(t, "after first role")
 	addRoleWithRealInputRouting(t, ui, "worker", "m2", "medium")
 	ui.assertSingleHubOrInput(t, "after second role")
+
+	ui.chooseTop(":done")
+	ui.assertSingleHubOrInput(t, "topology after roles list")
+	if ui.topTitle() != "Template topology:" {
+		t.Fatalf("expected topology picker after roles list Done, got %q", ui.topTitle())
+	}
+	ui.chooseTop("hub")
+	ui.assertSingleHubOrInput(t, "initial hub")
 
 	ui.chooseTop("__save__")
 	ui.assertSingleHubOrInput(t, "after save")
@@ -157,16 +167,45 @@ func TestTemplateEditor_SequentialRoleAddKeepsSingleOverlay(t *testing.T) {
 
 func addRoleWithRealInputRouting(t *testing.T, ui *overlayStackUI, name, modelID, thinking string) {
 	t.Helper()
-	ui.chooseTop("__add_role__")
-	ui.assertSingleHubOrInput(t, "add role prompt for "+name)
-	if ui.pendingIn == nil || ui.pendingIn.prompt != "Role name:" {
-		t.Fatalf("expected Role name prompt for %s, got %+v", name, ui.pendingIn)
+	openKnownRoleDropdownForAdd(t, ui)
+	pickKnownOrCustomRoleName(t, ui, name)
+	pickRoleModelAndThinkingWithRouting(t, ui, name, modelID, thinking)
+	pickCustomRolePromptAndAssertList(t, ui, name)
+}
+
+func openKnownRoleDropdownForAdd(t *testing.T, ui *overlayStackUI) {
+	t.Helper()
+	ui.chooseTop("__add__")
+	ui.assertSingleHubOrInput(t, "known role dropdown")
+	if !strings.HasPrefix(ui.topTitle(), "Add role (") {
+		t.Fatalf("expected Add role (...) dropdown, got %q", ui.topTitle())
 	}
-	where := ui.typeSubmit(name)
-	if where != "input" {
-		t.Fatalf("role name %q went to %s instead of main editor (overlays=%d, top=%q, pending=%+v)",
-			name, where, len(ui.overlays), ui.topTitle(), ui.pendingIn)
+}
+
+func submitViaMainInputWithRouting(t *testing.T, ui *overlayStackUI, wantPrompt, text string) {
+	t.Helper()
+	ui.assertSingleHubOrInput(t, "input prompt "+wantPrompt)
+	if ui.pendingIn == nil || ui.pendingIn.prompt != wantPrompt {
+		t.Fatalf("expected prompt %q, got %+v", wantPrompt, ui.pendingIn)
 	}
+	if where := ui.typeSubmit(text); where != "input" {
+		t.Fatalf("%q went to %s instead of main editor (overlays=%d, top=%q, pending=%+v)",
+			text, where, len(ui.overlays), ui.topTitle(), ui.pendingIn)
+	}
+}
+
+func pickKnownOrCustomRoleName(t *testing.T, ui *overlayStackUI, name string) {
+	t.Helper()
+	if name == rolePresetOrchestrator || name == rolePresetReviewer || name == rolePresetExecutor {
+		ui.chooseTop(name)
+		return
+	}
+	ui.chooseTop(rolePromptValueCustom)
+	submitViaMainInputWithRouting(t, ui, "Role name:", name)
+}
+
+func pickRoleModelAndThinkingWithRouting(t *testing.T, ui *overlayStackUI, name, modelID, thinking string) {
+	t.Helper()
 	if ui.topTitle() != "Role model ("+name+"):" {
 		t.Fatalf("expected Role model (%s) selector, got %q", name, ui.topTitle())
 	}
@@ -178,7 +217,20 @@ func addRoleWithRealInputRouting(t *testing.T, ui *overlayStackUI, name, modelID
 		t.Fatalf("expected %q after model selection, got %q", wantThink, ui.topTitle())
 	}
 	ui.chooseTop(thinking)
-	ui.assertSingleHubOrInput(t, "hub after thinking for "+name)
+}
+
+func pickCustomRolePromptAndAssertList(t *testing.T, ui *overlayStackUI, name string) {
+	t.Helper()
+	ui.assertSingleHubOrInput(t, "prompt preset selector for "+name)
+	if ui.topTitle() != "Role prompt ("+name+"):" {
+		t.Fatalf("expected role prompt preset selector after thinking for %s, got %q", name, ui.topTitle())
+	}
+	ui.chooseTop(rolePromptValueCustom)
+	submitViaMainInputWithRouting(t, ui, "Custom role prompt ("+name+"):", "Prompt for "+name)
+	ui.assertSingleHubOrInput(t, "roles list after role prompt for "+name)
+	if !strings.HasPrefix(ui.topTitle(), "Template roles (") {
+		t.Fatalf("expected roles list after role prompt for %s, got %q", name, ui.topTitle())
+	}
 }
 
 func TestTemplateEditor_ExistingRoleModelEditKeepsSingleOverlay(t *testing.T) {
@@ -196,6 +248,8 @@ func TestTemplateEditor_ExistingRoleModelEditKeepsSingleOverlay(t *testing.T) {
 	ui.chooseTop(orchTplActionEdit)
 	ui.assertSingleHubOrInput(t, "edit hub")
 
+	ui.chooseTop("roles")
+	ui.assertSingleHubOrInput(t, "roles list")
 	ui.chooseTop("role:worker")
 	ui.assertSingleHubOrInput(t, "role editor")
 	ui.chooseTop("model")
@@ -211,6 +265,8 @@ func TestTemplateEditor_ExistingRoleModelEditKeepsSingleOverlay(t *testing.T) {
 	ui.chooseTop("medium")
 	ui.assertSingleHubOrInput(t, "role editor after thinking")
 	ui.chooseTop("back")
+	ui.assertSingleHubOrInput(t, "back to roles list")
+	ui.chooseTop(":done")
 	ui.assertSingleHubOrInput(t, "back to hub")
 
 	// Cancel editing hub must land on detail with one selector and write nothing.

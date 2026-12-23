@@ -76,14 +76,15 @@ func resolveSelectedNewRun(cfg *config.Config, topologyOverride string, sel orch
 // selectNewRunTemplateSelection implements the spec selection matrix without
 // UI or side effects. It never picks an arbitrary or alphabetical map entry.
 func selectNewRunTemplateSelection(oCfg config.OrchestratorConfig, explicitID string, interactive bool) (orchestrateTemplateSelection, error) {
+	effective := config.EffectiveOrchestratorTemplates(oCfg)
 	if explicitID != "" {
-		if _, ok := oCfg.Templates[explicitID]; !ok {
-			return orchestrateTemplateSelection{}, unknownOrchestrateTemplateError(explicitID, oCfg.Templates)
+		if _, ok := effective[explicitID]; !ok {
+			return orchestrateTemplateSelection{}, unknownOrchestrateTemplateError(explicitID, effective)
 		}
 		return orchestrateTemplateSelection{templateID: explicitID, useTemplate: true}, nil
 	}
 	if oCfg.DefaultTemplate != "" {
-		if _, ok := oCfg.Templates[oCfg.DefaultTemplate]; !ok {
+		if _, ok := effective[oCfg.DefaultTemplate]; !ok {
 			return orchestrateTemplateSelection{}, fmt.Errorf("invalid orchestrator.default_template %q: template not found in orchestrator.templates", oCfg.DefaultTemplate)
 		}
 	}
@@ -147,9 +148,9 @@ func resolveTemplateOrchestrateConfig(cfg *config.Config, templateID, topologyOv
 	if cfg == nil {
 		return ResolvedOrchestrateConfig{}, fmt.Errorf("orchestrator configuration is not available")
 	}
-	tmpl, ok := cfg.Orchestrator.Templates[templateID]
+	tmpl, ok := config.EffectiveOrchestratorTemplates(cfg.Orchestrator)[templateID]
 	if !ok {
-		return ResolvedOrchestrateConfig{}, unknownOrchestrateTemplateError(templateID, cfg.Orchestrator.Templates)
+		return ResolvedOrchestrateConfig{}, unknownOrchestrateTemplateError(templateID, config.EffectiveOrchestratorTemplates(cfg.Orchestrator))
 	}
 	tmpl = tmpl.Clone()
 	topology, err := resolveTemplateTopology(topologyOverride, tmpl.Topology, cfg.Orchestrator.Defaults.Topology)
@@ -159,12 +160,19 @@ func resolveTemplateOrchestrateConfig(cfg *config.Config, templateID, topologyOv
 	if err := validateOrchestrateTemplateForRun(cfg, templateID, tmpl, topology); err != nil {
 		return ResolvedOrchestrateConfig{}, err
 	}
+	if err := resolveTemplateMainModelRoles(cfg, tmpl.Roles); err != nil {
+		return ResolvedOrchestrateConfig{}, fmt.Errorf("template %q: %w", templateID, err)
+	}
 
 	oCfg := cfg.Orchestrator.Clone()
 	oCfg.Templates = nil
 	oCfg.DefaultTemplate = ""
-	oCfg.Roles = tmpl.Roles // tmpl was deep-cloned above; never aliases catalog
+	oCfg.Roles = config.NormalizeOrchestratorRoles(tmpl.Roles) // canonical lowercase role keys
 	oCfg.Defaults.Topology = topology
+	oCfg.Defaults.EntryRole = config.CanonicalOrchestratorRoleName(tmpl.EntryRole)
+	if oCfg.Defaults.EntryRole == "" {
+		oCfg.Defaults.EntryRole = config.CanonicalOrchestratorRoleName(cfg.Orchestrator.Defaults.EntryRole)
+	}
 
 	res := ResolvedOrchestrateConfig{
 		Config:        oCfg,
@@ -176,6 +184,43 @@ func resolveTemplateOrchestrateConfig(cfg *config.Config, templateID, topologyOv
 	return res, nil
 }
 
+// resolveTemplateMainModelRoles binds every `model: main` role on the cloned
+// template to the active session model and provider after validation runs
+// (validators accept the ModelMain sentinel so explicit provider overrides on
+// main are preserved without catalog-provider match rejection), without
+// mutating the stored template or active session config.
+func resolveTemplateMainModelRoles(cfg *config.Config, roles map[string]config.OrchestratorRole) error {
+	hasMain := false
+	for _, role := range roles {
+		if role.Model == config.ModelMain {
+			hasMain = true
+			break
+		}
+	}
+	if !hasMain {
+		return nil
+	}
+	activeModel := strings.TrimSpace(cfg.ActiveModel)
+	if activeModel == "" {
+		return fmt.Errorf("roles use model %q but the active session model is empty", config.ModelMain)
+	}
+	provider := cfg.ActiveProvider
+	if m := cfg.GetModelByID(activeModel); m != nil && m.ProviderID != "" {
+		provider = m.ProviderID
+	}
+	for name, role := range roles {
+		if role.Model != config.ModelMain {
+			continue
+		}
+		role.Model = activeModel
+		if role.Provider == "" {
+			role.Provider = provider
+		}
+		roles[name] = role
+	}
+	return nil
+}
+
 func resolveLegacyOrchestrateConfig(cfg *config.Config, topologyOverride string) (ResolvedOrchestrateConfig, error) {
 	if cfg == nil {
 		return ResolvedOrchestrateConfig{}, fmt.Errorf("orchestrator configuration is not available")
@@ -185,6 +230,7 @@ func resolveLegacyOrchestrateConfig(cfg *config.Config, topologyOverride string)
 	oCfg.Templates = nil
 	oCfg.DefaultTemplate = ""
 
+	oCfg.Roles = config.NormalizeOrchestratorRoles(oCfg.Roles)
 	topology, err := resolveTemplateTopology(topologyOverride, cfg.Orchestrator.Defaults.Topology)
 	if err != nil {
 		return ResolvedOrchestrateConfig{}, err
@@ -221,9 +267,15 @@ func validateOrchestrateTemplateStructure(cfg *config.Config, id string, tmpl co
 	if len(tmpl.Roles) == 0 {
 		return fmt.Errorf("%s.roles: must contain at least one role", prefix)
 	}
+	if tmpl.EntryRole != "" && !hasTemplateRoleNamed(tmpl.Roles, tmpl.EntryRole) {
+		return fmt.Errorf("%s.entry_role: role %q not found in template roles", prefix, tmpl.EntryRole)
+	}
 	if (tmpl.Topology == config.OrchestratorTopologyFanout || tmpl.Topology == config.OrchestratorTopologyPipeline) &&
 		!hasNonOrchestratorRole(tmpl.Roles) {
 		return fmt.Errorf("%s.roles: at least one managed role (other than orchestrator) is required for %s", prefix, tmpl.Topology)
+	}
+	if dup, ok := config.DuplicateOrchestratorRoleName(tmpl.Roles); ok {
+		return fmt.Errorf("%s.roles: duplicate role name %q (role names are case-insensitive)", prefix, dup)
 	}
 	names := make([]string, 0, len(tmpl.Roles))
 	for name := range tmpl.Roles {
@@ -238,9 +290,19 @@ func validateOrchestrateTemplateStructure(cfg *config.Config, id string, tmpl co
 	return nil
 }
 
+func hasTemplateRoleNamed(roles map[string]config.OrchestratorRole, name string) bool {
+	want := config.CanonicalOrchestratorRoleName(name)
+	for roleName := range roles {
+		if config.CanonicalOrchestratorRoleName(roleName) == want {
+			return true
+		}
+	}
+	return false
+}
+
 func hasNonOrchestratorRole(roles map[string]config.OrchestratorRole) bool {
 	for name := range roles {
-		if name != "orchestrator" {
+		if config.CanonicalOrchestratorRoleName(name) != "orchestrator" {
 			return true
 		}
 	}
@@ -273,7 +335,7 @@ func validateTemplateRoleCatalog(cfg *config.Config, rp string, role config.Orch
 			return fmt.Errorf("%s.provider: provider %q not found", rp, role.Provider)
 		}
 	}
-	if len(cfg.Models) == 0 {
+	if len(cfg.Models) == 0 || role.Model == config.ModelMain {
 		return nil
 	}
 	m := cfg.GetModelByID(role.Model)
@@ -294,82 +356,78 @@ func orchestrateConfigDigest(oCfg config.OrchestratorConfig) string {
 
 // --- completion ---------------------------------------------------------------
 
-func orchestrateTemplateCompletions(templates map[string]config.OrchestratorTemplate, formPrefix string, ids []string) []core.ArgCompletion {
-	out := []core.ArgCompletion{{Value: formPrefix, Description: "select an orchestration template"}}
+// orchestrateTemplateCompletions returns clean `template:<id>` entries (or
+// `new:template:<id>` when scope == "new:") for existing template IDs only.
+// Never emits bare `template:` / `:template:` placeholder rows or leading-colon
+// `:template:<id>` values (which used to produce `/orchestrate::template:...`).
+func orchestrateTemplateCompletions(ids []string, scope string) []core.ArgCompletion {
+	out := make([]core.ArgCompletion, 0, len(ids))
 	for _, id := range ids {
 		out = append(out, core.ArgCompletion{
-			Value:       formPrefix + id,
+			Value:       scope + "template:" + id,
 			Description: "run with orchestration template " + id,
 		})
 	}
 	return out
 }
 
-func filterCompletionsByPrefix(comps []core.ArgCompletion, prefix string, scope string) []core.ArgCompletion {
-	var out []core.ArgCompletion
+// filterCleanArgCompletions filters relative completion values by prefix
+// (case-insensitive), deduplicates by Value, and sorts deterministically.
+func filterCleanArgCompletions(comps []core.ArgCompletion, lowPrefix string) []core.ArgCompletion {
+	out := make([]core.ArgCompletion, 0, len(comps))
+	seen := make(map[string]bool, len(comps))
 	for _, c := range comps {
-		if strings.HasPrefix(c.Value, prefix) {
-			c.Value = scope + c.Value
-			out = append(out, c)
+		if c.Value == "" || strings.Contains(c.Value, "::") || strings.HasPrefix(c.Value, ":") {
+			continue
 		}
+		if !strings.HasPrefix(strings.ToLower(c.Value), lowPrefix) || seen[c.Value] {
+			continue
+		}
+		seen[c.Value] = true
+		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Value < out[j].Value })
 	return out
 }
 
-// orchestrateArgCompletions returns deterministic completions offering the
-// literal :template: form, template: for new runs, sorted template IDs, and the
-// existing subcommands.
+// orchestrateArgCompletions returns clean relative argument completions:
+// under template / template: only existing `template:<id>` values; under new:
+// `new:template:<id>` values; otherwise matching subcommands plus `template:<id>`
+// for direct `/orchestrate:template:<id>` completion. Leading colons in the typed
+// prefix are normalized so legacy `/orchestrate::template:` also completes cleanly.
+// The parser still accepts legacy `:template:<id>` and `template:<id>` forms.
 func orchestrateArgCompletions(ctx core.Context, prefix string) []core.ArgCompletion {
-	var templates map[string]config.OrchestratorTemplate
+	var oCfg config.OrchestratorConfig
 	if ctx.Config != nil {
-		templates = ctx.Config.Orchestrator.Templates
+		oCfg = ctx.Config.Orchestrator
 	}
-	ids := sortedOrchestratorTemplateIDs(templates)
-	trimmed := strings.TrimSpace(prefix)
-	low := strings.ToLower(trimmed)
+	ids := sortedOrchestratorTemplateIDs(config.EffectiveOrchestratorTemplates(oCfg))
+	clean := strings.TrimLeft(strings.TrimSpace(prefix), ":")
+	low := strings.ToLower(clean)
 
-	if comps, ok := orchestrateScopedTemplateCompletions(templates, ids, trimmed, low); ok {
-		return comps
+	switch {
+	case strings.HasPrefix(low, "new:"):
+		return orchestrateNewScopeCompletions(ids, low)
+	case low == "template" || strings.HasPrefix(low, "template:"):
+		return filterCleanArgCompletions(orchestrateTemplateCompletions(ids, ""), low)
+	default:
+		return orchestrateRootCompletions(ids, low)
 	}
-	return orchestrateRootCompletions(templates, ids, low)
 }
 
-func orchestrateScopedTemplateCompletions(templates map[string]config.OrchestratorTemplate, ids []string, trimmed, low string) ([]core.ArgCompletion, bool) {
-	if strings.HasPrefix(low, "new:") || strings.HasPrefix(low, "new ") {
-		scope, rest := trimmed[:4], trimmed[4:]
-		cands := orchestrateTemplateCompletions(templates, "template:", ids)
-		if rest == "" || strings.HasPrefix(rest, ":") {
-			cands = append(cands, orchestrateTemplateCompletions(templates, ":template:", ids)...)
-		}
-		return filterCompletionsByPrefix(cands, rest, scope), true
-	}
-	if strings.HasPrefix(trimmed, ":") {
-		return filterCompletionsByPrefix(orchestrateTemplateCompletions(templates, ":template:", ids), trimmed, ""), true
-	}
-	if strings.HasPrefix(low, "template") {
-		return filterCompletionsByPrefix(orchestrateTemplateCompletions(templates, "template:", ids), trimmed, ""), true
-	}
-	return nil, false
+func orchestrateNewScopeCompletions(ids []string, low string) []core.ArgCompletion {
+	// Only propose new:template:<id> entries; never bare `template:` markers.
+	return filterCleanArgCompletions(orchestrateTemplateCompletions(ids, "new:"), low)
 }
 
-func orchestrateRootCompletions(templates map[string]config.OrchestratorTemplate, ids []string, low string) []core.ArgCompletion {
-	if low == "new" {
-		cands := orchestrateTemplateCompletions(templates, "template:", ids)
-		cands = append(cands, orchestrateTemplateCompletions(templates, ":template:", ids)...)
-		out := filterCompletionsByPrefix(cands, "", "new:")
-		return append([]core.ArgCompletion{{Value: "new", Description: orchestrateSubcommands[0].desc}}, out...)
-	}
-	var out []core.ArgCompletion
+func orchestrateRootCompletions(ids []string, low string) []core.ArgCompletion {
+	var cands []core.ArgCompletion
 	for _, sc := range orchestrateSubcommands {
-		if low == "" || strings.HasPrefix(sc.value, low) {
-			out = append(out, core.ArgCompletion{Value: sc.value, Description: sc.desc})
-		}
+		cands = append(cands, core.ArgCompletion{Value: sc.value, Description: sc.desc})
 	}
-	if low == "" {
-		out = append(out, orchestrateTemplateCompletions(templates, ":template:", ids)...)
-		out = append(out, core.ArgCompletion{Value: "template:", Description: "select a template for new runs (template:<id>)"})
-		sort.Slice(out, func(i, j int) bool { return out[i].Value < out[j].Value })
+	cands = append(cands, orchestrateTemplateCompletions(ids, "")...)
+	if low == "new" {
+		cands = append(cands, orchestrateTemplateCompletions(ids, "new:")...)
 	}
-	return out
+	return filterCleanArgCompletions(cands, low)
 }

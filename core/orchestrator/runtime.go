@@ -275,7 +275,7 @@ func (r *Runtime) Run(ctx context.Context, objective string) error {
 	var err error
 	switch r.topology {
 	case TopologyPipeline:
-		err = r.runPipeline(ctx, objective)
+		err = r.runPipeline(runCtx, objective)
 	case TopologyHub:
 		// Hub without DelegateTool behaves like fanout over the non-orchestrator
 		// roles; the orchestrator role (if any) runs first to "plan".
@@ -284,9 +284,10 @@ func (r *Runtime) Run(ctx context.Context, objective string) error {
 		err = r.runFanout(runCtx, objective)
 	}
 
-	r.emit(Event{Type: EventRunFinished, Payload: map[string]any{"ok": err == nil}})
-	r.telemetry.Track(TelemetryRunFinished, map[string]any{"ok": err == nil})
-	r.finalizeGoal(err == nil, runFinishReason(err))
+	cancelled := errors.Is(runCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled)
+	r.emit(Event{Type: EventRunFinished, Payload: map[string]any{"ok": err == nil && !cancelled, "cancelled": cancelled}})
+	r.telemetry.Track(TelemetryRunFinished, map[string]any{"ok": err == nil && !cancelled, "cancelled": cancelled})
+	r.finalizeGoal(err == nil && !cancelled, runFinishReason(err))
 	r.closeBus()
 	// Drain the durable sink so the on-disk event log is complete (including
 	// the run_finished event) before callers snapshot/replay/export it.
@@ -296,23 +297,36 @@ func (r *Runtime) Run(ctx context.Context, objective string) error {
 }
 
 func runFinishReason(err error) string {
+	if errors.Is(err, context.Canceled) {
+		return "cancelled by user"
+	}
 	if err != nil {
 		return "run failed: " + err.Error()
 	}
 	return "all agents finished"
 }
 
+// coordinatorRole returns the canonical request-receiving role for hub runs.
+func (r *Runtime) coordinatorRole() string {
+	if r.topology != TopologyHub {
+		return "orchestrator"
+	}
+	return config.ResolveEntryRole(r.cfg, r.cfg.Roles)
+}
+
 // managedRoles returns the configured roles that should actually run as
-// sub-agents (everything except the reserved "orchestrator" role), in
-// deterministic (sorted) order so pipeline stages and fanout acquisition are
-// reproducible across runs (Go map iteration order is random).
+// sub-agents (everything except the coordinator role), in deterministic
+// (sorted) order so pipeline stages and fanout acquisition are reproducible
+// across runs (Go map iteration order is random).
 func (r *Runtime) managedRoles() []string {
+	coord := r.coordinatorRole()
 	var roles []string
 	for name := range r.cfg.Roles {
-		if name == "orchestrator" {
+		canon := config.CanonicalOrchestratorRoleName(name)
+		if canon == coord || canon == "orchestrator" {
 			continue
 		}
-		roles = append(roles, name)
+		roles = append(roles, canon)
 	}
 	sort.Strings(roles)
 	return roles
@@ -374,7 +388,7 @@ func (r *Runtime) runPipeline(ctx context.Context, objective string) error {
 // final answer; the loop continues until a final answer is produced. Falls
 // back to fanout when no orchestrator role is configured.
 func (r *Runtime) runHub(ctx context.Context, objective string) error {
-	if _, ok := r.cfg.Roles["orchestrator"]; !ok {
+	if _, ok := r.cfg.Roles[r.coordinatorRole()]; !ok {
 		return r.runFanout(ctx, objective)
 	}
 	return r.runOrchestratorLoop(ctx, objective)

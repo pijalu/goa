@@ -50,6 +50,9 @@ func translateRunFinished(ev orchestrator.Event) (orchpanel.AgentViewEvent, bool
 	if ok, _ := ev.Payload["ok"].(bool); !ok {
 		status = "failed"
 	}
+	if c, _ := ev.Payload["cancelled"].(bool); c {
+		status = "cancelled"
+	}
 	return orchpanel.AgentViewEvent{Kind: orchpanel.EvSourceFinished, Status: status}, true
 }
 

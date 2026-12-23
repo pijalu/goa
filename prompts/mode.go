@@ -44,6 +44,17 @@ func (r *Registry) LoadMode(major string) (*ModeDefinition, error) {
 	return parseModeDefinition(major, text)
 }
 
+// LoadModeBody returns the trimmed Markdown body of an embedded mode definition
+// (frontmatter and SPDX comments stripped). It reads only embedded defaults so
+// role prompt presets reusing a mode's posture/checklist stay deterministic.
+func LoadModeBody(major string) (string, error) {
+	m, err := NewRegistry(EmbeddedFS()).LoadMode(major)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(m.Body), nil
+}
+
 // ListModes returns all available mode major names from embedded defaults
 // and user directories. User-defined modes override embedded modes but are
 // listed only once.
