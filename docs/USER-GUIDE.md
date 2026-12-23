@@ -283,11 +283,13 @@ selection**: you choose how agents collaborate (hub, fanout, or pipeline)
 for each run. It sits above the workflow system and provides:
 
 - **Topology selection** per run — hub, fanout, or pipeline
-- **Named orchestration templates** — reusable topology + complete role bindings
-  (`orchestrator.templates`) with an optional `default_template`
+- **Named orchestration templates** — reusable topology + optional `entry_role`
+  (request-receiving role) + complete role bindings (`orchestrator.templates`)
+  with an optional `default_template`, plus a shipped built-in `default` template
 - **Bounded agent pool** with per-model and total concurrency caps
-- **Live TUI observability** — labelled agent streams in the chat, per-role stats
-  in the footer, and per-delegation views
+- **Live TUI observability** — labelled agent streams in the chat, full-width
+  per-role footer rows with thinking level and per-provider quota, and
+  per-delegation views
 - **Steering** — inject guidance into running agents via `Ctrl+x` target picker,
   direct input, or `/orchestrate:steer`
 - **Goal binding** — automatic objective tracking with budget enforcement in
@@ -310,8 +312,26 @@ for each run. It sits above the workflow system and provides:
 
 #### Hub Topology
 
-The orchestrator agent acts as a **hub**: it delegates sub-tasks to specialist
-agents and synthesizes their answers. The hub decides who does what.
+The coordinator agent (the `entry_role` role — template `entry_role` →
+`orchestrator.defaults.entry_role` → `orchestrator`) acts as a **hub**: it plans
+and delegates sub-tasks to specialist roles and synthesizes verified answers.
+The built-in `hub_orchestrator.md` workflow defines six stages with clear owners:
+(1) intake/clarification (`ask_user` only for blocking ambiguity), (2) plan
+(coordinator or `planner` role when present), (3) implementation (delegated to
+`executor`/`coder`/domain specialist — the coordinator does not edit files
+itself by default), (4) review (delegated to `reviewer` when present, else
+labelled read-only self-review), (5) bounded rework (`rework` at most 3 rounds
+per issue), and (6) honest final synthesis (no tool calls, exact paths and
+commands actually run).
+
+Specialists are context-isolated (they see only their specialist prompt and the
+brief you pass) and report with `STATUS: PASS` / `STATUS: ISSUES` /
+`STATUS: BLOCKED` (plus `Summary`, `Files`, `Verification`, `Issues`,
+`Next steps`) so the coordinator knows exactly what to rework or accept. Each
+role has its own prompt (inline `prompt` > `<promptDir>/orchestrate/roles/<role>.md`,
+on top of built-in role focus for specialists or the workflow template for the
+coordinator), and the coordinator defaults to read-only inspection tools plus
+`delegate`, `rework`, and `ask_user` unless you set `allowed_tools` explicitly.
 
 ```
                       ┌──────────────┐
@@ -329,9 +349,10 @@ Best for open-ended research or complex tasks with unknown structure.
 
 #### Fanout Topology
 
-Every **managed** role (every role other than `orchestrator`) runs **one turn in
-parallel** against the objective (subject to pool caps). Fastest topology for
-independent specialists. Requires at least one managed role.
+Every **managed** role (every role other than `coordinatorRole()` and
+`orchestrator`) runs **one turn in parallel** against the objective (subject to
+pool caps). Fastest topology for independent specialists. Requires at least one
+managed role.
 
 ```
          ┌──────────────────┐
@@ -372,27 +393,32 @@ config (see [ORCHESTRATOR.md](ORCHESTRATOR.md) and
 ```yaml
 orchestrator:
   # Legacy roles — used by "Legacy roles / active model" in the picker or
-  # noninteractive runs without a template or default_template.
+  # noninteractive runs with no default_template and empty orchestrator.templates.
   roles:
     orchestrator:
-      model: gpt-4o                    # The planner/delegator
+      model: main                      # "main" = active session model at run start
     coder:
       model: claude-sonnet-4-20250514
-      provider: anthropic              # Optional for legacy roles
+      provider: anthropic              # Optional for legacy roles; optional on model: main
       allowed_tools: [bash, edit]      # Optional tool allowlist
+      prompt: |                        # Role instructions ("a role = a prompt")
+        Implement the delegated task and run targeted tests.
     reviewer:
       model: claude-sonnet-4-20250514
-  # Named templates — complete topology + role map. Template roles MUST set
-  # both model and provider, and fanout/pipeline need >=1 non-orchestrator role.
-  default_template: review             # optional: default for noninteractive runs
+  # Named templates — topology + optional entry_role + role map. Non-main template
+  # roles must set provider + model; model: main may omit provider. Case-insensitive
+  # role names are stored lowercase. Fanout/pipeline need >=1 managed role.
+  default_template: review             # optional: noninteractive default and picker preselect
   templates:
     review:
       topology: hub                    # hub | fanout | pipeline (lowercase, required)
+      entry_role: orchestrator         # optional: which role receives the request in hub
       roles:
         orchestrator:
-          provider: anthropic
-          model: claude-sonnet-4-20250514
+          model: main                  # Binds active session model at run start only
           thinking_level: xhigh        # off|minimal|low|medium|high|xhigh (omit = inherit)
+          prompt: |
+            Coordinate: plan, delegate implementation to worker, then review.
         worker:
           provider: anthropic
           model: claude-sonnet-4-20250514
@@ -400,25 +426,46 @@ orchestrator:
   pool:
     max_total_agents: 4                # Total concurrent agents (embedded default 8)
     max_agents_per_model:
-      gpt-4o: 2                        # Per-model concurrency cap (each >= 1)
+      claude-sonnet-4-20250514: 2      # Per-model concurrency cap (each >= 1)
   defaults:
     topology: hub                      # Default topology (embedded default hub)
+    # entry_role: orchestrator         # Global hub request-receiving role
+    # idle_summarize_seconds: 300      # YAML-only; default 300s; 0 disables idle summarize
 ```
 
-Manage templates interactively under `/config → Orchestrator → Templates` (or
-`+ New template` in the `/orchestrate` picker). Saves write home config on explicit
-`Save template` and update the running session; higher-precedence project/local
-layers still override home values. Hand-edited YAML changes require restarting
-Goa.
+A built-in `default` template (hub with `orchestrator`, `executor`, `reviewer`, all
+`model: main`, adapted role prompts, `entry_role: orchestrator`, and read-only
+reviewer tools) is included in effective templates unless you define
+`orchestrator.templates.default`.
+
+Role names are **case-insensitive** and canonicalized to lowercase (two keys that
+differ only in case are rejected). Manage roles, templates, and the global
+request-receiving role under `/config → Orchestrator` (`Roles`, `Templates`,
+`Request role (entry_role)`), via `/orchestrate:manage`, or `+` / `+ New template`
+in the `/orchestrate` picker. Adding a role asks `name → model (main offered
+first) → thinking → prompt` atomically; cancel at any step writes nothing. Saves
+write home config only on explicit `Save template` and update the running
+session; higher-precedence project/local layers still override home values.
+Hand-edited YAML changes (such as `idle_summarize_seconds`) require restarting
+Goa (or `/config:reload` for the config cascade). Idle summarize keeps waiting
+orchestration models' provider caches warm by summarizing after
+`idle_summarize_seconds` (default 300s = 5 minutes; `0` disables; otherwise an
+explicit `context_compression.idle_summarize.delay_seconds` or `300`).
 
 ### Command Reference
 
 The slash router is **colon-only** (`:` separates arguments, `,` separates
-`key=value` options on `new`). Space-separated forms like `/orchestrate new hub ...`
-or `/orchestrate steer all ...` are **not** supported.
+`key=value` options on `new`). Space-separated subcommand forms like
+`/orchestrate new hub ...`, `/orchestrate list`, or `/orchestrate manage` are
+**not** resolved by the slash router (use `:manage`, `:list`, `:new`, etc.; the
+space-before-colon template marker `/orchestrate new :template:review` is a
+router-supported form). Tab completions emit clean `template:<id>` (or
+`new:template:<id>`) values — never `::` double colons or placeholder rows.
 
 ```
-/orchestrate                                                → Action menu (new / resume / delete / list)
+/orchestrate                                                → Direct new run: template picker → objective → run
+/orchestrator                                               → Same direct flow (alias)
+/orchestrate:manage                                         → Orchestrate manage menu (templates, roles, entry_role, ...)
 /orchestrate:new                                            → New run (template picker, then objective prompt)
 /orchestrate:new:topology=hub,objective=Research X          → New run with explicit topology + objective
 /orchestrate:new:topology=fanout,objective=Analyze X        → Fanout run (managed roles in parallel)
@@ -437,7 +484,8 @@ or `/orchestrate steer all ...` are **not** supported.
 /orchestrate:browser                                        → Two-pane run browser overlay
 ```
 
-Shorthand aliases (`/orch` and `/orchestration` both work):
+Shorthand aliases (`/orch`, `/orchestration`, and `/orchestrator` all work, e.g.
+`/orchestrator:manage` and `/orch:manage` too):
 
 ```
 /orch:template:review
@@ -447,38 +495,93 @@ Shorthand aliases (`/orch` and `/orchestration` both work):
 
 For a new run without an explicit template:
 
-- **Interactive** (native TUI and WebUI both have picker/input callbacks): opens
-  `Orchestration template:` — sorted template IDs (`default_template` labelled
-  `(default)` and initially highlighted when valid), `Legacy roles / active model`,
-  and `+ New template` (always present). Picking `+ New template` saves only on
-  explicit `Save template` and returns to the picker preselecting the new ID
-  **without** starting a run. Cancelling writes nothing and starts nothing.
+- **Interactive** (native TUI and WebUI both have picker/input callbacks): bare
+  `/orchestrate` goes straight to `Orchestration template:` — effective template
+  IDs sorted in lexicographic order (`PreserveOrder`), including built-in
+  `default` (`default (built-in)` and `NonDeletable` until a user override exists;
+  initially highlighted when `default_template` is unset), `<id> (default)` when
+  `id` matches a valid `default_template` (and initially highlighted instead),
+  then `Legacy roles / active model` and `+ New template` (both `NonDeletable`).
+  - Press `+` (or pick `+ New template`) to open the creation wizard: saves only
+    on explicit `Save template` and returns to the picker preselecting the new
+    ID **without** starting a run.
+  - Press `-` (or `Delete`) on a user template row to confirm `Delete template
+    <id>?` (default `no`); confirming deletes it (atomically clearing
+    `default_template` when deleting the default) and reopens the picker.
+    Non-deletable rows ignore `-`/`Delete` and hide the `- delete` footer hint
+    when nothing is deletable.
+  - Picking a template or `Legacy roles / active model` prompts for the
+    objective. Cancelling writes nothing and starts nothing.
+  - `Orchestrate manage:` (from `/orchestrate:manage`) lists `new`, `templates`,
+    `roles`, `request role (entry_role)`, `resume`, `list`, `delete`, `browser`,
+    and `steer`. `Esc` from a config page opened there returns to that menu.
 - **Noninteractive** (no picker/input callbacks): uses `default_template` when
-  set; uses legacy `orchestrator.roles` (synthesizing `orchestrator`, `coder`,
-  `reviewer` on `active_model` when `roles` is empty and `active_model` is set)
-  when no templates and no `default_template` exist; otherwise fails explicitly
+  set (checked against effective templates, so `default_template: "default"`
+  works); without `default_template`, uses legacy `orchestrator.roles`
+  (synthesizing `orchestrator`, `coder`, `reviewer` on `active_model` when `roles`
+  is empty and `active_model` is set) only when user `orchestrator.templates` is
+  empty — built-in `default` is not auto-chosen noninteractively unless
+  `default_template: "default"` is set; when user templates exist without
+  `default_template`, fails explicitly listing sorted user template IDs and
   asking for `:template:<id>` or a `default_template`.
 
-Template selection never changes `active_model` or `active_provider` and template
-roles never fall back to the active model. Topology precedence is: explicit run
+Template selection never changes `active_model` or `active_provider` and
+non-`main` template roles never fall back to the active model; only roles with
+`model: main` intentionally bind to `active_model` at run start on the cloned run
+config (resolving `provider` from `role.provider`, else the model's catalog
+provider, else `active_provider`). Topology precedence is: explicit run
 `topology` → template `topology` → `orchestrator.defaults.topology` → `hub`.
 
 ### Live Run View
 
 While an orchestration run is active, the main chat stays visible and streams the
-orchestrator and every specialist as labelled blocks (thinking, content, tool
+coordinator and every specialist as labelled blocks (thinking, content, tool
 calls with results), with cards such as `▶ role (model) started` and
-`↳ role ← task` and finish markers.
+`↳ role ← task` and finish markers (`■ <role> ok`, `■ <role> cancelled`, or
+`■ <role> crashed: <reason>` for real failures).
 
-Below the input line, the **footer** shows per-role aggregate orchestration stat
-lines (up to 5 most recent distinct roles, grouped by role) with model/provider,
-thinking level, and token/cache/tool/context counters. Delegations also appear
-on the multi-agent tab strip above the editor:
+Below the input line, the **footer** keeps **line 1** with workdir/git branch
+(`⎇ branch` when width > 50) on the left and the mode/profile badge on the right,
+then shows **up to 5 full-width per-role rows** (most recent distinct roles,
+aggregated by role):
+
+- Left: the work spinner immediately before a busy role label (e.g.
+  `⟳ Orchestrator: ↑… ↓…`), or a matching blank indent for idle roles so labels
+  align — never next to the model and without a `" - "` separator.
+- Right (flush right): `(provider) model • level` plus per-provider quota from the
+  provider-quota plugin (e.g. `(kimi-code) k3-1-pro • xhigh [42%|18%]`). Local
+  providers show `[∞]`; if the plugin VM is busy, the footer keeps the last-good
+  quota value rather than flickering. When the run ends, the role rows clear.
+
+Delegations also appear on the multi-agent tab strip above the editor:
 
 - `Tab` / `Shift+Tab` (or `Alt+]` / `Alt+[`) — switch multi-agent tab (`Tab`
   yields to a visible completion popup); `Alt+1`…`Alt+9` jump to a tab.
 - `/agent:tab:<id|label>` — select a delegation tab by ID or label; `/agent:replay`
   re-emits the active tab's history.
+
+`/orchestrate:browser` opens a centered two-pane box with aligned borders
+(`┌─┬─┐` / `├─┼─┤` / `└─┴─┘`), padded panes, and its `loaded …` footer inside
+the box. Use `↑`/`↓` to select a run; press `q`, `Esc`, or `Ctrl+C` to close it
+(`Enter` is not bound).
+
+#### Stopping an Orchestration with `Esc`
+
+Press **`Esc`** to stop running models — even when the completion popup is open
+(outside history-search mode, `Esc` closes the popup and still stops models).
+`Esc` cancels the main agent turn, goal auto-drive, foreground orchestration (run
+and stage contexts), and the active `/orchestrate` runtime across `hub`,
+`fanout`, and `pipeline`, and child model runs started via the `agent` tool
+inherit that cancellation. Chat flashes `⏹ orchestration stop requested (Esc)`.
+Cancelled agents and runs report `cancelled` (`■ <role> cancelled`, run finish
+`ok=false, cancelled=true`) — **not** `crashed` — and cancelled runs remain
+resumable via `/orchestrate:resume:id=<run-id>` or `goa --orchestrate <run-id>`.
+
+Idle orchestration roles also auto-summarize their context after
+`orchestrator.defaults.idle_summarize_seconds` (default 300 seconds = 5 minutes;
+`0` disables; else explicit `context_compression.idle_summarize.delay_seconds`)
+so long waits between delegations do not silently miss the provider's prompt
+cache.
 
 ### Steering
 
@@ -834,6 +937,7 @@ agent:
 |----------|---------|-------------|
 | `GOA_ORCHESTRATOR_DEFAULT_TEMPLATE` | Orchestrator | Override `orchestrator.default_template` |
 | `GOA_ORCHESTRATOR_DEFAULTS_TOPOLOGY` | Orchestrator | Override default topology (`hub`/`fanout`/`pipeline`) |
+| `GOA_ORCHESTRATOR_DEFAULTS_ENTRY_ROLE` | Orchestrator | Override global `orchestrator.defaults.entry_role` (hub coordinator role) |
 | `GOA_ORCHESTRATOR_DEFAULTS_RUN_TIMEOUT` | Orchestrator | Override run timeout duration |
 | `GOA_ORCHESTRATOR_DEFAULTS_ACTIVITY_TIMEOUT` | Orchestrator | Override inactivity timeout duration |
 | `GOA_ORCHESTRATOR_POOL_MAX_TOTAL_AGENTS` | Orchestrator | Override total agent cap (maps like `orchestrator.roles`/`templates` cannot be set via `GOA_*` env vars) |

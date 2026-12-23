@@ -388,10 +388,11 @@ remove the model (with confirmation).
 
 ```
 Usage: /orchestrate[:subcommand][:key=value,...]
-Aliases: /orch, /orchestration
+Aliases: /orch, /orchestration, /orchestrator
 
 Subcommands:
-  (none)                         Interactive menu (new / resume / delete / list)
+  (none)                         Direct flow (interactive): template picker → Objective prompt → run
+  manage                         Open "Orchestrate manage:" menu (must use :manage — see below)
   new[:template=<id>|:template:<id>][,topology=<hub|fanout|pipeline>][,name=<name>][,objective=<text>]
   template:<id>                  Select template <id> for a new run (also :template:<id>, template=<id>)
   list                           Interactive selector of runs (choosing one resumes it)
@@ -404,18 +405,24 @@ Subcommands:
 
 Run a multi-agent orchestration with per-run topology selection (hub, fanout,
 pipeline), named orchestration templates (`orchestrator.templates` +
-`orchestrator.default_template`), goal binding in goal-enabled hosts, and live
-observability. Orchestrations are event-sourced under `.goa/orchestrator/<run-id>/`
-and resumable from a persisted `resolved_config` snapshot.
+`orchestrator.default_template` plus the built-in `default` template), goal
+binding in goal-enabled hosts, and live observability. Orchestrations are
+event-sourced under `.goa/orchestrator/<run-id>/` and resumable from a persisted
+`resolved_config` snapshot.
 
 The command router splits on `:` only. Space-separated forms like
-`/orchestrate new hub ...` or `/orchestrate resume <id>` are **not** supported.
-Options on `new` are comma-separated `key=value` pairs. Template selection accepts
-`/orchestrate:template:<id>`, `/orchestrate::template:<id>`,
+`/orchestrate new hub ...`, `/orchestrate resume <id>`, `/orchestrate list`, or
+`/orchestrate manage` are **not** resolved by the router — use `/orchestrate:manage`
+for the management menu (or the bare interactive `/orchestrate` / `/orchestrator`
+command, which starts the direct flow). Options on `new` are comma-separated
+`key=value` pairs. Tab completions propose only clean `template:<id>` (or
+`new:template:<id>`) values — no `::` double separators and no placeholder rows —
+while the parser also accepts `/orchestrate:template:<id>`, `/orchestrate::template:<id>`,
 `/orchestrate:template=<id>`, `/orchestrate:new:template:<id>`, and the
 space-before-colon forms `/orchestrate :template:<id>` and
 `/orchestrate new :template:<id>`. Template selection never changes the active
-session model or falls back to it for template roles.
+session model (`model: main` roles bind to the active session model on the cloned
+run config only).
 
 Examples:
 
@@ -428,19 +435,50 @@ Examples:
   /orchestrate:resume:id=happy.hare
   /orchestrate:steer:id=all,message=consider edge cases
   /orchestrate:delete:id=happy.hare,confirm=true
+  /orchestrate:manage
 ```
 
 Selection rules for a new run without an explicit template:
 
-- Interactive hosts (TUI and WebUI) open the `Orchestration template:` picker
-  (sorted template IDs with `(default)` marker/highlight on `default_template`,
-  `Legacy roles / active model`, and `+ New template` which saves to home config
-  and returns preselected without starting a run).
-- Noninteractive runs (no picker/input callbacks) use `default_template` if set,
-  fall back to legacy `orchestrator.roles` only when no templates exist, and fail
-  explicitly if templates exist without `default_template`.
+- Bare interactive `/orchestrate` (or `/orchestrator`, `/orch`, `/orchestration`)
+  goes straight to the `Orchestration template:` picker, then the `Objective`
+  prompt, then starts the run — there is no intermediate action menu. Management
+  lives under `/orchestrate:manage` (`Orchestrate manage:` menu with `new`,
+  `templates`, `roles`, `request role (entry_role)`, `resume`, `list`, `delete`,
+  `browser`, `steer`; all rows `NonDeletable`; `Esc` from a config page opened
+  there returns to `Orchestrate manage:`).
+- The picker lists effective template IDs in sorted order (`PreserveOrder`),
+  including built-in `default` (`orchestrator` + `executor` + `reviewer` hub
+  roles, all `model: main`, role-specific prompts, `entry_role: orchestrator`,
+  reviewer read-only tools) unless overridden by `orchestrator.templates.default`.
+  Built-in `default` is labelled `default (built-in)` and is non-deletable until a
+  user override is created; a valid `default_template` is labelled `<id> (default)`
+  and preselected (otherwise built-in `default` is initially highlighted).
+  Followed by `Legacy roles / active model` and `+ New template`.
+- **`+` / `-` in template pickers and lists**: `+` (and `+ New template`) opens the
+  template creation wizard and returns to the picker preselecting a saved template
+  (or previous highlight on cancel) without starting a run. `-` or `Delete` on a
+  user template row asks `Delete template <id>?` (default `no`); confirming deletes
+  it (atomically clearing `default_template` if it was default), flashes the result,
+  and reopens the picker. Non-deletable rows ignore `-`/`Delete` without closing.
+- `/orchestrate:manage` (`templates` and `roles`) and `/config → Orchestrator` offer
+  role wizards collecting `name → model (including main) → thinking → prompt`
+  atomically; role names are case-insensitive (stored lowercase) and `model: main`
+  binds to the active session model at run start.
+- Noninteractive runs (no picker/input callbacks) use `default_template` when set
+  (checked against effective templates, so `default_template: "default"` works).
+  Without `default_template`, they use legacy `orchestrator.roles` only when the
+  user `orchestrator.templates` map is empty (built-in `default` is not auto-chosen
+  noninteractively), and fail explicitly listing sorted user template IDs when
+  user templates exist without `default_template`.
 - `goa --orchestrate <run-id>` only resumes a persisted run headless; it never
   starts a new run.
+
+During a run the footer keeps workdir/git branch and mode badge on line 1 and shows
+per-role rows (spinner by busy role label, right-aligned `(provider) model • level`
+and per-provider quota). Press **`Esc`** (even with the completion popup open) to
+stop running models (`⏹ orchestration stop requested (Esc)` flash; outcomes
+reported as `cancelled`, not `crashed`).
 
 See `docs/ORCHESTRATOR.md` and `docs/CONFIGURATION.md` (Orchestrator and named
 templates) or `/orchestrate??` for full semantics.

@@ -68,13 +68,13 @@ terminal that never forwards the chord still pastes images with `Ctrl+V`.
 | `Ctrl+Shift+M` | Cycle autonomy level (yolo → solo → confirm → review) |
 | `Ctrl+L` | Open the model selector |
 | `Ctrl+P` | Show the assembled system prompt |
-| `Ctrl+X` | Open the steering-target picker for an active multi-agent / orchestration run |
+| `Ctrl+X` | Open the steering-target picker for an active multi-agent / orchestration run (`all`, live agent targets; arrows + `Enter` or number, `Esc` cancels) |
 | `Ctrl+T` | Toggle thinking block visibility |
 | `Shift+←` | Collapse / expand all tool output, the goal bubble, and the background task panel |
 | `Shift+↓` / `Shift+↑` | Select the next / previous background task |
 | `Ctrl+Shift+Z` | Delete the last chat message |
 | `Ctrl+C` | Cancel input request / quit when empty |
-| `Esc` | Cancel completion / close selection |
+| `Esc` | Stop active models (main turn, orchestration run, sub-agents) and cancel completion / close overlay |
 | `/` | Slash commands |
 | `!` | Run a bash command |
 
@@ -84,9 +84,23 @@ terminal that never forwards the chord still pastes images with `Ctrl+V`.
 |-----|--------|
 | `↑` / `↓` | Navigate items in a selector |
 | `Enter` | Confirm selection |
-| `Esc` | Dismiss modal / close overlay |
+| `+` | Open add wizard (`__add__`) in template pickers and `/config → Orchestrator → Templates` |
+| `-` or `Delete` | Delete highlighted user template (`__delete__<id>`) after confirmation in deletable template lists; ignored on non-deletable rows |
+| `Esc` | Dismiss modal / close overlay / stop running models |
 | `Tab` | Next field or option |
 | `Shift+Tab` | Previous field or option |
+
+In **non-deletable** selector rows (`SelectorItem.NonDeletable` — action rows such as `+ New template`, `Default template`, `Legacy roles / active model`, built-in non-overridden `default`, template detail rows, and all `/orchestrate:manage` rows), `-` and `Delete` are consumed without emitting anything or closing the selector, and the `- delete` segment is hidden from the footer hint whenever no item is deletable. `+` still opens the add flow.
+
+### `Esc` — hard stop for running models (including orchestration)
+
+`Esc` stops running model activity and cancels in-flight work (`App.handleEscape`):
+
+- Cancels any pending main-input request, active slash command, and the active main agent turn (`CancelTurn`), stops goal auto-drive (`goalDriver.Stop()`), foreground orchestrators (`foregroundOrch.Cancel()` cancels both the run context and any armed pipeline stage context), and any active `/orchestrate` runtime (`rt.Cancel()`). Cancels background `bg_exec` / `ssh_bash` processes too.
+- **Works even with the completion popup open**: outside history-search mode, `Esc` closes the completion popup **and** still fires `OnEscape`, so running orchestrator and specialist models are stopped rather than leaving only the popup closed. (In history-search mode `Esc` exits search only.)
+- Reaches all topologies (`hub`, `fanout`, `pipeline`) and foreground child model streams spawned by the `agent` tool (they inherit the tool execution context). The hub loop waits on delegations via `WaitForDelegationsContext(ctx)`, so cancelling cannot leave the hub stuck on a non-responding specialist.
+- When an orchestration or foreground run is being stopped, chat flashes `⏹ orchestration stop requested (Esc)`. Cancelled turns and runs report `cancelled` (`■ <role> cancelled`, run finish status `cancelled` with `ok: false, cancelled: true`) — **not** `crashed` — and cancelled delegations are not recorded as `DELEGATION FAILED` or resumed by the coordinator. Foreground runs are cancellable mid-stage too (`stageCancel`).
+- Overlay-specific keys: in `/orchestrate:browser` (run browser box), `↑` / `↓` select a run and `q`, `Esc`, or `Ctrl+C` closes the box. To steer (rather than stop), press `Ctrl+x` and type a message or submit non-slash text to the active steering target.
 
 ## Review Pager
 
