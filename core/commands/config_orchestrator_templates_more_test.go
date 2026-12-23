@@ -390,7 +390,7 @@ func driveDefaultPickerSetZeta(t *testing.T, h *templateMenuHarness) {
 	if h.sr.title != "Default template:" {
 		t.Fatalf("default picker title = %q", h.sr.title)
 	}
-	if got := selectorValues(h.sr.options); !reflect.DeepEqual(got, []string{"alpha", "default", "review", "zeta", orchTplClearDefault}) {
+	if got := selectorValues(h.sr.options); !reflect.DeepEqual(got, []string{"alpha", "default", "review", "zeta", ":customized", orchTplClearDefault}) {
 		t.Fatalf("default picker options = %v", got)
 	}
 	h.sr.onSel("zeta", true)

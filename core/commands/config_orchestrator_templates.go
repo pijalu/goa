@@ -25,6 +25,7 @@ const (
 	orchTplActionEdit    = "__edit__"
 	orchTplActionDelete  = "__delete__"
 	orchTplClearDefault  = ":clear"
+	orchTplCustomized    = ":customized"
 )
 
 func (m *configMenu) openOrchestratorTemplates() {
@@ -104,13 +105,21 @@ func (m *configMenu) openOrchestratorDefaultTemplate() {
 			NonDeletable:  true,
 		})
 	}
-	items = append(items, tui.SelectorItem{
-		Value:         orchTplClearDefault,
-		Label:         "(none)",
-		Description:   "clear default_template",
-		PreserveOrder: true,
-		NonDeletable:  true,
-	})
+	items = append(items,
+		tui.SelectorItem{
+			Value:         orchTplCustomized,
+			Label:         "customized",
+			Description:   "customize provider/model and thinking level for default template roles and save",
+			PreserveOrder: true,
+			NonDeletable:  true,
+		},
+		tui.SelectorItem{
+			Value:         orchTplClearDefault,
+			Label:         "(none)",
+			Description:   "clear default_template",
+			PreserveOrder: true,
+			NonDeletable:  true,
+		})
 	current := oCfg.DefaultTemplate
 	if _, ok := effective[current]; current == "" || !ok {
 		current = orchTplClearDefault
@@ -121,6 +130,10 @@ func (m *configMenu) openOrchestratorDefaultTemplate() {
 func (m *configMenu) onOrchestratorDefaultTemplateSelected(v string, ok bool) {
 	if !ok || v == "" {
 		m.back()
+		return
+	}
+	if v == orchTplCustomized {
+		m.openDefaultModelsWizard()
 		return
 	}
 	target := v
