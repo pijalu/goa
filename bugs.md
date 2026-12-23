@@ -28,24 +28,6 @@ per item with a short title, the observed behavior, and the expected behavior.
 
 # To fix
 
-## F2 — Free-form template IDs (e.g. `My orchestrator`)
-
-### Observed behavior
-`ValidateOrchestratorTemplateID` and parser `orchestrateTemplateIDRe` enforce `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, rejecting spaces (`My orchestrator` fails at creation and at `/orchestrate:template:...`). Editor Tab completion also splits `currentPrefix()` at spaces, so completing a template ID containing a space breaks after the space or duplicates text on Tab.
-
-### Expected behavior
-- Template IDs are free-form display names within safe bounds: 1–64 runes, no leading/trailing whitespace, first rune a letter or digit, other runes letters, digits, ASCII space, `.`, `_`, `-`. Reject control chars, `:`, `,`, `=`, `/`, `\`, `$`, `?`, leading `.`/`-`/`_`, >64 runes. Case preserved, map keys stay exact user string.
-- Single validator `config.ValidateOrchestratorTemplateID` used by config validation, `ValidateOrchestratorTemplate`, and `parseOrchestrateInput` (remove duplicate `orchestrateTemplateIDRe`).
-- Works in picker, templates list, `default_template`, `:template:<id>` / `template:<id>` / `template=<id>` syntaxes (including router split `/orchestrate:template:My orchestrator` and comma tail `,topology=fanout`), and Tab/autocomplete across spaces without duplicating text.
-- Editor completion (`tui/editor_completion.go` / `editor_autocomp.go`) adopts the whole slash-command line (across spaces) as completion prefix ONLY when `CommandCompleter.Complete(full)` returns items starting with `full` (case-insensitive); non-matching lines (e.g. typing spaces in `objective=...`) keep existing behavior.
-
-### Plan & test approach
-- Replace regex check in `config/orchestrator_template.go`, `config/config_validate.go`; update `core/commands/orchestrate_input.go` to delegate to `config.ValidateOrchestratorTemplateID`.
-- Tests: valid `My orchestrator`, `Refactor v2`, `Équipe QA` (unicode letters), `build.v2_beta-1`; invalid `leading `, ` trailing`, `-lead`, `.lead`, `has:colon`, `has,comma`, `has=eq`, `bad$id`, `a/b`, >64 runes; router round-trip for `/orchestrate:template:My orchestrator` and `/orchestrate:template:My orchestrator,topology=fanout`; `CommandCompleter` + `Editor` Tab and auto-popup after space replacing whole `/orchestrate:template:My orchestrator` without duplication, and objective with spaces not hijacked by popup.
-
-### Validation
-- `go test -race` on `config`, `core/commands`, `tui`; filmstrip completion check with spaced ID inserted from real editor keys and executed through router/parser.
-
 ## F3 — Default template `customized` model wizard (same as default / provider / model / level, save)
 
 ### Observed behavior
