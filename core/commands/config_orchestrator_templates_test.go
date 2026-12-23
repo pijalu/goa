@@ -95,10 +95,15 @@ func driveAddRole(t *testing.T, h *templateMenuHarness, name, modelID, thinking 
 		t.Fatalf("expected thinking picker after model, got %q", h.sr.title)
 	}
 	h.sr.onSel(thinking, true)
-	if !strings.HasPrefix(h.ir.prompt, "Role prompt (") {
-		t.Fatalf("expected role prompt input after thinking, got %q (title %q)", h.ir.prompt, h.sr.title)
+	if h.sr.title != "Role prompt ("+name+"):" {
+		t.Fatalf("expected role prompt preset selector after thinking, got %q", h.sr.title)
 	}
-	h.ir.onSub(h.ir.current, true)
+	if k := defaultPresetKeyForRole(name); k != "" {
+		h.sr.onSel(k, true)
+	} else {
+		h.sr.onSel(rolePromptValueCustom, true)
+		h.ir.onSub("Prompt for "+name, true)
+	}
 	if !strings.Contains(h.sr.title, "template ") {
 		t.Fatalf("expected return to template hub after prompt submit, got %q", h.sr.title)
 	}
@@ -138,6 +143,7 @@ func TestConfigMenu_CreateTemplateViaSharedEditorDraftThenSave(t *testing.T) {
 	// Edit optional role prompt, tools, limits in draft.
 	h.sr.onSel("role:worker", true)
 	h.sr.onSel("prompt", true)
+	h.sr.onSel(rolePromptValueCustom, true)
 	h.ir.onSub("Implement the feature cleanly", true)
 	h.sr.onSel("tools", true)
 	h.ir.onSub("read, edit, bash", true)
@@ -236,6 +242,7 @@ func TestConfigMenu_EditTemplateIsolationCancelSaveAndImmutableID(t *testing.T) 
 		t.Errorf("model+provider not updated atomically: %q", got)
 	}
 	h.sr.onSel("prompt", true)
+	h.sr.onSel(rolePromptValueCustom, true)
 	h.ir.onSub("Review thoroughly", true)
 	h.sr.onSel("back", true)
 

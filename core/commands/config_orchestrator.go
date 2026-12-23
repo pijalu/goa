@@ -148,21 +148,29 @@ func (m *configMenu) openOrchestratorRoles() {
 	m.current = m.openOrchestratorRoles
 	items := orchestratorRoleItems(m.ctx.Config)
 	items = append(items, tui.SelectorItem{
-		Value:       "__add__",
-		Label:       "— add role —",
-		Description: "configure a new orchestrator role",
+		Value: "__add__", Label: "— add role —",
+		Description:   "configure a new orchestrator role (prompt presets or custom)",
+		PreserveOrder: true, NonDeletable: true,
 	})
-	m.ctx.SelectOption("Orchestrator roles:", items, "", func(v string, ok bool) {
-		if !ok || v == "" {
-			m.back()
-			return
-		}
-		if v == "__add__" {
-			m.open(m.addOrchestratorRole)
-			return
-		}
-		m.openRoleDetail(v)
-	})
+	m.ctx.SelectOption("Orchestrator roles:", items, "", m.onOrchestratorRolesSelected)
+}
+
+func (m *configMenu) onOrchestratorRolesSelected(v string, ok bool) {
+	if !ok || v == "" {
+		m.back()
+		return
+	}
+	switch {
+	case v == "__add__":
+		m.open(m.addOrchestratorRole)
+	case strings.HasPrefix(v, "__delete__"):
+		m.confirmRemoveRoleFromList(strings.TrimPrefix(v, "__delete__"))
+	case strings.HasPrefix(v, "__edit__"):
+		name := strings.TrimPrefix(v, "__edit__")
+		m.open(func() { m.openRoleDetail(name) })
+	default:
+		m.open(func() { m.openRoleDetail(v) })
+	}
 }
 
 func orchestratorRoleItems(cfg *config.Config) []tui.SelectorItem {
@@ -174,14 +182,15 @@ func orchestratorRoleItems(cfg *config.Config) []tui.SelectorItem {
 	items := make([]tui.SelectorItem, 0, len(names))
 	for _, name := range names {
 		role := cfg.Orchestrator.Roles[name]
-		desc := role.Model
-		if role.Provider != "" {
-			desc += " / " + role.Provider
-		}
+		desc := formatBindingLabel(role) + " · " + thinkingLabel(role.ThinkingLevel)
 		if len(role.AllowedTools) > 0 {
 			desc += fmt.Sprintf(" (%d tools)", len(role.AllowedTools))
 		}
-		items = append(items, tui.SelectorItem{Value: name, Label: name, Description: desc})
+		items = append(items, tui.SelectorItem{
+			Value: name, Label: name, Description: desc,
+			SearchLabel:   name + " " + desc + " " + role.Prompt,
+			PreserveOrder: true, Editable: true,
+		})
 	}
 	return items
 }
@@ -189,32 +198,56 @@ func orchestratorRoleItems(cfg *config.Config) []tui.SelectorItem {
 func (m *configMenu) openRoleDetail(name string) {
 	m.current = func() { m.openRoleDetail(name) }
 	cfg := m.ctx.Config
-	role := cfg.Orchestrator.Roles[name]
+	role, exists := cfg.Orchestrator.Roles[name]
+	if !exists {
+		m.openOrchestratorRoles()
+		return
+	}
 	items := []tui.SelectorItem{
-		{Value: "model", Label: "Model", Description: role.Model},
-		{Value: "provider", Label: "Provider", Description: role.Provider},
-		{Value: "thinking", Label: "Thinking level", Description: thinkingLabel(role.ThinkingLevel)},
-		{Value: "prompt", Label: "Instructions / prompt", Description: promptSummary(role.Prompt)},
-		{Value: "tools", Label: "Allowed tools", Description: strings.Join(role.AllowedTools, ", ")},
-		{Value: "remove", Label: "Remove role", Description: name},
+		{Value: "model", Label: "Model & provider", Description: formatBindingLabel(role), PreserveOrder: true, NonDeletable: true},
+		{Value: "thinking", Label: "Thinking level", Description: thinkingLabel(role.ThinkingLevel), PreserveOrder: true, NonDeletable: true},
+		{Value: "prompt", Label: "Instructions / prompt", Description: promptSummary(role.Prompt), PreserveOrder: true, NonDeletable: true},
+		{Value: "tools", Label: "Allowed tools", Description: toolsSummary(role.AllowedTools), PreserveOrder: true, NonDeletable: true},
+		{Value: "remove", Label: "Remove role", Description: name, PreserveOrder: true, NonDeletable: true},
 	}
 	m.ctx.SelectOption("Edit role "+name+":", items, "", func(field string, ok bool) {
-		if !ok || field == "" {
-			m.back()
-			return
+		m.onRoleDetailField(name, field, ok)
+	})
+}
+
+func (m *configMenu) onRoleDetailField(name, field string, ok bool) {
+	if !ok || field == "" {
+		m.back()
+		return
+	}
+	switch field {
+	case "remove":
+		m.confirmRemoveRole(name)
+	case "model":
+		m.pickGlobalRoleModelField(name)
+	case "thinking":
+		m.promptRoleThinking(name)
+	case "prompt":
+		m.promptRolePrompt(name)
+	case "tools":
+		m.promptRoleTools(name)
+	}
+}
+
+func (m *configMenu) pickGlobalRoleModelField(name string) {
+	role := m.ctx.Config.Orchestrator.Roles[name]
+	m.current = func() { m.pickGlobalRoleModelField(name) }
+	m.pickRoleModelCallback("Role model ("+name+"):", role.Model, func(modelID, providerID string, ok bool) {
+		if ok {
+			if resolved, valid := m.resolveCatalogRoleModel(modelID, providerID); valid {
+				updated := m.ctx.Config.Orchestrator.Roles[name]
+				updated.Model = resolved.Model
+				updated.Provider = resolved.Provider
+				m.ctx.Config.Orchestrator.Roles[name] = updated
+				m.saveOrchestratorSection()
+			}
 		}
-		switch field {
-		case "remove":
-			m.confirmRemoveRole(name)
-		case "model", "provider":
-			m.promptRoleField(name, field)
-		case "thinking":
-			m.promptRoleThinking(name)
-		case "prompt":
-			m.promptRolePrompt(name)
-		case "tools":
-			m.promptRoleTools(name)
-		}
+		m.openRoleDetail(name)
 	})
 }
 
@@ -234,37 +267,14 @@ func (m *configMenu) promptRoleThinking(name string) {
 
 func (m *configMenu) promptRolePrompt(name string) {
 	role := m.ctx.Config.Orchestrator.Roles[name]
-	m.ctx.ShowInput("Role prompt ("+name+") — instructions defining this role:", role.Prompt, func(value string, ok bool) {
+	m.current = func() { m.promptRolePrompt(name) }
+	pickRolePromptPreset(m.ctx, promptDirForConfig(m.ctx.Config), name, role.Prompt, func(_ string, value string, ok bool) {
 		if ok {
 			updated := m.ctx.Config.Orchestrator.Roles[name]
 			updated.Prompt = strings.TrimSpace(value)
 			m.ctx.Config.Orchestrator.Roles[name] = updated
 			m.saveOrchestratorSection()
 		}
-		m.openRoleDetail(name)
-	})
-}
-
-func (m *configMenu) promptRoleField(name, field string) {
-	cfg := m.ctx.Config
-	role := cfg.Orchestrator.Roles[name]
-	current := role.Model
-	if field == "provider" {
-		current = role.Provider
-	}
-	m.ctx.ShowInput("Role "+field+":", current, func(value string, ok bool) {
-		if !ok {
-			m.back()
-			return
-		}
-		updated := cfg.Orchestrator.Roles[name]
-		if field == "model" {
-			updated.Model = strings.TrimSpace(value)
-		} else {
-			updated.Provider = strings.TrimSpace(value)
-		}
-		cfg.Orchestrator.Roles[name] = updated
-		m.saveOrchestratorSection()
 		m.openRoleDetail(name)
 	})
 }
@@ -288,30 +298,55 @@ func (m *configMenu) promptRoleTools(name string) {
 
 func (m *configMenu) confirmRemoveRole(name string) {
 	m.current = func() { m.confirmRemoveRole(name) }
-	items := []tui.SelectorItem{
-		{Value: "yes", Label: "Yes, remove role", Description: name},
-		{Value: "no", Label: "No, cancel", Description: ""},
-	}
-	m.ctx.SelectOption("Remove role "+name+"?", items, "no", func(v string, ok bool) {
+	m.ctx.SelectOption("Remove role "+name+"?", confirmItems(), "no", func(v string, ok bool) {
 		if !ok || v != "yes" {
-			m.back()
+			m.openRoleDetail(name)
 			return
 		}
-		delete(m.ctx.Config.Orchestrator.Roles, name)
-		m.saveOrchestratorSection()
-		m.flash(fmt.Sprintf("Role %q removed.", name))
+		m.removeGlobalRole(name)
+		if len(m.history) > 0 {
+			m.history = m.history[:len(m.history)-1]
+		}
 		m.openOrchestratorRoles()
 	})
 }
 
+// confirmRemoveRoleFromList handles '-' / Delete ("__delete__<name>") on the
+// roles list without touching m.history, so Escape afterwards still backs up
+// to the roles list's parent page.
+func (m *configMenu) confirmRemoveRoleFromList(name string) {
+	m.current = func() { m.confirmRemoveRoleFromList(name) }
+	if _, exists := m.ctx.Config.Orchestrator.Roles[name]; !exists || strings.HasPrefix(name, "__") {
+		m.openOrchestratorRoles()
+		return
+	}
+	m.ctx.SelectOption("Remove role "+name+"?", confirmItems(), "no", func(v string, ok bool) {
+		if ok && v == "yes" {
+			m.removeGlobalRole(name)
+		}
+		m.openOrchestratorRoles()
+	})
+}
+
+func (m *configMenu) removeGlobalRole(name string) {
+	delete(m.ctx.Config.Orchestrator.Roles, name)
+	m.saveOrchestratorSection()
+	m.flash(fmt.Sprintf("Role %q removed.", name))
+}
+
 func (m *configMenu) addOrchestratorRole() {
 	m.current = m.addOrchestratorRole
-	m.ctx.ShowInput("Role name:", "", func(name string, ok bool) {
-		if !ok || name == "" {
+	m.ctx.ShowInput("Role name:", "", func(value string, ok bool) {
+		if !ok || strings.TrimSpace(value) == "" {
 			m.back()
 			return
 		}
-		name = config.CanonicalOrchestratorRoleName(name)
+		if err := config.ValidateOrchestratorRoleName(value); err != nil {
+			m.flash("Invalid role name: " + err.Error())
+			m.back()
+			return
+		}
+		name := config.CanonicalOrchestratorRoleName(value)
 		for existing := range m.ctx.Config.Orchestrator.Roles {
 			if config.CanonicalOrchestratorRoleName(existing) == name {
 				m.flash(fmt.Sprintf("Role %q already exists.", existing))
@@ -319,60 +354,52 @@ func (m *configMenu) addOrchestratorRole() {
 				return
 			}
 		}
-		m.pickGlobalRoleModel(name, "main")
+		m.pickNewGlobalRoleModel(name, config.OrchestratorRole{})
 	})
 }
 
-func (m *configMenu) pickGlobalRoleModel(name, current string) {
-	items := []tui.SelectorItem{{
-		Value: config.ModelMain, Label: "main (active session model)", Description: "bind to active session model at run start", PreserveOrder: true,
-	}}
-	items = append(items, configuredModelPickerItems(m.ctx.Config)...)
-	for i := range items {
-		items[i].PreserveOrder = true
-	}
-	m.ctx.SelectOption("Role model ("+name+"):", items, current, func(modelID string, ok bool) {
-		if !ok || modelID == "" {
+func (m *configMenu) pickNewGlobalRoleModel(name string, pending config.OrchestratorRole) {
+	m.current = func() { m.pickNewGlobalRoleModel(name, pending) }
+	m.pickRoleModelCallback("Role model ("+name+"):", config.ModelMain, func(modelID, providerID string, ok bool) {
+		if !ok {
 			m.back()
 			return
 		}
-		if modelID == "__other__" {
-			m.promptGlobalOtherModel(name)
+		resolved, valid := m.resolveCatalogRoleModel(modelID, providerID)
+		if !valid {
+			m.back()
 			return
 		}
-		m.pickGlobalRoleThinking(name, config.OrchestratorRole{Model: modelID, Provider: providerIDForModel(m.ctx.Config, modelID)})
+		pending.Model = resolved.Model
+		pending.Provider = resolved.Provider
+		m.pickNewGlobalRoleThinking(name, pending)
 	})
 }
 
-func (m *configMenu) promptGlobalOtherModel(name string) {
-	m.pickOtherModelCallback(func(modelID, providerID string, ok bool) {
-		if !ok || modelID == "" {
-			m.back()
-			return
-		}
-		m.pickGlobalRoleThinking(name, config.OrchestratorRole{Model: modelID, Provider: providerID})
-	}, "")
-}
-
-func (m *configMenu) pickGlobalRoleThinking(name string, pending config.OrchestratorRole) {
-	items, cur := templateThinkingItems()
-	m.ctx.SelectOption("Role thinking level ("+name+"):", items, cur, func(v string, ok bool) {
+func (m *configMenu) pickNewGlobalRoleThinking(name string, pending config.OrchestratorRole) {
+	m.current = func() { m.pickNewGlobalRoleThinking(name, pending) }
+	items, _ := templateThinkingItems()
+	m.ctx.SelectOption("Role thinking level ("+name+"):", items, thinkingPickerCurrent(pending.ThinkingLevel), func(v string, ok bool) {
 		if !ok || v == "" {
 			m.back()
 			return
 		}
 		pending.ThinkingLevel = normalizeThinkingSelection(v)
-		m.promptGlobalRolePrompt(name, pending)
+		m.pickNewGlobalRolePrompt(name, pending)
 	})
 }
 
-func (m *configMenu) promptGlobalRolePrompt(name string, pending config.OrchestratorRole) {
-	m.ctx.ShowInput("Role prompt ("+name+") — instructions defining this role:", defaultRolePromptDraft(name), func(value string, ok bool) {
+func (m *configMenu) pickNewGlobalRolePrompt(name string, pending config.OrchestratorRole) {
+	m.current = func() { m.pickNewGlobalRolePrompt(name, pending) }
+	pickRolePromptPreset(m.ctx, promptDirForConfig(m.ctx.Config), name, pending.Prompt, func(presetKey, value string, ok bool) {
 		if !ok {
 			m.back()
 			return
 		}
 		pending.Prompt = strings.TrimSpace(value)
+		if presetKey != "" && len(pending.AllowedTools) == 0 {
+			pending.AllowedTools = rolePresetSuggestedTools(presetKey)
+		}
 		if m.ctx.Config.Orchestrator.Roles == nil {
 			m.ctx.Config.Orchestrator.Roles = map[string]config.OrchestratorRole{}
 		}

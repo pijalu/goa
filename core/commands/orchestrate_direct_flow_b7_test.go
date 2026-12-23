@@ -292,9 +292,10 @@ func addDraftRoleWithPrompt(t *testing.T, h *templateMenuHarness, name, model, t
 	h.ir.onSub(name, true)
 	h.sr.onSel(model, true)
 	h.sr.onSel(thinking, true)
-	if !strings.HasPrefix(h.ir.prompt, "Role prompt (") {
-		t.Fatalf("expected Role prompt input after thinking, got %q", h.ir.prompt)
+	if h.sr.title != "Role prompt ("+name+"):" {
+		t.Fatalf("expected Role prompt preset selector after thinking, got %q", h.sr.title)
 	}
+	h.sr.onSel(rolePromptValueCustom, true)
 	h.ir.onSub(prompt, true)
 }
 
@@ -387,6 +388,10 @@ func TestB7GlobalRolesWizardAndDetailPromptThinking(t *testing.T) {
 	}
 	h.sr.onSel(config.ModelMain, true)
 	h.sr.onSel("medium", true)
+	if h.sr.title != "Role prompt (qa):" {
+		t.Fatalf("expected global role prompt preset selector, got %q", h.sr.title)
+	}
+	h.sr.onSel(rolePromptValueCustom, true)
 	h.ir.onSub("Run unit tests and report failing packages", true)
 	qaRole := h.cfg.Orchestrator.Roles["qa"]
 	if qaRole.Model != config.ModelMain || qaRole.Prompt != "Run unit tests and report failing packages" || qaRole.ThinkingLevel != "medium" {
@@ -394,6 +399,7 @@ func TestB7GlobalRolesWizardAndDetailPromptThinking(t *testing.T) {
 	}
 
 	h.sr.onSel("prompt", true)
+	h.sr.onSel(rolePromptValueCustom, true)
 	h.ir.onSub("Updated QA instructions", true)
 	if got := h.cfg.Orchestrator.Roles["qa"].Prompt; got != "Updated QA instructions" {
 		t.Fatalf("openRoleDetail prompt edit did not update prompt: %q", got)

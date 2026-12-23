@@ -178,9 +178,14 @@ func addRoleWithRealInputRouting(t *testing.T, ui *overlayStackUI, name, modelID
 		t.Fatalf("expected %q after model selection, got %q", wantThink, ui.topTitle())
 	}
 	ui.chooseTop(thinking)
-	ui.assertSingleHubOrInput(t, "prompt input for "+name)
-	if ui.pendingIn == nil || !strings.HasPrefix(ui.pendingIn.prompt, "Role prompt (") {
-		t.Fatalf("expected role prompt input after thinking for %s, got %+v", name, ui.pendingIn)
+	ui.assertSingleHubOrInput(t, "prompt preset selector for "+name)
+	if ui.topTitle() != "Role prompt ("+name+"):" {
+		t.Fatalf("expected role prompt preset selector after thinking for %s, got %q", name, ui.topTitle())
+	}
+	ui.chooseTop(rolePromptValueCustom)
+	ui.assertSingleHubOrInput(t, "custom prompt input for "+name)
+	if ui.pendingIn == nil || ui.pendingIn.prompt != "Custom role prompt ("+name+"):" {
+		t.Fatalf("expected custom role prompt input after preset choice for %s, got %+v", name, ui.pendingIn)
 	}
 	if where := ui.typeSubmit("Prompt for " + name); where != "input" {
 		t.Fatalf("role prompt for %s went to %s instead of input", name, where)

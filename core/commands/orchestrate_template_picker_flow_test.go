@@ -64,10 +64,15 @@ func addPickerWizardRole(t *testing.T, ps *pickerScript, name, model, thinking s
 	ps.ir.onSub(name, true)
 	ps.sr.onSel(model, true)
 	ps.sr.onSel(thinking, true)
-	if !strings.HasPrefix(ps.ir.prompt, "Role prompt (") {
-		t.Fatalf("expected Role prompt input after thinking, got %q (title %q)", ps.ir.prompt, ps.sr.title)
+	if ps.sr.title != "Role prompt ("+name+"):" {
+		t.Fatalf("expected Role prompt preset selector after thinking, got %q", ps.sr.title)
 	}
-	ps.ir.onSub(ps.ir.current, true)
+	if k := defaultPresetKeyForRole(name); k != "" {
+		ps.sr.onSel(k, true)
+	} else {
+		ps.sr.onSel(rolePromptValueCustom, true)
+		ps.ir.onSub("Prompt for "+name, true)
+	}
 	if !strings.HasPrefix(ps.sr.title, "New template ") {
 		t.Fatalf("expected return to draft hub after role add, got %q", ps.sr.title)
 	}

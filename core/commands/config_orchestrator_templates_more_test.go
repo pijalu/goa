@@ -176,14 +176,23 @@ func assertRoleAddCancelAtomicity(t *testing.T) {
 	h.sr.onSel("", false)
 	assertHubWithoutRole(t, h, "temp-role", origRoles)
 
-	// Cancel at prompt step AFTER valid model + thinking: still no partial role.
+	// Cancel at prompt preset step AFTER valid model + thinking: still no partial role.
 	h.sr.onSel("__add_role__", true)
 	h.ir.onSub("temp-role", true)
 	h.sr.onSel("m2", true)
 	h.sr.onSel("medium", true)
-	if !strings.HasPrefix(h.ir.prompt, "Role prompt (") {
-		t.Fatalf("expected role prompt input after thinking, got %q (title %q)", h.ir.prompt, h.sr.title)
+	if h.sr.title != "Role prompt (temp-role):" {
+		t.Fatalf("expected role prompt preset selector after thinking, got %q", h.sr.title)
 	}
+	h.sr.onSel("", false)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Cancel inside Custom prompt input also adds nothing.
+	h.sr.onSel("__add_role__", true)
+	h.ir.onSub("temp-role", true)
+	h.sr.onSel("m2", true)
+	h.sr.onSel("medium", true)
+	h.sr.onSel(rolePromptValueCustom, true)
 	h.ir.onSub("should not be saved", false)
 	assertHubWithoutRole(t, h, "temp-role", origRoles)
 
@@ -288,6 +297,10 @@ func TestConfigMenu_CancellationCausesZeroWritesEverywhere(t *testing.T) {
 			h.sr.onSel("role:worker", true)
 			for _, field := range []string{"prompt", "tools", "context_window", "max_tokens"} {
 				h.sr.onSel(field, true)
+				if field == "prompt" {
+					h.sr.onSel("", false) // cancel prompt preset selector discards
+					continue
+				}
 				h.ir.onSub("999", false) // ok=false must discard input
 			}
 			h.sr.onSel("thinking", true)
@@ -495,6 +508,7 @@ func TestTemplateCRUDPersistsYAMLAndHonorsHigherLayerOverrides(t *testing.T) {
 		h.sr.onSel(orchTplActionEdit, true)
 		h.sr.onSel("role:worker", true)
 		h.sr.onSel("prompt", true)
+		h.sr.onSel(rolePromptValueCustom, true)
 		h.ir.onSub("persisted prompt text", true)
 		h.sr.onSel("back", true)
 		h.sr.onSel("__save__", true)
