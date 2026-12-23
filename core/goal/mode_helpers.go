@@ -2,7 +2,6 @@
 package goal
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -27,7 +26,7 @@ func (m *GoalMode) toSnapshot(state *goalStage) GoalSnapshot {
 }
 func (m *GoalMode) requireState() (*goalStage, error) {
 	if m.state == nil {
-		return nil, errors.New("no active goal")
+		return nil, ErrNoGoal
 	}
 	return m.state, nil
 }

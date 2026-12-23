@@ -383,7 +383,7 @@ func (h *HeadlessApp) startOrchestrate(ctx context.Context, runID string, builde
 	// (complete/block) is driven. A bind failure degrades to goal-less with a
 	// warning, mirroring the TUI path.
 	if h.subs.goalManager != nil {
-		if err := commands.BindGoalToRuntime(rt, h.subs.goalManager.Mode, snap.Objective, snap.Name, snap.GoalID); err != nil {
+		if err := commands.BindGoalToRuntime(rt, h.subs.goalManager.Mode, snap.Objective, snap.Name, snap.GoalID, commands.BindGoalOptions{ResumeGoal: true}); err != nil {
 			h.renderer.Error(fmt.Sprintf("Warning: goal bind failed (%v); running goal-less.", err))
 		}
 	}

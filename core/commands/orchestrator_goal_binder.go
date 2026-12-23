@@ -73,7 +73,7 @@ func (b *goalModeBinder) CreateWithName(objective, name string, tokenBudget int)
 }
 
 func (b *goalModeBinder) isManaged() bool {
-	if b.mode == nil || b.goalID == "" {
+	if b == nil || b.mode == nil || b.goalID == "" {
 		return false
 	}
 	g := b.mode.GetGoal().Goal
@@ -81,48 +81,51 @@ func (b *goalModeBinder) isManaged() bool {
 }
 
 func (b *goalModeBinder) Delete(reason string) error {
-	if b.mode == nil || b.goalID == "" {
+	if b == nil || b.mode == nil || b.goalID == "" {
 		return nil
 	}
-	g := b.mode.GetGoal().Goal
-	if g != nil && g.GoalID == b.goalID {
-		_, err := b.mode.CancelGoal(goal.GoalActorRuntime)
-		return err
+	_, err := b.mode.CancelGoalByID(b.goalID, goal.GoalActorRuntime)
+	// Already cleared or replaced externally: benign, never touch another goal.
+	if errors.Is(err, goal.ErrNoGoal) || errors.Is(err, goal.ErrGoalIDMismatch) {
+		return nil
 	}
-	return nil
+	return err
 }
 
 func (b *goalModeBinder) RecordTokens(delta int) (bool, error) {
-	if b.mode == nil || delta <= 0 {
+	if b == nil || b.mode == nil || b.goalID == "" || delta <= 0 {
 		return false, nil
 	}
-	snap, err := b.mode.RecordTokenUsage(delta)
+	snap, err := b.mode.RecordTokenUsageByID(b.goalID, delta)
 	if err != nil {
 		return false, err
+	}
+	if snap == nil {
+		return false, nil
 	}
 	return snap.Budget.OverBudget, nil
 }
 
 func (b *goalModeBinder) Complete(reason string) error {
+	if b == nil || b.mode == nil {
+		return nil
+	}
 	if b.isManaged() {
 		return b.Delete(reason)
 	}
-	if b.mode == nil {
-		return nil
-	}
 	r := reason
-	_, err := b.mode.MarkComplete(goal.GoalReasonInput{Reason: &r}, goal.GoalActorRuntime)
+	_, err := b.mode.MarkCompleteByID(b.goalID, goal.GoalReasonInput{Reason: &r}, goal.GoalActorRuntime)
 	return err
 }
 
 func (b *goalModeBinder) Block(reason string) error {
+	if b == nil || b.mode == nil {
+		return nil
+	}
 	if b.isManaged() {
 		return b.Delete(reason)
 	}
-	if b.mode == nil {
-		return nil
-	}
 	r := reason
-	_, err := b.mode.PauseActiveGoal(goal.GoalReasonInput{Reason: &r}, goal.GoalActorRuntime)
+	_, err := b.mode.PauseGoalByID(b.goalID, goal.GoalReasonInput{Reason: &r}, goal.GoalActorRuntime)
 	return err
 }

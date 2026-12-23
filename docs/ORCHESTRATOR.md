@@ -1127,17 +1127,39 @@ On resume, goal binding differs slightly by path:
 
 - **Interactive resume** (`/orchestrate:resume`) re-binds the goal only when the
   snapshot had one (`snap.GoalID != ""` and `GoalMode != nil`), adopting the
-  existing goal so its history is preserved; a run that had no goal resumes
-  goal-less.
+  existing goal so its history is preserved and passing
+  `BindGoalOptions{ResumeGoal: true}`; a run that had no goal resumes goal-less.
 - **Headless resume** (`goa --orchestrate <run-id>`, when `goalManager != nil`)
-  calls `BindGoalToRuntime` with `snap.GoalID`: it adopts the existing goal when
-  `snap.GoalID` is set, and creates a fresh orchestrator-managed goal when the
-  run had none (a bind failure degrades to goal-less with a warning).
+  calls `BindGoalToRuntime` with `snap.GoalID` and `ResumeGoal: true`: it adopts
+  the existing goal when `snap.GoalID` is set, and creates a fresh
+  orchestrator-managed goal when the run had none (a bind failure degrades to
+  goal-less with a warning).
 
-When a goal binder is attached, the run accrues aggregate token usage to the
-goal; when the run finishes with no error (`run_finished` `ok=true`) the goal is
-marked **complete** (`Complete`), and when the run fails or is aborted (budget
-exhaustion, timeout, cancellation) the goal is marked **blocked** (`Block`).
+On explicit run resume (`ResumeGoal: true`), adoption calls
+`mode.ResumeGoalByID(goalID, ..., GoalActorRuntime)` — which resumes **only** a
+currently `paused` goal whose ID matches `goalID` (an already-active goal is an
+idempotent no-op; a `blocked` goal, missing goal, or different current goal is
+left untouched). Non-resume adoption (`ResumeGoal: false` or omitted) never
+auto-unpauses: an adopted paused goal stays paused.
+
+Token accrual and lifecycle transitions are ID-scoped and safe when goal state
+changes underneath the run:
+
+- **Accrual** (`RecordTokens` → `RecordTokenUsageByID`): tokens accrue only when
+  the currently stored goal matches the binder's `goalID` and has status
+  `active` and `delta > 0`. If the goal was externally paused, cleared, or
+  replaced by another goal, accrual returns `(false, nil)` — skipped without
+  error, never reported as over-budget, never billed to another goal, and never
+  auto-unpausing the goal.
+- **Lifecycle**: on run finish with no error (`run_finished` `ok=true`) the run
+  calls `Complete`; on failure/abort (`Block`) it calls `Block`. Managed goals
+  (`ManagedBy == "orchestrator"`) are **cleared** in both cases via `Delete`
+  (`CancelGoalByID`; `ErrNoGoal` and `ErrGoalIDMismatch` are benign no-ops).
+  Non-managed goals are **completed** (`MarkCompleteByID`) on `Complete` and
+  **paused** (`PauseGoalByID`) on `Block` — a non-managed goal that was already
+  externally paused stays paused with its original pause reason intact.
+  Every branch acts only on the bound `goalID` (never on whatever goal happens
+  to be current) and is a safe no-op on nil receivers/modes or empty goal IDs.
 
 ## Caps & backpressure
 

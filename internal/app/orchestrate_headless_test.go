@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -430,4 +431,98 @@ func TestHeadless_OrchestrateResumeAdoptsExistingGoal(t *testing.T) {
 	if snap := mode.GetActiveGoal(); snap != nil {
 		t.Errorf("adopted goal should be cleared after successful run, got %+v", snap)
 	}
+}
+
+// TestHeadless_OrchestrateResumeResumesPausedGoal verifies headless explicit
+// resume (--orchestrate) passes ResumeGoal: true so an adopted paused goal is
+// resumed via ResumeGoalByID before its turn executes.
+func TestHeadless_OrchestrateResumeResumesPausedGoal(t *testing.T) {
+	dir := t.TempDir()
+	rootDir := filepath.Join(dir, ".goa", "orchestrator")
+
+	mode := goal.NewGoalMode(nil, nil, nil, nil)
+	gb := commands.NewGoalBinder(mode)
+	goalID, err := gb.CreateWithName("adopt paused", "paused.goal", 0)
+	if err != nil {
+		t.Fatalf("CreateWithName: %v", err)
+	}
+	reason := "Paused after agent resume"
+	if _, err := mode.PauseGoal(goal.GoalReasonInput{Reason: &reason}, goal.GoalActorUser); err != nil {
+		t.Fatalf("PauseGoal: %v", err)
+	}
+
+	seed := orchestrator.NewFileEventStore(rootDir, "run-paused")
+	if err := seed.Append(orchestrator.Event{Type: orchestrator.EventRunStarted, RunID: "run-paused",
+		Payload: map[string]any{"objective": "adopt paused", "topology": "fanout", "goal_id": goalID}}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	seed.Close()
+
+	probe := &pausedGoalProbeFactory{
+		mode:     mode,
+		statusCh: make(chan goal.GoalStatus, 1),
+		release:  make(chan struct{}),
+	}
+	subs := &subsystems{
+		cfg:         &config.Config{},
+		projectDir:  dir,
+		orchActive:  orchestrator.NewActiveRuntime(),
+		goalManager: core.NewGoalManagerWithMode(dir, mode),
+	}
+	h := &HeadlessApp{subs: subs, opts: RuntimeOptions{Orchestrate: "run-paused"}, renderer: noopHeadlessRenderer{}}
+	rt := bareFanoutRuntime(t, probe.factory)
+	got, err := h.startOrchestrate(context.Background(), "run-paused", fakeRuntimeBuilder{rt: rt})
+	if err != nil {
+		t.Fatalf("startOrchestrate: %v", err)
+	}
+	defer probe.releaseRun()
+
+	select {
+	case st := <-probe.statusCh:
+		if st != goal.GoalActive {
+			t.Fatalf("goal status at turn start = %q, want active (headless resume must resume paused adopted goal)", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("resumed run never entered turn")
+	}
+	probe.releaseRun()
+	select {
+	case <-got.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("resumed run did not finish after release")
+	}
+}
+
+type pausedGoalProbeFactory struct {
+	mode        *goal.GoalMode
+	statusCh    chan goal.GoalStatus
+	release     chan struct{}
+	releaseOnce sync.Once
+}
+
+func (p *pausedGoalProbeFactory) releaseRun() {
+	p.releaseOnce.Do(func() { close(p.release) })
+}
+
+func (p *pausedGoalProbeFactory) runTurn(ctx context.Context, _ string) error {
+	st := goal.GoalStatus("")
+	if g := p.mode.GetGoal().Goal; g != nil {
+		st = g.Status
+	}
+	select {
+	case p.statusCh <- st:
+	default:
+	}
+	select {
+	case <-p.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *pausedGoalProbeFactory) factory(role, model string, _ orchestrator.AcquireOptions) (*orchestrator.AgentHandle, error) {
+	h := orchestrator.NewAgentHandle("", role, model)
+	h.Run = p.runTurn
+	return h, nil
 }

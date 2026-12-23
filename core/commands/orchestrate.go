@@ -537,7 +537,7 @@ func (c *OrchestrateCommand) doResume(ctx core.Context, in OrchestrateInput) err
 	// original goal is never completed/blocked). Adopt the existing goal rather
 	// than creating a replacement so its history is preserved.
 	if snap.GoalID != "" && c.GoalMode != nil {
-		if err := BindGoalToRuntime(rt, c.GoalMode, snap.Objective, snap.Name, snap.GoalID); err != nil {
+		if err := BindGoalToRuntime(rt, c.GoalMode, snap.Objective, snap.Name, snap.GoalID, BindGoalOptions{ResumeGoal: true}); err != nil {
 			flashFmt(ctx, "Warning: goal re-bind failed (%v); running goal-less.\n", err)
 		}
 	}
@@ -667,16 +667,38 @@ func (c *OrchestrateCommand) listableRuns() ([]orchestrator.RunSummary, error) {
 	return orchestrator.ListRuns(c.RootDir)
 }
 
+// BindGoalOptions controls optional goal-binding behavior for BindGoalToRuntime.
+type BindGoalOptions struct {
+	// ResumeGoal resumes a paused adopted goal (goalID != "") via
+	// mode.ResumeGoalByID. Set on explicit run resume (/orchestrate:resume and
+	// headless --orchestrate resume). When false, adopting an existing goal
+	// leaves it in its current status (e.g. paused after agent resume).
+	ResumeGoal bool
+}
+
 // BindGoalToRuntime attaches a goal binder to a runtime for the given
-// objective. When goalID is non-empty (resuming a run that was already bound)
-// the existing goal is adopted without creating or replacing it; otherwise a
-// fresh goal managed by the orchestrator is created. A nil mode leaves the run
-// goal-less. Must be called before Run.
-func BindGoalToRuntime(rt *orchestrator.Runtime, mode *goal.GoalMode, objective, name, goalID string) error {
+// objective. When goalID is non-empty the existing goal is adopted without
+// creating or replacing it; otherwise a fresh goal managed by the orchestrator
+// is created. With BindGoalOptions{ResumeGoal: true} on the adopt path, a
+// currently paused matching goal is resumed via ResumeGoalByID (an already
+// active goal stays active; a mismatched goal ID never touches the current
+// goal); with ResumeGoal false (default) a paused adopted goal stays paused.
+// A nil mode leaves the run goal-less. Must be called before Run.
+func BindGoalToRuntime(rt *orchestrator.Runtime, mode *goal.GoalMode, objective, name, goalID string, opts ...BindGoalOptions) error {
 	if mode == nil {
 		return nil
 	}
+	var opt BindGoalOptions
+	for _, o := range opts {
+		opt = o
+	}
 	if goalID != "" {
+		if opt.ResumeGoal {
+			reason := "Resumed with orchestration"
+			if _, err := mode.ResumeGoalByID(goalID, goal.GoalReasonInput{Reason: &reason}, goal.GoalActorRuntime); err != nil {
+				return fmt.Errorf("resume adopted goal: %w", err)
+			}
+		}
 		rt.SetGoalBinder(NewGoalBinderForID(mode, goalID))
 		rt.SetGoalID(goalID)
 		return nil

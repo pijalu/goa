@@ -265,6 +265,12 @@ func (m *GoalMode) PauseGoal(input GoalReasonInput, actor GoalActor) (GoalSnapsh
 	if state.status != GoalActive {
 		return GoalSnapshot{}, fmt.Errorf("cannot pause a goal in status %q", state.status)
 	}
+	return m.pauseGoalLocked(state, input, actor), nil
+}
+
+// pauseGoalLocked applies the active → paused transition; caller holds m.mu and
+// guarantees state.status == GoalActive.
+func (m *GoalMode) pauseGoalLocked(state *goalStage, input GoalReasonInput, actor GoalActor) GoalSnapshot {
 	m.applyStatus(state, GoalPaused)
 	state.terminalReason = input.Reason
 	state.terminalExpectation = input.Expectation
@@ -276,7 +282,7 @@ func (m *GoalMode) PauseGoal(input GoalReasonInput, actor GoalActor) (GoalSnapsh
 		Actor:       &actor,
 	}})
 	m.appendStatusUpdate(state, actor, input)
-	return m.toSnapshot(state), nil
+	return m.toSnapshot(state)
 }
 
 // PauseActiveGoal parks an active goal without throwing if it already stopped.
@@ -287,18 +293,7 @@ func (m *GoalMode) PauseActiveGoal(input GoalReasonInput, actor GoalActor) (*Goa
 	if state == nil || state.status != GoalActive {
 		return nil, nil
 	}
-	m.applyStatus(state, GoalPaused)
-	state.terminalReason = input.Reason
-	state.terminalExpectation = input.Expectation
-	m.persistState(state, persistOptions{Change: &GoalChange{
-		Kind:        GoalChangeLifecycle,
-		Status:      ptrStatus(GoalPaused),
-		Reason:      input.Reason,
-		Expectation: input.Expectation,
-		Actor:       &actor,
-	}})
-	m.appendStatusUpdate(state, actor, input)
-	snap := m.toSnapshot(state)
+	snap := m.pauseGoalLocked(state, input, actor)
 	return &snap, nil
 }
 
@@ -316,6 +311,12 @@ func (m *GoalMode) ResumeGoal(input GoalReasonInput, actor GoalActor) (GoalSnaps
 	if state.status != GoalPaused && state.status != GoalBlocked {
 		return GoalSnapshot{}, fmt.Errorf("cannot resume a goal in status %q", state.status)
 	}
+	return m.resumeGoalLocked(state, input, actor), nil
+}
+
+// resumeGoalLocked applies the paused/blocked → active transition; caller holds
+// m.mu and guarantees the state is resumable.
+func (m *GoalMode) resumeGoalLocked(state *goalStage, input GoalReasonInput, actor GoalActor) GoalSnapshot {
 	state.terminalReason = nil
 	state.terminalExpectation = nil
 	m.applyStatus(state, GoalActive)
@@ -326,7 +327,7 @@ func (m *GoalMode) ResumeGoal(input GoalReasonInput, actor GoalActor) (GoalSnaps
 		Actor:  &actor,
 	}})
 	m.appendStatusUpdate(state, actor, input)
-	return m.toSnapshot(state), nil
+	return m.toSnapshot(state)
 }
 
 // CancelGoal discards the current goal entirely.
@@ -359,7 +360,8 @@ func (m *GoalMode) cancelGoalLocked(actor GoalActor) (GoalSnapshot, error) {
 }
 
 // CancelGoalByID discards the current goal only if its ID matches the given
-// ID. It returns an error if there is no active goal or if the IDs differ.
+// ID. It returns ErrNoGoal if there is no current goal and ErrGoalIDMismatch if
+// the IDs differ (both with their legacy error text preserved).
 func (m *GoalMode) CancelGoalByID(goalID string, actor GoalActor) (GoalSnapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -368,9 +370,76 @@ func (m *GoalMode) CancelGoalByID(goalID string, actor GoalActor) (GoalSnapshot,
 		return GoalSnapshot{}, err
 	}
 	if state.goalID != goalID {
-		return GoalSnapshot{}, fmt.Errorf("active goal ID mismatch")
+		return GoalSnapshot{}, ErrGoalIDMismatch
 	}
 	return m.cancelGoalLocked(actor)
+}
+
+// RecordTokenUsageByID accrues token usage only when the current goal matches
+// goalID and is active. Inactive, paused, cleared, or mismatched goals and
+// non-positive deltas return (nil, nil) without error.
+func (m *GoalMode) RecordTokenUsageByID(goalID string, delta int) (*GoalSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state == nil || m.state.goalID != goalID || m.state.status != GoalActive || delta <= 0 {
+		return nil, nil
+	}
+	return m.recordTokenUsageLocked(m.state, delta), nil
+}
+
+// PauseGoalByID pauses the current goal only if it matches goalID. An already
+// paused goal returns its snapshot unchanged (preserving the original external
+// pause reason and actor). Missing or mismatched goals and non-pausable statuses
+// (other than GoalPaused) return (nil, nil).
+func (m *GoalMode) PauseGoalByID(goalID string, input GoalReasonInput, actor GoalActor) (*GoalSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state := m.state
+	if state == nil || state.goalID != goalID {
+		return nil, nil
+	}
+	if state.status == GoalPaused {
+		snap := m.toSnapshot(state)
+		return &snap, nil
+	}
+	if state.status != GoalActive {
+		return nil, nil
+	}
+	snap := m.pauseGoalLocked(state, input, actor)
+	return &snap, nil
+}
+
+// MarkCompleteByID completes and clears the current goal only if it matches
+// goalID and is active. Any other state returns (nil, nil).
+func (m *GoalMode) MarkCompleteByID(goalID string, input GoalReasonInput, actor GoalActor) (*GoalSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state == nil || m.state.goalID != goalID || m.state.status != GoalActive {
+		return nil, nil
+	}
+	return m.markCompleteLocked(input, actor)
+}
+
+// ResumeGoalByID resumes the current goal only if it matches goalID and is
+// currently paused. An already active matching goal returns its snapshot
+// (idempotent). Missing, mismatched, or non-paused/non-active states (e.g.
+// GoalBlocked) return (nil, nil).
+func (m *GoalMode) ResumeGoalByID(goalID string, input GoalReasonInput, actor GoalActor) (*GoalSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state := m.state
+	if state == nil || state.goalID != goalID {
+		return nil, nil
+	}
+	if state.status == GoalActive {
+		snap := m.toSnapshot(state)
+		return &snap, nil
+	}
+	if state.status != GoalPaused {
+		return nil, nil
+	}
+	snap := m.resumeGoalLocked(state, input, actor)
+	return &snap, nil
 }
 
 // MarkBlocked marks the goal blocked.
@@ -668,6 +737,12 @@ func (m *GoalMode) RecordTokenUsage(delta int) (*GoalSnapshot, error) {
 	if state == nil || state.status != GoalActive {
 		return nil, nil
 	}
+	return m.recordTokenUsageLocked(state, delta), nil
+}
+
+// recordTokenUsageLocked adds delta (clamped at 0) to an active goal; caller
+// holds m.mu and guarantees state.status == GoalActive.
+func (m *GoalMode) recordTokenUsageLocked(state *goalStage, delta int) *GoalSnapshot {
 	if delta < 0 {
 		delta = 0
 	}
@@ -679,7 +754,7 @@ func (m *GoalMode) RecordTokenUsage(delta int) (*GoalSnapshot, error) {
 		TokensUsed: &state.tokensUsed,
 	})
 	snap := m.toSnapshot(state)
-	return &snap, nil
+	return &snap
 }
 
 // IncrementTurn increments the continuation turn counter while active.
