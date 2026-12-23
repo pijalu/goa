@@ -64,6 +64,10 @@ func addPickerWizardRole(t *testing.T, ps *pickerScript, name, model, thinking s
 	ps.ir.onSub(name, true)
 	ps.sr.onSel(model, true)
 	ps.sr.onSel(thinking, true)
+	if !strings.HasPrefix(ps.ir.prompt, "Role prompt (") {
+		t.Fatalf("expected Role prompt input after thinking, got %q (title %q)", ps.ir.prompt, ps.sr.title)
+	}
+	ps.ir.onSub(ps.ir.current, true)
 	if !strings.HasPrefix(ps.sr.title, "New template ") {
 		t.Fatalf("expected return to draft hub after role add, got %q", ps.sr.title)
 	}
@@ -77,42 +81,61 @@ func TestTemplatePickerItemsOrderingDefaultLegacyAndNew(t *testing.T) {
 	if current != "zeta" {
 		t.Errorf("initial highlight = %q, want configured default zeta", current)
 	}
-	wantVals := []string{"alpha", "review", "zeta", orchestratePickerLegacyValue, orchestratePickerNewValue}
+	wantVals := []string{"alpha", "default", "review", "zeta", orchestratePickerLegacyValue, orchestratePickerNewValue}
 	if got := selectorValues(items); !reflect.DeepEqual(got, wantVals) {
 		t.Fatalf("picker item values = %v, want %v", got, wantVals)
 	}
+	assertTemplatePickerItemsPreserveOrder(t, items)
+	defItem := findSelectorOption(items, "default")
+	if defItem == nil || !strings.Contains(defItem.Label, "built-in") || !defItem.NonDeletable {
+		t.Errorf("built-in default row missing built-in label or NonDeletable: %+v", defItem)
+	}
+	if !strings.Contains(items[3].Label, "default") {
+		t.Errorf("configured default item label missing default marker: %q", items[3].Label)
+	}
+	if !strings.Contains(items[0].Description, "fanout") || !strings.Contains(items[0].Description, "worker") {
+		t.Errorf("picker item description missing topology/role details: %+v", items[0])
+	}
+	if items[4].Label != "Legacy roles / active model" || items[5].Label != "+ New template" {
+		t.Errorf("unexpected action labels: %q, %q", items[4].Label, items[5].Label)
+	}
+
+}
+
+func assertTemplatePickerItemsPreserveOrder(t *testing.T, items []tui.SelectorItem) {
+	t.Helper()
 	for _, it := range items {
 		if !it.PreserveOrder {
 			t.Errorf("picker item %q missing PreserveOrder", it.Value)
 		}
 	}
-	if !strings.Contains(items[2].Label, "default") {
-		t.Errorf("default item label missing default marker: %q", items[2].Label)
-	}
-	if !strings.Contains(items[0].Description, "fanout") || !strings.Contains(items[0].Description, "worker") {
-		t.Errorf("picker item description missing topology/role details: %+v", items[0])
-	}
-	if items[3].Label != "Legacy roles / active model" || items[4].Label != "+ New template" {
-		t.Errorf("unexpected action labels: %q, %q", items[3].Label, items[4].Label)
-	}
+}
 
-	// Default unset -> empty current highlight; default invalid -> empty current.
+func TestTemplatePickerItemsBuiltInDefaultHighlightAndFallback(t *testing.T) {
+	oCfg := templateCatalogFixture().Orchestrator
 	oCfg.DefaultTemplate = ""
-	if _, cur := templatePickerItems(oCfg); cur != "" {
-		t.Errorf("unset default highlighted %q", cur)
+	if _, cur := templatePickerItems(oCfg); cur != config.BuiltinDefaultTemplateID {
+		t.Errorf("unset default highlighted %q, want default", cur)
 	}
 	oCfg.DefaultTemplate = "missing"
-	if _, cur := templatePickerItems(oCfg); cur != "" {
-		t.Errorf("invalid default highlighted %q", cur)
+	if _, cur := templatePickerItems(oCfg); cur != config.BuiltinDefaultTemplateID {
+		t.Errorf("invalid default highlighted %q, want default", cur)
 	}
 
-	// Empty catalog still shows Legacy and + New template.
-	emptyItems, emptyCur := templatePickerItems(config.OrchestratorConfig{})
-	if got := selectorValues(emptyItems); !reflect.DeepEqual(got, []string{orchestratePickerLegacyValue, orchestratePickerNewValue}) {
-		t.Errorf("empty catalog picker items = %v", got)
+	// Built-in default is highlighted and labelled default when default_template is "default".
+	oCfg.DefaultTemplate = "default"
+	items, cur := templatePickerItems(oCfg)
+	if cur != "default" || !strings.Contains(findSelectorOption(items, "default").Label, "(default)") {
+		t.Errorf("explicit default_template=default not highlighted/marked: cur=%q label=%q", cur, findSelectorOption(items, "default").Label)
 	}
-	if emptyCur != "" {
-		t.Errorf("empty catalog current = %q, want empty", emptyCur)
+
+	// Empty user catalog still shows built-in default, Legacy, and + New template.
+	emptyItems, emptyCur := templatePickerItems(config.OrchestratorConfig{})
+	if got := selectorValues(emptyItems); !reflect.DeepEqual(got, []string{"default", orchestratePickerLegacyValue, orchestratePickerNewValue}) {
+		t.Errorf("empty user catalog picker items = %v", got)
+	}
+	if emptyCur != "default" {
+		t.Errorf("empty user catalog current = %q, want default", emptyCur)
 	}
 }
 
@@ -141,8 +164,8 @@ func TestOrchestratePickerPlusNewTemplateFullFlowPreselectsAndWaitsForRun(t *tes
 	if err := c.Run(*ps.ctx, []string{"new"}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if ps.sr.title != "Orchestration template:" || ps.sr.current != "" {
-		t.Fatalf("expected picker open, got title=%q current=%q", ps.sr.title, ps.sr.current)
+	if ps.sr.title != "Orchestration template:" || ps.sr.current != "default" {
+		t.Fatalf("expected picker open preselecting built-in default, got title=%q current=%q", ps.sr.title, ps.sr.current)
 	}
 
 	ps.sr.onSel(orchestratePickerNewValue, true)
@@ -197,7 +220,7 @@ func TestOrchestratePickerPlusNewTemplateFullFlowPreselectsAndWaitsForRun(t *tes
 	if cfg.Orchestrator.DefaultTemplate != "fresh-team" {
 		t.Errorf("default template not updated: %q", cfg.Orchestrator.DefaultTemplate)
 	}
-	if got := selectorValues(ps.sr.options[:4]); !sort.StringsAreSorted(got) || !reflect.DeepEqual(got, []string{"alpha", "fresh-team", "review", "zeta"}) {
+	if got := selectorValues(ps.sr.options[:5]); !sort.StringsAreSorted(got) || !reflect.DeepEqual(got, []string{"alpha", "default", "fresh-team", "review", "zeta"}) {
 		t.Errorf("picker after creation missing or mis-sorting new ID: %v", selectorValues(ps.sr.options))
 	}
 

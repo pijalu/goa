@@ -178,7 +178,14 @@ func addRoleWithRealInputRouting(t *testing.T, ui *overlayStackUI, name, modelID
 		t.Fatalf("expected %q after model selection, got %q", wantThink, ui.topTitle())
 	}
 	ui.chooseTop(thinking)
-	ui.assertSingleHubOrInput(t, "hub after thinking for "+name)
+	ui.assertSingleHubOrInput(t, "prompt input for "+name)
+	if ui.pendingIn == nil || !strings.HasPrefix(ui.pendingIn.prompt, "Role prompt (") {
+		t.Fatalf("expected role prompt input after thinking for %s, got %+v", name, ui.pendingIn)
+	}
+	if where := ui.typeSubmit("Prompt for " + name); where != "input" {
+		t.Fatalf("role prompt for %s went to %s instead of input", name, where)
+	}
+	ui.assertSingleHubOrInput(t, "hub after role prompt for "+name)
 }
 
 func TestTemplateEditor_ExistingRoleModelEditKeepsSingleOverlay(t *testing.T) {

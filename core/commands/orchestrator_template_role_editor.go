@@ -15,10 +15,10 @@ import (
 
 // orchestrator_template_role_editor.go — draft role add/edit/remove pages.
 // Every operation mutates only e.draft.Roles. Provider and model are always
-// chosen together via selectModelPageFullCallback; unknown models are never added to
+// chosen together via pickRoleModel; unknown models are never added to
 // the model catalog and never saved into a partial role.
 
-// --- add new role: name -> atomic model -> thinking ----------------------------
+// --- add new role: name -> atomic model -> thinking -> prompt ----------------
 
 func (e *templateEditor) promptAddRoleName() {
 	e.m.current = e.promptAddRoleName
@@ -53,7 +53,7 @@ func (e *templateEditor) checkNewRoleName(name string) error {
 // cancelling never re-renders the hub selector before this callback runs.
 func (e *templateEditor) pickNewRoleModel(name string) {
 	e.m.current = func() { e.pickNewRoleModel(name) }
-	e.m.selectModelPageFullCallback("Role model ("+name+"):", "", func(modelID, providerID string, ok bool) {
+	e.pickRoleModel("Role model ("+name+"):", "", func(modelID, providerID string, ok bool) {
 		if !ok {
 			e.showHub()
 			return
@@ -76,6 +76,24 @@ func (e *templateEditor) pickNewRoleThinking(name string, pending config.Orchest
 			return
 		}
 		pending.ThinkingLevel = normalizeThinkingSelection(v)
+		e.promptNewRoleInstructions(name, pending)
+	})
+}
+
+// promptNewRoleInstructions asks for the role's own instructions (a role = a
+// prompt). Cancelling returns to the hub WITHOUT adding the role to the draft.
+func (e *templateEditor) promptNewRoleInstructions(name string, pending config.OrchestratorRole) {
+	e.m.current = func() { e.promptNewRoleInstructions(name, pending) }
+	draftPrompt := pending.Prompt
+	if draftPrompt == "" {
+		draftPrompt = defaultRolePromptDraft(name)
+	}
+	e.m.ctx.ShowInput("Role prompt ("+name+") — instructions defining this role:", draftPrompt, func(value string, ok bool) {
+		if !ok {
+			e.showHub()
+			return
+		}
+		pending.Prompt = strings.TrimSpace(value)
 		if e.draft.Roles == nil {
 			e.draft.Roles = make(map[string]config.OrchestratorRole)
 		}
@@ -84,9 +102,56 @@ func (e *templateEditor) pickNewRoleThinking(name string, pending config.Orchest
 	})
 }
 
+func defaultRolePromptDraft(role string) string {
+	switch config.CanonicalOrchestratorRoleName(role) {
+	case "orchestrator":
+		return "Coordinate the team: plan from the objective, delegate implementation and review to specialist roles, and verify acceptance criteria before reporting completion."
+	case "executor", "coder", "developer":
+		return "Implement the delegated task cleanly, follow project conventions, run focused tests and checks, and report changed files and verification results."
+	case "reviewer":
+		return "Review changes read-only against the objective and acceptance criteria; report STATUS: PASS when sound or STATUS: ISSUES with specific findings."
+	case "tester", "qa":
+		return "Run the relevant test suites, reproduce failures with exact commands, and report pass/fail results and failing test names without weakening tests."
+	default:
+		return "Handle delegated tasks for the " + role + " role and report concrete results and verification in your STATUS handoff."
+	}
+}
+
+// pickRoleModel offers "main" (active session model) plus configured catalog
+// models and "— other model —". It never mutates m.history and calls onResult
+// exactly once (mirrors selectModelPageFullCallback).
+func (e *templateEditor) pickRoleModel(title, current string, onResult func(modelID, providerID string, ok bool)) {
+	items := []tui.SelectorItem{{
+		Value: config.ModelMain, Label: "main (active session model)",
+		Description: "use the active session model at run start", PreserveOrder: true,
+	}}
+	for _, it := range configuredModelPickerItems(e.m.ctx.Config) {
+		it.PreserveOrder = true
+		items = append(items, it)
+	}
+	e.m.ctx.SelectOption(title, items, current, func(selected string, ok bool) {
+		if !ok || selected == "" {
+			onResult("", "", false)
+			return
+		}
+		if selected == "__other__" {
+			e.m.pickOtherModelCallback(onResult, "")
+			return
+		}
+		if selected == config.ModelMain {
+			onResult(config.ModelMain, "", true)
+			return
+		}
+		onResult(selected, providerIDForModel(e.m.ctx.Config, selected), true)
+	})
+}
+
 // resolveConfiguredModel validates that a selected model actually exists in
 // cfg.Models. It never calls upsertModelConfig and never mutates any role.
 func (e *templateEditor) resolveConfiguredModel(modelID, providerID string) (config.OrchestratorRole, bool) {
+	if modelID == config.ModelMain {
+		return config.OrchestratorRole{Model: config.ModelMain, Provider: strings.TrimSpace(providerID)}, true
+	}
 	mod := e.m.ctx.Config.GetModelByID(modelID)
 	if modelID == "" || mod == nil {
 		e.m.flash(fmt.Sprintf("Model %q is not configured. Add it under /config → Models first; role was not changed.", modelID))
@@ -130,10 +195,9 @@ func (e *templateEditor) onRoleEditorField(name string, role config.Orchestrator
 		e.showHub()
 		return
 	}
-	m := e.m
 	switch field {
 	case "model":
-		m.selectModelPageFullCallback("Role model ("+name+"):", role.Model, func(modelID, providerID string, ok bool) {
+		e.pickRoleModel("Role model ("+name+"):", role.Model, func(modelID, providerID string, ok bool) {
 			if ok {
 				e.applyExistingRoleModel(name, modelID, providerID)
 			}

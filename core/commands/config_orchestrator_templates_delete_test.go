@@ -6,16 +6,21 @@ package commands
 
 import (
 	"errors"
+	"strings"
 	"testing"
+
+	"github.com/pijalu/goa/config"
 )
 
-func TestConfigMenu_TemplatesListNonDeletableAndHotkeySentinels(t *testing.T) {
-	cfg := templateCatalogFixture()
-	cfg.Orchestrator.DefaultTemplate = "review"
-	h := newTemplateMenuHarness(t, cfg)
-	h.openConfigTemplatesPath(t)
-
+func assertTemplateListRowsDeletable(t *testing.T, h *templateMenuHarness) {
+	t.Helper()
 	for _, it := range h.sr.options {
+		if it.Value == config.BuiltinDefaultTemplateID {
+			if !it.NonDeletable || !strings.Contains(it.Label, "built-in") {
+				t.Errorf("built-in default row should be NonDeletable and marked built-in: %+v", it)
+			}
+			continue
+		}
 		switch it.Value {
 		case orchTplActionNew, orchTplActionDefault:
 			if !it.NonDeletable {
@@ -23,10 +28,32 @@ func TestConfigMenu_TemplatesListNonDeletableAndHotkeySentinels(t *testing.T) {
 			}
 		default:
 			if it.NonDeletable {
-				t.Errorf("template row %q should be deletable on list page", it.Value)
+				t.Errorf("user template row %q should be deletable on list page", it.Value)
 			}
 		}
 	}
+}
+
+func assertBuiltInDefaultDeleteIgnored(t *testing.T, h *templateMenuHarness) {
+	t.Helper()
+	if _, userOwned := h.cfg.Orchestrator.Templates[config.BuiltinDefaultTemplateID]; userOwned {
+		return
+	}
+	writesBefore := h.rec.totalWrites()
+	h.sr.onSel("__delete__default", true)
+	if h.sr.title != "Orchestrator templates:" || h.rec.totalWrites() != writesBefore {
+		t.Errorf("deleting built-in default must be ignored and reopen list, got title=%q writes=%d", h.sr.title, h.rec.totalWrites())
+	}
+}
+
+func TestConfigMenu_TemplatesListNonDeletableAndHotkeySentinels(t *testing.T) {
+	cfg := templateCatalogFixture()
+	cfg.Orchestrator.DefaultTemplate = "review"
+	h := newTemplateMenuHarness(t, cfg)
+	h.openConfigTemplatesPath(t)
+
+	assertTemplateListRowsDeletable(t, h)
+	assertBuiltInDefaultDeleteIgnored(t, h)
 
 	// __add__ opens the new template wizard; cancelling returns to the list.
 	h.sr.onSel("__add__", true)
@@ -38,6 +65,13 @@ func TestConfigMenu_TemplatesListNonDeletableAndHotkeySentinels(t *testing.T) {
 		t.Fatalf("cancelled __add__ did not return to templates list: %q writes=%d", h.sr.title, h.rec.totalWrites())
 	}
 
+	assertTemplateListDeclineAndEscPaths(t, h)
+	assertTemplateListGuardedAndSaveFailure(t, h, cfg)
+	assertTemplateListConfirmDeleteSavesOnce(t, h, cfg)
+}
+
+func assertTemplateListDeclineAndEscPaths(t *testing.T, h *templateMenuHarness) {
+	t.Helper()
 	// Decline delete from list -> stays on list and Esc still goes to parent
 	// (Orchestrator settings), proving history stack was not corrupted.
 	h.sr.onSel("__delete__alpha", true)
@@ -60,7 +94,10 @@ func TestConfigMenu_TemplatesListNonDeletableAndHotkeySentinels(t *testing.T) {
 	if h.sr.title != "Orchestrator templates:" {
 		t.Fatalf("Esc on list delete confirm should reopen list, got %q", h.sr.title)
 	}
+}
 
+func assertTemplateListGuardedAndSaveFailure(t *testing.T, h *templateMenuHarness, cfg *config.Config) {
+	t.Helper()
 	// Guarded ids never open confirm dialog or write.
 	for _, bad := range []string{"__delete__", "__delete__:clear", "__delete____add__"} {
 		h.sr.onSel(bad, true)
@@ -87,6 +124,10 @@ func TestConfigMenu_TemplatesListNonDeletableAndHotkeySentinels(t *testing.T) {
 		t.Fatalf("failed list delete did not reopen list: %q", h.sr.title)
 	}
 	h.rec.saveErr = nil
+}
+
+func assertTemplateListConfirmDeleteSavesOnce(t *testing.T, h *templateMenuHarness, cfg *config.Config) {
+	t.Helper()
 
 	// Confirm delete via "yes" removes template, refreshes list, saves once,
 	// and preserves clean Esc back to Orchestrator settings.

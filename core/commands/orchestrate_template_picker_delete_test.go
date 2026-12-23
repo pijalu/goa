@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/tui"
 )
@@ -74,8 +75,12 @@ func TestTemplatePickerItemsActionRowsNonDeletable(t *testing.T) {
 	oCfg := templateCatalogFixture().Orchestrator
 	items, _ := templatePickerItems(oCfg)
 	for _, it := range items {
-		switch it.Value {
-		case orchestratePickerLegacyValue, orchestratePickerNewValue:
+		switch {
+		case it.Value == config.BuiltinDefaultTemplateID:
+			if !it.NonDeletable {
+				t.Errorf("built-in default row %q should be NonDeletable", it.Value)
+			}
+		case it.Value == orchestratePickerLegacyValue, it.Value == orchestratePickerNewValue:
 			if !it.NonDeletable {
 				t.Errorf("action row %q should be NonDeletable", it.Value)
 			}
@@ -84,6 +89,21 @@ func TestTemplatePickerItemsActionRowsNonDeletable(t *testing.T) {
 				t.Errorf("user template row %q should be deletable", it.Value)
 			}
 		}
+	}
+
+	// A user override of "default" IS deletable.
+	withOverride := oCfg
+	withOverride.Templates = map[string]config.OrchestratorTemplate{}
+	for k, v := range oCfg.Templates {
+		withOverride.Templates[k] = v
+	}
+	withOverride.Templates[config.BuiltinDefaultTemplateID] = config.OrchestratorTemplate{
+		Topology: "hub", Roles: map[string]config.OrchestratorRole{"orchestrator": {Model: "m1", Provider: "p1"}},
+	}
+	items, _ = templatePickerItems(withOverride)
+	defRow := findSelectorOption(items, config.BuiltinDefaultTemplateID)
+	if defRow == nil || defRow.NonDeletable || strings.Contains(defRow.Label, "built-in") {
+		t.Errorf("user override of default should be deletable and not marked built-in: %+v", defRow)
 	}
 }
 

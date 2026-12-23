@@ -137,7 +137,7 @@ func (f *runtimeAgentFactory) build(role, model string, opts orchestrator.Acquir
 
 // coordinatorRole returns the canonical request-receiving role for this run.
 func (f *runtimeAgentFactory) coordinatorRole() string {
-	return "orchestrator"
+	return config.ResolveEntryRole(f.oCfg, f.oCfg.Roles)
 }
 
 func (f *runtimeAgentFactory) agentConfig(role, model string) multiagent.AgentConfig {
@@ -540,9 +540,10 @@ func (t *OrchestratorDelegateTool) ExecuteContext(ctx context.Context, input str
 // schema enums.
 func delegateRoles(oCfg config.OrchestratorConfig) []string {
 	norm := config.NormalizeOrchestratorRoles(oCfg.Roles)
+	coord := config.ResolveEntryRole(oCfg, norm)
 	roles := make([]string, 0, len(norm))
 	for name := range norm {
-		if name == "orchestrator" {
+		if name == coord {
 			continue
 		}
 		roles = append(roles, name)

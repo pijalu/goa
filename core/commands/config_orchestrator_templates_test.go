@@ -21,7 +21,7 @@ func TestConfigMenu_OrchestratorTemplatesNavigationAndSortedList(t *testing.T) {
 	h.openConfigTemplatesPath(t)
 
 	gotVals := selectorValues(h.sr.options)
-	wantPrefix := []string{"alpha", "review", "zeta", orchTplActionNew, orchTplActionDefault}
+	wantPrefix := []string{"alpha", "default", "review", "zeta", orchTplActionNew, orchTplActionDefault}
 	if !reflect.DeepEqual(gotVals, wantPrefix) {
 		t.Fatalf("template list values = %v, want %v", gotVals, wantPrefix)
 	}
@@ -50,7 +50,7 @@ func TestConfigMenu_TemplateDetailShowsRolesAndFullDetails(t *testing.T) {
 	if h.sr.title != "Template review:" {
 		t.Fatalf("detail title = %q", h.sr.title)
 	}
-	wantVals := []string{orchTplActionEdit, orchTplActionDefault, orchTplActionDelete, ":topology", ":role:orchestrator", ":role:worker"}
+	wantVals := []string{orchTplActionEdit, orchTplActionDefault, orchTplActionDelete, ":topology", ":entry_role", ":role:orchestrator", ":role:worker"}
 	if got := selectorValues(h.sr.options); !reflect.DeepEqual(got, wantVals) {
 		t.Fatalf("detail options = %v, want %v", got, wantVals)
 	}
@@ -95,8 +95,12 @@ func driveAddRole(t *testing.T, h *templateMenuHarness, name, modelID, thinking 
 		t.Fatalf("expected thinking picker after model, got %q", h.sr.title)
 	}
 	h.sr.onSel(thinking, true)
+	if !strings.HasPrefix(h.ir.prompt, "Role prompt (") {
+		t.Fatalf("expected role prompt input after thinking, got %q (title %q)", h.ir.prompt, h.sr.title)
+	}
+	h.ir.onSub(h.ir.current, true)
 	if !strings.Contains(h.sr.title, "template ") {
-		t.Fatalf("expected return to template hub after thinking selection, got %q", h.sr.title)
+		t.Fatalf("expected return to template hub after prompt submit, got %q", h.sr.title)
 	}
 }
 
@@ -185,8 +189,8 @@ func TestConfigMenu_CreateTemplateViaSharedEditorDraftThenSave(t *testing.T) {
 		t.Error("create mutated active model or legacy roles")
 	}
 	// Lexicographic (byte-wise, case-sensitive) order puts "Beta-New" before "alpha".
-	idVals := selectorValues(h.sr.options[:4])
-	if !sort.StringsAreSorted(idVals) || !reflect.DeepEqual(idVals, []string{"Beta-New", "alpha", "review", "zeta"}) {
+	idVals := selectorValues(h.sr.options[:5])
+	if !sort.StringsAreSorted(idVals) || !reflect.DeepEqual(idVals, []string{"Beta-New", "alpha", "default", "review", "zeta"}) {
 		t.Errorf("refreshed list not lexicographically sorted: %v", idVals)
 	}
 }

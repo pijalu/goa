@@ -33,6 +33,7 @@ func (m *configMenu) openOrchestrator() {
 	items := []tui.SelectorItem{
 		{Value: "roles", Label: "Roles", Description: fmt.Sprintf("%d configured", len(cfg.Orchestrator.Roles))},
 		{Value: "templates", Label: "Templates", Description: orchestratorTemplatesLabel(cfg.Orchestrator)},
+		{Value: "entry_role", Label: "Request role (entry_role)", Description: entryRoleLabel(cfg.Orchestrator.Defaults.EntryRole)},
 		{Value: "pool", Label: "Pool", Description: poolLabel(cfg.Orchestrator.Pool)},
 		{Value: "defaults", Label: "Defaults", Description: cfg.Orchestrator.Defaults.Topology},
 		{Value: "retention", Label: "Retention", Description: retentionLabel(cfg.Orchestrator.Retention)},
@@ -47,6 +48,8 @@ func (m *configMenu) openOrchestrator() {
 			m.open(m.openOrchestratorRoles)
 		case "templates":
 			m.open(m.openOrchestratorTemplates)
+		case "entry_role":
+			m.open(m.openOrchestratorEntryRole)
 		case "pool":
 			m.open(m.openOrchestratorPool)
 		case "defaults":
@@ -54,6 +57,63 @@ func (m *configMenu) openOrchestrator() {
 		case "retention":
 			m.open(m.openOrchestratorRetention)
 		}
+	})
+}
+
+func entryRoleLabel(entryRole string) string {
+	if strings.TrimSpace(entryRole) == "" {
+		return "auto (orchestrator)"
+	}
+	return entryRole
+}
+
+func (m *configMenu) openOrchestratorEntryRole() {
+	m.current = m.openOrchestratorEntryRole
+	oCfg := m.ctx.Config.Orchestrator
+	seen := map[string]bool{"orchestrator": true}
+	var canonNames []string
+	for name := range oCfg.Roles {
+		canon := config.CanonicalOrchestratorRoleName(name)
+		if canon == "" || seen[canon] {
+			continue
+		}
+		seen[canon] = true
+		canonNames = append(canonNames, canon)
+	}
+	canonNames = append(canonNames, "orchestrator")
+	sort.Strings(canonNames)
+	items := []tui.SelectorItem{{
+		Value:         ":auto",
+		Label:         "auto (orchestrator role)",
+		Description:   "use template entry_role, else orchestrator",
+		PreserveOrder: true,
+		NonDeletable:  true,
+	}}
+	for _, canon := range canonNames {
+		items = append(items, tui.SelectorItem{
+			Value:         canon,
+			Label:         canon,
+			Description:   "receive user objective in this role (hub topology)",
+			PreserveOrder: true,
+			NonDeletable:  true,
+		})
+	}
+	current := config.CanonicalOrchestratorRoleName(oCfg.Defaults.EntryRole)
+	if current == "" {
+		current = ":auto"
+	}
+	m.ctx.SelectOption("Request-receiving role (defaults.entry_role):", items, current, func(v string, ok bool) {
+		if !ok || v == "" {
+			m.back()
+			return
+		}
+		if v == ":auto" {
+			m.ctx.Config.Orchestrator.Defaults.EntryRole = ""
+		} else {
+			m.ctx.Config.Orchestrator.Defaults.EntryRole = config.CanonicalOrchestratorRoleName(v)
+		}
+		m.saveOrchestratorSection()
+		m.openOrchestratorEntryRole()
 	})
 }
 
@@ -133,6 +193,8 @@ func (m *configMenu) openRoleDetail(name string) {
 	items := []tui.SelectorItem{
 		{Value: "model", Label: "Model", Description: role.Model},
 		{Value: "provider", Label: "Provider", Description: role.Provider},
+		{Value: "thinking", Label: "Thinking level", Description: thinkingLabel(role.ThinkingLevel)},
+		{Value: "prompt", Label: "Instructions / prompt", Description: promptSummary(role.Prompt)},
 		{Value: "tools", Label: "Allowed tools", Description: strings.Join(role.AllowedTools, ", ")},
 		{Value: "remove", Label: "Remove role", Description: name},
 	}
@@ -146,9 +208,40 @@ func (m *configMenu) openRoleDetail(name string) {
 			m.confirmRemoveRole(name)
 		case "model", "provider":
 			m.promptRoleField(name, field)
+		case "thinking":
+			m.promptRoleThinking(name)
+		case "prompt":
+			m.promptRolePrompt(name)
 		case "tools":
 			m.promptRoleTools(name)
 		}
+	})
+}
+
+func (m *configMenu) promptRoleThinking(name string) {
+	role := m.ctx.Config.Orchestrator.Roles[name]
+	items, _ := templateThinkingItems()
+	m.ctx.SelectOption("Role thinking level ("+name+"):", items, thinkingPickerCurrent(role.ThinkingLevel), func(v string, ok bool) {
+		if ok && v != "" {
+			updated := m.ctx.Config.Orchestrator.Roles[name]
+			updated.ThinkingLevel = normalizeThinkingSelection(v)
+			m.ctx.Config.Orchestrator.Roles[name] = updated
+			m.saveOrchestratorSection()
+		}
+		m.openRoleDetail(name)
+	})
+}
+
+func (m *configMenu) promptRolePrompt(name string) {
+	role := m.ctx.Config.Orchestrator.Roles[name]
+	m.ctx.ShowInput("Role prompt ("+name+") — instructions defining this role:", role.Prompt, func(value string, ok bool) {
+		if ok {
+			updated := m.ctx.Config.Orchestrator.Roles[name]
+			updated.Prompt = strings.TrimSpace(value)
+			m.ctx.Config.Orchestrator.Roles[name] = updated
+			m.saveOrchestratorSection()
+		}
+		m.openRoleDetail(name)
 	})
 }
 
@@ -226,18 +319,66 @@ func (m *configMenu) addOrchestratorRole() {
 				return
 			}
 		}
-		m.ctx.ShowInput("Model:", "", func(model string, ok bool) {
-			if !ok || model == "" {
-				m.back()
-				return
-			}
-			if m.ctx.Config.Orchestrator.Roles == nil {
-				m.ctx.Config.Orchestrator.Roles = map[string]config.OrchestratorRole{}
-			}
-			m.ctx.Config.Orchestrator.Roles[name] = config.OrchestratorRole{Model: strings.TrimSpace(model)}
-			m.saveOrchestratorSection()
-			m.openRoleDetail(name)
-		})
+		m.pickGlobalRoleModel(name, "main")
+	})
+}
+
+func (m *configMenu) pickGlobalRoleModel(name, current string) {
+	items := []tui.SelectorItem{{
+		Value: config.ModelMain, Label: "main (active session model)", Description: "bind to active session model at run start", PreserveOrder: true,
+	}}
+	items = append(items, configuredModelPickerItems(m.ctx.Config)...)
+	for i := range items {
+		items[i].PreserveOrder = true
+	}
+	m.ctx.SelectOption("Role model ("+name+"):", items, current, func(modelID string, ok bool) {
+		if !ok || modelID == "" {
+			m.back()
+			return
+		}
+		if modelID == "__other__" {
+			m.promptGlobalOtherModel(name)
+			return
+		}
+		m.pickGlobalRoleThinking(name, config.OrchestratorRole{Model: modelID, Provider: providerIDForModel(m.ctx.Config, modelID)})
+	})
+}
+
+func (m *configMenu) promptGlobalOtherModel(name string) {
+	m.pickOtherModelCallback(func(modelID, providerID string, ok bool) {
+		if !ok || modelID == "" {
+			m.back()
+			return
+		}
+		m.pickGlobalRoleThinking(name, config.OrchestratorRole{Model: modelID, Provider: providerID})
+	}, "")
+}
+
+func (m *configMenu) pickGlobalRoleThinking(name string, pending config.OrchestratorRole) {
+	items, cur := templateThinkingItems()
+	m.ctx.SelectOption("Role thinking level ("+name+"):", items, cur, func(v string, ok bool) {
+		if !ok || v == "" {
+			m.back()
+			return
+		}
+		pending.ThinkingLevel = normalizeThinkingSelection(v)
+		m.promptGlobalRolePrompt(name, pending)
+	})
+}
+
+func (m *configMenu) promptGlobalRolePrompt(name string, pending config.OrchestratorRole) {
+	m.ctx.ShowInput("Role prompt ("+name+") — instructions defining this role:", defaultRolePromptDraft(name), func(value string, ok bool) {
+		if !ok {
+			m.back()
+			return
+		}
+		pending.Prompt = strings.TrimSpace(value)
+		if m.ctx.Config.Orchestrator.Roles == nil {
+			m.ctx.Config.Orchestrator.Roles = map[string]config.OrchestratorRole{}
+		}
+		m.ctx.Config.Orchestrator.Roles[name] = pending
+		m.saveOrchestratorSection()
+		m.openRoleDetail(name)
 	})
 }
 

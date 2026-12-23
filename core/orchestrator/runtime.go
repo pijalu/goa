@@ -308,7 +308,10 @@ func runFinishReason(err error) string {
 
 // coordinatorRole returns the canonical request-receiving role for hub runs.
 func (r *Runtime) coordinatorRole() string {
-	return "orchestrator"
+	if r.topology != TopologyHub {
+		return "orchestrator"
+	}
+	return config.ResolveEntryRole(r.cfg, r.cfg.Roles)
 }
 
 // managedRoles returns the configured roles that should actually run as

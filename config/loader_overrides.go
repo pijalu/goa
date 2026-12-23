@@ -583,7 +583,7 @@ func (c *Config) sanitizeDanglingModelRefs(report ...func(string)) {
 
 func healDanglingOrchestratorRoleModels(roles map[string]OrchestratorRole, prefix string, known map[string]struct{}, fallback string, report ...func(string)) {
 	for name, role := range roles {
-		if role.Model == "" {
+		if role.Model == "" || role.Model == ModelMain {
 			continue
 		}
 		if _, ok := known[role.Model]; ok {

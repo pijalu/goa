@@ -305,7 +305,7 @@ func (r *Runtime) specialistRosterText() string {
 	coord := r.coordinatorRole()
 	names := make([]string, 0, len(norm))
 	for name := range norm {
-		if name == coord || name == "orchestrator" {
+		if name == coord {
 			continue
 		}
 		names = append(names, name)

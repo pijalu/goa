@@ -79,6 +79,12 @@ func (c *Config) validateOrchestratorTemplateRoleProvider(ve *internal.Validatio
 	if err := ValidateOrchestratorRoleName(roleName); err != nil {
 		ve.Add(fmt.Sprintf("%s: %v", rolePath, err))
 	}
+	if role.Model == ModelMain {
+		if role.Provider != "" && c.GetProviderByID(role.Provider) == nil {
+			ve.Add(fmt.Sprintf("%s.provider: provider %q not found", rolePath, role.Provider))
+		}
+		return
+	}
 	if role.Provider == "" {
 		ve.Add(fmt.Sprintf("%s.provider: must be set", rolePath))
 	} else if c.GetProviderByID(role.Provider) == nil {

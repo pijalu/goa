@@ -30,12 +30,18 @@ const (
 func (m *configMenu) openOrchestratorTemplates() {
 	m.current = m.openOrchestratorTemplates
 	oCfg := m.ctx.Config.Orchestrator
-	items := make([]tui.SelectorItem, 0, len(oCfg.Templates)+2)
-	for _, id := range sortedOrchestratorTemplateIDs(oCfg.Templates) {
-		tmpl := oCfg.Templates[id]
+	effective := config.EffectiveOrchestratorTemplates(oCfg)
+	items := make([]tui.SelectorItem, 0, len(effective)+2)
+	for _, id := range sortedOrchestratorTemplateIDs(effective) {
+		tmpl := effective[id]
 		label := id
 		if id == oCfg.DefaultTemplate {
 			label += " (default)"
+		}
+		_, userOwned := oCfg.Templates[id]
+		builtIn := id == config.BuiltinDefaultTemplateID && !userOwned
+		if builtIn {
+			label += " (built-in)"
 		}
 		items = append(items, tui.SelectorItem{
 			Value:         id,
@@ -43,6 +49,7 @@ func (m *configMenu) openOrchestratorTemplates() {
 			Description:   fmt.Sprintf("%s · %d role(s)", tmpl.Topology, len(tmpl.Roles)),
 			SearchLabel:   id + " " + tmpl.Topology,
 			PreserveOrder: true,
+			NonDeletable:  builtIn,
 		})
 	}
 	defDesc := oCfg.DefaultTemplate
@@ -73,7 +80,7 @@ func (m *configMenu) onOrchestratorTemplatesSelected(v string, ok bool) {
 			m.confirmDeleteTemplateFromList(id)
 			return
 		}
-		if _, exists := m.ctx.Config.Orchestrator.Templates[v]; !exists {
+		if _, exists := config.EffectiveOrchestratorTemplates(m.ctx.Config.Orchestrator)[v]; !exists {
 			m.flash(fmt.Sprintf("Template %q not found.", v))
 			m.openOrchestratorTemplates()
 			return
@@ -85,7 +92,8 @@ func (m *configMenu) onOrchestratorTemplatesSelected(v string, ok bool) {
 func (m *configMenu) openOrchestratorDefaultTemplate() {
 	m.current = m.openOrchestratorDefaultTemplate
 	oCfg := m.ctx.Config.Orchestrator
-	ids := sortedOrchestratorTemplateIDs(oCfg.Templates)
+	effective := config.EffectiveOrchestratorTemplates(oCfg)
+	ids := sortedOrchestratorTemplateIDs(effective)
 	items := make([]tui.SelectorItem, 0, len(ids)+1)
 	for _, id := range ids {
 		items = append(items, tui.SelectorItem{
@@ -104,7 +112,7 @@ func (m *configMenu) openOrchestratorDefaultTemplate() {
 		NonDeletable:  true,
 	})
 	current := oCfg.DefaultTemplate
-	if _, ok := oCfg.Templates[current]; current == "" || !ok {
+	if _, ok := effective[current]; current == "" || !ok {
 		current = orchTplClearDefault
 	}
 	m.ctx.SelectOption("Default template:", items, current, m.onOrchestratorDefaultTemplateSelected)
@@ -140,23 +148,37 @@ func (m *configMenu) onOrchestratorDefaultTemplateSelected(v string, ok bool) {
 
 func (m *configMenu) openOrchestratorTemplateDetail(id string) {
 	m.current = func() { m.openOrchestratorTemplateDetail(id) }
-	tmpl, ok := m.ctx.Config.Orchestrator.Templates[id]
+	oCfg := m.ctx.Config.Orchestrator
+	tmpl, ok := config.EffectiveOrchestratorTemplates(oCfg)[id]
 	if !ok {
 		m.flash(fmt.Sprintf("Template %q not found.", id))
 		m.openOrchestratorTemplates()
 		return
 	}
-	oCfg := m.ctx.Config.Orchestrator
+	_, userOwned := oCfg.Templates[id]
 	defLabel, defDesc := "Set as default template", "make "+id+" the default template"
 	if oCfg.DefaultTemplate == id {
 		defLabel, defDesc = "Clear default template", "currently default; clear default_template"
 	}
-	items := []tui.SelectorItem{
-		{Value: orchTplActionEdit, Label: "Edit template", Description: "edit topology, roles, models, thinking, prompts, tools", PreserveOrder: true, NonDeletable: true},
-		{Value: orchTplActionDefault, Label: defLabel, Description: defDesc, PreserveOrder: true, NonDeletable: true},
-		{Value: orchTplActionDelete, Label: "Delete template", Description: id, PreserveOrder: true, NonDeletable: true},
-		{Value: ":topology", Label: "Topology", Description: tmpl.Topology, PreserveOrder: true, NonDeletable: true},
+	editLabel := "Edit template"
+	if !userOwned {
+		editLabel = "Create user override in editor"
 	}
+	items := []tui.SelectorItem{
+		{Value: orchTplActionEdit, Label: editLabel, Description: "edit topology, entry_role, roles, models, thinking, prompts, tools", PreserveOrder: true, NonDeletable: true},
+		{Value: orchTplActionDefault, Label: defLabel, Description: defDesc, PreserveOrder: true, NonDeletable: true},
+	}
+	if userOwned {
+		items = append(items, tui.SelectorItem{Value: orchTplActionDelete, Label: "Delete template", Description: id, PreserveOrder: true, NonDeletable: true})
+	}
+	entryRole := tmpl.EntryRole
+	if entryRole == "" {
+		entryRole = config.ResolveEntryRole(oCfg, tmpl.Roles)
+	}
+	items = append(items,
+		tui.SelectorItem{Value: ":topology", Label: "Topology", Description: tmpl.Topology, PreserveOrder: true, NonDeletable: true},
+		tui.SelectorItem{Value: ":entry_role", Label: "Request role (entry_role)", Description: entryRole, PreserveOrder: true, NonDeletable: true},
+	)
 	for _, name := range sortedTemplateRoleNames(tmpl.Roles) {
 		role := tmpl.Roles[name]
 		items = append(items, tui.SelectorItem{
@@ -185,7 +207,18 @@ func (m *configMenu) onOrchestratorTemplateDetailAction(id string, tmpl config.O
 	case v == orchTplActionDefault:
 		m.toggleTemplateDefaultFromDetail(id)
 	case v == orchTplActionDelete:
-		m.open(func() { m.confirmDeleteOrchestratorTemplate(id) })
+		if _, userOwned := m.ctx.Config.Orchestrator.Templates[id]; userOwned {
+			m.open(func() { m.confirmDeleteOrchestratorTemplate(id) })
+			return
+		}
+		m.openOrchestratorTemplateDetail(id)
+	case v == ":entry_role":
+		want := tmpl.EntryRole
+		if want == "" {
+			want = "auto"
+		}
+		m.flash(fmt.Sprintf("Request role (entry_role): %s (effective for hub: %s)", want, config.ResolveEntryRole(m.ctx.Config.Orchestrator, tmpl.Roles)))
+		m.openOrchestratorTemplateDetail(id)
 	case v == ":topology":
 		m.editOrchestratorTemplateTopologyFromDetail(id, tmpl)
 	case strings.HasPrefix(v, ":role:"):
@@ -271,6 +304,10 @@ func (m *configMenu) confirmDeleteOrchestratorTemplate(id string) {
 // Esc afterwards still backs up to the templates list's parent page.
 func (m *configMenu) confirmDeleteTemplateFromList(id string) {
 	if id == "" || strings.HasPrefix(id, ":") || strings.HasPrefix(id, "__") {
+		m.openOrchestratorTemplates()
+		return
+	}
+	if _, userOwned := m.ctx.Config.Orchestrator.Templates[id]; id == config.BuiltinDefaultTemplateID && !userOwned {
 		m.openOrchestratorTemplates()
 		return
 	}

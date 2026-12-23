@@ -221,7 +221,7 @@ func TestOrchestrateRouterAliasAndColonTemplateForms(t *testing.T) {
 func TestOrchestrateCommandAliasMetadataAndHelp(t *testing.T) {
 	cmd := &OrchestrateCommand{}
 	aliases := cmd.Aliases()
-	wantAliases := []string{"orch", "orchestration"}
+	wantAliases := []string{"orch", "orchestration", "orchestrator"}
 	if len(aliases) != len(wantAliases) {
 		t.Fatalf("Aliases() = %v, want %v", aliases, wantAliases)
 	}
@@ -267,34 +267,7 @@ func TestOrchestrateTemplateCompletions(t *testing.T) {
 	// existing template ID.
 	assertCleanCompletions := func(label string, comps []core.ArgCompletion, wantOnlyTemplates bool) {
 		t.Helper()
-		seen := map[string]bool{}
-		for _, c := range comps {
-			v := c.Value
-			if strings.Contains(v, "::") || strings.HasPrefix(v, ":") {
-				t.Errorf("%s: unclean value %q (must have no `::` and no leading colon)", label, v)
-			}
-			if v == "template:" || v == ":template:" || v == "template" {
-				t.Errorf("%s: bare placeholder row %q must not be proposed", label, v)
-			}
-			if strings.Contains(c.Description, "select an orchestration template") || strings.Contains(c.Description, "select a template for") {
-				t.Errorf("%s: placeholder description on %q: %q", label, v, c.Description)
-			}
-			if seen[v] {
-				t.Errorf("%s: duplicate value %q", label, v)
-			}
-			seen[v] = true
-			if strings.Contains(v, "template:") {
-				id := strings.TrimPrefix(strings.TrimPrefix(v, "new:"), "template:")
-				if _, ok := ctx.Config.Orchestrator.Templates[id]; !ok {
-					t.Errorf("%s: proposed template ID %q from %q does not exist", label, id, v)
-				}
-				if !strings.HasPrefix(v, "template:") && !strings.HasPrefix(v, "new:template:") {
-					t.Errorf("%s: unexpected template value form %q", label, v)
-				}
-			} else if wantOnlyTemplates {
-				t.Errorf("%s: non-template entry %q proposed under template scope", label, v)
-			}
-		}
+		assertCleanOrchTemplateCompletions(t, ctx.Config, label, comps, wantOnlyTemplates)
 	}
 
 	t.Run("root offers clean subcommands and template:<id> entries", func(t *testing.T) {
@@ -304,7 +277,7 @@ func TestOrchestrateTemplateCompletions(t *testing.T) {
 			t.Errorf("completions not sorted: %v", vals)
 		}
 		assertCleanCompletions("root", comps, false)
-		for _, want := range []string{"new", "list", "resume", "delete", "steer", "tab", "browser", "template:alpha", "template:beta", "template:zeta"} {
+		for _, want := range []string{"new", "manage", "list", "resume", "delete", "steer", "tab", "browser", "template:alpha", "template:beta", "template:default", "template:zeta"} {
 			if !orchContainsString(vals, want) {
 				t.Errorf("root completions missing %q: %v", want, vals)
 			}
@@ -312,7 +285,7 @@ func TestOrchestrateTemplateCompletions(t *testing.T) {
 	})
 
 	t.Run("template, template:, and legacy colon forms return only existing templates", func(t *testing.T) {
-		want := []string{"template:alpha", "template:beta", "template:zeta"}
+		want := []string{"template:alpha", "template:beta", "template:default", "template:zeta"}
 		for _, p := range []string{"template", "template:", ":template:", ":template", "::template:"} {
 			comps := cmd.CompleteArgs(ctx, p)
 			assertCleanCompletions(p, comps, true)
@@ -335,7 +308,7 @@ func TestOrchestrateTemplateCompletions(t *testing.T) {
 
 	t.Run("new subcommand scope offers clean new:template:<id> forms", func(t *testing.T) {
 		got := orchCompletionValues(cmd.CompleteArgs(ctx, "new:"))
-		want := []string{"new:template:alpha", "new:template:beta", "new:template:zeta"}
+		want := []string{"new:template:alpha", "new:template:beta", "new:template:default", "new:template:zeta"}
 		assertCleanCompletions("new:", cmd.CompleteArgs(ctx, "new:"), true)
 		if strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("CompleteArgs(new:) = %v, want %v", got, want)
@@ -347,14 +320,21 @@ func TestOrchestrateTemplateCompletions(t *testing.T) {
 		}
 	})
 
-	t.Run("nil config and empty catalog return no placeholders or bare template forms", func(t *testing.T) {
+	t.Run("nil config and empty user catalog propose only built-in template entry and no placeholders", func(t *testing.T) {
 		for _, cctx := range []core.Context{{}, {Config: &config.Config{}}} {
 			for _, p := range []string{"", "template", "template:", ":template:", "new:"} {
 				comps := cmd.CompleteArgs(cctx, p)
-				assertCleanCompletions("nil-config "+p, comps, p == "template" || strings.Contains(p, "template:"))
+				assertCleanCompletions("empty catalog "+p, comps, p == "template" || strings.Contains(p, "template:"))
 				for _, c := range comps {
-					if strings.Contains(c.Value, "template") {
-						t.Errorf("empty catalog must not propose template entries, got %q for %q", c.Value, p)
+					if !strings.Contains(c.Value, "template") {
+						continue
+					}
+					wantBuiltin := "template:default"
+					if p == "new:" {
+						wantBuiltin = "new:template:default"
+					}
+					if c.Value != wantBuiltin {
+						t.Errorf("empty user catalog proposed non-built-in template entry %q for %q", c.Value, p)
 					}
 				}
 			}
@@ -373,6 +353,48 @@ func TestOrchestrateTemplateCompletions(t *testing.T) {
 			}
 		}
 	})
+}
+
+func assertCleanOrchTemplateCompletions(t *testing.T, cfg *config.Config, label string, comps []core.ArgCompletion, wantOnlyTemplates bool) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, c := range comps {
+		assertCleanOrchCompletionValue(t, cfg, label, c, wantOnlyTemplates, seen)
+	}
+}
+
+func assertCleanOrchCompletionValue(t *testing.T, cfg *config.Config, label string, c core.ArgCompletion, wantOnlyTemplates bool, seen map[string]bool) {
+	t.Helper()
+	v := c.Value
+	if strings.Contains(v, "::") || strings.HasPrefix(v, ":") {
+		t.Errorf("%s: unclean value %q (must have no `::` and no leading colon)", label, v)
+	}
+	if v == "template:" || v == ":template:" || v == "template" {
+		t.Errorf("%s: bare placeholder row %q must not be proposed", label, v)
+	}
+	if strings.Contains(c.Description, "select an orchestration template") || strings.Contains(c.Description, "select a template for") {
+		t.Errorf("%s: placeholder description on %q: %q", label, v, c.Description)
+	}
+	if seen[v] {
+		t.Errorf("%s: duplicate value %q", label, v)
+	}
+	seen[v] = true
+	if strings.Contains(v, "template:") {
+		assertOrchTemplateCompletionID(t, cfg, label, v)
+	} else if wantOnlyTemplates {
+		t.Errorf("%s: non-template entry %q proposed under template scope", label, v)
+	}
+}
+
+func assertOrchTemplateCompletionID(t *testing.T, cfg *config.Config, label, v string) {
+	t.Helper()
+	id := strings.TrimPrefix(strings.TrimPrefix(v, "new:"), "template:")
+	if _, ok := cfg.Orchestrator.Templates[id]; !ok && id != config.BuiltinDefaultTemplateID {
+		t.Errorf("%s: proposed template ID %q from %q does not exist", label, id, v)
+	}
+	if !strings.HasPrefix(v, "template:") && !strings.HasPrefix(v, "new:template:") {
+		t.Errorf("%s: unexpected template value form %q", label, v)
+	}
 }
 
 func orchCompletionValues(comps []core.ArgCompletion) []string {

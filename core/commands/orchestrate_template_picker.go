@@ -45,13 +45,19 @@ func formatTemplateDetails(tmpl config.OrchestratorTemplate) string {
 // option and "+ New template" (always present, even with an empty catalog), and
 // the initial highlight (the configured default when present).
 func templatePickerItems(oCfg config.OrchestratorConfig) ([]tui.SelectorItem, string) {
-	ids := sortedOrchestratorTemplateIDs(oCfg.Templates)
+	effective := config.EffectiveOrchestratorTemplates(oCfg)
+	ids := sortedOrchestratorTemplateIDs(effective)
 	items := make([]tui.SelectorItem, 0, len(ids)+2)
 	for _, id := range ids {
-		tmpl := oCfg.Templates[id]
+		tmpl := effective[id]
 		label := id
 		if id == oCfg.DefaultTemplate {
 			label += " (default)"
+		}
+		_, userOwned := oCfg.Templates[id]
+		builtIn := id == config.BuiltinDefaultTemplateID && !userOwned
+		if builtIn {
+			label += " (built-in)"
 		}
 		details := formatTemplateDetails(tmpl)
 		items = append(items, tui.SelectorItem{
@@ -61,6 +67,7 @@ func templatePickerItems(oCfg config.OrchestratorConfig) ([]tui.SelectorItem, st
 			CompactDescription: tmpl.Topology,
 			SearchLabel:        id + " " + details,
 			PreserveOrder:      true,
+			NonDeletable:       builtIn,
 		})
 	}
 	items = append(items,
@@ -79,9 +86,9 @@ func templatePickerItems(oCfg config.OrchestratorConfig) ([]tui.SelectorItem, st
 			NonDeletable:  true,
 		},
 	)
-	current := ""
+	current := config.BuiltinDefaultTemplateID
 	if oCfg.DefaultTemplate != "" {
-		if _, ok := oCfg.Templates[oCfg.DefaultTemplate]; ok {
+		if _, ok := effective[oCfg.DefaultTemplate]; ok {
 			current = oCfg.DefaultTemplate
 		}
 	}
@@ -101,7 +108,7 @@ func (c *OrchestrateCommand) pickNewRunTemplatePreselect(ctx core.Context, in Or
 	}
 	items, current := templatePickerItems(ctx.Config.Orchestrator)
 	if preselect != "" {
-		if _, ok := ctx.Config.Orchestrator.Templates[preselect]; ok {
+		if _, ok := config.EffectiveOrchestratorTemplates(ctx.Config.Orchestrator)[preselect]; ok {
 			current = preselect
 		}
 	}
@@ -122,8 +129,9 @@ func (c *OrchestrateCommand) onNewRunTemplatePicked(ctx core.Context, in Orchest
 	case strings.HasPrefix(selected, "__delete__"):
 		c.confirmDeletePickerTemplate(ctx, in, strings.TrimPrefix(selected, "__delete__"), preselect, onChoose)
 	default:
-		if _, exists := ctx.Config.Orchestrator.Templates[selected]; !exists {
-			flashStr(ctx, unknownOrchestrateTemplateError(selected, ctx.Config.Orchestrator.Templates).Error())
+		effective := config.EffectiveOrchestratorTemplates(ctx.Config.Orchestrator)
+		if _, exists := effective[selected]; !exists {
+			flashStr(ctx, unknownOrchestrateTemplateError(selected, effective).Error())
 			c.pickNewRunTemplatePreselect(ctx, in, preselect, onChoose)
 			return
 		}
@@ -151,6 +159,10 @@ func (c *OrchestrateCommand) openNewTemplateFromPicker(ctx core.Context, in Orch
 // store helper and reopens the picker with a sensible highlight.
 func (c *OrchestrateCommand) confirmDeletePickerTemplate(ctx core.Context, in OrchestrateInput, id, preselect string, onChoose func(core.Context, OrchestrateInput, string, bool)) {
 	if id == "" || strings.HasPrefix(id, ":") || strings.HasPrefix(id, "__") {
+		c.pickNewRunTemplatePreselect(ctx, in, preselect, onChoose)
+		return
+	}
+	if _, userOwned := ctx.Config.Orchestrator.Templates[id]; id == config.BuiltinDefaultTemplateID && !userOwned {
 		c.pickNewRunTemplatePreselect(ctx, in, preselect, onChoose)
 		return
 	}

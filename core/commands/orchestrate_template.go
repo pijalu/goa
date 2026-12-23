@@ -76,14 +76,15 @@ func resolveSelectedNewRun(cfg *config.Config, topologyOverride string, sel orch
 // selectNewRunTemplateSelection implements the spec selection matrix without
 // UI or side effects. It never picks an arbitrary or alphabetical map entry.
 func selectNewRunTemplateSelection(oCfg config.OrchestratorConfig, explicitID string, interactive bool) (orchestrateTemplateSelection, error) {
+	effective := config.EffectiveOrchestratorTemplates(oCfg)
 	if explicitID != "" {
-		if _, ok := oCfg.Templates[explicitID]; !ok {
-			return orchestrateTemplateSelection{}, unknownOrchestrateTemplateError(explicitID, oCfg.Templates)
+		if _, ok := effective[explicitID]; !ok {
+			return orchestrateTemplateSelection{}, unknownOrchestrateTemplateError(explicitID, effective)
 		}
 		return orchestrateTemplateSelection{templateID: explicitID, useTemplate: true}, nil
 	}
 	if oCfg.DefaultTemplate != "" {
-		if _, ok := oCfg.Templates[oCfg.DefaultTemplate]; !ok {
+		if _, ok := effective[oCfg.DefaultTemplate]; !ok {
 			return orchestrateTemplateSelection{}, fmt.Errorf("invalid orchestrator.default_template %q: template not found in orchestrator.templates", oCfg.DefaultTemplate)
 		}
 	}
@@ -147,9 +148,9 @@ func resolveTemplateOrchestrateConfig(cfg *config.Config, templateID, topologyOv
 	if cfg == nil {
 		return ResolvedOrchestrateConfig{}, fmt.Errorf("orchestrator configuration is not available")
 	}
-	tmpl, ok := cfg.Orchestrator.Templates[templateID]
+	tmpl, ok := config.EffectiveOrchestratorTemplates(cfg.Orchestrator)[templateID]
 	if !ok {
-		return ResolvedOrchestrateConfig{}, unknownOrchestrateTemplateError(templateID, cfg.Orchestrator.Templates)
+		return ResolvedOrchestrateConfig{}, unknownOrchestrateTemplateError(templateID, config.EffectiveOrchestratorTemplates(cfg.Orchestrator))
 	}
 	tmpl = tmpl.Clone()
 	topology, err := resolveTemplateTopology(topologyOverride, tmpl.Topology, cfg.Orchestrator.Defaults.Topology)
@@ -159,12 +160,19 @@ func resolveTemplateOrchestrateConfig(cfg *config.Config, templateID, topologyOv
 	if err := validateOrchestrateTemplateForRun(cfg, templateID, tmpl, topology); err != nil {
 		return ResolvedOrchestrateConfig{}, err
 	}
+	if err := resolveTemplateMainModelRoles(cfg, tmpl.Roles); err != nil {
+		return ResolvedOrchestrateConfig{}, fmt.Errorf("template %q: %w", templateID, err)
+	}
 
 	oCfg := cfg.Orchestrator.Clone()
 	oCfg.Templates = nil
 	oCfg.DefaultTemplate = ""
 	oCfg.Roles = config.NormalizeOrchestratorRoles(tmpl.Roles) // canonical lowercase role keys
 	oCfg.Defaults.Topology = topology
+	oCfg.Defaults.EntryRole = config.CanonicalOrchestratorRoleName(tmpl.EntryRole)
+	if oCfg.Defaults.EntryRole == "" {
+		oCfg.Defaults.EntryRole = config.CanonicalOrchestratorRoleName(cfg.Orchestrator.Defaults.EntryRole)
+	}
 
 	res := ResolvedOrchestrateConfig{
 		Config:        oCfg,
@@ -174,6 +182,43 @@ func resolveTemplateOrchestrateConfig(cfg *config.Config, templateID, topologyOv
 	}
 	res.Digest = orchestrateConfigDigest(oCfg)
 	return res, nil
+}
+
+// resolveTemplateMainModelRoles binds every `model: main` role on the cloned
+// template to the active session model and provider after validation runs
+// (validators accept the ModelMain sentinel so explicit provider overrides on
+// main are preserved without catalog-provider match rejection), without
+// mutating the stored template or active session config.
+func resolveTemplateMainModelRoles(cfg *config.Config, roles map[string]config.OrchestratorRole) error {
+	hasMain := false
+	for _, role := range roles {
+		if role.Model == config.ModelMain {
+			hasMain = true
+			break
+		}
+	}
+	if !hasMain {
+		return nil
+	}
+	activeModel := strings.TrimSpace(cfg.ActiveModel)
+	if activeModel == "" {
+		return fmt.Errorf("roles use model %q but the active session model is empty", config.ModelMain)
+	}
+	provider := cfg.ActiveProvider
+	if m := cfg.GetModelByID(activeModel); m != nil && m.ProviderID != "" {
+		provider = m.ProviderID
+	}
+	for name, role := range roles {
+		if role.Model != config.ModelMain {
+			continue
+		}
+		role.Model = activeModel
+		if role.Provider == "" {
+			role.Provider = provider
+		}
+		roles[name] = role
+	}
+	return nil
 }
 
 func resolveLegacyOrchestrateConfig(cfg *config.Config, topologyOverride string) (ResolvedOrchestrateConfig, error) {
@@ -222,6 +267,9 @@ func validateOrchestrateTemplateStructure(cfg *config.Config, id string, tmpl co
 	if len(tmpl.Roles) == 0 {
 		return fmt.Errorf("%s.roles: must contain at least one role", prefix)
 	}
+	if tmpl.EntryRole != "" && !hasTemplateRoleNamed(tmpl.Roles, tmpl.EntryRole) {
+		return fmt.Errorf("%s.entry_role: role %q not found in template roles", prefix, tmpl.EntryRole)
+	}
 	if (tmpl.Topology == config.OrchestratorTopologyFanout || tmpl.Topology == config.OrchestratorTopologyPipeline) &&
 		!hasNonOrchestratorRole(tmpl.Roles) {
 		return fmt.Errorf("%s.roles: at least one managed role (other than orchestrator) is required for %s", prefix, tmpl.Topology)
@@ -240,6 +288,16 @@ func validateOrchestrateTemplateStructure(cfg *config.Config, id string, tmpl co
 		}
 	}
 	return nil
+}
+
+func hasTemplateRoleNamed(roles map[string]config.OrchestratorRole, name string) bool {
+	want := config.CanonicalOrchestratorRoleName(name)
+	for roleName := range roles {
+		if config.CanonicalOrchestratorRoleName(roleName) == want {
+			return true
+		}
+	}
+	return false
 }
 
 func hasNonOrchestratorRole(roles map[string]config.OrchestratorRole) bool {
@@ -277,7 +335,7 @@ func validateTemplateRoleCatalog(cfg *config.Config, rp string, role config.Orch
 			return fmt.Errorf("%s.provider: provider %q not found", rp, role.Provider)
 		}
 	}
-	if len(cfg.Models) == 0 {
+	if len(cfg.Models) == 0 || role.Model == config.ModelMain {
 		return nil
 	}
 	m := cfg.GetModelByID(role.Model)
@@ -339,11 +397,11 @@ func filterCleanArgCompletions(comps []core.ArgCompletion, lowPrefix string) []c
 // prefix are normalized so legacy `/orchestrate::template:` also completes cleanly.
 // The parser still accepts legacy `:template:<id>` and `template:<id>` forms.
 func orchestrateArgCompletions(ctx core.Context, prefix string) []core.ArgCompletion {
-	var templates map[string]config.OrchestratorTemplate
+	var oCfg config.OrchestratorConfig
 	if ctx.Config != nil {
-		templates = ctx.Config.Orchestrator.Templates
+		oCfg = ctx.Config.Orchestrator
 	}
-	ids := sortedOrchestratorTemplateIDs(templates)
+	ids := sortedOrchestratorTemplateIDs(config.EffectiveOrchestratorTemplates(oCfg))
 	clean := strings.TrimLeft(strings.TrimSpace(prefix), ":")
 	low := strings.ToLower(clean)
 

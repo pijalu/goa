@@ -13,6 +13,15 @@ import (
 	"github.com/pijalu/goa/core/orchestrator"
 )
 
+func submitSharedWizardRolePrompts(t *testing.T, promptA, promptB string, subA, subB func(string, bool)) {
+	t.Helper()
+	if promptA != promptB || !strings.HasPrefix(promptA, "Role prompt (") {
+		t.Fatalf("role prompt step differs between entry points: %q vs %q", promptA, promptB)
+	}
+	subA("shared worker prompt", true)
+	subB("shared worker prompt", true)
+}
+
 // TestSharedTemplateWizardUsedByConfigAndOrchestrate proves /config's Create
 // and /orchestrate's "+ New template" drive the identical wizard pages,
 // validation, and persistence — differing only in where they land afterwards.
@@ -76,6 +85,7 @@ func TestSharedTemplateWizardUsedByConfigAndOrchestrate(t *testing.T) {
 	}
 	hA.sr.onSel("xhigh", true)
 	psB.sr.onSel("xhigh", true)
+	submitSharedWizardRolePrompts(t, hA.ir.prompt, psB.ir.prompt, hA.ir.onSub, psB.ir.onSub)
 
 	// Identical validation on Save (hub template with worker only IS valid; force fanout-with-only-orchestrator invalid on both instead).
 	for _, tc := range []struct {

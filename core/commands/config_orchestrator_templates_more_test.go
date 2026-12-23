@@ -19,167 +19,196 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func assertThinkingLevelRoundTrip(t *testing.T, h *templateMenuHarness, lvl string) {
+	t.Helper()
+	h.sr.onSel("thinking", true)
+	if h.sr.title != "Role thinking level (worker):" {
+		t.Fatalf("thinking selector title = %q", h.sr.title)
+	}
+	h.sr.onSel(lvl, true)
+	wantLvl := lvl
+	if lvl == inheritClearValue {
+		wantLvl = ""
+	}
+	got := findSelectorOption(h.sr.options, "thinking").Description
+	wantDesc := thinkingLabel(wantLvl)
+	if got != wantDesc {
+		t.Errorf("after selecting %q description = %q, want %q", lvl, got, wantDesc)
+	}
+	// Verify stored draft value (not just description).
+	// Re-open thinking picker to check `current` highlight matches stored value.
+	h.sr.onSel("thinking", true)
+	if h.sr.current != thinkingPickerCurrent(wantLvl) {
+		t.Errorf("stored draft ThinkingLevel current = %q, want %q", h.sr.current, thinkingPickerCurrent(wantLvl))
+	}
+	h.sr.onSel("", false) // cancel thinking picker leaves value intact
+	if got2 := findSelectorOption(h.sr.options, "thinking").Description; got2 != wantDesc {
+		t.Errorf("cancelled thinking picker changed draft value: %q", got2)
+	}
+}
+
+func assertThinkingVocabularyAndDraftIsolation(t *testing.T) {
+	t.Helper()
+	items, inheritVal := templateThinkingItems()
+	if inheritVal != inheritClearValue || items[0].Value != inheritClearValue {
+		t.Fatalf("first thinking item must be non-empty inheritClearValue: %+v", items)
+	}
+	want := []string{inheritClearValue}
+	for _, lvl := range internal.AllThinkingLevels() {
+		want = append(want, string(lvl))
+	}
+	if got := selectorValues(items); !reflect.DeepEqual(got, want) {
+		t.Fatalf("thinking options = %v, want %v", got, want)
+	}
+
+	// Drive each level through role editor thinking selector on draft.
+	cfg := templateCatalogFixture()
+	h := newTemplateMenuHarness(t, cfg)
+	h.openConfigTemplatesPath(t)
+	h.sr.onSel("review", true)
+	h.sr.onSel(orchTplActionEdit, true)
+	h.sr.onSel("role:worker", true)
+
+	for _, lvl := range append([]string{inheritClearValue}, "off", "minimal", "low", "medium", "high", "xhigh") {
+		assertThinkingLevelRoundTrip(t, h, lvl)
+	}
+	// Live config still untouched and zero writes.
+	if cfg.Orchestrator.Templates["review"].Roles["worker"].ThinkingLevel != "high" || h.rec.totalWrites() != 0 {
+		t.Error("thinking edits touched live config or wrote before Save")
+	}
+}
+
+func assertUnknownModelRejectedWithoutUpsert(t *testing.T) {
+	t.Helper()
+	cfg := templateCatalogFixture()
+	modelsBefore := append([]config.ModelConfig(nil), cfg.Models...)
+	h := newTemplateMenuHarness(t, cfg)
+	h.openConfigTemplatesPath(t)
+	h.sr.onSel("review", true)
+	h.sr.onSel(orchTplActionEdit, true)
+	h.sr.onSel("role:orchestrator", true)
+
+	// Cancel model picker: no change.
+	h.sr.onSel("model", true)
+	h.sr.onSel("", false)
+	if got := findSelectorOption(h.sr.options, "model").Description; got != "p1/m1" {
+		t.Fatalf("cancelled model picker changed model: %q", got)
+	}
+
+	// Direct unknown model value (even if UI didn't list it): rejected.
+	drainFlashes(t, h.ctx)
+	h.sr.onSel("model", true)
+	h.sr.onSel("ghost-model", true)
+	flashes := drainFlashes(t, h.ctx)
+	if !flashesContain(flashes, "not configured") || !flashesContain(flashes, "Models") {
+		t.Errorf("unknown model flash missing explanation: %v", flashes)
+	}
+	if got := findSelectorOption(h.sr.options, "model").Description; got != "p1/m1" {
+		t.Errorf("unknown model altered draft binding to %q", got)
+	}
+	if !reflect.DeepEqual(cfg.Models, modelsBefore) || h.rec.totalWrites() != 0 {
+		t.Fatal("unknown model upserted model catalog or wrote config")
+	}
+
+	// __other__ custom typed model flow also refuses unknown model without touching draft.
+	h.sr.onSel("model", true)
+	h.sr.onSel("__other__", true)
+	if h.sr.title != "Select provider:" {
+		t.Fatalf("expected Select provider after __other__, got %q", h.sr.title)
+	}
+	h.sr.onSel("p2", true)
+	if h.ir.prompt != "Model string:" {
+		t.Fatalf("expected Model string input for custom model, got %q", h.ir.prompt)
+	}
+	drainFlashes(t, h.ctx)
+	h.ir.onSub("custom-unconfigured-wire", true)
+	if !flashesContain(drainFlashes(t, h.ctx), "not configured") {
+		t.Fatal("custom unknown model did not explain missing catalog configuration")
+	}
+	if got := findSelectorOption(h.sr.options, "model").Description; got != "p1/m1" {
+		t.Errorf("custom unknown model altered draft binding to %q", got)
+	}
+	if !reflect.DeepEqual(cfg.Models, modelsBefore) {
+		t.Fatal("custom model path silently added model to cfg.Models")
+	}
+}
+
+func assertRoleAddCancelAtomicity(t *testing.T) {
+	t.Helper()
+	cfg := templateCatalogFixture()
+	h := newTemplateMenuHarness(t, cfg)
+	h.openConfigTemplatesPath(t)
+	h.sr.onSel("review", true)
+	h.sr.onSel(orchTplActionEdit, true)
+	origRoles := len(h.sr.options)
+
+	// Cancel at role name.
+	h.sr.onSel("__add_role__", true)
+	h.ir.onSub("", false)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Invalid and duplicate role names rejected without adding partial role.
+	for _, bad := range []string{"", " leading", "trailing ", "has space", "a:b", "worker"} {
+		h.sr.onSel("__add_role__", true)
+		h.ir.onSub(bad, true)
+		assertHubWithoutRole(t, h, "temp-role", origRoles)
+	}
+
+	// Cancel at model picker.
+	h.sr.onSel("__add_role__", true)
+	h.ir.onSub("temp-role", true)
+	h.sr.onSel("", false)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Unknown model at model picker.
+	h.sr.onSel("__add_role__", true)
+	h.ir.onSub("temp-role", true)
+	h.sr.onSel("nonexistent-model", true)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Cancel at thinking picker AFTER picking a valid model: still no partial role.
+	h.sr.onSel("__add_role__", true)
+	h.ir.onSub("temp-role", true)
+	h.sr.onSel("m2", true)
+	if h.sr.title != "Role thinking level (temp-role):" {
+		t.Fatalf("expected thinking picker, got %q", h.sr.title)
+	}
+	h.sr.onSel("", false)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Cancel at prompt step AFTER valid model + thinking: still no partial role.
+	h.sr.onSel("__add_role__", true)
+	h.ir.onSub("temp-role", true)
+	h.sr.onSel("m2", true)
+	h.sr.onSel("medium", true)
+	if !strings.HasPrefix(h.ir.prompt, "Role prompt (") {
+		t.Fatalf("expected role prompt input after thinking, got %q (title %q)", h.ir.prompt, h.sr.title)
+	}
+	h.ir.onSub("should not be saved", false)
+	assertHubWithoutRole(t, h, "temp-role", origRoles)
+
+	// Complete add then remove draft role; zero writes and live unchanged.
+	driveAddRole(t, h, "temp-role", "m2", "medium")
+	if findSelectorOption(h.sr.options, "role:temp-role") == nil {
+		t.Fatal("completed role add missing from draft hub")
+	}
+	if cfg.Orchestrator.Templates["review"].Roles["temp-role"].Model != "" {
+		t.Fatal("uncommitted role leaked into live template map")
+	}
+	if h.rec.totalWrites() != 0 {
+		t.Fatal("draft role operations wrote to config")
+	}
+}
+
 func TestConfigMenu_AtomicModelAndThinkingSelectionRules(t *testing.T) {
 	t.Run("thinking vocabulary matches AllThinkingLevels and inherit clears", func(t *testing.T) {
-		items, inheritVal := templateThinkingItems()
-		if inheritVal != inheritClearValue || items[0].Value != inheritClearValue {
-			t.Fatalf("first thinking item must be non-empty inheritClearValue: %+v", items)
-		}
-		want := []string{inheritClearValue}
-		for _, lvl := range internal.AllThinkingLevels() {
-			want = append(want, string(lvl))
-		}
-		if got := selectorValues(items); !reflect.DeepEqual(got, want) {
-			t.Fatalf("thinking options = %v, want %v", got, want)
-		}
-
-		// Drive each level through role editor thinking selector on draft.
-		cfg := templateCatalogFixture()
-		h := newTemplateMenuHarness(t, cfg)
-		h.openConfigTemplatesPath(t)
-		h.sr.onSel("review", true)
-		h.sr.onSel(orchTplActionEdit, true)
-		h.sr.onSel("role:worker", true)
-
-		for _, lvl := range append([]string{inheritClearValue}, "off", "minimal", "low", "medium", "high", "xhigh") {
-			h.sr.onSel("thinking", true)
-			if h.sr.title != "Role thinking level (worker):" {
-				t.Fatalf("thinking selector title = %q", h.sr.title)
-			}
-			h.sr.onSel(lvl, true)
-			wantLvl := lvl
-			if lvl == inheritClearValue {
-				wantLvl = ""
-			}
-			got := findSelectorOption(h.sr.options, "thinking").Description
-			wantDesc := thinkingLabel(wantLvl)
-			if got != wantDesc {
-				t.Errorf("after selecting %q description = %q, want %q", lvl, got, wantDesc)
-			}
-			// Verify stored draft value (not just description).
-			// Re-open thinking picker to check `current` highlight matches stored value.
-			h.sr.onSel("thinking", true)
-			if h.sr.current != thinkingPickerCurrent(wantLvl) {
-				t.Errorf("stored draft ThinkingLevel current = %q, want %q", h.sr.current, thinkingPickerCurrent(wantLvl))
-			}
-			h.sr.onSel("", false) // cancel thinking picker leaves value intact
-			if got2 := findSelectorOption(h.sr.options, "thinking").Description; got2 != wantDesc {
-				t.Errorf("cancelled thinking picker changed draft value: %q", got2)
-			}
-		}
-		// Live config still untouched and zero writes.
-		if cfg.Orchestrator.Templates["review"].Roles["worker"].ThinkingLevel != "high" || h.rec.totalWrites() != 0 {
-			t.Error("thinking edits touched live config or wrote before Save")
-		}
+		assertThinkingVocabularyAndDraftIsolation(t)
 	})
-
 	t.Run("unknown model rejected via direct emit and __other__ custom input without catalog upsert", func(t *testing.T) {
-		cfg := templateCatalogFixture()
-		modelsBefore := append([]config.ModelConfig(nil), cfg.Models...)
-		h := newTemplateMenuHarness(t, cfg)
-		h.openConfigTemplatesPath(t)
-		h.sr.onSel("review", true)
-		h.sr.onSel(orchTplActionEdit, true)
-		h.sr.onSel("role:orchestrator", true)
-
-		// Cancel model picker: no change.
-		h.sr.onSel("model", true)
-		h.sr.onSel("", false)
-		if got := findSelectorOption(h.sr.options, "model").Description; got != "p1/m1" {
-			t.Fatalf("cancelled model picker changed model: %q", got)
-		}
-
-		// Direct unknown model value (even if UI didn't list it): rejected.
-		drainFlashes(t, h.ctx)
-		h.sr.onSel("model", true)
-		h.sr.onSel("ghost-model", true)
-		flashes := drainFlashes(t, h.ctx)
-		if !flashesContain(flashes, "not configured") || !flashesContain(flashes, "Models") {
-			t.Errorf("unknown model flash missing explanation: %v", flashes)
-		}
-		if got := findSelectorOption(h.sr.options, "model").Description; got != "p1/m1" {
-			t.Errorf("unknown model altered draft binding to %q", got)
-		}
-		if !reflect.DeepEqual(cfg.Models, modelsBefore) || h.rec.totalWrites() != 0 {
-			t.Fatal("unknown model upserted model catalog or wrote config")
-		}
-
-		// __other__ custom typed model flow also refuses unknown model without touching draft.
-		h.sr.onSel("model", true)
-		h.sr.onSel("__other__", true)
-		if h.sr.title != "Select provider:" {
-			t.Fatalf("expected Select provider after __other__, got %q", h.sr.title)
-		}
-		h.sr.onSel("p2", true)
-		if h.ir.prompt != "Model string:" {
-			t.Fatalf("expected Model string input for custom model, got %q", h.ir.prompt)
-		}
-		drainFlashes(t, h.ctx)
-		h.ir.onSub("custom-unconfigured-wire", true)
-		if !flashesContain(drainFlashes(t, h.ctx), "not configured") {
-			t.Fatal("custom unknown model did not explain missing catalog configuration")
-		}
-		if got := findSelectorOption(h.sr.options, "model").Description; got != "p1/m1" {
-			t.Errorf("custom unknown model altered draft binding to %q", got)
-		}
-		if !reflect.DeepEqual(cfg.Models, modelsBefore) {
-			t.Fatal("custom model path silently added model to cfg.Models")
-		}
+		assertUnknownModelRejectedWithoutUpsert(t)
 	})
-
-	t.Run("cancel at name, model, or thinking never leaves partial role in draft", func(t *testing.T) {
-		cfg := templateCatalogFixture()
-		h := newTemplateMenuHarness(t, cfg)
-		h.openConfigTemplatesPath(t)
-		h.sr.onSel("review", true)
-		h.sr.onSel(orchTplActionEdit, true)
-		origRoles := len(h.sr.options)
-
-		// Cancel at role name.
-		h.sr.onSel("__add_role__", true)
-		h.ir.onSub("", false)
-		assertHubWithoutRole(t, h, "temp-role", origRoles)
-
-		// Invalid and duplicate role names rejected without adding partial role.
-		for _, bad := range []string{"", " leading", "trailing ", "has space", "a:b", "worker"} {
-			h.sr.onSel("__add_role__", true)
-			h.ir.onSub(bad, true)
-			assertHubWithoutRole(t, h, "temp-role", origRoles)
-		}
-
-		// Cancel at model picker.
-		h.sr.onSel("__add_role__", true)
-		h.ir.onSub("temp-role", true)
-		h.sr.onSel("", false)
-		assertHubWithoutRole(t, h, "temp-role", origRoles)
-
-		// Unknown model at model picker.
-		h.sr.onSel("__add_role__", true)
-		h.ir.onSub("temp-role", true)
-		h.sr.onSel("nonexistent-model", true)
-		assertHubWithoutRole(t, h, "temp-role", origRoles)
-
-		// Cancel at thinking picker AFTER picking a valid model: still no partial role.
-		h.sr.onSel("__add_role__", true)
-		h.ir.onSub("temp-role", true)
-		h.sr.onSel("m2", true)
-		if h.sr.title != "Role thinking level (temp-role):" {
-			t.Fatalf("expected thinking picker, got %q", h.sr.title)
-		}
-		h.sr.onSel("", false)
-		assertHubWithoutRole(t, h, "temp-role", origRoles)
-
-		// Complete add then remove draft role; zero writes and live unchanged.
-		driveAddRole(t, h, "temp-role", "m2", "medium")
-		if findSelectorOption(h.sr.options, "role:temp-role") == nil {
-			t.Fatal("completed role add missing from draft hub")
-		}
-		if cfg.Orchestrator.Templates["review"].Roles["temp-role"].Model != "" {
-			t.Fatal("uncommitted role leaked into live template map")
-		}
-		if h.rec.totalWrites() != 0 {
-			t.Fatal("draft role operations wrote to config")
-		}
+	t.Run("cancel at name, model, thinking, or prompt never leaves partial role in draft", func(t *testing.T) {
+		assertRoleAddCancelAtomicity(t)
 	})
 }
 
@@ -316,7 +345,7 @@ func TestConfigMenu_DefaultSetClearAndDeleteConfirmationFlows(t *testing.T) {
 	if h.sr.title != "Default template:" {
 		t.Fatalf("default picker title = %q", h.sr.title)
 	}
-	if got := selectorValues(h.sr.options); !reflect.DeepEqual(got, []string{"alpha", "review", "zeta", orchTplClearDefault}) {
+	if got := selectorValues(h.sr.options); !reflect.DeepEqual(got, []string{"alpha", "default", "review", "zeta", orchTplClearDefault}) {
 		t.Fatalf("default picker options = %v", got)
 	}
 	h.sr.onSel("zeta", true)

@@ -4,14 +4,17 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Copyright (C) 2026 Pierre Poissinger
 -->
 
-Usage: /orchestrate[:subcommand][:key=value,...]  (aliases: /orch, /orchestration)
+Usage: /orchestrate[:subcommand][:key=value,...]  (aliases: /orch, /orchestration, /orchestrator)
 
-Run and manage multi-agent orchestrations with hub, fanout, or pipeline topology.
+Bare interactive /orchestrate (and /orchestrator) starts a run directly:
+select template → enter objective → run. Management lives under /orchestrate:manage.
 Each run gets a friendly name like happy.hare (or name=<name> when valid and unused).
 
 Command syntax (colon router):
   The slash router splits on ':' only; space-only subcommands such as
-  "/orchestrate new hub ..." are NOT supported. Separate options with commas
+  "/orchestrate manage", "/orchestrate new hub ...", or "/orchestrate list"
+  are NOT resolved by the slash router — use "/orchestrate:manage" (or call
+  parseOrchestrateInput with argument "manage"). Separate options with commas
   using key=value (e.g. topology=fanout,objective=<text>). Commas inside
   objective=... are preserved unless followed by another known key= option.
   A space before the first ':' is also accepted for template markers (see below).
@@ -35,9 +38,13 @@ Template selection (literal :template:<id> marker or template=<id> key):
   because the router splits on every ':', avoid ":template:" or "template:" inside
   an inline objective= string (enter such objectives at the Objective prompt instead).
 
-  Template selection NEVER changes the active session model (or provider), never
-  rewrites orchestrator.roles or default_template, and never falls back to the active
-  model for template roles. Selected templates run with their own role bindings.
+  Template selection NEVER changes the active session model (or provider) and
+  never rewrites orchestrator.roles or default_template. Roles bound to
+  model: main resolve to active_model (and its provider, unless role.provider is
+  set) on the cloned run configuration; other roles keep their own bindings.
+  Built-in template "default" (hub: orchestrator, executor, reviewer; model: main
+  and adapted prompts; read-only reviewer tools) is always available unless
+  overridden by a user orchestrator.templates.default entry.
   Errors are explicit:
     - malformed/empty ID or duplicate template arguments (even the same ID twice)
     - extra colon components (e.g. :template:xyz:extra)
@@ -54,9 +61,11 @@ Selection and precedence rules:
     A non-empty default_template that is missing from orchestrator.templates fails
     with an explicit error before opening the picker.
     Picker contents (when default_template is valid or unset):
-      * template IDs in lexicographic order — default_template (when valid) is
-        labelled "<id> (default)" and initially highlighted; otherwise the first
-        item is highlighted
+      * template IDs in lexicographic order (includes built-in "default" unless
+        user-overridden); default_template (when valid) is labelled
+        "<id> (default)" and initially highlighted, built-in "default" is
+        labelled "default (built-in)" and is NonDeletable; otherwise built-in
+        "default" is initially highlighted
       * "Legacy roles / active model" (runs legacy orchestrator.roles, or synthesized
         active-model roles when orchestrator.roles is empty and active_model is set)
       * "+ New template" (always present, even with an empty catalog)
@@ -75,9 +84,9 @@ Selection and precedence rules:
   - Topology precedence for a template run:
       explicit run topology (e.g. topology=fanout or topology:fanout)
       → template topology → orchestrator.defaults.topology → hub.
-    Topologies are hub, fanout, or pipeline. Hub without an "orchestrator" role
-    falls back to fanout over managed roles (with a note). Template topology in
-    config must be lowercase hub, fanout, or pipeline.
+    Topologies are hub, fanout, or pipeline. Hub drives the request-receiving
+    role chosen by template entry_role → orchestrator.defaults.entry_role →
+    "orchestrator" (when present in resolved roles, else fanout fallback with a note).
   - Pool caps (pool.*), retention (retention.*), and run/activity timeouts
     remain global orchestrator settings — never template-scoped. Embedded
     defaults: max_total_agents 8 (pool treats 0 as unlimited, but layer merge
@@ -90,8 +99,15 @@ Selection and precedence rules:
     session only and reverts to the embedded true/7 defaults on restart.
 
 Actions:
-  /orchestrate                      Interactive action menu (new / resume / delete / list);
-                                    prints usage text when not interactive.
+  /orchestrate                      Direct new-run flow (interactive): select template
+                                    (built-in "default" preselected unless default_template
+                                    is set) → objective prompt → start on active model.
+                                    Noninteractive bare invocation prints usage text.
+  /orchestrator                     Alias of /orchestrate (same bare direct flow and flags).
+  /orchestrate:manage               Management menu ("Orchestrate manage:"): new, templates,
+                                    roles, entry_role (request-receiving role), resume,
+                                    list, delete, browser, steer. Esc from a config page
+                                    opened here returns to "Orchestrate manage:".
   /orchestrate:new                 Start a new run (picker and/or objective prompt as above).
   /orchestrate:new:objective=<text>
   /orchestrate:new:topology=<hub|fanout|pipeline>,objective=<text>
@@ -117,9 +133,30 @@ Actions:
                                    left, selected run details on the right; Esc or q closes).
 
 Configuration and topology semantics:
+  Request-receiving role (entry_role):
+                                   Template entry_role and orchestrator.defaults.entry_role
+                                   select the hub role that receives the user objective,
+                                   delegate/rework/ask_user tools, coordinator system prompt,
+                                   and steering. Set per template in the template editor
+                                   "Request role (entry_role)" row or globally under
+                                   /config → Orchestrator → Request role (entry_role) (or
+                                   /orchestrate:manage → request role). Template entry_role
+                                   must match a role key in template roles (case-insensitive)
+                                   and takes precedence over defaults.entry_role.
+  Role model "main":                model: main binds a role to the session's active_model
+                                   (provider from role.provider, else model's provider, else
+                                   active_provider) at run start only; it is never written
+                                   over active_model and is exempt from dangling-model healing.
+  Built-in "default" template:      Shipped hub template (orchestrator → executor → reviewer)
+                                   with adapted prompts, model: main, and read-only reviewer
+                                   tools. Always present in pickers and effective catalog.
+                                   Non-deletable when built-in; "Edit" on its /config detail
+                                   creates a user override in orchestrator.templates.default
+                                   (deleting that user override restores the built-in).
   /config → Orchestrator → Templates
-                                   Manage named templates: sorted list, detail view, create,
-                                   edit topology/roles/models/thinking/prompts/tools/token limits,
+                                   Manage named templates: sorted list (including built-in
+                                   default), detail view, create,
+                                   edit topology/entry_role/roles/models/thinking/prompts/tools/token limits,
                                    set or clear default, and delete with confirmation (deleting
                                    the default template also clears default_template in the same
                                    save). Uses the same draft editor, validation, and provider+model
@@ -130,28 +167,39 @@ Configuration and topology semantics:
                                    read at startup (restart Goa to apply file edits; /reload only
                                    reloads skills and context files).
   Role bindings (template roles): model must be non-empty and (when models: catalog is
-                                   non-empty) name a configured models[].id; provider is
-                                   required and must exist in providers: and match the model's
+                                   non-empty) name a configured models[].id — or the sentinel
+                                   "main" (active session model; provider optional and checked
+                                   for existence when set). Other models require provider
+                                   set, existing in providers:, and matching the model's
                                    provider. thinking_level is optional ("", off, minimal, low,
                                    medium, high, xhigh; empty inherits the model's level, else
                                    thinking_levels.default). context_window and max_tokens must
                                    be >= 0. Role names must be non-empty, trimmed, and contain
-                                   no whitespace, control chars, ':', '/', or '\'. Role prompt
-                                   instructions (inline prompt= or <prompts dir>/orchestrate/roles/
-                                   <role>.md; inline wins) apply to specialist roles only — the
-                                   reserved "orchestrator" role keeps the hub orchestrator prompt.
-                                   fanout and pipeline require at least one role other than
-                                   the reserved "orchestrator" role.
-  Topology execution:             hub drives the "orchestrator" role in one persistent
-                                   conversation with a delegate tool for specialist roles.
-                                   fanout runs every managed role (all roles except
-                                   "orchestrator") once in parallel against the objective.
+                                   no whitespace, control chars, ':', '/', or '\'. Adding a
+                                   role collects name, model/provider (including main),
+                                   thinking_level, and its own prompt ("a role = a prompt");
+                                   cancelling at the prompt step leaves the draft/roles
+                                   unchanged. Role prompt instructions (inline prompt= or
+                                   <prompts dir>/orchestrate/roles/<role>.md; inline wins)
+                                   apply to specialist roles and as extra coordinator
+                                   instructions on the entry role. Global orchestrator.roles
+                                   also edit model/provider/thinking_level/prompt/tools under
+                                   /config → Orchestrator → Roles. fanout and pipeline require
+                                   at least one role other than the reserved "orchestrator" role.
+  Topology execution:             hub drives the request-receiving role (entry_role) in one
+                                   persistent conversation with delegate/rework tools for
+                                   specialist roles and read-only default coordinator tools.
+                                   Specialists receive hub_specialist + role prompt and finish
+                                   with the STATUS: PASS / ISSUES / BLOCKED handoff contract.
+                                   fanout runs every managed role (all roles except the
+                                   coordinator and "orchestrator") once in parallel against
+                                   the objective.
                                    pipeline runs managed roles sequentially in lexicographic
                                    (sorted role-name) order, feeding each role's last message
                                    plus the original objective to the next stage — not YAML
                                    or map insertion order.
   Startup dangling-model healing: When models: is non-empty at config load, a non-empty
-                                   role model (legacy or template) referencing an unconfigured
+                                   role model (legacy or template, other than "main") referencing an unconfigured
                                    model ID is rebound to active_model (if configured, else
                                    models[0].id) with a startup warning so a deleted model
                                    does not block startup; role.provider is NOT rewritten.
@@ -209,4 +257,4 @@ Examples:
   /orchestrate:steer:id=all,message=consider edge cases
   /orchestrate:steer:id=coder-1,message=use bcrypt
 
-Aliases: /orch, /orchestration
+Aliases: /orch, /orchestration, /orchestrator

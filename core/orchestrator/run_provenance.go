@@ -47,6 +47,7 @@ func CanonicalResolvedConfig(oCfg config.OrchestratorConfig) config.Orchestrator
 	out.Templates = nil
 	out.DefaultTemplate = ""
 	out.Roles = config.NormalizeOrchestratorRoles(out.Roles)
+	out.Defaults.EntryRole = config.CanonicalOrchestratorRoleName(out.Defaults.EntryRole)
 	return out
 }
 

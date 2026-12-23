@@ -35,6 +35,7 @@ var orchestrateKnownKeys = map[string][]string{
 	"delete":  {"id", "confirm"},
 	"steer":   {"id", "message"},
 	"list":    {},
+	"manage":  {},
 	"status":  {},
 	"tab":     {},
 	"browser": {},
@@ -89,7 +90,7 @@ func trimLeadingEmptyTokens(tokens []string) []string {
 
 func isKnownSubcommand(sub string) bool {
 	switch sub {
-	case "new", "resume", "delete", "steer", "list", "tab", "browser":
+	case "new", "resume", "delete", "steer", "list", "tab", "browser", "manage":
 		return true
 	}
 	return false

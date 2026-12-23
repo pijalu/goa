@@ -30,6 +30,7 @@ type templateDraft struct {
 	ID          string
 	IsNew       bool
 	Topology    string
+	EntryRole   string
 	Roles       map[string]config.OrchestratorRole
 	DefaultMode templateDefaultMode
 }
@@ -65,6 +66,7 @@ func templateDraftFromExisting(id string, tmpl config.OrchestratorTemplate) *tem
 		ID:          id,
 		IsNew:       false,
 		Topology:    cloned.Topology,
+		EntryRole:   cloned.EntryRole,
 		Roles:       cloned.Roles,
 		DefaultMode: templateDefaultKeep,
 	}
@@ -72,7 +74,7 @@ func templateDraftFromExisting(id string, tmpl config.OrchestratorTemplate) *tem
 
 // toTemplate returns a deep copy of the draft's template value.
 func (d *templateDraft) toTemplate() config.OrchestratorTemplate {
-	return config.OrchestratorTemplate{Topology: d.Topology, Roles: d.Roles}.Clone()
+	return config.OrchestratorTemplate{Topology: d.Topology, Roles: d.Roles, EntryRole: d.EntryRole}.Clone()
 }
 
 func sortedTemplateRoleNames(roles map[string]config.OrchestratorRole) []string {
@@ -128,7 +130,7 @@ func validateCandidateOrchestrator(cand *config.Config, focusID string) error {
 			if err := config.ValidateOrchestratorRoleName(name); err != nil {
 				return fmt.Errorf("%s: %v", rp, err)
 			}
-			if cand.GetModelByID(role.Model) == nil {
+			if role.Model != config.ModelMain && cand.GetModelByID(role.Model) == nil {
 				return fmt.Errorf("%s.model: model %q not found in models list", rp, role.Model)
 			}
 		}
@@ -196,7 +198,7 @@ func setDefaultOrchestratorTemplateByID(ctx core.Context, id string) (overridden
 	}
 	cand := ctx.Config.DeepCopy()
 	if id != "" {
-		if _, ok := cand.Orchestrator.Templates[id]; !ok {
+		if _, ok := config.EffectiveOrchestratorTemplates(cand.Orchestrator)[id]; !ok {
 			return false, fmt.Errorf("template %q not found", id)
 		}
 	}
@@ -235,7 +237,7 @@ func writeCandidateOrchestrator(ctx core.Context, candidate config.OrchestratorC
 }
 
 func orchestratorTemplateContentEqual(a, b config.OrchestratorTemplate) bool {
-	if a.Topology != b.Topology || len(a.Roles) != len(b.Roles) {
+	if a.Topology != b.Topology || a.EntryRole != b.EntryRole || len(a.Roles) != len(b.Roles) {
 		return false
 	}
 	for name, ra := range a.Roles {

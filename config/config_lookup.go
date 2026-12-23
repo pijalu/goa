@@ -72,6 +72,9 @@ func (c *Config) ClearModelReferences(id string) {
 }
 
 func clearOrchestratorRoleModel(roles map[string]OrchestratorRole, id string) {
+	if id == ModelMain {
+		return
+	}
 	for name, role := range roles {
 		if role.Model == id {
 			role.Model = ""
