@@ -7,6 +7,8 @@ package commands
 import (
 	"context"
 	"fmt"
+	"log"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -715,17 +717,37 @@ func BindGoalToRuntime(rt *orchestrator.Runtime, mode *goal.GoalMode, objective,
 
 func (c *OrchestrateCommand) launch(ctx core.Context, rt *orchestrator.Runtime, objective string) {
 	go c.forwardEvents(ctx, rt)
-	go func() {
-		runCtx, cancel := runContextWithActivityTimeout(
-			rt,
-			orchestrateActivityTimeout(ctx),
-			orchestrateRunTimeout(ctx),
-		)
-		defer cancel()
-		_ = rt.Run(runCtx, objective)
-		<-rt.Done()
-		c.Active.Clear(rt)
+	go c.runLaunched(ctx, rt, objective)
+}
+
+// runLaunched drives rt.Run in the launch background goroutine and guarantees
+// cleanup on every exit: defer c.Active.Clear(rt) always runs (and only clears
+// rt if it is still the active runtime), and <-rt.Done() is awaited after
+// rt.Run before returning. Run defers closeDone so <-rt.Done() never hangs.
+func (c *OrchestrateCommand) runLaunched(ctx core.Context, rt *orchestrator.Runtime, objective string) {
+	defer c.Active.Clear(rt)
+	runCtx, cancel := runContextWithActivityTimeout(
+		rt,
+		orchestrateActivityTimeout(ctx),
+		orchestrateRunTimeout(ctx),
+	)
+	defer cancel()
+	runLaunchedRuntime(runCtx, rt, objective)
+	<-rt.Done()
+}
+
+// runLaunchedRuntime runs rt.Run inside an outer recover so a panic escaping
+// Run never kills the process on the launch goroutine: it logs the stack,
+// cancels the runtime so run context/subs tear down, and returns normally so
+// runLaunched still executes <-rt.Done() and deferred cleanup.
+func runLaunchedRuntime(runCtx context.Context, rt *orchestrator.Runtime, objective string) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("orchestrate: recovered panic in rt.Run: %v\n%s", rec, debug.Stack())
+			rt.Cancel()
+		}
 	}()
+	_ = rt.Run(runCtx, objective)
 }
 
 // runContextWithActivityTimeout returns a context that is cancelled only when

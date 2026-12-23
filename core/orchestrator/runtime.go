@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -230,6 +232,14 @@ func (r *Runtime) closeBus() {
 // persistent conversation loop (falling back to fanout when no orchestrator
 // role is configured), and fanout runs every managed role in parallel.
 func (r *Runtime) Run(ctx context.Context, objective string) error {
+	// Guarantee teardown on EVERY exit path (normal, early return, or panic
+	// unwind). LIFO runs in this order: cancel cleanup (registered below) ->
+	// closeBus -> Stop (drain sink) -> closeDone last, so <-Done() implies bus
+	// closed and sink drained. closeBus/Stop/closeDone are all idempotent.
+	defer r.closeDone()
+	defer r.Stop()
+	defer r.closeBus()
+
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -345,11 +355,9 @@ func (r *Runtime) runFanout(ctx context.Context, objective string) error {
 		wg.Add(1)
 		go func(role string) {
 			defer wg.Done()
-			if err := r.driveOne(ctx, role, objective); err != nil {
-				if p := firstErr.Load(); p == nil {
-					e := err
-					firstErr.Store(&e)
-				}
+			if err := r.runFanoutRole(ctx, role, objective); err != nil {
+				e := err
+				firstErr.CompareAndSwap(nil, &e)
 			}
 		}(role)
 	}
@@ -358,6 +366,20 @@ func (r *Runtime) runFanout(ctx context.Context, objective string) error {
 		return *p
 	}
 	return nil
+}
+
+// runFanoutRole runs one fanout worker with outer panic containment. h.Run
+// panics are already converted to errors by RunTurn; this catches panics in
+// worker bookkeeping (acquire/prompt/accrual/emit) so one bad branch never
+// kills goa or deadlocks WaitGroup while still recording a failure result.
+func (r *Runtime) runFanoutRole(ctx context.Context, role, objective string) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("orchestrator: fanout worker panic in role %s: %v\n%s", role, rec, debug.Stack())
+			err = fmt.Errorf("fanout role %s worker panic: %v", role, rec)
+		}
+	}()
+	return r.driveOne(ctx, role, objective)
 }
 
 // runPipeline runs managed roles sequentially in deterministic (sorted) role

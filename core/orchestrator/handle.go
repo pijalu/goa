@@ -6,6 +6,9 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
+	"log"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -219,10 +222,44 @@ func NewAgentHandle(id, role, model string) *AgentHandle {
 // Done returns a channel closed when the handle is terminal and released.
 func (h *AgentHandle) Done() <-chan struct{} { return h.done }
 
+// TurnPanicError is a panic recovered from an agent turn (or an explicit
+// panic converted by RunTurn) surfaced as an ordinary error so a model/tool/
+// provider defect never kills the host process on a background goroutine.
+// Value holds the recovered panic value and Stack holds debug.Stack().
+type TurnPanicError struct {
+	Role    string
+	AgentID string
+	Value   any
+	Stack   []byte
+}
+
+// Error returns a concise message including role/id and the panic value (the
+// stack trace lives in Stack and the log, never in UI error strings).
+func (e *TurnPanicError) Error() string {
+	label := e.Role
+	if e.AgentID != "" {
+		label = fmt.Sprintf("%s/%s", e.Role, e.AgentID)
+	}
+	if label != "" {
+		return fmt.Sprintf("agent turn panic (%s): %v", label, e.Value)
+	}
+	return fmt.Sprintf("agent turn panic: %v", e.Value)
+}
+
+// Unwrap returns Value when it is an error so errors.Is / errors.As work.
+func (e *TurnPanicError) Unwrap() error {
+	if err, ok := e.Value.(error); ok {
+		return err
+	}
+	return nil
+}
+
 // RunTurn drives one turn, draining pending steering into the prompt first
 // (kimi-code append-on-top model). A nil Run func is treated as a successful
 // no-op turn so pure-logic tests can drive the runtime without an agent.
-func (h *AgentHandle) RunTurn(ctx context.Context, basePrompt string) error {
+// Panics from h.Run are recovered into *TurnPanicError (one-shot conversion,
+// never retried); the full stack is written to the log (tee'd to crash.log).
+func (h *AgentHandle) RunTurn(ctx context.Context, basePrompt string) (err error) {
 	prompt := basePrompt
 	steeringPrefix, _ := prompts.LoadOrchestratePrompt("steering_prefix", "")
 	steeringPrefix = strings.TrimSpace(steeringPrefix)
@@ -235,6 +272,13 @@ func (h *AgentHandle) RunTurn(ctx context.Context, basePrompt string) error {
 	if h.Run == nil {
 		return nil
 	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			stack := debug.Stack()
+			err = &TurnPanicError{Role: h.Role, AgentID: h.ID, Value: rec, Stack: stack}
+			log.Printf("orchestrator: recovered turn panic in %s/%s: %v\n%s", h.Role, h.ID, err, stack)
+		}
+	}()
 	return h.Run(ctx, prompt)
 }
 

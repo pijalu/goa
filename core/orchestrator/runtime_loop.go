@@ -6,7 +6,6 @@ package orchestrator
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -394,36 +393,15 @@ func (r *Runtime) runTurnFinished(ctx context.Context, h *AgentHandle, tokensBef
 	if delta < 0 {
 		delta = total
 	}
-	if over, gerr := r.accrueGoalTokens(delta); gerr != nil {
-		h.Stats.SetStatus(AgentCrashed)
-		r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
-			Payload: map[string]any{"outcome": "blocked", "reason": "goal token accounting: " + gerr.Error()}})
-		return total, fmt.Errorf("goal token accounting: %w", gerr)
-	} else if over {
-		reason := "aggregate token budget exhausted"
-		h.Stats.SetStatus(AgentCrashed)
-		r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
-			Payload: map[string]any{"outcome": "blocked", "reason": reason}})
-		return total, errors.New(reason)
+	cancelled := isTurnCancelled(ctx, runErr)
+	wrapLabel := fmt.Sprintf("agent %s (%s)", h.ID, h.Role)
+	status, payload, retErr := r.recordTurnOutcome(delta, runErr, cancelled, h.Message(), wrapLabel, true)
+	h.Stats.SetStatus(status)
+	if status == AgentFinished {
+		r.setLastMessage(h.Role, h.Message())
 	}
-
-	if runErr != nil {
-		if isContextCancelled(ctx, runErr) {
-			h.Stats.SetStatus(AgentCancelled)
-			r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
-				Payload: map[string]any{"outcome": "cancelled", "text": h.Message(), "reason": "stopped by user"}})
-			return total, fmt.Errorf("agent %s (%s): %w", h.ID, h.Role, context.Canceled)
-		}
-		h.Stats.SetStatus(AgentCrashed)
-		r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
-			Payload: map[string]any{"outcome": "crashed", "error": runErr.Error()}})
-		return total, fmt.Errorf("agent %s (%s): %w", h.ID, h.Role, runErr)
-	}
-	h.Stats.SetStatus(AgentFinished)
-	r.setLastMessage(h.Role, h.Message())
-	r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
-		Payload: map[string]any{"outcome": "ok", "text": h.Message()}})
-	return total, nil
+	r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role, Payload: payload})
+	return total, retErr
 }
 
 // EmitLiveStats emits an in-flight EventAgentStats for h from its current

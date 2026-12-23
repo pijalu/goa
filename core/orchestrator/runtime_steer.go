@@ -4,6 +4,33 @@
 
 package orchestrator
 
+// ClearSteering flushes all pending steering messages buffered on this handle.
+// It is nil-safe on both the handle and its Steering queue.
+func (h *AgentHandle) ClearSteering() {
+	if h == nil || h.Steering == nil {
+		return
+	}
+	h.Steering.Flush()
+}
+
+// ClearSteering drops queued steering on every live handle and clears the
+// buffered r.orchSteer queue under orchSteerMu. Used on hard stop (Esc) so
+// queued steering targets cancelled turns never fire into a stopped loop.
+// Wave 2 (M2.1) extends this to also drain the steerWake signal channel.
+func (r *Runtime) ClearSteering() {
+	if r == nil {
+		return
+	}
+	if r.pool != nil {
+		for _, h := range r.pool.Live() {
+			h.ClearSteering()
+		}
+	}
+	r.orchSteerMu.Lock()
+	r.orchSteer = nil
+	r.orchSteerMu.Unlock()
+}
+
 func (r *Runtime) SteerAgent(agentID, text string) bool {
 	for _, h := range r.pool.Live() {
 		if h.ID == agentID {

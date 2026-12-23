@@ -8,6 +8,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"github.com/pijalu/goa/config"
@@ -159,12 +162,17 @@ func (r *Runtime) DelegateAsync(ctx context.Context, role, task string, opts Acq
 		return "", err
 	}
 	r.SetLastAction(actionDelegate)
-	r.trackPending(h.ID)
 	prompt := r.delegatedTaskPrompt(task)
+	r.trackPending(h.ID)
 	go func() {
+		// LIFO order on every exit (normal, return, or panic):
+		//   1. untrackPending registered first -> runs LAST, after terminal
+		//      agent_finished has been emitted and pool slot released.
+		//   2. pool.Release runs second-to-last.
+		//   3. recoverAsyncWorker runs first via runDelegateTurnProtected's defer.
+		defer r.untrackPending(h.ID)
 		defer r.pool.Release(h)
-		_, _ = r.runDelegateTurn(runCtx, h, prompt)
-		r.untrackPending(h.ID)
+		r.runDelegateTurnProtected(runCtx, h, prompt)
 	}()
 	return fmt.Sprintf("[%s] task delegated; result will be synthesized", role), nil
 }
@@ -203,47 +211,136 @@ func (r *Runtime) delegatedTaskPrompt(task string) string {
 	return task
 }
 
+// runDelegateTurnProtected is the outer last-resort panic net around one async
+// delegate worker body. Inner h.Run panics are already converted by RunTurn;
+// this catches bookkeeping/emit panics so the process survives and cleanup
+// defers in the caller goroutine still run.
+func (r *Runtime) runDelegateTurnProtected(ctx context.Context, h *AgentHandle, prompt string) {
+	finished := &atomic.Bool{}
+	defer func() {
+		if rec := recover(); rec != nil {
+			r.recoverAsyncWorker(h, rec, finished.Load())
+		}
+	}()
+	_, _ = r.runDelegateTurnTracked(ctx, h, prompt, finished)
+}
+
+// recoverAsyncWorker logs a panicking worker stack and, if the turn has not yet
+// attempted its terminal EventAgentFinished, marks AgentCrashed and emits a
+// single outcome:"crashed" finish. Never re-panics (its own emit is guarded).
+func (r *Runtime) recoverAsyncWorker(h *AgentHandle, rec any, alreadyFinished bool) {
+	log.Printf("orchestrator: async delegate worker panic in %s/%s: %v\n%s", h.Role, h.ID, rec, debug.Stack())
+	if alreadyFinished {
+		return
+	}
+	h.Stats.SetStatus(AgentCrashed)
+	defer func() { _ = recover() }()
+	r.emitAgentFinishedOnce(h, map[string]any{
+		"outcome": "crashed",
+		"error":   fmt.Sprintf("worker panic: %v", rec),
+	}, nil)
+}
+
 // runDelegateTurn executes one specialist turn and emits its lifecycle
 // (stats, finished, errors). It returns the sub-agent's answer or the error.
 func (r *Runtime) runDelegateTurn(ctx context.Context, h *AgentHandle, task string) (string, error) {
+	return r.runDelegateTurnTracked(ctx, h, task, nil)
+}
+
+func (r *Runtime) runDelegateTurnTracked(ctx context.Context, h *AgentHandle, task string, emitted *atomic.Bool) (string, error) {
 	runErr := h.RunTurn(ctx, task)
 
 	snap := h.Stats.Snapshot()
 	r.emit(Event{Type: EventAgentStats, AgentID: h.ID, Role: h.Role, Payload: statsPayloadWithMeta(snap, h.Thinking)})
 
-	if over, gerr := r.accrueGoalTokens(snap.TokensIn + snap.TokensOut); gerr != nil {
-		h.Stats.SetStatus(AgentCrashed)
-		r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
-			Payload: map[string]any{"outcome": "blocked", "reason": "goal token accounting: " + gerr.Error()}})
-		return "", fmt.Errorf("goal token accounting: %w", gerr)
-	} else if over {
-		h.Stats.SetStatus(AgentCrashed)
-		r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
-			Payload: map[string]any{"outcome": "blocked", "reason": "aggregate token budget exhausted"}})
-		return "", errors.New("aggregate token budget exhausted")
+	// cancelled is kept as a clean local for M2.2 leftover-steering reuse:
+	// requeue leftover steering on non-cancel completion ONLY (!cancelled).
+	cancelled := isTurnCancelled(ctx, runErr)
+	msg := h.Message()
+	wrapLabel := fmt.Sprintf("delegate %s", h.Role)
+	status, payload, retErr := r.recordTurnOutcome(snap.TokensIn+snap.TokensOut, runErr, cancelled, msg, wrapLabel, false)
+	h.Stats.SetStatus(status)
+	if status == AgentFinished {
+		r.setLastMessage(h.Role, msg)
+	} else if payload["outcome"] == "crashed" && runErr != nil {
+		// Record non-cancel failures as this role's latest report so the hub
+		// loop's next turn sees WHY the delegation produced no answer and can
+		// retry, rework, or surface the blocker instead of looping blind.
+		r.setLastMessage(h.Role, fmt.Sprintf("DELEGATION FAILED (error): %s", turnErrorMessage(runErr)))
 	}
+	r.emitAgentFinishedOnce(h, payload, emitted)
+	if retErr != nil {
+		return "", retErr
+	}
+	return msg, nil
+}
 
-	if runErr != nil {
-		if isContextCancelled(ctx, runErr) {
-			h.Stats.SetStatus(AgentCancelled)
-			r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
-				Payload: map[string]any{"outcome": "cancelled", "reason": "stopped by user"}})
-			return "", fmt.Errorf("delegate %s: %w", h.Role, context.Canceled)
-		}
-		h.Stats.SetStatus(AgentCrashed)
-		// Record the failure as this role's latest report so the hub loop's
-		// next turn sees WHY the delegation produced no answer and can retry,
-		// rework, or surface the blocker instead of looping blind.
-		r.setLastMessage(h.Role, fmt.Sprintf("DELEGATION FAILED (error): %s", runErr.Error()))
-		r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
-			Payload: map[string]any{"outcome": "crashed", "error": runErr.Error()}})
-		return "", fmt.Errorf("delegate %s: %w", h.Role, runErr)
+// isTurnCancelled classifies cancellation before budget/gerr/runErr handling.
+// A *TurnPanicError is always a defect and yields AgentCrashed / crashed, even
+// when ctx was already cancelled during unwind (never swallowed as user Esc).
+func isTurnCancelled(ctx context.Context, runErr error) bool {
+	if runErr == nil {
+		return false
 	}
-	h.Stats.SetStatus(AgentFinished)
-	r.setLastMessage(h.Role, h.Message())
-	r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role,
-		Payload: map[string]any{"outcome": "ok", "text": h.Message()}})
-	return h.Message(), nil
+	var panErr *TurnPanicError
+	if errors.As(runErr, &panErr) {
+		return false
+	}
+	return isContextCancelled(ctx, runErr)
+}
+
+// recordTurnOutcome is the shared cancel-first outcome selector used by both
+// runDelegateTurn and runTurnFinished so accounting/budget/cancel/crash order
+// can never drift between coordinator and specialist turns.
+func (r *Runtime) recordTurnOutcome(tokens int, runErr error, cancelled bool, msg, wrapLabel string, includeText bool) (AgentStatus, map[string]any, error) {
+	if cancelled {
+		r.accrueCancelledTokensBestEffort(tokens)
+		payload := map[string]any{"outcome": "cancelled", "reason": "stopped by user"}
+		if includeText {
+			payload["text"] = msg
+		}
+		return AgentCancelled, payload, fmt.Errorf("%s: %w", wrapLabel, context.Canceled)
+	}
+	if over, gerr := r.accrueGoalTokens(tokens); gerr != nil {
+		payload := map[string]any{"outcome": "blocked", "reason": "goal token accounting: " + gerr.Error()}
+		return AgentCrashed, payload, fmt.Errorf("goal token accounting: %w", gerr)
+	} else if over {
+		reason := "aggregate token budget exhausted"
+		payload := map[string]any{"outcome": "blocked", "reason": reason}
+		return AgentCrashed, payload, errors.New(reason)
+	}
+	if runErr != nil {
+		return AgentCrashed, map[string]any{"outcome": "crashed", "error": turnErrorMessage(runErr)}, fmt.Errorf("%s: %w", wrapLabel, runErr)
+	}
+	return AgentFinished, map[string]any{"outcome": "ok", "text": msg}, nil
+}
+
+// accrueCancelledTokensBestEffort accrues really-consumed tokens on a cancelled
+// turn without letting accounting errors or over-budget override cancellation.
+func (r *Runtime) accrueCancelledTokensBestEffort(tokens int) {
+	_, err := r.accrueGoalTokens(tokens)
+	if err != nil {
+		log.Printf("orchestrator: best-effort goal token accrual on cancelled turn failed: %v", err)
+	}
+}
+
+// turnErrorMessage formats a concise UI-safe error string (stack trace omitted).
+func turnErrorMessage(runErr error) string {
+	var panErr *TurnPanicError
+	if errors.As(runErr, &panErr) {
+		return fmt.Sprintf("agent turn panic: %v", panErr.Value)
+	}
+	return runErr.Error()
+}
+
+// emitAgentFinishedOnce marks the turn as having attempted its terminal
+// EventAgentFinished BEFORE emitting (so an outer recover never double-emits
+// even if r.emit itself panics) and emits the event.
+func (r *Runtime) emitAgentFinishedOnce(h *AgentHandle, payload map[string]any, emitted *atomic.Bool) {
+	if emitted != nil {
+		emitted.Store(true)
+	}
+	r.emit(Event{Type: EventAgentFinished, AgentID: h.ID, Role: h.Role, Payload: payload})
 }
 
 // trackPending records an in-flight async delegation so WaitForDelegations
