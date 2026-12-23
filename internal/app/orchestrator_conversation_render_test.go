@@ -5,6 +5,7 @@
 package app
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -160,8 +161,12 @@ func assertChatAlwaysVisible(t *testing.T, film *tui.Filmstrip) {
 }
 
 // TestOrchestratorConversation_TwoAgentsConcurrentThinking asserts that two
-// agents streaming thinking concurrently produce two distinct in-place
-// updating thinking blocks, not interleaved per-chunk lines.
+// agents streaming thinking concurrently render chronological, non-interleaved
+// tail segments (close-and-reopen on interleave) rather than mutating buried
+// blocks mid-transcript (which triggers the compositor scrollback-reset storm)
+// or emitting per-chunk log lines for un-interleaved runs. Interleaved agent A
+// then B then A therefore yields A(a1) → B(b1) → A(a2), never one merged a1a2
+// block edited underneath B's block.
 func TestOrchestratorConversation_TwoAgentsConcurrentThinking(t *testing.T) {
 	sc := newOrchViewScenario(t, 100, 30)
 	sc.app.attachOrchView(newFakeOrchSource())
@@ -182,17 +187,27 @@ func TestOrchestratorConversation_TwoAgentsConcurrentThinking(t *testing.T) {
 	film := captureOrchFilmstripOnConversationTab(t, sc, events)
 	node := chatViewportFromFilmstrip(t, film)
 	rendered := node.Text
-	if !strings.Contains(rendered, "a1a2") {
-		t.Logf("Filmstrip:\n%s", film.Render())
-		t.Fatalf("expected coder thinking accumulated to a1a2, got:\n%s", rendered)
+
+	snap := sc.app.subs.chat.Snapshot()
+	coderTexts := agentTextsByType(snap, "coder", tui.ConsoleThinkingBlock)
+	reviewerTexts := agentTextsByType(snap, "reviewer", tui.ConsoleThinkingBlock)
+	if !reflect.DeepEqual(coderTexts, []string{"a1", "a2"}) {
+		t.Errorf("expected coder tail-rotated thinking segments [a1 a2], got %q\nFilmstrip:\n%s", coderTexts, film.Render())
 	}
-	if !strings.Contains(rendered, "b1b2") {
-		t.Logf("Filmstrip:\n%s", film.Render())
-		t.Fatalf("expected reviewer thinking accumulated to b1b2, got:\n%s", rendered)
+	if !reflect.DeepEqual(reviewerTexts, []string{"b1", "b2"}) {
+		t.Errorf("expected reviewer tail-rotated thinking segments [b1 b2], got %q\nFilmstrip:\n%s", reviewerTexts, film.Render())
 	}
-	if strings.Count(rendered, "coder thinking...") < 1 || strings.Count(rendered, "reviewer thinking...") < 1 {
-		t.Logf("Filmstrip:\n%s", film.Render())
-		t.Fatalf("expected distinct thinking headers for both agents, got:\n%s", rendered)
+	var order []string
+	for _, d := range snap {
+		if d.Type == tui.ConsoleThinkingBlock {
+			order = append(order, d.Text)
+		}
+	}
+	if !reflect.DeepEqual(order, []string{"a1", "b1", "a2", "b2"}) {
+		t.Errorf("expected chronological append-only thinking order [a1 b1 a2 b2], got %q", order)
+	}
+	if strings.Count(rendered, "coder thinking...") != 2 || strings.Count(rendered, "reviewer thinking...") != 2 {
+		t.Errorf("expected 2 distinct thinking headers per agent, got:\n%s", rendered)
 	}
 }
 

@@ -268,9 +268,12 @@ func (a *App) applyAgentSteeringDrained(ne orchpanel.AgentViewEvent) {
 	if chrome := a.subs.steeringChrome; chrome != nil {
 		chrome.RemoveMatching(ne.Text)
 	}
+	// Close the open tail segment (and this agent's segment if different)
+	// before appending the steering user line at the chat tail.
+	a.subs.agentStreams.endOpenTailSegments()
 	if a.subs.agentStreams != nil {
 		if state := a.subs.agentStreams.get(ne.AgentID); state != nil {
-			state.endSegment()
+			a.subs.agentStreams.endSegment(state)
 		}
 	}
 	if a.subs.chat != nil {
@@ -299,6 +302,7 @@ func (a *App) displayOrchestratorQuestion(ne orchpanel.AgentViewEvent) {
 	if ne.Question == "" || a.subs.chat == nil {
 		return
 	}
+	a.subs.agentStreams.endOpenTailSegments()
 	a.subs.chat.AddSystemMessage("[orchestrator asks] " + ne.Question)
 	if a.subs.tuiEngine != nil {
 		a.subs.tuiEngine.RequestRender()
@@ -312,6 +316,7 @@ func (a *App) applyAgentStarted(ne orchpanel.AgentViewEvent) {
 	a.beginAgentStream(ne.Role, ne.AgentID)
 	if ne.Task != "" {
 		if a.subs.chat != nil {
+			a.subs.agentStreams.endOpenTailSegments()
 			a.subs.chat.AddSystemMessage(fmt.Sprintf("↳ %s ← %s", ne.Role, ne.Task))
 		}
 		if a.subs.tuiEngine != nil {

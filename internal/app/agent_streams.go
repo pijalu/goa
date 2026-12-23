@@ -50,6 +50,22 @@ func (s *agentStreamState) endSegment() {
 	s.segStart = s.rendered.Len()
 }
 
+// tailStreamTracker records the single stream segment currently open at the
+// bottom of the shared ChatViewport. owner/kind identify the logical stream and
+// segment kind; view identifies the exact block component (unlike *MessageEntry
+// pointers, view identity survives slice reallocation on Append).
+type tailStreamTracker struct {
+	owner string
+	kind  tui.ConsoleItemType
+	view  tui.Component
+}
+
+func (t *tailStreamTracker) clear() {
+	t.owner = ""
+	t.kind = 0
+	t.view = nil
+}
+
 // agentStreamRegistry owns per-agent streaming state. It is only non-nil during
 // orchestration; the main-agent path ignores it.
 type agentStreamRegistry struct {
@@ -57,6 +73,7 @@ type agentStreamRegistry struct {
 	streams     map[string]*agentStreamState // key = agentID
 	finished    map[string]bool              // agentIDs whose agent_finished was applied
 	runFinished bool                         // source run finished (run_finished / src.Done)
+	tail        tailStreamTracker            // segment currently at transcript tail
 }
 
 // newAgentStreamRegistry returns an empty registry.
@@ -128,6 +145,71 @@ func (r *agentStreamRegistry) get(agentID string) *agentStreamState {
 	return r.streams[agentID]
 }
 
+// clearTailForLocked clears r.tail when it references one of s's blocks.
+// Caller must hold r.mu.
+func (r *agentStreamRegistry) clearTailForLocked(s *agentStreamState) {
+	if s == nil || r.tail.view == nil {
+		return
+	}
+	if r.tail.view == s.thinkView || r.tail.view == s.contentView {
+		r.tail.clear()
+	}
+}
+
+// endSegment closes s's open segment and clears the tail tracker if it pointed
+// at s's blocks. Prefer this over s.endSegment() so the tail tracker never
+// references a closed segment.
+func (r *agentStreamRegistry) endSegment(s *agentStreamState) {
+	if r == nil || s == nil {
+		return
+	}
+	r.mu.Lock()
+	r.clearTailForLocked(s)
+	s.endSegment()
+	r.mu.Unlock()
+}
+
+// endOpenTailSegments closes whichever stream segment is currently open at the
+// tail before a non-segment transcript row is appended below it.
+func (r *agentStreamRegistry) endOpenTailSegments() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.tail.view != nil {
+		if s := r.streams[r.tail.owner]; s != nil {
+			s.endSegment()
+		}
+		r.tail.clear()
+	}
+	r.mu.Unlock()
+}
+
+// canContinueTail reports whether (agentID, kind, view) is still the open tail
+// segment: same owner, same segment kind, same tracked view, and nothing
+// appended below that view in the shared chat viewport.
+func (r *agentStreamRegistry) canContinueTail(chat *tui.ChatViewport, owner string, kind tui.ConsoleItemType, view tui.Component) bool {
+	if r == nil || chat == nil || view == nil {
+		return false
+	}
+	r.mu.Lock()
+	match := r.tail.view == view && r.tail.owner == owner && r.tail.kind == kind
+	r.mu.Unlock()
+	return match && chat.IsLastView(view)
+}
+
+// setTail records the segment just opened (or continued) at the chat tail.
+func (r *agentStreamRegistry) setTail(owner string, kind tui.ConsoleItemType, view tui.Component) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.tail.owner = owner
+	r.tail.kind = kind
+	r.tail.view = view
+	r.mu.Unlock()
+}
+
 // end closes any open segment for agentID and removes the stream so the label
 // can be reused for a later agent of the same role. Records the handle as
 // finished so late deltas for this agent turn never re-open a stream or status.
@@ -139,6 +221,7 @@ func (r *agentStreamRegistry) end(agentID string) {
 	r.finished[agentID] = true
 	s, ok := r.streams[agentID]
 	if ok {
+		r.clearTailForLocked(s)
 		s.endSegment()
 		delete(r.streams, agentID)
 	}
@@ -157,6 +240,7 @@ func (r *agentStreamRegistry) markRunFinished() {
 	}
 	r.mu.Lock()
 	r.runFinished = true
+	r.tail.clear()
 	var trackers []*tooltracker.Tracker
 	for id, s := range r.streams {
 		if s.tracker != nil {
@@ -203,9 +287,9 @@ func (r *agentStreamRegistry) activeCount() int {
 //   - the streamed segments are an exact prefix of the final text: show only
 //     the unstreamed tail;
 //   - the final text already ends with what was shown: nothing to do;
-//   - the final text diverged from the stream: replace the LAST segment's
-//     entry with the corresponding tail so the answer is the model's final
-//     wording.
+//   - the final text diverged from the stream: update in place ONLY when the
+//     segment is still the viewport's last entry; otherwise append a tail
+//     continuation block so buried rows never shift.
 //
 // Thinking is intentionally not reconciled (it is transient and may be lossy
 // by design).
@@ -220,39 +304,53 @@ func (a *App) reconcileAgentContent(agentID, text string) {
 	rendered := state.rendered.String()
 	switch {
 	case rendered == "":
-		state.content.Reset()
-		state.content.WriteString(text)
-		state.rendered.WriteString(text)
-		state.contentView = a.subs.chat.AddAgentContent(state.label, text)
-		state.kind = tui.ConsoleAgentMessage
+		a.openContentSegment(agentID, state, text)
 	case strings.HasSuffix(text, rendered):
 		// Every streamed segment is already on screen, verbatim.
 	case strings.HasPrefix(text, rendered):
-		tail := text[len(rendered):]
-		state.endSegment()
-		state.content.WriteString(tail)
-		state.rendered.WriteString(tail)
-		state.contentView = a.subs.chat.AddAgentContent(state.label, tail)
-		state.kind = tui.ConsoleAgentMessage
+		a.openContentSegment(agentID, state, text[len(rendered):])
 	default:
-		seg := state.content.String()
-		if state.contentView != nil && seg != "" {
-			if i := strings.LastIndex(text, seg); i >= 0 {
-				final := text[i:]
-				state.content.Reset()
-				state.content.WriteString(final)
-				a.subs.chat.UpdateAgentContent(state.label, final)
-				return
-			}
-			a.subs.chat.UpdateAgentContent(state.label, text)
-			return
-		}
-		state.endSegment()
-		state.content.WriteString(text)
-		state.rendered.WriteString(text)
-		state.contentView = a.subs.chat.AddAgentContent(state.label, text)
-		state.kind = tui.ConsoleAgentMessage
+		a.reconcileDivergentAgentContent(state, text)
 	}
+}
+
+// reconcileDivergentAgentContent handles the divergent reconcile branch without
+// ever mutating a buried entry (never label-scans, never touches non-last rows).
+// Both branches seal rendered = text and close the segment so repeated
+// reconciliation with the same authoritative text is a no-op.
+func (a *App) reconcileDivergentAgentContent(state *agentStreamState, text string) {
+	reg := a.subs.agentStreams
+	rendered := state.rendered.String()
+	final := divergentTailText(text, rendered, state.segStart, state.content.String())
+	if final != "" && state.contentView != nil && a.updateLastAgentContent(state, final) {
+		state.rendered.Reset()
+		state.rendered.WriteString(text)
+		reg.endSegment(state)
+		return
+	}
+	reg.endSegment(state)
+	if final != "" {
+		a.subs.chat.AddAgentContent(state.label, final)
+	}
+	state.rendered.Reset()
+	state.rendered.WriteString(text)
+	reg.endSegment(state)
+}
+
+// divergentTailText returns the reconciled text for the current segment (plus
+// any later unstreamed suffix), preferring earlier unchanged segments so already
+// displayed segments are never repeated.
+func divergentTailText(text, rendered string, segStart int, seg string) string {
+	if seg != "" {
+		if i := strings.LastIndex(text, seg); i >= 0 {
+			return text[i:]
+		}
+	}
+	if segStart >= 0 && segStart <= len(rendered) && segStart <= len(text) &&
+		strings.HasPrefix(text, rendered[:segStart]) {
+		return text[segStart:]
+	}
+	return text
 }
 
 func (a *App) beginAgentStream(role, agentID string) {
@@ -269,67 +367,131 @@ func (a *App) endAgentStream(agentID string) {
 	a.subs.agentStreams.end(agentID)
 }
 
+// thinkingStreamEnabled reports whether agent thinking deltas may update the
+// chat viewport for this run.
+func (a *App) thinkingStreamEnabled() bool {
+	return a.subs.agentStreams != nil && a.subs.chat != nil &&
+		!a.subs.agentStreams.isRunFinished() &&
+		(a.subs.cfg == nil || a.subs.cfg.TUI.Transparency.ShowThinking)
+}
+
+// appendSegmentText appends a delta to b, or replaces b's text for non-delta
+// segment snapshots.
+func appendSegmentText(b *strings.Builder, text string, isDelta bool) {
+	if !isDelta {
+		b.Reset()
+	}
+	b.WriteString(text)
+}
+
+// updateLastAgentThinking updates state.thinkView in place only when it is still
+// the viewport's last entry (checked by View identity, never by label).
+func (a *App) updateLastAgentThinking(state *agentStreamState, text string) bool {
+	last := a.subs.chat.LastEntry()
+	if last == nil || last.View != state.thinkView {
+		return false
+	}
+	return a.subs.chat.UpdateLastAgentThinking(last, state.label, text)
+}
+
+// updateLastAgentContent updates state.contentView in place only when it is
+// still the viewport's last entry (checked by View identity, never by label).
+func (a *App) updateLastAgentContent(state *agentStreamState, text string) bool {
+	last := a.subs.chat.LastEntry()
+	if last == nil || last.View != state.contentView {
+		return false
+	}
+	return a.subs.chat.UpdateLastAgentContent(last, state.label, text)
+}
+
+// openThinkingSegment closes any previous open segment and appends a fresh
+// thinking block strictly at the chat tail with body.
+func (a *App) openThinkingSegment(agentID string, state *agentStreamState, body string) {
+	reg := a.subs.agentStreams
+	reg.endSegment(state)
+	state.thinking.WriteString(body)
+	expanded := a.subs.cfg == nil || !a.subs.cfg.TUI.Transparency.ThinkingCollapsed
+	state.thinkView = a.subs.chat.AddAgentThinkingBlock(state.label, body, expanded)
+	state.kind = tui.ConsoleThinkingBlock
+	reg.setTail(agentID, tui.ConsoleThinkingBlock, state.thinkView)
+}
+
 func (a *App) handleAgentThinking(agentID, text string, isDelta bool) {
-	if a.subs.agentStreams == nil || a.subs.chat == nil || a.subs.agentStreams.isRunFinished() {
+	if !a.thinkingStreamEnabled() {
 		return
 	}
-	if a.subs.cfg != nil && !a.subs.cfg.TUI.Transparency.ShowThinking {
-		return
-	}
-	state := a.subs.agentStreams.get(agentID)
+	reg := a.subs.agentStreams
+	state := reg.get(agentID)
 	if state == nil {
 		return
 	}
-	if state.kind != tui.ConsoleThinkingBlock && state.kind != 0 {
-		state.endSegment()
+	body := text
+	if state.kind == tui.ConsoleThinkingBlock &&
+		reg.canContinueTail(a.subs.chat, agentID, tui.ConsoleThinkingBlock, state.thinkView) {
+		appendSegmentText(&state.thinking, text, isDelta)
+		body = state.thinking.String()
+		if a.updateLastAgentThinking(state, body) {
+			a.showAgentStreamStatus(state.label + " thinking...")
+			return
+		}
 	}
-	if isDelta {
-		state.thinking.WriteString(text)
-	} else {
-		state.thinking.Reset()
-		state.thinking.WriteString(text)
-	}
-	if state.thinkView == nil {
-		expanded := a.subs.cfg == nil || !a.subs.cfg.TUI.Transparency.ThinkingCollapsed
-		state.thinkView = a.subs.chat.AddAgentThinkingBlock(state.label, state.thinking.String(), expanded)
-		state.kind = tui.ConsoleThinkingBlock
-	} else {
-		a.subs.chat.UpdateAgentThinking(state.label, state.thinking.String())
-	}
+	a.openThinkingSegment(agentID, state, body)
 	a.showAgentStreamStatus(state.label + " thinking...")
+}
+
+// continueContentSegment accumulates a delta (or replaces current segment text
+// for non-delta) in both the segment builder and whole-turn rendered buffer.
+func continueContentSegment(state *agentStreamState, text string, isDelta bool) string {
+	if isDelta {
+		state.content.WriteString(text)
+		state.rendered.WriteString(text)
+		return state.content.String()
+	}
+	// Non-delta = complete text of the CURRENT segment: earlier segments before
+	// segStart in rendered remain untouched.
+	prefix := ""
+	if state.segStart > 0 && state.segStart <= state.rendered.Len() {
+		prefix = state.rendered.String()[:state.segStart]
+	}
+	state.content.Reset()
+	state.content.WriteString(text)
+	state.rendered.Reset()
+	state.rendered.WriteString(prefix)
+	state.rendered.WriteString(text)
+	return state.content.String()
+}
+
+// openContentSegment closes any previous segment and appends a fresh content
+// block strictly at the chat tail, maintaining rendered/segStart invariants.
+func (a *App) openContentSegment(agentID string, state *agentStreamState, body string) {
+	reg := a.subs.agentStreams
+	reg.endSegment(state)
+	state.content.WriteString(body)
+	state.rendered.WriteString(body)
+	state.contentView = a.subs.chat.AddAgentContent(state.label, body)
+	state.kind = tui.ConsoleAgentMessage
+	reg.setTail(agentID, tui.ConsoleAgentMessage, state.contentView)
 }
 
 func (a *App) handleAgentContent(agentID, text string, isDelta bool) {
 	if a.subs.agentStreams == nil || a.subs.chat == nil || a.subs.agentStreams.isRunFinished() {
 		return
 	}
-	state := a.subs.agentStreams.get(agentID)
+	reg := a.subs.agentStreams
+	state := reg.get(agentID)
 	if state == nil {
 		return
 	}
-	if state.kind != tui.ConsoleAgentMessage && state.kind != 0 {
-		state.endSegment()
+	body := text
+	if state.kind == tui.ConsoleAgentMessage &&
+		reg.canContinueTail(a.subs.chat, agentID, tui.ConsoleAgentMessage, state.contentView) {
+		body = continueContentSegment(state, text, isDelta)
+		if a.updateLastAgentContent(state, body) {
+			a.showAgentStreamStatus(state.label + " answering...")
+			return
+		}
 	}
-	rendered := state.rendered.String()
-	if isDelta {
-		state.content.WriteString(text)
-		state.rendered.WriteString(text)
-	} else {
-		// Non-delta = the complete text of the CURRENT segment: drop whatever
-		// was streamed for this segment so far and re-add the authoritative
-		// text (earlier segments, before the last tool call, are untouched).
-		state.content.Reset()
-		state.content.WriteString(text)
-		state.rendered.Reset()
-		state.rendered.WriteString(rendered[:state.segStart])
-		state.rendered.WriteString(text)
-	}
-	if state.contentView == nil {
-		state.contentView = a.subs.chat.AddAgentContent(state.label, state.content.String())
-		state.kind = tui.ConsoleAgentMessage
-	} else {
-		a.subs.chat.UpdateAgentContent(state.label, state.content.String())
-	}
+	a.openContentSegment(agentID, state, body)
 	a.showAgentStreamStatus(state.label + " answering...")
 }
 
@@ -337,11 +499,15 @@ func (a *App) handleAgentToolCall(agentID, name, input, callID string, isDelta b
 	if a.subs.agentStreams == nil || a.subs.chat == nil || a.subs.agentStreams.isRunFinished() {
 		return
 	}
-	state := a.subs.agentStreams.get(agentID)
+	reg := a.subs.agentStreams
+	state := reg.get(agentID)
 	if state == nil {
 		return
 	}
-	state.endSegment()
+	// Tool widget add/append is a non-segment transcript append: close open tail
+	// segments first so subsequent stream chunks start fresh below it.
+	reg.endOpenTailSegments()
+	reg.endSegment(state)
 
 	a.agentTracker(state).OnCall(&agentic.OutputEvent{
 		Type:       agentic.EventToolCall,
@@ -412,9 +578,10 @@ func (a *App) handleAgentToolResult(agentID, callID, text string, ok bool) {
 	if state == nil {
 		return
 	}
-	// Close any open segment so the next thinking/content chunk starts a
-	// fresh block rather than appending to the pre-tool block.
-	state.endSegment()
+	// Close open tail segments so the next thinking/content chunk starts a
+	// fresh block rather than appending to a pre-tool block.
+	a.subs.agentStreams.endOpenTailSegments()
+	a.subs.agentStreams.endSegment(state)
 
 	if state.tracker != nil {
 		tc := state.tracker.OnResultOK(&agentic.OutputEvent{

@@ -305,6 +305,63 @@ func (cv *ChatViewport) UpdateAgentContent(label, text string) bool {
 	return true
 }
 
+// LastEntry returns a pointer to the last entry slot, or nil if the viewport is
+// empty. O(1). Like any slice-element pointer, it is invalidated by a later
+// Append that reallocates the backing slice — callers retaining identity across
+// appends must retain View (see IsLastView) or re-fetch LastEntry before use.
+func (cv *ChatViewport) LastEntry() *MessageEntry {
+	if len(cv.entries) == 0 {
+		return nil
+	}
+	return &cv.entries[len(cv.entries)-1]
+}
+
+// IsLastEntry reports in O(1) whether e points at the viewport's current last
+// entry slot.
+func (cv *ChatViewport) IsLastEntry(e *MessageEntry) bool {
+	return e != nil && len(cv.entries) > 0 && e == &cv.entries[len(cv.entries)-1]
+}
+
+// IsLastView reports in O(1) whether v is the View of the viewport's last entry.
+// View pointers stay stable across Append slice reallocations, so callers that
+// track a streaming block's view can verify last-entry position safely.
+func (cv *ChatViewport) IsLastView(v Component) bool {
+	if v == nil || len(cv.entries) == 0 {
+		return false
+	}
+	return cv.entries[len(cv.entries)-1].View == v
+}
+
+// UpdateLastAgentThinking updates the trailing thinking block in place ONLY when
+// e is still the viewport's last entry (O(1) identity check, never a label scan
+// and no label filtering). Returns false without touching Model, View, or
+// generation when e is nil, not last, or not a thinking block, so the caller can
+// open a fresh tail block instead of mutating a buried row.
+func (cv *ChatViewport) UpdateLastAgentThinking(e *MessageEntry, label, text string) bool {
+	if !cv.IsLastEntry(e) || e.Data.Type != ConsoleThinkingBlock {
+		return false
+	}
+	e.Data.Text = text
+	setViewText(e.View, text)
+	e.dirty = true
+	cv.generation++
+	return true
+}
+
+// UpdateLastAgentContent updates the trailing agent message in place ONLY when
+// e is still the viewport's last entry (O(1) identity check). Returns false
+// without side effects otherwise so callers append a new tail block.
+func (cv *ChatViewport) UpdateLastAgentContent(e *MessageEntry, label, text string) bool {
+	if !cv.IsLastEntry(e) || e.Data.Type != ConsoleAgentMessage {
+		return false
+	}
+	e.Data.Text = text
+	setViewText(e.View, text)
+	e.dirty = true
+	cv.generation++
+	return true
+}
+
 // lastAgentEntryIndex returns the index of the most recent entry whose meta
 // agent matches label and whose type is one of types (or any type if types is
 // empty).
