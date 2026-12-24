@@ -49,72 +49,78 @@ func TestParseReviewVerdictAnchoredLastMarkerOnly(t *testing.T) {
 	}
 }
 
+type quorumAggInputs struct {
+	allApprove    []ReviewerVerdict
+	oneReject     []ReviewerVerdict
+	missingMarker []ReviewerVerdict
+}
+
 func TestReviewQuorumAllAndAnyAggregation(t *testing.T) {
-	allApprove := []ReviewerVerdict{
-		{Reviewer: "r1", Verdict: VerdictApprove, Text: "looks good"},
-		{Reviewer: "r2", Verdict: VerdictApprove, Text: "ship it"},
+	in := quorumAggInputs{
+		allApprove: []ReviewerVerdict{
+			{Reviewer: "r1", Verdict: VerdictApprove, Text: "looks good"},
+			{Reviewer: "r2", Verdict: VerdictApprove, Text: "ship it"},
+		},
+		oneReject: []ReviewerVerdict{
+			{Reviewer: "r1", Verdict: VerdictApprove, Text: "looks good"},
+			{Reviewer: "r2", Verdict: VerdictRequestChanges, Text: "missing nil check in foo.go"},
+		},
+		missingMarker: []ReviewerVerdict{
+			{Reviewer: "r1", Verdict: VerdictApprove, Text: "ok"},
+			{Reviewer: "r2", Verdict: VerdictRequestChanges, MissingMarker: true, Text: "I cannot tell"},
+		},
 	}
-	oneReject := []ReviewerVerdict{
-		{Reviewer: "r1", Verdict: VerdictApprove, Text: "looks good"},
-		{Reviewer: "r2", Verdict: VerdictRequestChanges, Text: "missing nil check in foo.go"},
+	t.Run("all passes only when every reviewer approved with marker", func(t *testing.T) { assertQuorumAllAggregation(t, in) })
+	t.Run("any passes on at least one valid approve without delivering change notes", func(t *testing.T) { assertQuorumAnyAggregation(t, in) })
+	t.Run("missing marker is fail-safe non-approve with named note", func(t *testing.T) { assertQuorumMissingMarkerAggregation(t, in) })
+}
+
+func assertQuorumAllAggregation(t *testing.T, in quorumAggInputs) {
+	if pass, fb := AggregateQuorum(in.allApprove, "all"); !pass || fb != "" {
+		t.Fatalf("all quorum pass feedback = (%v, %q), want (true, \"\")", pass, fb)
 	}
-	missingMarker := []ReviewerVerdict{
-		{Reviewer: "r1", Verdict: VerdictApprove, Text: "ok"},
-		{Reviewer: "r2", Verdict: VerdictRequestChanges, MissingMarker: true, Text: "I cannot tell"},
+	if pass, _ := AggregateQuorum(in.oneReject, ""); pass {
+		t.Fatal("default (empty) quorum must behave as all")
 	}
+	if pass, _ := AggregateQuorum(in.oneReject, "majority"); pass {
+		t.Fatal("unknown quorum must fail safe as all, not any")
+	}
+	pass, fb := AggregateQuorum(in.oneReject, "all")
+	if pass {
+		t.Fatal("all quorum passed with a reviewer requesting changes")
+	}
+	if !strings.Contains(fb, "### r2") || !strings.Contains(fb, "missing nil check in foo.go") {
+		t.Fatalf("feedback missing reviewer header or findings:\n%s", fb)
+	}
+}
 
-	t.Run("all passes only when every reviewer approved with marker", func(t *testing.T) {
-		if pass, fb := AggregateQuorum(allApprove, "all"); !pass || fb != "" {
-			t.Fatalf("all quorum pass feedback = (%v, %q), want (true, \"\")", pass, fb)
-		}
-		// Empty quorum defaults to all.
-		if pass, _ := AggregateQuorum(oneReject, ""); pass {
-			t.Fatal("default (empty) quorum must behave as all")
-		}
-		// Unknown quorum fails safe as all.
-		if pass, _ := AggregateQuorum(oneReject, "majority"); pass {
-			t.Fatal("unknown quorum must fail safe as all, not any")
-		}
-		pass, fb := AggregateQuorum(oneReject, "all")
-		if pass {
-			t.Fatal("all quorum passed with a reviewer requesting changes")
-		}
-		if !strings.Contains(fb, "### r2") || !strings.Contains(fb, "missing nil check in foo.go") {
-			t.Fatalf("feedback missing reviewer header or findings:\n%s", fb)
-		}
-	})
+func assertQuorumAnyAggregation(t *testing.T, in quorumAggInputs) {
+	pass, fb := AggregateQuorum(in.oneReject, "any")
+	if !pass {
+		t.Fatal("any quorum failed despite r1 approving")
+	}
+	if strings.Contains(fb, "missing nil check") {
+		t.Fatalf("passing any quorum feedback should not carry change instructions, got %q", fb)
+	}
+	if pass, _ := AggregateQuorum(in.oneReject, "any"); !pass {
+		t.Fatal("one reject quorum expected pass")
+	}
+}
 
-	t.Run("any passes on at least one valid approve without delivering change notes", func(t *testing.T) {
-		pass, fb := AggregateQuorum(oneReject, "any")
-		if !pass {
-			t.Fatal("any quorum failed despite r1 approving")
-		}
-		if strings.Contains(fb, "missing nil check") {
-			t.Fatalf("passing any quorum feedback should not carry change instructions, got %q", fb)
-		}
-		if pass, _ := AggregateQuorum(oneReject, "any"); !pass {
-			t.Fatal("one reject quorum expected pass")
-		}
-	})
-
-	t.Run("missing marker is fail-safe non-approve with named note", func(t *testing.T) {
-		pass, fb := AggregateQuorum(missingMarker, "all")
-		if pass {
-			t.Fatal("all quorum passed with missing marker")
-		}
-		if !strings.Contains(fb, "r2 gave no parseable verdict") {
-			t.Fatalf("feedback missing no-parseable-verdict note:\n%s", fb)
-		}
-		// Under 'any', r1's valid approve passes; without r1's valid approve,
-		// r2's missing marker alone must never satisfy 'any'.
-		if pass, _ := AggregateQuorum(missingMarker, "any"); !pass {
-			t.Fatal("any quorum ignored r1's valid approve alongside r2's missing marker")
-		}
-		if pass, _ := AggregateQuorum(missingMarker[1:], "any"); pass {
-			t.Fatal("any quorum counted a missing-marker review as approval")
-		}
-	})
-
+func assertQuorumMissingMarkerAggregation(t *testing.T, in quorumAggInputs) {
+	pass, fb := AggregateQuorum(in.missingMarker, "all")
+	if pass {
+		t.Fatal("all quorum passed with missing marker")
+	}
+	if !strings.Contains(fb, "r2 gave no parseable verdict") {
+		t.Fatalf("feedback missing no-parseable-verdict note:\n%s", fb)
+	}
+	if pass, _ := AggregateQuorum(in.missingMarker, "any"); !pass {
+		t.Fatal("any quorum ignored r1's valid approve alongside r2's missing marker")
+	}
+	if pass, _ := AggregateQuorum(in.missingMarker[1:], "any"); pass {
+		t.Fatal("any quorum counted a missing-marker review as approval")
+	}
 }
 
 func TestReviewQuorumReviewerErrorFailsClosed(t *testing.T) {
@@ -263,21 +269,29 @@ func TestReviewGateAllTriggersDedupeAndInFlightGuard(t *testing.T) {
 			deliveries <- result
 		},
 	}
-	ctx := context.Background()
+	assertCombinedTurnBoundaryDeduped(t, gate, &runs)
+	assertGoalAndRunCompleteEventDedupe(t, gate, &runs)
+	assertInFlightGateRejectsConcurrentSignal(t)
+	assertCancelledGateSignalNeverDelivers(t)
+}
 
-	// Combined boundary with all turn triggers matching: ONE review round max per turn.
+func assertCombinedTurnBoundaryDeduped(t *testing.T, gate *ReviewGate, runs *atomic.Int32) {
+	t.Helper()
+	ctx := context.Background()
 	if !gate.HandleSignal(ctx, TriggerSignal{Kind: KindTurnBoundary, TurnIndex: 10, GoalTurn: true, FileEdited: true}) {
 		t.Fatal("turn boundary with all triggers enabled should fire")
 	}
 	if got := runs.Load(); got != 1 {
 		t.Fatalf("combined turn boundary started %d runs for 1 reviewer, want 1", got)
 	}
-	// Duplicate same turn signal must not fire again.
 	if gate.HandleSignal(ctx, TriggerSignal{Kind: KindTurnBoundary, TurnIndex: 10, GoalTurn: true, FileEdited: true}) {
 		t.Fatal("duplicate combined turn boundary fired again")
 	}
+}
 
-	// goal_complete fires on its own event kind, deduped by EventID, and never on turn boundary.
+func assertGoalAndRunCompleteEventDedupe(t *testing.T, gate *ReviewGate, runs *atomic.Int32) {
+	t.Helper()
+	ctx := context.Background()
 	before := runs.Load()
 	if !gate.HandleSignal(ctx, TriggerSignal{Kind: KindGoalComplete, GoalID: "g1", EventID: "done-1"}) {
 		t.Fatal("goal_complete signal did not fire")
@@ -289,7 +303,6 @@ func TestReviewGateAllTriggersDedupeAndInFlightGuard(t *testing.T) {
 		t.Fatalf("goal_complete runs delta = %d, want 1", runs.Load()-before)
 	}
 
-	// run_complete fires on its own event kind, deduped by RunID.
 	before = runs.Load()
 	if !gate.HandleSignal(ctx, TriggerSignal{Kind: KindRunComplete, RunID: "run-1"}) {
 		t.Fatal("run_complete signal did not fire")
@@ -303,8 +316,11 @@ func TestReviewGateAllTriggersDedupeAndInFlightGuard(t *testing.T) {
 	if runs.Load() != before+2 {
 		t.Fatalf("run_complete runs delta = %d, want 2", runs.Load()-before)
 	}
+}
 
-	// Non-overlap: while a round is blocked in RunFn, HandleSignal returns false immediately.
+func assertInFlightGateRejectsConcurrentSignal(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
 	blockingStarted := make(chan struct{}, 1)
 	release := make(chan struct{})
 	blockGate := &ReviewGate{
@@ -350,8 +366,10 @@ func TestReviewGateAllTriggersDedupeAndInFlightGuard(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("first HandleSignal never finished")
 	}
+}
 
-	// Cancellation never delivers feedback.
+func assertCancelledGateSignalNeverDelivers(t *testing.T) {
+	t.Helper()
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	calledDeliver := false

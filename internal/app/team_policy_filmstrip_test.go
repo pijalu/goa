@@ -205,13 +205,20 @@ func filmStepReviewPolicyOptionsAndBackChain(t *testing.T, p *prodInputScenario)
 
 func filmStepGatedConfirmMultiTriggersAndQuorum(t *testing.T, p *prodInputScenario) {
 	t.Helper()
+	filmStepGatedQuorumAnySaves(t, p)
+	diskBefore := filmStepGatedTriggersMultiApply(t, p)
+	filmStepGatedTriggersEmptyRefused(t, p, diskBefore)
+	filmStepGatedTriggersEscAndBackChain(t, p, diskBefore)
+}
+
+func filmStepGatedQuorumAnySaves(t *testing.T, p *prodInputScenario) {
+	t.Helper()
 	p.pickFilter("gates", "")
 	waitTeamFilmCond(t, p, "Gated review gates page", func(s modalSnap) bool {
 		return s.activeSel != nil && isGatesVals(filmstripSelectorValues(p))
 	})
 	assertFrameContains(t, captureTeamFilm(p, "teams/gates-page"), "Triggers")
 
-	// Quorum selection (all/any/inherit) works from gates page.
 	p.pickFilter("quorum", "")
 	waitTeamFilmCond(t, p, "Quorum page", func(s modalSnap) bool {
 		return s.activeSel != nil && filmstripHasValue(filmstripSelectorValues(p), "any") && filmstripHasValue(filmstripSelectorValues(p), "all")
@@ -225,12 +232,13 @@ func filmStepGatedConfirmMultiTriggersAndQuorum(t *testing.T, p *prodInputScenar
 	if persisted.Definitions["qa-pair"].ReviewGates.Quorum != "any" {
 		t.Fatalf("persisted quorum = %q, want any", persisted.Definitions["qa-pair"].ReviewGates.Quorum)
 	}
+}
 
-	// ConfirmMulti triggers editor: single overlay, Space toggles, action Enter applies.
+func filmStepGatedTriggersMultiApply(t *testing.T, p *prodInputScenario) []byte {
+	t.Helper()
 	openFilmstripTriggersMulti(t, p)
 	assertFrameContains(t, captureTeamFilm(p, "teams/confirm-multi-open"), "Apply selected triggers")
 
-	// Current triggers: goal_complete, file_commit (canonical sorted after apply).
 	// Cursor starts on row 0 (turn_end): Space turns turn_end ON.
 	p.key(" ")
 	// Down x3 -> row 3 file_commit: Space turns file_commit OFF.
@@ -259,8 +267,11 @@ func filmStepGatedConfirmMultiTriggersAndQuorum(t *testing.T, p *prodInputScenar
 		t.Fatalf("home YAML triggers = %v, want [goal_complete turn_end]", persisted.Definitions["qa-pair"].ReviewGates.Triggers)
 	}
 	assertFrameContains(t, captureTeamFilm(p, "teams/confirm-multi-applied"), "turn_end")
+	return diskBefore
+}
 
-	// Empty triggers refused for gated review: flash, 0 writes, back on gates page once.
+func filmStepGatedTriggersEmptyRefused(t *testing.T, p *prodInputScenario, diskBefore []byte) {
+	t.Helper()
 	openFilmstripTriggersMulti(t, p)
 	p.key(" ")         // row 0 turn_end off
 	p.key(tui.KeyDown) // row 1 goal_complete
@@ -271,7 +282,7 @@ func filmStepGatedConfirmMultiTriggersAndQuorum(t *testing.T, p *prodInputScenar
 	p.key(tui.KeyDown) // row 5 apply
 	p.key(tui.KeyEnter)
 
-	s = waitTeamFilmCond(t, p, "empty triggers refused with flash and gates selector visible", func(s modalSnap) bool {
+	s := waitTeamFilmCond(t, p, "empty triggers refused with flash and gates selector visible", func(s modalSnap) bool {
 		return s.activeSel != nil && s.overlayTotal == 1 && isGatesVals(filmstripSelectorValues(p)) &&
 			filmstripChatContainsFlash(p, "Invalid team config: gated review requires at least one trigger") &&
 			!strings.Contains(s.frameText, "Gated review triggers")
@@ -287,8 +298,10 @@ func filmStepGatedConfirmMultiTriggersAndQuorum(t *testing.T, p *prodInputScenar
 		t.Fatalf("empty triggers mutated in-memory triggers: %v", p.cfg.Teams.Definitions["qa-pair"].ReviewGates.Triggers)
 	}
 	captureTeamFilm(p, "teams/confirm-multi-empty-refused")
+}
 
-	// Esc on ConfirmMulti cancels cleanly without saving and returns to Gated review once.
+func filmStepGatedTriggersEscAndBackChain(t *testing.T, p *prodInputScenario, diskBefore []byte) {
+	t.Helper()
 	openFilmstripTriggersMulti(t, p)
 	p.key(" ") // toggle turn_end (would change selection if applied)
 	p.key(tui.KeyEscape)
@@ -301,7 +314,6 @@ func filmStepGatedConfirmMultiTriggersAndQuorum(t *testing.T, p *prodInputScenar
 		t.Fatalf("Esc on ConfirmMulti persisted changes")
 	}
 
-	// Clean back chain: Gated review -> team detail (one Esc) -> Teams list (one Esc).
 	p.key(tui.KeyEscape)
 	waitTeamFilmCond(t, p, "one Esc from Gated review reaches team detail selector", func(s modalSnap) bool {
 		return s.activeSel != nil && isTeamDetailVals(filmstripSelectorValues(p))
@@ -327,7 +339,13 @@ func openFilmstripTriggersMulti(t *testing.T, p *prodInputScenario) {
 
 func filmStepWorkerOnlyReviewOptionsAndProviderRow(t *testing.T, p *prodInputScenario) {
 	t.Helper()
-	// We are on Teams list selector.
+	filmStepWorkerOnlyReviewOptions(t, p)
+	filmStepWorkerOnlyReviewChoicesSave(t, p)
+	filmStepMemberProviderRowSaves(t, p)
+}
+
+func filmStepWorkerOnlyReviewOptions(t *testing.T, p *prodInputScenario) {
+	t.Helper()
 	p.pickFilter("solo-worker", "")
 	waitTeamFilmCond(t, p, "solo-worker detail selector", func(s modalSnap) bool {
 		vals := filmstripSelectorValues(p)
@@ -338,42 +356,48 @@ func filmStepWorkerOnlyReviewOptionsAndProviderRow(t *testing.T, p *prodInputSce
 		vals := filmstripSelectorValues(p)
 		return s.activeSel != nil && len(vals) == 2 && filmstripHasValue(vals, "off") && filmstripHasValue(vals, filmstripInheritValue)
 	})
-	// Worker-only team: inherit + off only; agent/framework/gated excluded.
 	filmstripAssertSelectorValues(t, p, []string{filmstripInheritValue, "off"}, []string{"agent", "framework", "gated"})
 	assertFrameContains(t, captureTeamFilm(p, "teams/review-options-worker-only"), "Review policy")
 
-	// Return to team detail BEFORE iterating options (Esc back chain one level).
 	p.key(tui.KeyEscape)
 	waitTeamFilmCond(t, p, "back on solo-worker detail before options loop", func(s modalSnap) bool {
 		return s.activeSel != nil && isTeamDetailVals(filmstripSelectorValues(p))
 	})
+}
 
-	// Both offered options save cleanly without validation warnings (worker-only has no reviewers).
+func filmStepWorkerOnlyReviewChoicesSave(t *testing.T, p *prodInputScenario) {
+	t.Helper()
 	for _, val := range []string{"off", filmstripInheritValue} {
-		lastBefore := lastChatSystemText(p)
-		p.pickFilter("review", "")
-		p.pickFilter(val, "")
-		wantMem := val
-		if val == filmstripInheritValue {
-			wantMem = ""
-		}
-		waitTeamFilmCond(t, p, "solo-worker review choice "+val+" saved on detail selector", func(s modalSnap) bool {
-			return s.activeSel != nil && isTeamDetailVals(filmstripSelectorValues(p)) &&
-				p.cfg.Teams.Definitions["solo-worker"].Review == wantMem
-		})
-		if got := lastChatSystemText(p); got != lastBefore {
-			t.Fatalf("solo-worker review %q emitted chat/flash message %q (want none on clean save)", val, got)
-		}
+		assertWorkerOnlyReviewChoiceSaves(t, p, val)
 	}
-	// Restore explicit review: off on solo-worker for clean persisted state.
 	p.pickFilter("review", "")
 	p.pickFilter("off", "")
 	waitTeamFilmCond(t, p, "solo-worker review off restored on detail selector", func(s modalSnap) bool {
 		return s.activeSel != nil && p.cfg.Teams.Definitions["solo-worker"].Review == "off" &&
 			isTeamDetailVals(filmstripSelectorValues(p))
 	})
+}
 
-	// MG2 member Provider row still present and saves a valid provider override.
+func assertWorkerOnlyReviewChoiceSaves(t *testing.T, p *prodInputScenario, val string) {
+	t.Helper()
+	lastBefore := lastChatSystemText(p)
+	p.pickFilter("review", "")
+	p.pickFilter(val, "")
+	wantMem := val
+	if val == filmstripInheritValue {
+		wantMem = ""
+	}
+	waitTeamFilmCond(t, p, "solo-worker review choice "+val+" saved on detail selector", func(s modalSnap) bool {
+		return s.activeSel != nil && isTeamDetailVals(filmstripSelectorValues(p)) &&
+			p.cfg.Teams.Definitions["solo-worker"].Review == wantMem
+	})
+	if got := lastChatSystemText(p); got != lastBefore {
+		t.Fatalf("solo-worker review %q emitted chat/flash message %q (want none on clean save)", val, got)
+	}
+}
+
+func filmStepMemberProviderRowSaves(t *testing.T, p *prodInputScenario) {
+	t.Helper()
 	p.pickFilter("members", "")
 	p.pickFilter("main", "")
 	waitTeamFilmCond(t, p, "solo-worker main member detail selector", func(s modalSnap) bool {
@@ -395,7 +419,14 @@ func filmStepWorkerOnlyReviewOptionsAndProviderRow(t *testing.T, p *prodInputSce
 
 func filmStepDelegationAndDefaultsTurnBudget(t *testing.T, p *prodInputScenario) {
 	t.Helper()
-	// Clean one-level-per-Esc back chain: member detail -> Members list -> team detail.
+	filmStepDelegationSetsAndClears(t, p)
+	filmStepNavigateToQaDefaults(t, p)
+	filmStepTurnBudgetValidAndInvalid(t, p)
+	filmStepTurnBudgetZeroAndAutonomy(t, p)
+}
+
+func filmStepDelegationSetsAndClears(t *testing.T, p *prodInputScenario) {
+	t.Helper()
 	p.key(tui.KeyEscape)
 	waitTeamFilmCond(t, p, "one Esc from member detail reaches Members list selector", func(s modalSnap) bool {
 		return s.activeSel != nil && isMembersListVals(filmstripSelectorValues(p))
@@ -405,7 +436,6 @@ func filmStepDelegationAndDefaultsTurnBudget(t *testing.T, p *prodInputScenario)
 		return s.activeSel != nil && isTeamDetailVals(filmstripSelectorValues(p))
 	})
 
-	// Delegation policy: set off, then clear back to inherit.
 	p.pickFilter("delegation", "")
 	waitTeamFilmCond(t, p, "Delegation page selector", func(s modalSnap) bool {
 		vals := filmstripSelectorValues(p)
@@ -431,8 +461,10 @@ func filmStepDelegationAndDefaultsTurnBudget(t *testing.T, p *prodInputScenario)
 	if persisted.Definitions["solo-worker"].Delegation != "" {
 		t.Fatalf("persisted cleared delegation = %q, want empty", persisted.Definitions["solo-worker"].Delegation)
 	}
+}
 
-	// Navigate to qa-pair Defaults page via Teams list.
+func filmStepNavigateToQaDefaults(t *testing.T, p *prodInputScenario) {
+	t.Helper()
 	p.key(tui.KeyEscape)
 	waitTeamFilmCond(t, p, "Esc to Teams list selector", func(s modalSnap) bool {
 		return s.activeSel != nil && isTeamsListVals(filmstripSelectorValues(p))
@@ -445,42 +477,50 @@ func filmStepDelegationAndDefaultsTurnBudget(t *testing.T, p *prodInputScenario)
 	waitTeamFilmCond(t, p, "Defaults page selector", func(s modalSnap) bool {
 		return s.activeSel != nil && isDefaultsVals(filmstripSelectorValues(p))
 	})
+}
 
-	// Valid turn_budget saves cleanly.
+func filmStepTurnBudgetValidAndInvalid(t *testing.T, p *prodInputScenario) {
+	t.Helper()
 	openTurnBudgetPrompt(t, p)
 	submitPromptValue(p, "15")
 	waitTeamFilmCond(t, p, "turn_budget 15 saved on Defaults selector", func(s modalSnap) bool {
 		return !s.pending && s.activeSel != nil && isDefaultsVals(filmstripSelectorValues(p)) &&
 			p.cfg.Teams.Definitions["qa-pair"].Defaults.TurnBudget == 15
 	})
-	persisted, _ = readHomeTeamsYAML(t)
+	persisted, _ := readHomeTeamsYAML(t)
 	if persisted.Definitions["qa-pair"].Defaults.TurnBudget != 15 {
 		t.Fatalf("persisted turn_budget = %d, want 15", persisted.Definitions["qa-pair"].Defaults.TurnBudget)
 	}
 	assertFrameContains(t, captureTeamFilm(p, "teams/turn-budget-15-saved"), "15")
 
-	// Invalid turn_budget values are refused with flash and 0 disk writes; Esc returns to Defaults.
 	for _, bad := range []string{"-3", "abc"} {
-		openTurnBudgetPrompt(t, p)
-		_, diskBefore := readHomeTeamsYAML(t)
-		submitPromptValue(p, bad)
-		waitTeamFilmCond(t, p, "invalid turn_budget "+bad+" flashes", func(s modalSnap) bool {
-			return s.pending && s.editorText == "15" && filmstripChatContainsFlash(p, "Turn budget must be a non-negative integer")
-		})
-		if p.cfg.Teams.Definitions["qa-pair"].Defaults.TurnBudget != 15 {
-			t.Fatalf("invalid turn_budget %q mutated in-memory value to %d", bad, p.cfg.Teams.Definitions["qa-pair"].Defaults.TurnBudget)
-		}
-		_, diskAfter := readHomeTeamsYAML(t)
-		if string(diskAfter) != string(diskBefore) {
-			t.Fatalf("invalid turn_budget %q wrote to home config on disk", bad)
-		}
-		p.key(tui.KeyEscape)
-		waitTeamFilmCond(t, p, "Esc after invalid turn_budget returns to Defaults selector", func(s modalSnap) bool {
-			return !s.pending && s.activeSel != nil && isDefaultsVals(filmstripSelectorValues(p))
-		})
+		assertInvalidTurnBudgetRefused(t, p, bad)
 	}
+}
 
-	// 0 / empty inherits goals.default_turn_budget (stored as 0).
+func assertInvalidTurnBudgetRefused(t *testing.T, p *prodInputScenario, bad string) {
+	t.Helper()
+	openTurnBudgetPrompt(t, p)
+	_, diskBefore := readHomeTeamsYAML(t)
+	submitPromptValue(p, bad)
+	waitTeamFilmCond(t, p, "invalid turn_budget "+bad+" flashes", func(s modalSnap) bool {
+		return s.pending && s.editorText == "15" && filmstripChatContainsFlash(p, "Turn budget must be a non-negative integer")
+	})
+	if p.cfg.Teams.Definitions["qa-pair"].Defaults.TurnBudget != 15 {
+		t.Fatalf("invalid turn_budget %q mutated in-memory value to %d", bad, p.cfg.Teams.Definitions["qa-pair"].Defaults.TurnBudget)
+	}
+	_, diskAfter := readHomeTeamsYAML(t)
+	if string(diskAfter) != string(diskBefore) {
+		t.Fatalf("invalid turn_budget %q wrote to home config on disk", bad)
+	}
+	p.key(tui.KeyEscape)
+	waitTeamFilmCond(t, p, "Esc after invalid turn_budget returns to Defaults selector", func(s modalSnap) bool {
+		return !s.pending && s.activeSel != nil && isDefaultsVals(filmstripSelectorValues(p))
+	})
+}
+
+func filmStepTurnBudgetZeroAndAutonomy(t *testing.T, p *prodInputScenario) {
+	t.Helper()
 	openTurnBudgetPrompt(t, p)
 	submitPromptValue(p, "0")
 	waitTeamFilmCond(t, p, "turn_budget 0 saved on Defaults selector", func(s modalSnap) bool {
@@ -488,7 +528,6 @@ func filmStepDelegationAndDefaultsTurnBudget(t *testing.T, p *prodInputScenario)
 			p.cfg.Teams.Definitions["qa-pair"].Defaults.TurnBudget == 0
 	})
 
-	// Autonomy selector also works and returns cleanly to Defaults selector.
 	p.pickFilter("autonomy", "")
 	waitTeamFilmCond(t, p, "Team autonomy selector", func(s modalSnap) bool {
 		return s.activeSel != nil && filmstripHasValue(filmstripSelectorValues(p), "confirm") && filmstripHasValue(filmstripSelectorValues(p), "yolo")
@@ -514,13 +553,17 @@ func openTurnBudgetPrompt(t *testing.T, p *prodInputScenario) {
 
 func filmStepWorkflowRowAndUnwindClean(t *testing.T, p *prodInputScenario) {
 	t.Helper()
-	// Esc from Defaults selector returns to team detail selector in one step.
+	filmStepWorkflowRowOpensAndCloses(t, p)
+	filmStepUnwindToCleanEditor(t, p)
+}
+
+func filmStepWorkflowRowOpensAndCloses(t *testing.T, p *prodInputScenario) {
+	t.Helper()
 	p.key(tui.KeyEscape)
 	waitTeamFilmCond(t, p, "Esc from Defaults reaches team detail selector", func(s modalSnap) bool {
 		return s.activeSel != nil && isTeamDetailVals(filmstripSelectorValues(p))
 	})
 
-	// MG4 Workflow row still opens and Esc returns cleanly.
 	p.pickFilter("workflow", "")
 	waitTeamFilmCond(t, p, "Workflow list selector", func(s modalSnap) bool {
 		vals := filmstripSelectorValues(p)
@@ -531,11 +574,13 @@ func filmStepWorkflowRowAndUnwindClean(t *testing.T, p *prodInputScenario) {
 	waitTeamFilmCond(t, p, "Esc from Workflow returns to team detail selector", func(s modalSnap) bool {
 		return s.activeSel != nil && isTeamDetailVals(filmstripSelectorValues(p)) && !strings.Contains(s.frameText, "Workflow for qa-pair")
 	})
+}
 
-	// Unwind fully to focused main editor with zero overlays.
+func filmStepUnwindToCleanEditor(t *testing.T, p *prodInputScenario) {
+	t.Helper()
 	for i := 0; i < 8; i++ {
 		s := p.assertInvariants("final unwind check")
-		if s.overlayTotal == 0 && !s.pending && s.focusedIsEditor && !strings.Contains(s.editorTitle, "┨") {
+		if isCleanEditorModalSnap(s) {
 			captureTeamFilm(p, "teams/unwound-clean-editor")
 			return
 		}
@@ -545,4 +590,8 @@ func filmStepWorkflowRowAndUnwindClean(t *testing.T, p *prodInputScenario) {
 	if s.overlayTotal != 0 || s.pending || !s.focusedIsEditor {
 		t.Fatalf("failed to unwind cleanly to editor: total=%d pending=%v focused=%v\n%s", s.overlayTotal, s.pending, s.focusedIsEditor, s.frameText)
 	}
+}
+
+func isCleanEditorModalSnap(s modalSnap) bool {
+	return s.overlayTotal == 0 && !s.pending && s.focusedIsEditor && !strings.Contains(s.editorTitle, "┨")
 }

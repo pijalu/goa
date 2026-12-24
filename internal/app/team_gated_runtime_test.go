@@ -93,15 +93,31 @@ func reviewTeamDef(review string, reviewers map[string]string, triggers []string
 	}
 }
 
+type callCountTracker struct {
+	mu    sync.Mutex
+	calls map[string]int
+}
+
+func (c *callCountTracker) mockReply(_ context.Context, m agenticprovider.Model, _ []agenticprovider.Message) string {
+	c.mu.Lock()
+	c.calls[m.ID]++
+	c.mu.Unlock()
+	return "clean\nVERDICT: APPROVE"
+}
+
+func (c *callCountTracker) snapshot() map[string]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := map[string]int{}
+	for k, v := range c.calls {
+		out[k] = v
+	}
+	return out
+}
+
 func TestTeamGatedReviewWiredToTeamTriggersAndReviewers(t *testing.T) {
-	var mu sync.Mutex
-	calls := map[string]int{}
-	setAppReviewMock(func(_ context.Context, m agenticprovider.Model, _ []agenticprovider.Message) string {
-		mu.Lock()
-		calls[m.ID]++
-		mu.Unlock()
-		return "clean\nVERDICT: APPROVE"
-	})
+	tracker := &callCountTracker{calls: map[string]int{}}
+	setAppReviewMock(tracker.mockReply)
 	defer setAppReviewMock(nil)
 
 	cfg := &config.Config{ActiveProvider: "p1", ActiveModel: "m-main"}
@@ -116,7 +132,17 @@ func TestTeamGatedReviewWiredToTeamTriggersAndReviewers(t *testing.T) {
 	defB := reviewTeamDef("gated", map[string]string{"rev-three": "rev-three"}, []string{"goal_turn"}, "any")
 	cfg.Teams.Definitions = map[string]config.TeamDefinition{"team-a": defA, "team-b": defB}
 
-	// Switch 10 times between teams: hook/gate reads live active gate, never stacks.
+	gate := assertTeamSwitchKeepsSingleLiveGate(t, tm, orch)
+	rrTool := &multiagent.RequestReviewTool{Pool: pool, Enabled: false}
+	if rrTool.IsEnabled() {
+		t.Fatal("precondition: request_review disabled")
+	}
+	assertTeamAGateReviewsOnlyItsReviewers(t, gate, tracker)
+	assertGoalTurnOnlyTeamIgnoresInteractiveTurn(t, tm, orch, gate)
+}
+
+func assertTeamSwitchKeepsSingleLiveGate(t *testing.T, tm *team.Manager, orch *multiagent.ForegroundOrchestrator) *multiagent.ReviewGate {
+	t.Helper()
 	for i := 0; i < 5; i++ {
 		if err := tm.Activate("team-a"); err != nil {
 			t.Fatalf("Activate team-a: %v", err)
@@ -138,11 +164,11 @@ func TestTeamGatedReviewWiredToTeamTriggersAndReviewers(t *testing.T) {
 	if gate.Quorum != "all" || len(gate.Reviewers) != 2 {
 		t.Fatalf("gate quorum/reviewers = %q/%v, want all across 2 reviewers", gate.Quorum, gate.Reviewers)
 	}
-	rrTool := &multiagent.RequestReviewTool{Pool: pool, Enabled: false}
-	if rrTool.IsEnabled() {
-		t.Fatal("precondition: request_review disabled")
-	}
+	return gate
+}
 
+func assertTeamAGateReviewsOnlyItsReviewers(t *testing.T, gate *multiagent.ReviewGate, tracker *callCountTracker) {
+	t.Helper()
 	done := make(chan multiagent.ReviewRoundResult, 1)
 	origDeliver := gate.Deliver
 	gate.Deliver = func(ctx context.Context, res multiagent.ReviewRoundResult) {
@@ -162,18 +188,14 @@ func TestTeamGatedReviewWiredToTeamTriggersAndReviewers(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("review round did not complete")
 	}
-	mu.Lock()
-	gotCalls := map[string]int{}
-	for k, v := range calls {
-		gotCalls[k] = v
-	}
-	mu.Unlock()
-	// team-b's reviewer must not have run; team-a's two reviewers each ran once.
+	gotCalls := tracker.snapshot()
 	if gotCalls["rev-three"] != 0 || gotCalls["rev-one"] != 1 || gotCalls["rev-two"] != 1 {
 		t.Fatalf("reviewer model calls = %v", gotCalls)
 	}
+}
 
-	// Switch to goal_turn-only team: interactive turn signal ignored, goal turn fires once.
+func assertGoalTurnOnlyTeamIgnoresInteractiveTurn(t *testing.T, tm *team.Manager, orch *multiagent.ForegroundOrchestrator, gate *multiagent.ReviewGate) {
+	t.Helper()
 	if err := tm.Activate("team-b"); err != nil {
 		t.Fatalf("Activate team-b again: %v", err)
 	}
@@ -222,7 +244,12 @@ func TestGatedReviewDeliversConsolidatedFeedbackAppendOnly(t *testing.T) {
 	}
 	gate := orch.ReviewGate()
 
-	// Failing round delivers consolidated feedback via bus -> main agent append-only.
+	assertFailingReviewAppendsFeedback(t, gate, mainAgent, before)
+	assertPassAndCancelledReviewsDeliverNothing(t, gate, rc, mainAgent)
+}
+
+func assertFailingReviewAppendsFeedback(t *testing.T, gate *multiagent.ReviewGate, mainAgent *agentic.Agent, before []agentic.Message) {
+	t.Helper()
 	turnDone := make(chan struct{}, 4)
 	removeObs := mainAgent.AddObserver(agentic.OutputObserverFunc(func(ev agentic.OutputEvent) {
 		if ev.Type == agentic.EventEnd {
@@ -255,8 +282,10 @@ func TestGatedReviewDeliversConsolidatedFeedbackAppendOnly(t *testing.T) {
 	if !foundFeedback {
 		t.Fatalf("consolidated feedback text not appended to main history: %+v", got[len(before):])
 	}
+}
 
-	// Pass round is silent; cancelled round delivers nothing.
+func assertPassAndCancelledReviewsDeliverNothing(t *testing.T, gate *multiagent.ReviewGate, rc *teamReviewController, mainAgent *agentic.Agent) {
+	t.Helper()
 	passBefore := mainAgent.GetHistory()
 	setAppReviewMock(func(context.Context, agenticprovider.Model, []agenticprovider.Message) string {
 		return "all good\nVERDICT: APPROVE"
@@ -303,6 +332,13 @@ func TestMultiReviewerTeamReviewUsesAllReviewersAndQuorum(t *testing.T) {
 	rr := &multiagent.RequestReviewTool{Pool: pool, Orchestrator: orch, Enabled: true}
 	rc := &teamReviewController{am: nil, orch: orch, pool: pool, requestReviewTool: rr}
 
+	assertTeamAgentQuorumAllToolResult(t, rc, rr, mainInbox)
+	assertTeamAgentQuorumAnyToolResult(t, rc, rr)
+	assertNonTeamReviewRevertsToCompanionTool(t, rc, rr, mainInbox)
+}
+
+func assertTeamAgentQuorumAllToolResult(t *testing.T, rc *teamReviewController, rr *multiagent.RequestReviewTool, mainInbox <-chan agentic.CommMessage) {
+	t.Helper()
 	def := reviewTeamDef("agent", map[string]string{"rev-a": "rev-a", "rev-b": "rev-b"}, nil, "all")
 	if err := rc.ApplyReviewDefinition(def); err != nil {
 		t.Fatalf("ApplyReviewDefinition agent: %v", err)
@@ -319,29 +355,32 @@ func TestMultiReviewerTeamReviewUsesAllReviewersAndQuorum(t *testing.T) {
 		t.Fatalf("team request_review must not double-send via sendToMain: %+v", m)
 	default:
 	}
+}
 
-	// Quorum any passes because rev-b approves.
+func assertTeamAgentQuorumAnyToolResult(t *testing.T, rc *teamReviewController, rr *multiagent.RequestReviewTool) {
+	t.Helper()
 	defAny := reviewTeamDef("agent", map[string]string{"rev-a": "rev-a", "rev-b": "rev-b"}, nil, "any")
 	if err := rc.ApplyReviewDefinition(defAny); err != nil {
 		t.Fatalf("ApplyReviewDefinition any: %v", err)
 	}
-	out, err = rr.Execute(`{"content":"review my patch"}`)
+	out, err := rr.Execute(`{"content":"review my patch"}`)
 	if err != nil {
 		t.Fatalf("any request_review err: %v", err)
 	}
 	if strings.Contains(out, "Needs guard clause") || strings.TrimSpace(out) == "" {
 		t.Fatalf("any quorum should pass and return brief approval tool result, got %q", out)
 	}
-	// Non-companion reviewer output must carry verdict markers? No — tool result is aggregated summary.
+}
 
-	// Deactivate -> non-team request_review reverts to single-companion sendToMain behavior.
+func assertNonTeamReviewRevertsToCompanionTool(t *testing.T, rc *teamReviewController, rr *multiagent.RequestReviewTool, mainInbox <-chan agentic.CommMessage) {
+	t.Helper()
 	if err := rc.ApplyReview("off", nil); err != nil {
 		t.Fatalf("ApplyReview off: %v", err)
 	}
 	setAppReviewMock(func(context.Context, agenticprovider.Model, []agenticprovider.Message) string {
 		return "companion review"
 	})
-	out, err = rr.Execute(`{"content":"review my patch"}`)
+	out, err := rr.Execute(`{"content":"review my patch"}`)
 	if err != nil {
 		t.Fatalf("non-team request_review err: %v", err)
 	}
@@ -356,23 +395,32 @@ func TestMultiReviewerTeamReviewUsesAllReviewersAndQuorum(t *testing.T) {
 	}
 }
 
-func TestTeamReviewLifecycleHooksSingleSubscriptionAndBoundaries(t *testing.T) {
-	var revCalls atomic.Int32
-	var passReview atomic.Bool
-	callCh := make(chan struct{}, 16)
-	setAppReviewMock(func(_ context.Context, m agenticprovider.Model, _ []agenticprovider.Message) string {
-		if m.ID == "rev-one" {
-			revCalls.Add(1)
-			select {
-			case callCh <- struct{}{}:
-			default:
-			}
-			if !passReview.Load() {
-				return "Parser still drops errors\nVERDICT: REQUEST_CHANGES"
-			}
+type lifecycleHookRig struct {
+	revCalls   atomic.Int32
+	passReview atomic.Bool
+	callCh     chan struct{}
+	gm         *core.GoalManager
+	tm         *team.Manager
+	subs       *subsystems
+}
+
+func (r *lifecycleHookRig) mockReply(_ context.Context, m agenticprovider.Model, _ []agenticprovider.Message) string {
+	if m.ID == "rev-one" {
+		r.revCalls.Add(1)
+		select {
+		case r.callCh <- struct{}{}:
+		default:
 		}
-		return "ok\nVERDICT: APPROVE"
-	})
+		if !r.passReview.Load() {
+			return "Parser still drops errors\nVERDICT: REQUEST_CHANGES"
+		}
+	}
+	return "ok\nVERDICT: APPROVE"
+}
+
+func TestTeamReviewLifecycleHooksSingleSubscriptionAndBoundaries(t *testing.T) {
+	r := &lifecycleHookRig{callCh: make(chan struct{}, 16)}
+	setAppReviewMock(r.mockReply)
 	defer setAppReviewMock(nil)
 
 	cfg := &config.Config{
@@ -400,78 +448,95 @@ func TestTeamReviewLifecycleHooksSingleSubscriptionAndBoundaries(t *testing.T) {
 		teamManager: tm, agentPool: pool, projectDir: t.TempDir(),
 	}
 	wireTeamReviewRuntime(subs)
+	r.gm, r.tm, r.subs = gm, tm, subs
+
+	r.assertGoalCompleteReviewedOnceAfterSwitches(t)
+	r.assertPassThenChallengeAfterReview(t)
+	r.assertTeamWithoutGoalCompleteSkipsReview(t)
+	r.assertRunCompleteAsyncSignal(t)
+}
+
+func (r *lifecycleHookRig) assertGoalCompleteReviewedOnceAfterSwitches(t *testing.T) {
+	t.Helper()
 	for i := 0; i < 10; i++ {
-		if err := tm.Activate("gc-team"); err != nil {
+		if err := r.tm.Activate("gc-team"); err != nil {
 			t.Fatalf("Activate gc-team: %v", err)
 		}
 	}
-
 	crit := "parser tests green"
-	if _, err := gm.Mode.CreateGoal(goal.CreateGoalInput{Objective: "fix parser", CompletionCriterion: &crit}, goal.GoalActorUser); err != nil {
+	if _, err := r.gm.Mode.CreateGoal(goal.CreateGoalInput{Objective: "fix parser", CompletionCriterion: &crit}, goal.GoalActorUser); err != nil {
 		t.Fatalf("CreateGoal: %v", err)
 	}
 	ev := "finished parser"
-	res, err := gm.Mode.RequestComplete(context.Background(), goal.GoalReasonInput{Reason: &ev}, goal.GoalActorModel)
+	res, err := r.gm.Mode.RequestComplete(context.Background(), goal.GoalReasonInput{Reason: &ev}, goal.GoalActorModel)
 	if err != nil || res.Outcome != goal.CompleteVerifyFailed || res.Failure == nil {
 		t.Fatalf("expected goal_complete rejection, got %+v err=%v", res, err)
 	}
-	if !strings.Contains(res.Failure.Detail, "Parser still drops errors") || gm.Mode.GetActiveGoal() == nil {
+	if !strings.Contains(res.Failure.Detail, "Parser still drops errors") || r.gm.Mode.GetActiveGoal() == nil {
 		t.Fatalf("goal_complete rejection detail/state wrong: %+v", res.Failure)
 	}
-	if got := revCalls.Load(); got != 1 {
+	if got := r.revCalls.Load(); got != 1 {
 		t.Fatalf("rev-one called %d times for one RequestComplete after 10 team switches (stacked subscriptions?)", got)
 	}
+}
 
-	// Pass -> done-gate challenge issues AFTER review (not pre-consumed by rejected attempt).
-	passReview.Store(true)
-	res, err = gm.Mode.RequestComplete(context.Background(), goal.GoalReasonInput{Reason: &ev}, goal.GoalActorModel)
+func (r *lifecycleHookRig) assertPassThenChallengeAfterReview(t *testing.T) {
+	t.Helper()
+	ev := "finished parser"
+	r.passReview.Store(true)
+	res, err := r.gm.Mode.RequestComplete(context.Background(), goal.GoalReasonInput{Reason: &ev}, goal.GoalActorModel)
 	if err != nil || res.Outcome != goal.CompleteChallenged {
 		t.Fatalf("expected challenge after review pass, got %+v err=%v", res, err)
 	}
-	if gm.Mode.GetActiveGoal() == nil {
+	if r.gm.Mode.GetActiveGoal() == nil {
 		t.Fatal("goal unexpectedly closed on challenge")
 	}
+}
 
-	// Team without goal_complete trigger: model complete runs NO review.
-	if _, err := gm.Mode.RequestComplete(context.Background(), goal.GoalReasonInput{Reason: &ev}, goal.GoalActorUser); err != nil {
+func (r *lifecycleHookRig) assertTeamWithoutGoalCompleteSkipsReview(t *testing.T) {
+	t.Helper()
+	ev := "finished parser"
+	crit := "parser tests green"
+	if _, err := r.gm.Mode.RequestComplete(context.Background(), goal.GoalReasonInput{Reason: &ev}, goal.GoalActorUser); err != nil {
 		t.Fatalf("user close goal: %v", err)
 	}
-	if err := tm.Activate("rc-team"); err != nil {
+	if err := r.tm.Activate("rc-team"); err != nil {
 		t.Fatalf("Activate rc-team: %v", err)
 	}
-	if _, err := gm.Mode.CreateGoal(goal.CreateGoalInput{Objective: "second", CompletionCriterion: &crit}, goal.GoalActorUser); err != nil {
+	if _, err := r.gm.Mode.CreateGoal(goal.CreateGoalInput{Objective: "second", CompletionCriterion: &crit}, goal.GoalActorUser); err != nil {
 		t.Fatalf("CreateGoal 2: %v", err)
 	}
-	beforeCalls := revCalls.Load()
-	passReview.Store(false)
-	if res, err := gm.Mode.RequestComplete(context.Background(), goal.GoalReasonInput{Reason: &ev}, goal.GoalActorModel); err != nil || res.Outcome != goal.CompleteChallenged {
+	beforeCalls := r.revCalls.Load()
+	r.passReview.Store(false)
+	if res, err := r.gm.Mode.RequestComplete(context.Background(), goal.GoalReasonInput{Reason: &ev}, goal.GoalActorModel); err != nil || res.Outcome != goal.CompleteChallenged {
 		t.Fatalf("unexpected outcome on team without goal_complete: %+v err=%v", res, err)
 	}
-	if revCalls.Load() != beforeCalls {
+	if r.revCalls.Load() != beforeCalls {
 		t.Fatal("goal_complete ran on team whose triggers omit goal_complete")
 	}
+}
 
-	// run_complete via real workflow-run finish callback (async, err==nil only, deduped).
-	if emitTeamRunCompleteSignal(subs, "rc-team", "err-run", context.Canceled) {
+func (r *lifecycleHookRig) assertRunCompleteAsyncSignal(t *testing.T) {
+	t.Helper()
+	if emitTeamRunCompleteSignal(r.subs, "rc-team", "err-run", context.Canceled) {
 		t.Fatal("failed run must not emit run_complete review signal")
 	}
-	_, cancel, startErr := tm.StartWorkflowRun("rc-team", context.Background())
+	_, cancel, startErr := r.tm.StartWorkflowRun("rc-team", context.Background())
 	if startErr != nil {
 		t.Fatalf("StartWorkflowRun: %v", startErr)
 	}
 	defer cancel()
 	for {
 		select {
-		case <-callCh:
+		case <-r.callCh:
+			continue
 		default:
-			goto drained
 		}
+		break
 	}
-
-drained:
-	tm.FinishWorkflowRun("rc-team", nil)
+	r.tm.FinishWorkflowRun("rc-team", nil)
 	select {
-	case <-callCh:
+	case <-r.callCh:
 	case <-time.After(3 * time.Second):
 		t.Fatal("workflow run finish did not trigger run_complete review round")
 	}

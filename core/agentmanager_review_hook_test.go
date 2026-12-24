@@ -13,39 +13,50 @@ import (
 	"github.com/pijalu/goa/internal/event"
 )
 
+type hookCallRecord struct {
+	ev     TurnReviewEvent
+	ctxErr error
+}
+
+func emitHookTestTurn(am *AgentManager, goalTurn bool, id, name, result, text string) {
+	ctx := context.Background()
+	if goalTurn {
+		ctx = WithGoalTurnContext(ctx)
+	}
+	rel := am.TrackTurnRunContext(ctx)
+	am.OnEvent(agentic.OutputEvent{Type: agentic.EventToolCall, ToolName: name, ToolCallID: id, ToolInput: `{"path":"a.go"}`})
+	am.OnEvent(agentic.OutputEvent{Type: agentic.EventToolResult, ToolName: name, ToolCallID: id, ToolResult: result})
+	if text != "" {
+		am.OnEvent(agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.Assistant, Text: text})
+	}
+	am.OnEvent(agentic.OutputEvent{Type: agentic.EventEnd})
+	rel()
+}
+
+func recvHookCall(t *testing.T, ch <-chan hookCallRecord, msg string) hookCallRecord {
+	t.Helper()
+	select {
+	case got := <-ch:
+		return got
+	case <-time.After(2 * time.Second):
+		t.Fatal(msg)
+		return hookCallRecord{}
+	}
+}
+
 func TestTurnReviewHookSignalsTurnFactsGoalTurnFlagAndSkipsCancel(t *testing.T) {
 	am := NewAgentManager(&config.Config{}, nil, nil, nil, event.MakeBus(16, 16, 16, 16), "")
-	type hookCall struct {
-		ev     TurnReviewEvent
-		ctxErr error
-	}
-	ch := make(chan hookCall, 8)
+	ch := make(chan hookCallRecord, 8)
 	staleCalls := make(chan struct{}, 8)
 	am.SetTurnReviewHook(func(context.Context, TurnReviewEvent) {
 		staleCalls <- struct{}{}
 	})
 	am.SetTurnReviewHook(func(ctx context.Context, ev TurnReviewEvent) {
-		ch <- hookCall{ev: ev, ctxErr: ctx.Err()}
+		ch <- hookCallRecord{ev: ev, ctxErr: ctx.Err()}
 	})
 
-	emitTool := func(id, name, result string) {
-		am.OnEvent(agentic.OutputEvent{Type: agentic.EventToolCall, ToolName: name, ToolCallID: id, ToolInput: `{"path":"a.go"}`})
-		am.OnEvent(agentic.OutputEvent{Type: agentic.EventToolResult, ToolName: name, ToolCallID: id, ToolResult: result})
-	}
-
-	// Interactive turn with successful write -> GoalTurn=false, FileEdited=true.
-	rel := am.TrackTurnRunContext(context.Background())
-	emitTool("c1", "write", "File written")
-	am.OnEvent(agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.Assistant, Text: "implemented feature"})
-	am.OnEvent(agentic.OutputEvent{Type: agentic.EventEnd})
-	rel()
-
-	var got hookCall
-	select {
-	case got = <-ch:
-	case <-time.After(2 * time.Second):
-		t.Fatal("turn review hook did not fire")
-	}
+	emitHookTestTurn(am, false, "c1", "write", "File written", "implemented feature")
+	got := recvHookCall(t, ch, "turn review hook did not fire")
 	if got.ctxErr != nil {
 		t.Fatalf("review hook ctx already cancelled at turn end: %v", got.ctxErr)
 	}
@@ -53,28 +64,24 @@ func TestTurnReviewHookSignalsTurnFactsGoalTurnFlagAndSkipsCancel(t *testing.T) 
 		t.Fatalf("unexpected interactive TurnReviewEvent: %+v", got.ev)
 	}
 
-	// Goal continuation turn with failed edit -> GoalTurn=true, FileEdited=false.
-	rel = am.TrackTurnRunContext(WithGoalTurnContext(context.Background()))
-	emitTool("c2", "edit", "Error: permission denied")
-	am.OnEvent(agentic.OutputEvent{Type: agentic.EventEnd})
-	rel()
-	select {
-	case got = <-ch:
-	case <-time.After(2 * time.Second):
-		t.Fatal("goal turn review hook did not fire")
-	}
+	emitHookTestTurn(am, true, "c2", "edit", "Error: permission denied", "")
+	got = recvHookCall(t, ch, "goal turn review hook did not fire")
 	if !got.ev.GoalTurn || got.ev.FileEdited {
 		t.Fatalf("unexpected goal TurnReviewEvent: %+v", got.ev)
 	}
 
-	// Cancelled turn context never triggers a review.
+	assertCancelledTurnSkipsReview(t, am, ch, staleCalls)
+}
+
+func assertCancelledTurnSkipsReview(t *testing.T, am *AgentManager, ch <-chan hookCallRecord, staleCalls <-chan struct{}) {
+	t.Helper()
 	cctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	rel = am.TrackTurnRunContext(cctx)
+	rel := am.TrackTurnRunContext(cctx)
 	am.OnEvent(agentic.OutputEvent{Type: agentic.EventEnd})
 	rel()
 	select {
-	case got = <-ch:
+	case got := <-ch:
 		t.Fatalf("cancelled turn triggered review: %+v", got.ev)
 	case <-time.After(40 * time.Millisecond):
 	}

@@ -51,60 +51,46 @@ func countScrollbackWipes(engine *TUI) int {
 	return n
 }
 
-func TestChatViewportScrollbackCapEvictsCommittedRowsOnlyWithoutScreenChange(t *testing.T) {
-	const maxLines = 400
-	engine, cv := newScrollbackCapEngine(t, maxLines)
+func bottomVisibleCanvasWindow(engine *TUI) string {
+	buf := engine.compositor.Buffer()
+	start := max(0, len(buf)-24)
+	return strings.Join(buf[start:], "\n")
+}
 
-	// Append 100 entries * 12 lines = 1200 lines in stages so rows commit to
-	// compositor scrollback above the watermark between renders.
-	for batch := 0; batch < 10; batch++ {
-		for i := 0; i < 10; i++ {
-			appendFixedEntry(cv, batch*10+i+1, 12)
-		}
-		engine.RenderNow()
-	}
-
-	wm := engine.compositor.ScrollWatermark()
-	if wm == 0 {
-		t.Fatalf("expected non-zero scrollback watermark after long transcript, got 0")
-	}
-	if cv.Len() == 100 {
-		t.Fatalf("expected old committed entries to be evicted under cap %d, still have %d entries (%d lines)", maxLines, cv.Len(), cv.TotalHeight())
-	}
-	// Bounded memory with hysteresis headroom.
-	if cv.TotalHeight() > maxLines*2 {
-		t.Fatalf("TotalHeight = %d exceeds expected bounded headroom (cap %d)", cv.TotalHeight(), maxLines)
-	}
-
-	// Every remaining entry's lineOffset must map into renderCache.lines and be
-	// consistent with its rendered block.
+func assertEntryOffsetsAndCacheMatch(t *testing.T, cv *ChatViewport) {
+	t.Helper()
 	offset := 0
 	for i := range cv.entries {
 		e := &cv.entries[i]
 		if e.lineOffset != offset {
 			t.Fatalf("entry %d lineOffset = %d, want %d", i, e.lineOffset, offset)
 		}
-		if len(e.renderedLines) > 0 {
-			if cv.renderCache.lines[offset] != e.renderedLines[0] {
-				t.Fatalf("entry %d renderCache mismatch at offset %d: %q != %q", i, offset, cv.renderCache.lines[offset], e.renderedLines[0])
-			}
+		if len(e.renderedLines) > 0 && cv.renderCache.lines[offset] != e.renderedLines[0] {
+			t.Fatalf("entry %d renderCache mismatch at offset %d: %q != %q", i, offset, cv.renderCache.lines[offset], e.renderedLines[0])
 		}
 		offset += len(e.renderedLines)
 	}
 	if offset != len(cv.renderCache.lines) {
 		t.Fatalf("sum of rendered lines = %d, want renderCache length %d", offset, len(cv.renderCache.lines))
 	}
+}
 
-	// Bottom terminal-height rows of the canvas (the visible screen above any
-	// unpainted margin) must stay identical when old rows are evicted without
-	// appending new content. Lower the cap so the next render trims again.
-	bottomWindow := func() string {
-		buf := engine.compositor.Buffer()
-		start := max(0, len(buf)-24)
-		return strings.Join(buf[start:], "\n")
+func assertCapEvictsCommittedRowsWithinHeadroom(t *testing.T, engine *TUI, cv *ChatViewport, maxLines int) {
+	t.Helper()
+	if wm := engine.compositor.ScrollWatermark(); wm == 0 {
+		t.Fatalf("expected non-zero scrollback watermark after long transcript, got 0")
 	}
-	beforeVisible := bottomWindow()
-	wipesBefore := countScrollbackWipes(engine)
+	if cv.Len() == 100 {
+		t.Fatalf("expected old committed entries to be evicted under cap %d, still have %d entries (%d lines)", maxLines, cv.Len(), cv.TotalHeight())
+	}
+	if cv.TotalHeight() > maxLines*2 {
+		t.Fatalf("TotalHeight = %d exceeds expected bounded headroom (cap %d)", cv.TotalHeight(), maxLines)
+	}
+}
+
+func assertLoweringCapPreservesVisibleWindow(t *testing.T, engine *TUI, cv *ChatViewport) {
+	t.Helper()
+	beforeVisible := bottomVisibleCanvasWindow(engine)
 	heightBefore := cv.TotalHeight()
 
 	cv.SetMaxScrollbackLines(200)
@@ -113,17 +99,18 @@ func TestChatViewportScrollbackCapEvictsCommittedRowsOnlyWithoutScreenChange(t *
 	if cv.TotalHeight() >= heightBefore {
 		t.Fatalf("expected extra eviction after lowering cap: height still %d", cv.TotalHeight())
 	}
-	afterVisible := bottomWindow()
-	if beforeVisible != afterVisible {
+	if afterVisible := bottomVisibleCanvasWindow(engine); beforeVisible != afterVisible {
 		t.Fatalf("evicting committed scrollback rows changed the visible window")
 	}
+}
 
-	// Appending new content continues to work cleanly with consistent offsets.
+func assertPostTrimAppendsConsistentAndNoWipe(t *testing.T, engine *TUI, cv *ChatViewport, wipesBefore int) {
+	t.Helper()
 	for batch := 0; batch < 5; batch++ {
 		appendFixedEntry(cv, 1000+batch, 12)
 		engine.RenderNow()
 	}
-	offset = 0
+	offset := 0
 	for i := range cv.entries {
 		if cv.entries[i].lineOffset != offset {
 			t.Fatalf("after more appends entry %d lineOffset = %d, want %d", i, cv.entries[i].lineOffset, offset)
@@ -139,6 +126,24 @@ func TestChatViewportScrollbackCapEvictsCommittedRowsOnlyWithoutScreenChange(t *
 	if wm := engine.compositor.ScrollWatermark(); wm < 0 || int(cv.scrollWatermark.Load()) != wm {
 		t.Fatalf("viewport watermark %d out of sync with compositor watermark %d after trim", cv.scrollWatermark.Load(), wm)
 	}
+}
+
+func TestChatViewportScrollbackCapEvictsCommittedRowsOnlyWithoutScreenChange(t *testing.T) {
+	const maxLines = 400
+	engine, cv := newScrollbackCapEngine(t, maxLines)
+
+	for batch := 0; batch < 10; batch++ {
+		for i := 0; i < 10; i++ {
+			appendFixedEntry(cv, batch*10+i+1, 12)
+		}
+		engine.RenderNow()
+	}
+
+	assertCapEvictsCommittedRowsWithinHeadroom(t, engine, cv, maxLines)
+	assertEntryOffsetsAndCacheMatch(t, cv)
+	wipesBefore := countScrollbackWipes(engine)
+	assertLoweringCapPreservesVisibleWindow(t, engine, cv)
+	assertPostTrimAppendsConsistentAndNoWipe(t, engine, cv, wipesBefore)
 }
 
 func TestChatViewportScrollbackCapZeroMeansUnlimited(t *testing.T) {
