@@ -36,6 +36,11 @@ import (
 type App struct {
 	subs *subsystems
 
+	// selectorCallbackTarget is the originating selector whose emit callback
+	// is currently executing on commandLoop (set/restored around the call).
+	// UpdateSelectorItems targets it instead of whatever picker is on top.
+	selectorCallbackTarget *tui.Selector
+
 	// streamCapture, when enabled via --capture-stream, records the exact
 	// agent stream flow as JSONL (nil when disabled or open failed).
 	streamCapture *streamCapture
@@ -209,9 +214,11 @@ type App struct {
 // onCancel (optional) runs when the request is cancelled (Ctrl+C), letting the
 // caller restore prior state (e.g. re-show the review overlay).
 type inputRequest struct {
-	prompt   string
-	onSubmit func(string)
-	onCancel func()
+	prompt    string
+	onSubmit  func(string)
+	onCancel  func()
+	prevDraft string
+	prevTitle string
 }
 
 // New creates an App from initialized subsystems.
@@ -790,12 +797,51 @@ func (a *App) requestMainInput(prompt string, onSubmit func(string)) {
 // alone is a sufficient, persistent cue. `silent` is retained for callers but
 // no longer adds a chat message.
 func (a *App) requestMainInputWithCancel(prompt string, onSubmit func(string), onCancel func()) {
-	a.pendingInput = &inputRequest{prompt: prompt, onSubmit: onSubmit, onCancel: onCancel}
-	// Single source of truth for the prompt: the input editor's bordered title.
-	if inp := a.subs.getInput(); inp != nil {
-		inp.SetTitle(prompt)
+	a.runOnLoopSync(func() {
+		a.requestMainInputOnLoop(prompt, onSubmit, onCancel)
+	})
+}
+
+// runOnLoopSync runs fn synchronously on the TUI commandLoop (inline when loops
+// are not running, already on the loop, or no engine is attached).
+func (a *App) runOnLoopSync(fn func()) {
+	if a.subs == nil || a.subs.tuiEngine == nil {
+		fn()
+		return
 	}
-	if a.subs.tuiEngine != nil {
+	a.subs.tuiEngine.ApplySync(fn)
+}
+
+// requestMainInputOnLoop opens a main-input prompt exclusively on the editor:
+// cancels any prior prompt once, hides capturing overlays (preserving a
+// released non-capturing review pager), saves the pre-prompt draft and title
+// for restoration, and focuses the editor. Must run on commandLoop.
+func (a *App) requestMainInputOnLoop(prompt string, onSubmit func(string), onCancel func()) {
+	if a.pendingInput != nil {
+		a.cancelPendingMainInputOnLoop()
+	}
+	var inp *tui.Editor
+	if a.subs != nil {
+		inp = a.subs.getInput()
+		if a.subs.tuiEngine != nil {
+			a.subs.tuiEngine.HideCapturingOverlaysSync()
+		}
+	}
+	req := &inputRequest{prompt: prompt, onSubmit: onSubmit, onCancel: onCancel}
+	if inp != nil {
+		req.prevDraft = inp.Text()
+		req.prevTitle = inp.Title()
+	}
+	a.pendingInput = req
+	// Single source of truth for the prompt: the input editor's bordered title.
+	if inp != nil {
+		inp.SetTitle(prompt)
+		inp.SetPromptInputMode(true)
+	}
+	if a.subs != nil && a.subs.tuiEngine != nil {
+		if inp != nil {
+			a.subs.tuiEngine.SetFocus(inp)
+		}
 		a.subs.tuiEngine.RequestRender()
 	}
 }
@@ -963,31 +1009,53 @@ const (
 	clarifyCustomLabel  = "✎ Type your own answer"
 )
 
-// clearMainInputRequest clears any pending main-input request and restores the
-// input editor title. Called after the value is consumed or the request is
-// cancelled.
-func (a *App) clearMainInputRequest() {
+// clearMainInputRequestOnLoop consumes the pending main-input request (if any),
+// restoring prompt flag, pre-prompt draft, title and editor focus BEFORE the
+// caller invokes the request's callback. Returns the consumed request (nil
+// when none was pending). Callers run it inside runOnLoopSync.
+func (a *App) clearMainInputRequestOnLoop() *inputRequest {
+	req := a.pendingInput
 	a.pendingInput = nil
-	if a.subs != nil {
-		// Restore the input title for the active context (steer prompt during
-		// orchestration, empty otherwise). pendingInput is already nil so
-		// updateOrchInputPrompt will not early-return.
-		a.updateOrchInputPrompt()
+	if req == nil {
+		return nil
 	}
+	if a.subs != nil {
+		inp := a.subs.getInput()
+		if inp != nil {
+			inp.SetPromptInputMode(false)
+			inp.SetText(req.prevDraft)
+			inp.SetTitle(req.prevTitle)
+		}
+		if a.subs.tuiEngine != nil {
+			if inp != nil {
+				a.subs.tuiEngine.SetFocus(inp)
+			}
+			a.subs.tuiEngine.RequestRender()
+		}
+	}
+	return req
 }
 
 // cancelPendingMainInput cancels an active main-input request (e.g. a /goal
-// objective prompt). Returns true when a request was cancelled so the caller
-// (Ctrl+C handler) can suppress the quit. The request's own onCancel (if any)
-// runs, so callers own their restore behavior.
+// objective prompt or /config field prompt). Returns true when a request was
+// cancelled so the caller (Esc/Ctrl+C handler) suppresses hard-stop/quit.
+// All prompt/editor state is restored BEFORE onCancel runs; nothing is mutated
+// afterwards so a re-entrant callback (m.back(), new prompt, selector) wins.
 func (a *App) cancelPendingMainInput() bool {
+	cancelled := false
+	a.runOnLoopSync(func() {
+		cancelled = a.cancelPendingMainInputOnLoop()
+	})
+	return cancelled
+}
+
+func (a *App) cancelPendingMainInputOnLoop() bool {
 	if a.pendingInput == nil {
 		return false
 	}
-	onCancel := a.pendingInput.onCancel
-	a.clearMainInputRequest()
-	if onCancel != nil {
-		onCancel()
+	req := a.clearMainInputRequestOnLoop()
+	if req.onCancel != nil {
+		req.onCancel()
 		return true
 	}
 	if a.subs != nil && a.subs.chat != nil {

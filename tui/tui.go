@@ -188,8 +188,9 @@ type TUI struct {
 }
 
 type overlayEntry struct {
-	comp Component
-	opts OverlayOptions
+	comp    Component
+	opts    OverlayOptions
+	visible atomic.Bool
 }
 
 // NewTUI creates a TUI engine with a Compositor bound to the terminal.
@@ -224,18 +225,20 @@ func (t *TUI) ReplaceChild(old, new Component) bool {
 	return false
 }
 
-// SetFocus sets the focused component via the FocusStack. The first call
-// establishes the base focus; subsequent calls Replace the current top (used
-// by the host to restore the main editor, and by overlay capture toggles).
+// SetFocus sets the focused component via the FocusStack, unfocusing every
+// other component so at most one component reports Focused() == true.
 func (t *TUI) SetFocus(c Component) {
-	if t.focus == nil {
-		t.focus = NewFocusStack(c)
-	} else {
-		t.focus.Replace(c)
-	}
-	if f, ok := c.(Focusable); ok {
-		f.SetFocused(true)
-	}
+	t.ApplySync(func() {
+		if c == nil {
+			return
+		}
+		if t.focus == nil {
+			t.focus = NewFocusStack(c)
+		} else {
+			t.focus.Push(c)
+		}
+		t.syncFocus()
+	})
 }
 
 // Focused returns the component that currently receives input (FocusStack top).
@@ -339,16 +342,18 @@ func (t *TUI) VisibleText() string {
 func (t *TUI) ShowOverlay(comp Component, opts OverlayOptions) *OverlayHandle {
 	entry := &overlayEntry{comp: comp, opts: opts}
 	t.ApplySync(func() { t.addOverlayLocked(entry, comp, opts) })
-	visible := true
 	return &OverlayHandle{
 		Hide: func() {
-			visible = false
+			entry.visible.Store(false)
 			t.Apply(func() { t.hideOverlay(entry) })
 		},
 		SetCaptureInput: func(capture bool) {
+			if !entry.visible.Load() {
+				return
+			}
 			t.Apply(func() { t.setOverlayCapture(entry, comp, capture) })
 		},
-		IsVisible: func() bool { return visible },
+		IsVisible: func() bool { return entry.visible.Load() },
 	}
 }
 
@@ -356,8 +361,12 @@ func (t *TUI) ShowOverlay(comp Component, opts OverlayOptions) *OverlayHandle {
 // the FocusStack. Runs on the commandLoop; the "Locked" suffix denotes
 // loop-ownership, not a mutex.
 func (t *TUI) addOverlayLocked(entry *overlayEntry, comp Component, opts OverlayOptions) {
+	entry.visible.Store(true)
 	t.overlayMu.Lock()
 	t.overlayStack = append(t.overlayStack, entry)
+	if sel, ok := comp.(*Selector); ok {
+		t.activeSelector = sel
+	}
 	t.overlayMu.Unlock()
 	if opts.CaptureInput {
 		if t.focus == nil {
@@ -365,46 +374,142 @@ func (t *TUI) addOverlayLocked(entry *overlayEntry, comp Component, opts Overlay
 		} else {
 			t.focus.Push(comp)
 		}
-		if f, ok := comp.(Focusable); ok {
-			f.SetFocused(true)
-		}
 	}
+	t.syncFocus()
 	t.RequestRender()
 }
 
-// hideOverlay removes an overlay entry and restores the previous focus.
-// Runs on the commandLoop (sole state owner).
+// hideOverlay removes an overlay entry (no-op if already removed) and restores
+// focus coherently. Runs on the commandLoop (sole state owner).
 func (t *TUI) hideOverlay(entry *overlayEntry) {
 	t.overlayMu.Lock()
+	idx := -1
 	for i, e := range t.overlayStack {
 		if e == entry {
-			t.overlayStack = append(t.overlayStack[:i], t.overlayStack[i+1:]...)
+			idx = i
 			break
 		}
 	}
+	if idx == -1 {
+		t.overlayMu.Unlock()
+		return
+	}
+	t.overlayStack = append(t.overlayStack[:idx], t.overlayStack[idx+1:]...)
+	if sel, ok := entry.comp.(*Selector); ok && t.activeSelector == sel {
+		t.activeSelector = topOpenSelector(t.overlayStack)
+	}
 	t.overlayMu.Unlock()
+
+	entry.visible.Store(false)
+	if f, ok := entry.comp.(Focusable); ok {
+		f.SetFocused(false)
+	}
 	if t.focus != nil {
-		if prev := t.focus.Pop(entry.comp); prev != nil {
-			if f, ok := prev.(Focusable); ok {
-				f.SetFocused(true)
-			}
+		t.focus.Pop(entry.comp)
+	}
+	if sel, ok := entry.comp.(*Selector); ok {
+		sel.markClosed()
+	}
+	t.syncFocus()
+	t.RequestRender()
+}
+
+// topOpenSelector returns the topmost selector still on the overlay stack.
+// Caller must hold overlayMu (read or write).
+func topOpenSelector(stack []*overlayEntry) *Selector {
+	for i := len(stack) - 1; i >= 0; i-- {
+		if s, ok := stack[i].comp.(*Selector); ok && !s.IsClosed() {
+			return s
 		}
 	}
-	t.RequestRender()
+	return nil
+}
+
+// syncFocus applies the single-focused-component invariant from FocusStack.Top.
+// Runs on the commandLoop; never calls component methods under overlayMu.
+func (t *TUI) syncFocus() {
+	var top Component
+	comps := make([]Component, 0, 8)
+	if t.focus != nil {
+		top = t.focus.Top()
+		comps = append(comps, t.focus.stack...)
+	}
+	t.overlayMu.RLock()
+	for _, e := range t.overlayStack {
+		comps = append(comps, e.comp)
+	}
+	t.overlayMu.RUnlock()
+	if f, ok := top.(Focusable); ok && top != nil {
+		f.SetFocused(true)
+	}
+	for _, c := range comps {
+		if c == nil || c == top {
+			continue
+		}
+		if f, ok := c.(Focusable); ok {
+			f.SetFocused(false)
+		}
+	}
 }
 
 // setOverlayCapture toggles input capture for an overlay, pushing/popping it
 // on the FocusStack accordingly. Runs on the commandLoop (sole state owner).
 func (t *TUI) setOverlayCapture(entry *overlayEntry, comp Component, capture bool) {
-	entry.opts.CaptureInput = capture
-	if t.focus != nil {
-		if capture {
-			t.focus.Push(comp)
-		} else {
-			t.focus.Pop(comp)
+	t.overlayMu.Lock()
+	present := false
+	for _, e := range t.overlayStack {
+		if e == entry {
+			present = true
+			break
 		}
 	}
+	if !present {
+		t.overlayMu.Unlock()
+		return
+	}
+	entry.opts.CaptureInput = capture
+	t.overlayMu.Unlock()
+
+	if capture {
+		if t.focus == nil {
+			t.focus = NewFocusStack(comp)
+		} else {
+			t.focus.Push(comp)
+		}
+	} else if t.focus != nil {
+		t.focus.Pop(comp)
+	}
+	t.syncFocus()
 	t.RequestRender()
+}
+
+// HideAllOverlaysSync hides every overlay on the stack and blocks until all
+// hides (focus restoration, selector close latches) have run on commandLoop.
+func (t *TUI) HideAllOverlaysSync() {
+	t.ApplySync(func() { t.hideOverlaysMatching(func(OverlayOptions) bool { return true }) })
+}
+
+// HideCapturingOverlaysSync hides only input-capturing overlays, preserving
+// non-capturing overlays such as a released review pager.
+func (t *TUI) HideCapturingOverlaysSync() {
+	t.ApplySync(func() {
+		t.hideOverlaysMatching(func(o OverlayOptions) bool { return o.CaptureInput })
+	})
+}
+
+func (t *TUI) hideOverlaysMatching(match func(OverlayOptions) bool) {
+	t.overlayMu.RLock()
+	snap := append([]*overlayEntry(nil), t.overlayStack...)
+	t.overlayMu.RUnlock()
+	for i := len(snap) - 1; i >= 0; i-- {
+		t.overlayMu.RLock()
+		opts := snap[i].opts
+		t.overlayMu.RUnlock()
+		if match(opts) {
+			t.hideOverlay(snap[i])
+		}
+	}
+	t.syncFocus()
 }
 
 // Start enters raw mode, sizes the terminal, and renders the first frame.
@@ -679,11 +784,17 @@ func (t *TUI) buildSnapshot() *Scene {
 // production state mutations MUST go through Apply so the commandLoop stays
 // the sole owner (commandLoop).
 func (t *TUI) Apply(cmd func()) {
-	if t.loopsRunning.Load() {
-		t.cmds <- cmd
+	if !t.loopsRunning.Load() {
+		cmd()
 		return
 	}
-	cmd()
+	// Re-entrancy: running from commandLoop must execute inline — enqueuing
+	// self-deadlocks on a full inbox and inverts FIFO order behind queued keys.
+	if t.loopGoroutine.Load() == goroutineID() {
+		cmd()
+		return
+	}
+	t.cmds <- cmd
 }
 
 // ApplySync submits a Command to the commandLoop and blocks until the loop has

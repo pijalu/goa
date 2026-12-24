@@ -38,7 +38,7 @@ func (a *App) updateOrchInputPrompt() {
 	}
 	// A pending main-input request owns the editor title; do not clobber it
 	// with the steer prompt on every orchestration event. The title is
-	// restored by clearMainInputRequest.
+	// restored by clearMainInputRequestOnLoop.
 	if a.pendingInput != nil {
 		return
 	}

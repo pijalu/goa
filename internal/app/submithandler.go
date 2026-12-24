@@ -19,35 +19,43 @@ import (
 
 func (a *App) makeSubmitHandler(engine *tui.TUI, chat *tui.ChatViewport) func(string) {
 	return func(text string) {
-		text = strings.TrimSpace(text)
-		if text == "" {
-			if a.pendingInput != nil {
-				a.cancelPendingMainInput()
-				engine.RequestRender()
-				return
-			}
-			engine.RequestRender()
-			return
-		}
-
-		// Record in per-session input history before routing
-		a.recordInputHistory(text)
-
-		if a.handlePendingMainInput(text) {
-			return
-		}
-
-		if strings.HasPrefix(text, "!") {
-			a.handleBangCommand(engine, chat, text)
-			return
-		}
-
-		if a.routeSteering(engine, chat, text) {
-			return
-		}
-
-		a.dispatchUserSubmit(engine, chat, text)
+		a.handleUserSubmitText(engine, chat, text)
 	}
+}
+
+func (a *App) handleUserSubmitText(engine *tui.TUI, chat *tui.ChatViewport, text string) {
+	text = strings.TrimSpace(text)
+	// A pending main-input prompt owns Enter — including empty "" submits
+	// (e.g. clearing a team description). Handle it before the empty-text
+	// branch and before recording input history so "" is never recorded.
+	if a.pendingInput != nil {
+		a.handlePendingMainInput(text)
+		if engine != nil {
+			engine.RequestRender()
+		}
+		return
+	}
+	if text == "" {
+		if engine != nil {
+			engine.RequestRender()
+		}
+		return
+	}
+
+	// Record in per-session input history before routing
+	a.recordInputHistory(text)
+
+	if a.handlePendingMainInput(text) {
+		return
+	}
+	if strings.HasPrefix(text, "!") {
+		a.handleBangCommand(engine, chat, text)
+		return
+	}
+	if a.routeSteering(engine, chat, text) {
+		return
+	}
+	a.dispatchUserSubmit(engine, chat, text)
 }
 
 // routeSteering checks the command, active-delegation, workflow, orchestrator,
@@ -128,21 +136,30 @@ func (a *App) maybeSteerCommand(engine *tui.TUI, chat *tui.ChatViewport, text st
 }
 
 // handlePendingMainInput consumes a value for a command that is waiting on
-// the main input line. It returns true when the input was handled.
+// the main input line (including an empty "" submission). It returns true when
+// the input was handled.
 //
-// The pending request captures the next non-empty submission as its value.
 // A slash-prefixed string is NOT treated as cancellation, because the value
 // (e.g. a goal objective) may legitimately start with "/" (file paths, etc.).
-// Empty input cancels via Editor.submit's early return; the prompt text also
-// documents "empty to cancel".
+// Cancellation is exclusively Esc / Ctrl+C (onCancel). The pending request is
+// consumed and editor state restored BEFORE onSubmit runs, so a re-entrant
+// onSubmit that opens another prompt or selector is never clobbered.
 func (a *App) handlePendingMainInput(text string) bool {
 	if a.pendingInput == nil {
 		return false
 	}
-	onSubmit := a.pendingInput.onSubmit
-	a.clearMainInputRequest()
-	onSubmit(text)
-	return true
+	handled := false
+	a.runOnLoopSync(func() {
+		if a.pendingInput == nil {
+			return
+		}
+		req := a.clearMainInputRequestOnLoop()
+		handled = true
+		if req.onSubmit != nil {
+			req.onSubmit(text)
+		}
+	})
+	return handled
 }
 
 // dispatchUserSubmit routes a normal user submission to either a slash command

@@ -214,7 +214,7 @@ func (e *Editor) renderEditorFrame(layout editorLayout, width int) []string {
 	result := []string{e.renderTopBorder(width)}
 
 	for i := layout.dispStart; i < layout.dispEnd; i++ {
-		hasCursor := e.focused && (i-layout.dispStart) == layout.translatedLine
+		hasCursor := e.focused.Load() && (i-layout.dispStart) == layout.translatedLine
 		result = append(result, e.renderContentLine(layout.chunks[i].Text, hasCursor, layout.cursorOffset))
 	}
 
@@ -245,7 +245,7 @@ func (e *Editor) renderBottomBorder(layout editorLayout, width int) string {
 // canvas height is constant (see PopupRenderer rationale). Returns nil when no
 // popup is active.
 func (e *Editor) PopupLines(width int) []string {
-	if !e.focused || !e.compState.Active() {
+	if !e.focused.Load() || !e.compState.Active() {
 		return nil
 	}
 	return e.renderAutoComp(width)
@@ -659,12 +659,12 @@ func simulateWordWrap(runes []rune, words []wordInfo, offset, width int) (visLin
 
 // Focused returns focus state.
 func (e *Editor) Focused() bool {
-	return e.focused
+	return e.focused.Load()
 }
 
 // SetFocused sets focus state.
 func (e *Editor) SetFocused(f bool) {
-	e.focused = f
+	e.focused.Store(f)
 }
 
 // Invalidate is a no-op.

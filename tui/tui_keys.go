@@ -109,11 +109,16 @@ func (t *TUI) handleDeleteLastKeys(key string, focused Component) bool {
 	return false
 }
 
-// handleCtrlC clears the focused input when it has content; otherwise it stops
-// the TUI.
+// handleCtrlC cancels an active main-input prompt when the host reports one,
+// otherwise clears the focused input when it has content, otherwise stops the
+// TUI. OnCancelInputRequest returns false when no prompt is pending.
 func (t *TUI) handleCtrlC(key string, focused Component) bool {
 	if !matchesKey(key, KeyCtrlC) {
 		return false
+	}
+	if _, ok := focused.(*Editor); ok && t.OnCancelInputRequest != nil && t.OnCancelInputRequest() {
+		t.RequestRender()
+		return true
 	}
 	if ed, ok := focused.(*Editor); ok && ed.Text() != "" {
 		ed.Clear()

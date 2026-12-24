@@ -135,20 +135,9 @@ func (t *TUI) showSelector(title string, items []SelectorItem, currentValue stri
 		Height:       h,
 	}
 	handle := t.ShowOverlay(sel, opts)
-	// Track the live selector overlay so hosts can update its items in
-	// place (B56); clear the tracking when the picker closes. Runs on the
-	// commandLoop via the overlay path.
-	t.overlayMu.Lock()
-	t.activeSelector = sel
-	t.overlayMu.Unlock()
-	sel.SetDone(func() {
-		t.overlayMu.Lock()
-		if t.activeSelector == sel {
-			t.activeSelector = nil
-		}
-		t.overlayMu.Unlock()
-		handle.Hide()
-	})
+	// activeSelector is maintained by addOverlayLocked/hideOverlay on the
+	// commandLoop so programmatic hides and stacked selectors stay coherent.
+	sel.SetDone(func() { handle.Hide() })
 	return sel, result
 }
 
@@ -159,6 +148,20 @@ func (t *TUI) ActiveSelector() *Selector {
 	t.overlayMu.RLock()
 	defer t.overlayMu.RUnlock()
 	return t.activeSelector
+}
+
+// SelectorForChannel returns the live *Selector on the overlay stack whose
+// result channel is ch, or nil when ch is not a TUI selector result channel.
+// Safe from any goroutine (guarded by overlayMu).
+func (t *TUI) SelectorForChannel(ch <-chan string) *Selector {
+	t.overlayMu.RLock()
+	defer t.overlayMu.RUnlock()
+	for i := len(t.overlayStack) - 1; i >= 0; i-- {
+		if s, ok := t.overlayStack[i].comp.(*Selector); ok && s.result == ch {
+			return s
+		}
+	}
+	return nil
 }
 
 // ShowInput displays a single-line input prompt as an overlay.

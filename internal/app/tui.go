@@ -253,17 +253,17 @@ func (a *App) attachInputHandlers(inp *tui.Editor, engine *tui.TUI) {
 	}
 }
 
-// handleEscape is a HARD STOP for running work — it never stops or exits goa
-// (never calls TUI.Stop). It cancels main/orchestrator turns, drops queued
-// orchestrator steering, restores main steering text, clears chrome, and cleans
-// up PTYs/background processes.
+// handleEscape cancels an active main-input prompt ONLY (restoring prior draft
+// and title) and returns without interrupting work. With no prompt pending it
+// is a HARD STOP for running work — it never stops or exits goa (never calls
+// TUI.Stop): it cancels main/orchestrator turns, drops queued orchestrator
+// steering, restores main steering text, clears chrome, and cleans up
+// PTYs/background processes.
 func (a *App) handleEscape() {
+	if a.cancelPendingMainInput() {
+		return
+	}
 	subs := a.subs
-	// ESC also cancels an active main-input request (clarify custom answer,
-	// /goal objective prompt, …): the request's onCancel delivers its cancel
-	// result before the interrupt sequence below tears the turn down. No-op
-	// (returns false) when no request is pending.
-	a.cancelPendingMainInput()
 	if a.commandCancel != nil {
 		a.commandCancel()
 	}

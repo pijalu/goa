@@ -90,7 +90,11 @@ func wireInteractiveCallbacks(ctx *core.Context, subs *subsystems, app *App) {
 	// selector mutation.
 	ctx.UpdateSelectorItemsFunc = func(items []tui.SelectorItem) {
 		app.apply(func() {
-			if sel := subs.tuiEngine.ActiveSelector(); sel != nil {
+			sel := app.selectorCallbackTarget
+			if sel == nil || sel.IsClosed() {
+				sel = subs.tuiEngine.ActiveSelector()
+			}
+			if sel != nil && !sel.IsClosed() {
 				sel.UpdateItems(items)
 			}
 		})
@@ -136,20 +140,7 @@ func wireInteractiveCallbacks(ctx *core.Context, subs *subsystems, app *App) {
 // prompts, main-input requests, and editor text prefill (used by /fork to
 // stage the selected message for edit + resend).
 func wireInputCallbacks(ctx *core.Context, subs *subsystems, app *App) {
-	ctx.ShowInputFunc = func(prompt, current string, onSubmit func(string, bool)) {
-		if inp := subs.getInput(); inp != nil {
-			inp.SetText(current)
-		}
-		app.requestMainInputWithCancel(prompt, func(text string) {
-			if onSubmit != nil {
-				onSubmit(text, true)
-			}
-		}, func() {
-			if onSubmit != nil {
-				onSubmit("", false)
-			}
-		})
-	}
+	ctx.ShowInputFunc = makeShowInputFunc(subs, app)
 	ctx.RequestMainInput = func(prompt string, onSubmit func(string)) {
 		app.requestMainInput(prompt, onSubmit)
 	}
@@ -162,25 +153,103 @@ func wireInputCallbacks(ctx *core.Context, subs *subsystems, app *App) {
 	}
 }
 
-// deliverSelectorEmits pumps a selector's result channel into the menu
-// callback on the command loop (app.apply). Plain pickers deliver exactly
-// one emit — the value (or "" on cancel) — and stop. Sticky pickers (B56)
-// emit once per confirmation and finally emit "" when the overlay closes
-// (Escape or a CloseOnSelect row); every emit is delivered, the close emit
-// as ("", false) — the cancel contract shared with plain pickers, and the
-// call that runs the menu's back().
-func deliverSelectorEmits(app *App, ch <-chan string, onSelected func(string, bool), sticky bool) {
-	go func() {
-		for {
-			selected := <-ch
-			if onSelected != nil {
-				app.apply(func() { onSelected(selected, selected != "") })
-			}
-			if !sticky || selected == "" {
-				return
-			}
+// makeShowInputFunc builds ctx.ShowInputFunc: opens a modal main-input prompt
+// on the command loop with zero selector overlays on screen.
+func makeShowInputFunc(subs *subsystems, app *App) func(string, string, func(string, bool)) {
+	return func(prompt, current string, onSubmit func(string, bool)) {
+		if subs.tuiEngine != nil {
+			subs.tuiEngine.ApplySync(func() {
+				runShowInputPrompt(subs, app, prompt, current, onSubmit)
+			})
+			return
 		}
-	}()
+		runShowInputPrompt(subs, app, prompt, current, onSubmit)
+	}
+}
+
+func runShowInputPrompt(subs *subsystems, app *App, prompt, current string, onSubmit func(string, bool)) {
+	if subs.tuiEngine != nil {
+		subs.tuiEngine.HideAllOverlaysSync()
+	}
+	// requestMainInputWithCancel saves the pre-prompt draft/title and cancels
+	// any prior prompt; prefill `current` AFTER it so prefill is never
+	// mistaken for the user's pre-prompt draft.
+	app.requestMainInputWithCancel(prompt,
+		func(text string) { emitShowInputResult(onSubmit, text, true) },
+		func() { emitShowInputResult(onSubmit, "", false) })
+	if subs.tuiEngine != nil {
+		subs.tuiEngine.HideAllOverlaysSync()
+	}
+	if inp := subs.getInput(); inp != nil {
+		inp.SetText(current)
+		inp.SetPromptInputMode(true)
+	}
+	if subs.tuiEngine != nil {
+		subs.tuiEngine.RequestRender()
+	}
+}
+
+func emitShowInputResult(onSubmit func(string, bool), text string, ok bool) {
+	if onSubmit != nil {
+		onSubmit(text, ok)
+	}
+}
+
+// deliverSelectorEmits delivers a selector's emits to onSelected on the
+// commandLoop. For a live TUI selector it installs a synchronous commandLoop
+// emit hook (no pump goroutine to leak, overlay already detached before the
+// callback runs, no trailing ("", false) after a CloseOnSelect row and no
+// spurious cancel callback on programmatic hide). For plain channels without
+// a Selector instance it pumps ch on a goroutine until closed or a plain
+// selector's single emit.
+func deliverSelectorEmits(app *App, ch <-chan string, onSelected func(string, bool), sticky bool) {
+	var sel *tui.Selector
+	if app != nil && app.subs != nil && app.subs.tuiEngine != nil {
+		sel = app.subs.tuiEngine.SelectorForChannel(ch)
+	}
+	deliver := makeSelectorDeliverer(app, sel, onSelected)
+	if sel != nil {
+		sel.SetEmitHook(func(value string, _ bool) { deliver(value) })
+		return
+	}
+	go pumpSelectorChannel(ch, deliver, sticky)
+}
+
+func makeSelectorDeliverer(app *App, sel *tui.Selector, onSelected func(string, bool)) func(string) {
+	return func(value string) {
+		if onSelected == nil {
+			return
+		}
+		if app == nil {
+			invokeSelectorCallback(nil, nil, onSelected, value)
+			return
+		}
+		app.apply(func() { invokeSelectorCallback(app, sel, onSelected, value) })
+	}
+}
+
+func invokeSelectorCallback(app *App, sel *tui.Selector, onSelected func(string, bool), value string) {
+	if app == nil {
+		onSelected(value, value != "")
+		return
+	}
+	prev := app.selectorCallbackTarget
+	app.selectorCallbackTarget = sel
+	defer func() { app.selectorCallbackTarget = prev }()
+	onSelected(value, value != "")
+}
+
+func pumpSelectorChannel(ch <-chan string, deliver func(string), sticky bool) {
+	for {
+		selected, ok := <-ch
+		if !ok {
+			return
+		}
+		deliver(selected)
+		if !sticky || selected == "" {
+			return
+		}
+	}
 }
 
 // wireAsyncSelectCallback wires Context.SelectOptionAsyncFunc: it shows a

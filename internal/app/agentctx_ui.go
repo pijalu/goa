@@ -33,7 +33,7 @@ func (a *App) refreshAgentCtxChrome() {
 //   - otherwise                 → no title (plain prompt)
 //
 // A pending main-input request owns the title; like updateOrchInputPrompt we
-// never clobber it (clearMainInputRequest restores the steer label).
+// never clobber it (clearMainInputRequestOnLoop restores the steer label).
 func (a *App) updateAgentCtxPrompt() {
 	inp := a.subs.getInput()
 	if inp == nil || a.pendingInput != nil {

@@ -7,6 +7,7 @@ package tui
 import (
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -122,6 +123,16 @@ type Selector struct {
 	// (Esc/CtrlC, emit "") always closes. Plain selectors (sticky=false)
 	// close on every emit — unchanged behavior.
 	sticky bool
+
+	// closeCh is closed exactly once when the selector closes (selection that
+	// closes the picker, cancel, or programmatic overlay hide). result is NEVER
+	// closed: callers may share or inspect it after close.
+	closeCh  chan struct{}
+	closed   atomic.Bool
+	doneOnce sync.Once
+	// emitHook, when set by deliverSelectorEmits on commandLoop, receives emits
+	// synchronously on commandLoop instead of relying on a channel pump.
+	emitHook func(value string, closes bool)
 }
 
 // NewSelector creates a Selector. Items are sorted alphabetically by Label
@@ -142,6 +153,7 @@ func NewSelector(title string, items []SelectorItem, currentValue string, result
 		selected:     findItemIndex(sorted, currentValue),
 		currentValue: currentValue,
 		result:       result,
+		closeCh:      make(chan struct{}),
 	}
 	return s
 }
@@ -281,6 +293,9 @@ func findItemIndex(items []SelectorItem, value string) int {
 // commandLoop (sole owner); emit runs inline after the state mutation in the
 // same step — there is no lock to release first.
 func (s *Selector) HandleInput(data string) {
+	if s.closed.Load() {
+		return
+	}
 	emitVal := s.dispatchInput(data)
 	if emitVal != nil {
 		s.emit(*emitVal)
@@ -581,12 +596,64 @@ func (s *Selector) applyFilter() {
 }
 
 func (s *Selector) emit(value string) {
-	if s.done != nil && s.closesOn(value) {
-		s.done()
+	if s.closed.Load() {
+		return
+	}
+	closes := s.closesOn(value)
+	if s.emitHook != nil {
+		if closes {
+			// Latch closed and detach the overlay BEFORE the callback runs so
+			// it opens onto an empty overlay stack and burst keys never reach
+			// this closing selector.
+			s.closeWithDone()
+		}
+		s.emitHook(value, closes)
+		return
 	}
 	select {
 	case s.result <- value:
 	default:
+	}
+	// Bare NewSelector widgets without a host done() hook (e.g. hotkey-driven
+	// pickers driven directly via HandleInput in tests) emit command strings on
+	// result and stay open until explicitly closed (markClosed/hideOverlay).
+	// Overlay-hosted selectors always have done set via ShowSelector/SetDone.
+	if closes && s.done != nil {
+		s.closeWithDone()
+	}
+}
+
+// SetEmitHook installs a synchronous commandLoop emit listener (host delivery).
+func (s *Selector) SetEmitHook(fn func(value string, closes bool)) { s.emitHook = fn }
+
+// Closed returns a channel closed once this selector can no longer emit.
+func (s *Selector) Closed() <-chan struct{} { return s.closeCh }
+
+// IsClosed reports whether this selector has closed (and ignores input/emit).
+func (s *Selector) IsClosed() bool { return s.closed.Load() }
+
+// markClosed latches the closed state once and reports whether this call won
+// the transition. Never invokes done(), so it is safe from hideOverlay.
+func (s *Selector) markClosed() bool {
+	if !s.closed.CompareAndSwap(false, true) {
+		return false
+	}
+	s.stopAnimation()
+	if s.closeCh != nil {
+		close(s.closeCh)
+	}
+	return true
+}
+
+// closeWithDone closes the selector and runs done() at most once, outside any
+// non-reentrant lock so done() hiding the overlay cannot deadlock.
+func (s *Selector) closeWithDone() {
+	if s.markClosed() {
+		s.doneOnce.Do(func() {
+			if s.done != nil {
+				s.done()
+			}
+		})
 	}
 }
 

@@ -28,10 +28,16 @@ func NewFocusStack(base Component) *FocusStack {
 	return &FocusStack{stack: []Component{base}}
 }
 
-// Push makes c the input target, above the current top. Returns the previous
-// top so callers can restore it explicitly if needed (rare).
+// Push makes c the input target, above the current top. Any prior occurrence
+// of c is removed first so the stack never holds duplicates and Pop restores
+// the remaining stack coherently. Returns the previous top.
 func (f *FocusStack) Push(c Component) Component {
 	prev := f.topLocked()
+	for i := len(f.stack) - 1; i >= 0; i-- {
+		if f.stack[i] == c {
+			f.stack = append(f.stack[:i], f.stack[i+1:]...)
+		}
+	}
 	f.stack = append(f.stack, c)
 	return prev
 }

@@ -100,7 +100,12 @@ type Editor struct {
 	onSubmit func(string)
 	OnEscape func()
 
-	focused bool
+	// promptInputMode is set by the host while a main-input prompt owns the
+	// editor: Enter submits once (including an empty "" value to clear) and
+	// resets the flag so normal chat empty Enter stays a no-op.
+	promptInputMode bool
+
+	focused atomic.Bool
 	kb      *KeybindingsManager
 
 	// Jump mode (Ctrl+]/Ctrl+Alt+]) for character navigation
@@ -171,6 +176,14 @@ func NewEditor() *Editor {
 func (e *Editor) SetOnSubmit(fn func(string)) {
 	e.onSubmit = fn
 }
+
+// SetPromptInputMode enables or disables one-shot prompt submission on Enter.
+func (e *Editor) SetPromptInputMode(active bool) {
+	e.promptInputMode = active
+}
+
+// PromptInputMode reports whether one-shot prompt submission is active.
+func (e *Editor) PromptInputMode() bool { return e.promptInputMode }
 
 // SetCompleter sets the tab completion provider.
 func (e *Editor) SetCompleter(c Completer) {

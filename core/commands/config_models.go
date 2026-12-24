@@ -53,14 +53,15 @@ func (m *configMenu) selectModelPageForProviderFull(title, current string, onSel
 	baseLen := len(m.history)
 	m.current = func() { m.selectModelPageForProviderFull(title, current, onSelected, providerID) }
 	items := configuredModelPickerItems(m.ctx.Config)
-	m.ctx.SelectOption(title, items, current, func(selected string, ok bool) {
+	m.selectPage(title, items, current, func(selected string, ok bool) {
 		if !ok {
 			m.back()
 			return
 		}
 		if selected != "__other__" {
-			m.returnTo(baseLen)
-			onSelected(selected, providerIDForModel(m.ctx.Config, selected))
+			m.finishChildSelection(baseLen, func() {
+				onSelected(selected, providerIDForModel(m.ctx.Config, selected))
+			})
 			return
 		}
 		m.open(func() { m.promptOtherModelFull(onSelected, baseLen, providerID) })
@@ -150,10 +151,12 @@ func (m *configMenu) configuredModelItems() []tui.SelectorItem {
 }
 
 func (m *configMenu) promptOtherModelFull(onSelected func(string, string), baseLen int, knownProviderID string) {
+	m.current = func() { m.promptOtherModelFull(onSelected, baseLen, knownProviderID) }
 	// If the caller already selected a provider (knownProviderID), skip the
-	// provider selection step and go straight to model resolution.
+	// provider selection step and go straight to model resolution. Skipped
+	// choosers use replace so Esc from the next page never lands on a skipped step.
 	if knownProviderID != "" {
-		m.open(func() { m.resolveModelFull(knownProviderID, "", onSelected, baseLen) })
+		m.replace(func() { m.resolveModelFull(knownProviderID, "", onSelected, baseLen) })
 		return
 	}
 	providers := configuredProviderItems(m.ctx.Config)
@@ -163,10 +166,10 @@ func (m *configMenu) promptOtherModelFull(onSelected func(string, string), baseL
 		return
 	}
 	if len(providers) == 1 {
-		m.open(func() { m.resolveModelFull(providers[0].Value, "", onSelected, baseLen) })
+		m.replace(func() { m.resolveModelFull(providers[0].Value, "", onSelected, baseLen) })
 		return
 	}
-	m.ctx.SelectOption("Select provider:", providers, "", func(providerID string, ok bool) {
+	m.selectPage("Select provider:", providers, "", func(providerID string, ok bool) {
 		if !ok || providerID == "" {
 			m.back()
 			return
@@ -178,18 +181,18 @@ func (m *configMenu) promptOtherModelFull(onSelected func(string, string), baseL
 const modelCacheTTL = 5 * time.Minute
 
 func (m *configMenu) resolveModelFull(providerID, modelName string, onSelected func(string, string), baseLen int) {
+	m.current = func() { m.resolveModelFull(providerID, modelName, onSelected, baseLen) }
 	models := modelListForProvider(m.ctx, providerID)
 	if len(models) == 0 {
 		if modelName != "" {
-			m.returnTo(baseLen)
-			onSelected(modelName, providerID)
+			m.finishChildSelection(baseLen, func() { onSelected(modelName, providerID) })
 			return
 		}
-		m.open(func() { m.promptCustomModelFull(onSelected, baseLen, providerID) })
+		m.replace(func() { m.promptCustomModelFull(onSelected, baseLen, providerID) })
 		return
 	}
 	items := providerModelChoiceItems(m.ctx.Config, models, providerID)
-	m.ctx.SelectOption("Select model:", items, modelName, func(selected string, ok bool) {
+	m.selectPage("Select model:", items, modelName, func(selected string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -198,8 +201,7 @@ func (m *configMenu) resolveModelFull(providerID, modelName string, onSelected f
 			m.open(func() { m.promptCustomModelFull(onSelected, baseLen, providerID) })
 			return
 		}
-		m.returnTo(baseLen)
-		onSelected(selected, providerID)
+		m.finishChildSelection(baseLen, func() { onSelected(selected, providerID) })
 	})
 }
 
@@ -228,13 +230,13 @@ func providerModelChoiceItems(cfg *config.Config, models []provider.ModelInfo, p
 // promptCustomModelFull reports the provider chosen upstream in the flow so
 // even a free-typed model string keeps its provider binding (Bug B).
 func (m *configMenu) promptCustomModelFull(onSelected func(string, string), baseLen int, providerID string) {
-	m.ctx.ShowInput("Model string:", "", func(value string, ok bool) {
+	m.current = func() { m.promptCustomModelFull(onSelected, baseLen, providerID) }
+	m.showPrompt("Model string:", "", func(value string, ok bool) {
 		if !ok {
 			m.back()
 			return
 		}
-		m.returnTo(baseLen)
-		onSelected(value, providerID)
+		m.finishChildSelection(baseLen, func() { onSelected(value, providerID) })
 	})
 }
 
@@ -284,7 +286,7 @@ func (m *configMenu) runAddModel() {
 		m.back()
 		return
 	}
-	m.ctx.SelectOption("Select provider for new model:", providers, "", func(providerID string, ok bool) {
+	m.selectPage("Select provider for new model:", providers, "", func(providerID string, ok bool) {
 		if !ok || providerID == "" {
 			m.back()
 			return
@@ -298,6 +300,8 @@ func (m *configMenu) runAddModel() {
 	})
 }
 
+// addModel persists a new model and flashes; navigation is owned by callers
+// (e.g. finishChildSelection) so pages never render twice.
 func (m *configMenu) addModel(providerID, modelID, modelName string) {
 	cfg := m.ctx.Config
 	cfg.Models = append(cfg.Models, config.ModelConfig{
@@ -312,7 +316,6 @@ func (m *configMenu) addModel(providerID, modelID, modelName string) {
 	})
 	m.saveProvidersAndModels()
 	m.flash(fmt.Sprintf("Model %q added.", modelID))
-	m.settingModels()
 }
 
 func (m *configMenu) runSetActiveModel() {

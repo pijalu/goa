@@ -702,13 +702,11 @@ func runTeamModeClearLegProduction(t *testing.T, sc *uiScenario, env *teamInheri
 	assertMemberInheritOption(t, snapshotInhScreenViaSync(sc), "inherit: all pool tools", false)
 
 	// Escape delivers ok=false via deliverSelectorEmits and preserves Mode.
-	inhSendKey(sc, tui.KeyEscape)
-	inhWaitScreen(t, sc, "back on team detail after Escape", func(s inhScreen) bool {
-		return inhTitleVisible(s, "Edit team qa-pair:") && memberCompanionMode(env.cfg) == "code"
-	})
-	if got := env.reloadCompanion(t).Mode; got != "code" {
-		t.Fatalf("Escape changed persisted companion Mode to %q, want code", got)
-	}
+	// MG1 fix: Member mode: was opened from member detail via m.open, so one Esc
+	// must land on its exact opener (Edit qa-pair.companion:), never skipping
+	// member detail straight to Edit team qa-pair: via a stale history entry.
+	expectModePickerEscapeToMemberDetail(t, sc, env, "mode picker before clear", "code")
+	escapeMemberDetailToTeamDetail(t, sc, "mode picker before clear")
 
 	// Re-open member detail -> Mode -> (inherit) via Enter (SendKey).
 	openMemberFieldPickerFromTeamDetail(t, sc, film)
@@ -726,9 +724,34 @@ func runTeamModeClearLegProduction(t *testing.T, sc *uiScenario, env *teamInheri
 	// Reopen Mode picker while inherited: (inherit) must now render ✓.
 	openMemberFieldPicker(t, sc, film, "Mode", "Member mode:", "teams/08-mode-picker-check-on-inherit")
 	assertMemberInheritOption(t, snapshotInhScreenViaSync(sc), "inherit: all pool tools", true)
-	inhSendKey(sc, tui.KeyEscape)
-	inhWaitScreen(t, sc, "after mode picker escape", func(s inhScreen) bool { return inhTitleVisible(s, "Edit team qa-pair:") })
+	expectModePickerEscapeToMemberDetail(t, sc, env, "mode picker after clear", "")
+	escapeMemberDetailToTeamDetail(t, sc, "mode picker after clear")
 	openMemberFieldPickerFromTeamDetail(t, sc, film)
+}
+
+func expectModePickerEscapeToMemberDetail(t *testing.T, sc *uiScenario, env *teamInheritEnv, what, wantMode string) {
+	t.Helper()
+	inhSendKey(sc, tui.KeyEscape)
+	inhWaitScreen(t, sc, what+": back on member detail after Escape", func(s inhScreen) bool {
+		return inhTitleVisible(s, "Edit qa-pair.companion:") && memberCompanionMode(env.cfg) == wantMode
+	})
+	if got := env.reloadCompanion(t).Mode; got != wantMode {
+		t.Fatalf("%s: Escape changed persisted companion Mode to %q, want %q", what, got, wantMode)
+	}
+}
+
+func escapeMemberDetailToTeamDetail(t *testing.T, sc *uiScenario, what string) {
+	t.Helper()
+	// Member detail's exact parent is the members list (pushed by m.open in MG1),
+	// and the members list's parent is team detail — one page per Escape.
+	inhSendKey(sc, tui.KeyEscape)
+	inhWaitScreen(t, sc, what+": back on members list after member-detail Escape", func(s inhScreen) bool {
+		return inhTitleVisible(s, "Members of qa-pair:")
+	})
+	inhSendKey(sc, tui.KeyEscape)
+	inhWaitScreen(t, sc, what+": back on team detail after members-list Escape", func(s inhScreen) bool {
+		return inhTitleVisible(s, "Edit team qa-pair:")
+	})
 }
 
 func runTeamThinkingClearLegProduction(t *testing.T, sc *uiScenario, env *teamInheritEnv, film *tui.Filmstrip) {

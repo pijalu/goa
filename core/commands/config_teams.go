@@ -62,7 +62,7 @@ func (m *configMenu) openTeams() {
 	m.current = m.openTeams
 	cfg := m.ctx.Config
 	items := []tui.SelectorItem{
-		{Value: "__add__", Label: "— add team —", Description: "define a new team (wizard)"},
+		{Value: "__add__", Label: "— add team —", Description: "define a new team (wizard)", PreserveOrder: true},
 	}
 	for _, name := range cfg.TeamNames() {
 		def := cfg.Teams.Definitions[name]
@@ -70,10 +70,10 @@ func (m *configMenu) openTeams() {
 		if cfg.Teams.Active == name {
 			desc += " · active"
 		}
-		items = append(items, tui.SelectorItem{Value: name, Label: name, Description: desc})
+		items = append(items, tui.SelectorItem{Value: name, Label: name, Description: desc, PreserveOrder: true})
 	}
-	items = append(items, tui.SelectorItem{Value: "active", Label: "Active team", Description: orNone(cfg.Teams.Active)})
-	m.ctx.SelectOption("Teams:", items, "", func(selected string, ok bool) {
+	items = append(items, tui.SelectorItem{Value: "active", Label: "Active team", Description: orNone(cfg.Teams.Active), PreserveOrder: true})
+	m.selectPage("Teams:", items, "", func(selected string, ok bool) {
 		if !ok || selected == "" {
 			m.back()
 			return
@@ -117,7 +117,7 @@ func (m *configMenu) openTeamsActive() {
 		def := cfg.Teams.Definitions[name]
 		items = append(items, tui.SelectorItem{Value: name, Label: name, Description: teamOneLiner(def)})
 	}
-	m.ctx.SelectOption("Active team:", items, cfg.Teams.Active, func(selected string, ok bool) {
+	m.selectPage("Active team:", items, cfg.Teams.Active, func(selected string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -131,19 +131,19 @@ func (m *configMenu) openTeamsActive() {
 			if selected == "" {
 				if err := tm.Deactivate(); err != nil {
 					m.flash("Cannot deactivate team: " + err.Error())
-					m.openTeams()
+					m.backOr(m.openTeams)
 					return
 				}
 			} else if err := tm.Activate(selected); err != nil {
 				m.flash("Cannot activate team " + selected + ": " + err.Error())
-				m.openTeams()
+				m.backOr(m.openTeams)
 				return
 			}
 		}
 		cfg.Teams.Active = selected
 		m.saveTeamsActive()
 		m.ctx.FooterRefresh()
-		m.openTeams()
+		m.backOr(m.openTeams)
 	})
 }
 
@@ -163,7 +163,7 @@ func (m *configMenu) openTeamDetail(name string) {
 			Value: "gates", Label: "Gated triggers", Description: fmt.Sprintf("%s (quorum: %s)", strings.Join(def.ReviewGates.Triggers, ","), def.EffectiveQuorum()),
 		})
 	}
-	m.ctx.SelectOption("Edit team "+name+":", items, "", func(field string, ok bool) {
+	m.selectPage("Edit team "+name+":", items, "", func(field string, ok bool) {
 		if !ok || field == "" {
 			m.back()
 			return
@@ -210,7 +210,7 @@ func (m *configMenu) promptTeamField(name, field string) {
 	m.current = func() { m.promptTeamField(name, field) }
 	cfg := m.ctx.Config
 	def := cfg.Teams.Definitions[name]
-	m.ctx.ShowInput("Team "+field+":", def.Description, func(value string, ok bool) {
+	m.showPrompt("Team "+field+":", def.Description, func(value string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -234,7 +234,7 @@ func (m *configMenu) openTeamReviewPolicy(name string) {
 		{Value: config.TeamReviewFramework, Label: "framework", Description: "review after every main turn"},
 		{Value: config.TeamReviewGated, Label: "gated", Description: "review only on defined triggers"},
 	}
-	m.ctx.SelectOption("Review policy:", items, def.EffectiveReview(), func(v string, ok bool) {
+	m.selectPage("Review policy:", items, def.EffectiveReview(), func(v string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -256,14 +256,14 @@ func (m *configMenu) openTeamGates(name string) {
 		{Value: "triggers", Label: "Triggers", Description: strings.Join(def.ReviewGates.Triggers, ",")},
 		{Value: "quorum", Label: "Quorum", Description: def.EffectiveQuorum()},
 	}
-	m.ctx.SelectOption("Gated review:", items, "", func(v string, ok bool) {
+	m.selectPage("Gated review:", items, "", func(v string, ok bool) {
 		if !ok {
 			m.back()
 			return
 		}
 		switch v {
 		case "triggers":
-			m.ctx.ShowInput("Triggers (comma-separated: turn_end,goal_complete,goal_turn,file_commit,run_complete):", strings.Join(def.ReviewGates.Triggers, ","), func(value string, ok bool) {
+			m.showPrompt("Triggers (comma-separated: turn_end,goal_complete,goal_turn,file_commit,run_complete):", strings.Join(def.ReviewGates.Triggers, ","), func(value string, ok bool) {
 				if !ok {
 					m.back()
 					return
@@ -275,7 +275,7 @@ func (m *configMenu) openTeamGates(name string) {
 				m.back()
 			})
 		case "quorum":
-			m.ctx.SelectOption("Quorum:", []tui.SelectorItem{
+			m.selectPage("Quorum:", []tui.SelectorItem{
 				{Value: config.TeamQuorumAll, Label: "all", Description: "every reviewer must PASS"},
 				{Value: config.TeamQuorumAny, Label: "any", Description: "first PASS wins"},
 			}, def.EffectiveQuorum(), func(q string, ok bool) {
@@ -308,16 +308,16 @@ func (m *configMenu) openTeamMembers(name string) {
 		})
 	}
 	items = append(items, tui.SelectorItem{Value: "__add__", Label: "— add member —", Description: "add a member to this team"})
-	m.ctx.SelectOption("Members of "+name+":", items, "", func(v string, ok bool) {
+	m.selectPage("Members of "+name+":", items, "", func(v string, ok bool) {
 		if !ok || v == "" {
 			m.back()
 			return
 		}
 		if v == "__add__" {
-			m.addTeamMember(name)
+			m.open(func() { m.addTeamMember(name) })
 			return
 		}
-		m.openMemberDetail(name, v)
+		m.open(func() { m.openMemberDetail(name, v) })
 	})
 }
 
@@ -405,31 +405,33 @@ func (m *configMenu) openMemberDetail(teamName, member string) {
 		{Value: "role", Label: "Role", Description: role},
 		{Value: "remove", Label: "Remove member", Description: member},
 	}
-	m.ctx.SelectOption(fmt.Sprintf("Edit %s.%s:", teamName, member), items, "", func(field string, ok bool) {
+	m.selectPage(fmt.Sprintf("Edit %s.%s:", teamName, member), items, "", func(field string, ok bool) {
 		if !ok || field == "" {
 			m.back()
 			return
 		}
 		switch field {
 		case "model":
-			m.selectModelPage("Member model:", mem.Model, func(modelID string) {
-				mem.Model = modelID
-				m.saveMember(teamName, member, mem)
+			m.open(func() {
+				m.selectModelPage("Member model:", mem.Model, func(modelID string) {
+					mem.Model = modelID
+					m.saveMember(teamName, member, mem)
+				})
 			})
 		case "mode":
-			m.selectMemberMode(teamName, member, mem)
+			m.open(func() { m.selectMemberMode(teamName, member, mem) })
 		case "thinking":
-			m.selectMemberThinking(teamName, member, mem)
+			m.open(func() { m.selectMemberThinking(teamName, member, mem) })
 		case "role":
-			m.selectMemberRole(teamName, member, mem)
+			m.open(func() { m.selectMemberRole(teamName, member, mem) })
 		case "remove":
-			m.confirmRemoveMember(teamName, member)
+			m.open(func() { m.confirmRemoveMember(teamName, member) })
 		}
 	})
 }
 
-// saveMember writes a member back, persists, marks drift when the edited
-// team is active, and returns to the member detail.
+// saveMember writes a member back, persists, and marks drift when the edited
+// team is active. Navigation is owned by callers so pages render at most once.
 func (m *configMenu) saveMember(teamName, member string, mem config.TeamMember) {
 	cfg := m.ctx.Config
 	def := cfg.Teams.Definitions[teamName]
@@ -437,7 +439,6 @@ func (m *configMenu) saveMember(teamName, member string, mem config.TeamMember) 
 	cfg.Teams.Definitions[teamName] = def
 	m.saveTeamsSection()
 	m.markActiveTeamDrift(teamName)
-	m.openMemberDetail(teamName, member)
 }
 
 // markActiveTeamDrift flags the active team drifted after a definition edit
@@ -514,6 +515,7 @@ func (m *configMenu) memberThinkingInheritValue(cfg *config.Config, def config.T
 // The (inherit) row carries inheritClearValue (never "", which production
 // selector delivery treats as Escape) and maps back to "" on select.
 func (m *configMenu) selectMemberMode(teamName, member string, mem config.TeamMember) {
+	m.current = func() { m.selectMemberMode(teamName, member, mem) }
 	cfg := m.ctx.Config
 	inheritDesc := "inherit: " + m.memberModeInheritValue(cfg, resolvedMemberForEdit(cfg.Teams.Definitions[teamName], member, mem))
 	items := []tui.SelectorItem{{
@@ -534,7 +536,7 @@ func (m *configMenu) selectMemberMode(teamName, member string, mem config.TeamMe
 	if current == "" {
 		current = inheritClearValue
 	}
-	m.ctx.SelectOption("Member mode:", items, current, func(v string, ok bool) {
+	m.selectPage("Member mode:", items, current, func(v string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -544,11 +546,13 @@ func (m *configMenu) selectMemberMode(teamName, member string, mem config.TeamMe
 		}
 		mem.Mode = v
 		m.saveMember(teamName, member, mem)
+		m.back()
 	})
 }
 
 // selectMemberThinking picks a thinking level (or inherit via inheritClearValue).
 func (m *configMenu) selectMemberThinking(teamName, member string, mem config.TeamMember) {
+	m.current = func() { m.selectMemberThinking(teamName, member, mem) }
 	cfg := m.ctx.Config
 	def := cfg.Teams.Definitions[teamName]
 	inheritDesc := "inherit: " + m.memberThinkingInheritValue(cfg, def, resolvedMemberForEdit(def, member, mem))
@@ -566,7 +570,7 @@ func (m *configMenu) selectMemberThinking(teamName, member string, mem config.Te
 	if current == "" {
 		current = inheritClearValue
 	}
-	m.ctx.SelectOption("Member thinking level:", items, current, func(v string, ok bool) {
+	m.selectPage("Member thinking level:", items, current, func(v string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -576,12 +580,14 @@ func (m *configMenu) selectMemberThinking(teamName, member string, mem config.Te
 		}
 		mem.ThinkingLevel = v
 		m.saveMember(teamName, member, mem)
+		m.back()
 	})
 }
 
 // selectMemberRole picks the role tag; promoting to main demotes the
 // previous main to worker after the write (validation keeps exactly one).
 func (m *configMenu) selectMemberRole(teamName, member string, mem config.TeamMember) {
+	m.current = func() { m.selectMemberRole(teamName, member, mem) }
 	role := mem.Role
 	if role == "" {
 		role = config.TeamRoleWorker
@@ -591,7 +597,7 @@ func (m *configMenu) selectMemberRole(teamName, member string, mem config.TeamMe
 		{Value: config.TeamRoleReviewer, Label: "reviewer", Description: "reviews the main member's output"},
 		{Value: config.TeamRoleWorker, Label: "worker", Description: "delegatable specialist"},
 	}
-	m.ctx.SelectOption("Member role:", items, role, func(v string, ok bool) {
+	m.selectPage("Member role:", items, role, func(v string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -601,6 +607,7 @@ func (m *configMenu) selectMemberRole(teamName, member string, mem config.TeamMe
 		}
 		mem.Role = v
 		m.saveMember(teamName, member, mem)
+		m.back()
 	})
 }
 
@@ -626,7 +633,7 @@ func (m *configMenu) demoteExistingMain(teamName, keepMember string) {
 // addTeamMember prompts for a member name then opens its detail for editing.
 func (m *configMenu) addTeamMember(teamName string) {
 	m.current = func() { m.addTeamMember(teamName) }
-	m.ctx.ShowInput("New member name (e.g. architect, sec-review):", "", func(value string, ok bool) {
+	m.showPrompt("New member name (e.g. architect, sec-review):", "", func(value string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -636,12 +643,12 @@ func (m *configMenu) addTeamMember(teamName string) {
 		def := cfg.Teams.Definitions[teamName]
 		if !config.IsValidMemberName(name) {
 			m.flash("Invalid member name " + name + " — must match [a-z0-9][a-z0-9-]{0,63} (members become pool roles)")
-			m.addTeamMember(teamName)
+			m.replace(func() { m.addTeamMember(teamName) })
 			return
 		}
 		if _, exists := teamMemberByName(def, name); exists {
 			m.flash("Member " + name + " already exists")
-			m.openTeamMembers(teamName)
+			m.backOr(func() { m.openTeamMembers(teamName) })
 			return
 		}
 		// Shorthand teams upgrade to the canonical members map on first add
@@ -664,7 +671,7 @@ func (m *configMenu) addTeamMember(teamName string) {
 		def.Members[name] = config.TeamMember{Role: config.TeamRoleWorker}
 		cfg.Teams.Definitions[teamName] = def
 		m.saveTeamsSection()
-		m.openMemberDetail(teamName, name)
+		m.replace(func() { m.openMemberDetail(teamName, name) })
 	})
 }
 
@@ -677,22 +684,27 @@ func (m *configMenu) confirmRemoveMember(teamName, member string) {
 	mem, _ := teamMemberByName(def, member)
 	if mem.Role == config.TeamRoleMain {
 		m.flash("Cannot remove the main member — promote another member to main first")
-		m.openTeamMembers(teamName)
+		m.backOr(func() { m.openTeamMembers(teamName) })
 		return
 	}
 	items := []tui.SelectorItem{
 		{Value: "yes", Label: "Remove " + member},
 		{Value: "no", Label: "Cancel"},
 	}
-	m.ctx.SelectOption("Remove member "+member+"?", items, "no", func(v string, ok bool) {
+	m.selectPage("Remove member "+member+"?", items, "no", func(v string, ok bool) {
 		if !ok || v != "yes" {
-			m.openTeamMembers(teamName)
+			m.back()
 			return
 		}
 		removeTeamMemberByName(&def, member)
 		cfg.Teams.Definitions[teamName] = def
 		m.saveTeamsSection()
-		m.openTeamMembers(teamName)
+		// Skip the deleted member's detail frame without rendering it, then
+		// pop back to the members list one level up.
+		if len(m.history) > 0 {
+			m.history = m.history[:len(m.history)-1]
+		}
+		m.backOr(func() { m.openTeamMembers(teamName) })
 	})
 }
 
@@ -706,9 +718,9 @@ func (m *configMenu) confirmRemoveTeam(name string) {
 		{Value: "yes", Label: "Remove " + name},
 		{Value: "no", Label: "Cancel"},
 	}
-	m.ctx.SelectOption("Remove team "+name+"?", items, "no", func(v string, ok bool) {
+	m.selectPage("Remove team "+name+"?", items, "no", func(v string, ok bool) {
 		if !ok || v != "yes" {
-			m.openTeamDetail(name)
+			m.backOr(func() { m.openTeamDetail(name) })
 			return
 		}
 		delete(cfg.Teams.Definitions, name)
@@ -717,7 +729,7 @@ func (m *configMenu) confirmRemoveTeam(name string) {
 			m.saveTeamsActive()
 		}
 		m.saveTeamsSection()
-		m.openTeams()
+		m.backToPage(m.openTeams)
 	})
 }
 
@@ -734,7 +746,7 @@ func (m *configMenu) addTeamWizard() {
 // accepts it.
 func (m *configMenu) addTeamWizardPrompt(prefill string) {
 	m.current = m.addTeamWizard
-	m.ctx.ShowInput("New team name (letters, digits, spaces, -, _, .):", prefill, func(name string, ok bool) {
+	m.showPrompt("New team name (letters, digits, spaces, -, _, .):", prefill, func(name string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -745,36 +757,37 @@ func (m *configMenu) addTeamWizardPrompt(prefill string) {
 			slug := config.NormalizeTeamNameSlug(name)
 			if slug != "" && slug != name {
 				m.flash("Invalid team name " + name + " — suggested: " + slug)
-				m.addTeamWizardPrompt(slug)
+				m.replace(func() { m.addTeamWizardPrompt(slug) })
 				return
 			}
 			m.flash("Invalid team name " + name + " — use letters, digits, spaces, -, _, . (start/end alphanumeric)")
-			m.addTeamWizardPrompt("")
+			m.replace(func() { m.addTeamWizardPrompt("") })
 			return
 		}
 		if _, exists := cfg.Teams.Definitions[name]; exists {
 			m.flash("Team " + name + " already exists")
-			m.openTeams()
+			m.backOr(m.openTeams)
 			return
 		}
-		m.wizardMainModel(name)
+		m.open(func() { m.wizardMainModel(name) })
 	})
 }
 
 func (m *configMenu) wizardMainModel(teamName string) {
 	m.selectModelPage("Main member model:", m.ctx.Config.ActiveModel, func(modelID string) {
-		m.wizardReviewPolicy(teamName, modelID)
+		m.open(func() { m.wizardReviewPolicy(teamName, modelID) })
 	})
 }
 
 func (m *configMenu) wizardReviewPolicy(teamName, mainModel string) {
+	m.current = func() { m.wizardReviewPolicy(teamName, mainModel) }
 	items := []tui.SelectorItem{
 		{Value: config.TeamReviewAgent, Label: "agent", Description: "main agent requests reviews"},
 		{Value: config.TeamReviewFramework, Label: "framework", Description: "review every turn"},
 		{Value: config.TeamReviewGated, Label: "gated", Description: "review on triggers only"},
 		{Value: config.TeamReviewOff, Label: "off", Description: "solo team (no reviewer)"},
 	}
-	m.ctx.SelectOption("Review policy:", items, config.TeamReviewAgent, func(policy string, ok bool) {
+	m.selectPage("Review policy:", items, config.TeamReviewAgent, func(policy string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -783,7 +796,7 @@ func (m *configMenu) wizardReviewPolicy(teamName, mainModel string) {
 			m.wizardSave(teamName, mainModel, policy, "")
 			return
 		}
-		m.wizardReviewerModel(teamName, mainModel, policy)
+		m.open(func() { m.wizardReviewerModel(teamName, mainModel, policy) })
 	})
 }
 
@@ -811,5 +824,9 @@ func (m *configMenu) wizardSave(teamName, mainModel, policy, reviewerModel strin
 	}
 	cfg.Teams.Definitions[teamName] = def
 	m.saveTeamsSection()
-	m.openTeamDetail(teamName)
+	if !m.unwindToFunc(m.openTeams) {
+		m.history = nil
+		m.current = nil
+	}
+	m.open(func() { m.openTeamDetail(teamName) })
 }

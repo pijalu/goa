@@ -6,6 +6,7 @@ package commands
 
 import (
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -117,24 +118,56 @@ type configMenu struct {
 	ctx     core.Context
 	current func()
 	history []func()
+	navSeq  uint64 // bumped on every page render so callbacks know a child already rendered
+	pageGen uint64 // bumped on every transition so superseded callbacks are ignored
 }
 
 func newConfigMenu(ctx core.Context) *configMenu {
 	return &configMenu{ctx: ctx}
 }
 
+// sameMenuFunc compares two page closures by code pointer (func values are only
+// comparable to nil in Go). Used to avoid pushing a page onto its own history.
+func sameMenuFunc(a, b func()) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer()
+}
+
 // open pushes the current page onto the history stack and shows next.
+// All bookkeeping happens before next() runs so re-entrant or synchronous
+// callbacks always observe a consistent stack.
 func (m *configMenu) open(next func()) {
-	if m.current != nil {
+	if next == nil {
+		return
+	}
+	if m.current != nil && !sameMenuFunc(m.current, next) {
 		m.history = append(m.history, m.current)
 	}
 	m.current = next
+	m.navSeq++
+	m.pageGen++
 	next()
 }
 
-// back returns to the previous page in the history stack. When there is no
-// previous page, the menu is closed.
+// replace swaps the current page without pushing history (re-prompts and
+// auto-skipped chooser steps) and renders it once.
+func (m *configMenu) replace(next func()) {
+	if next == nil {
+		return
+	}
+	m.current = next
+	m.navSeq++
+	m.pageGen++
+	next()
+}
+
+// back returns to the previous page in the history stack, rendering it exactly
+// once. When there is no previous page, the menu is closed without rendering.
 func (m *configMenu) back() {
+	m.navSeq++
+	m.pageGen++
 	if len(m.history) == 0 {
 		m.current = nil
 		return
@@ -142,26 +175,116 @@ func (m *configMenu) back() {
 	prev := m.history[len(m.history)-1]
 	m.history = m.history[:len(m.history)-1]
 	m.current = prev
-	prev()
+	if prev != nil {
+		prev()
+	}
 }
 
-// returnTo unwinds the history stack to the page that was current when a page
-// started. baseLen is the value of len(m.history) at that time.
-func (m *configMenu) returnTo(baseLen int) {
-	if baseLen <= 0 || len(m.history) == 0 {
-		m.history = nil
-		m.current = nil
-		_ = m.showRoot()
+// backOr goes back when history exists, otherwise renders fallback once.
+func (m *configMenu) backOr(fallback func()) {
+	if len(m.history) > 0 {
+		m.back()
 		return
+	}
+	m.replace(fallback)
+}
+
+// renderCurrent renders m.current once (if set).
+func (m *configMenu) renderCurrent() {
+	if m.current != nil {
+		m.navSeq++
+		m.pageGen++
+		m.current()
+	}
+}
+
+// unwindToFunc non-renderingly unwinds the stack to target (found by code
+// pointer), making target m.current and dropping it from history.
+func (m *configMenu) unwindToFunc(target func()) bool {
+	if target == nil {
+		return false
+	}
+	pc := reflect.ValueOf(target).Pointer()
+	for i := len(m.history) - 1; i >= 0; i-- {
+		if m.history[i] != nil && reflect.ValueOf(m.history[i]).Pointer() == pc {
+			m.current = m.history[i]
+			m.history = m.history[:i]
+			m.pageGen++
+			return true
+		}
+	}
+	return false
+}
+
+// backToPage unwinds to target on the history stack if present, rendering it
+// once; otherwise replaces the current page with target.
+func (m *configMenu) backToPage(target func()) {
+	if target == nil {
+		return
+	}
+	if m.unwindToFunc(target) {
+		m.renderCurrent()
+		return
+	}
+	m.replace(target)
+}
+
+// childTarget returns the parent page frame to restore after a child flow
+// started at history depth baseLen, plus the remaining ancestor stack.
+func (m *configMenu) childTarget(baseLen int) (func(), []func()) {
+	if baseLen <= 0 || len(m.history) == 0 {
+		return func() { _ = m.showRoot() }, nil
 	}
 	parentIdx := baseLen - 1
 	if parentIdx >= len(m.history) {
 		parentIdx = len(m.history) - 1
 	}
-	parent := m.history[parentIdx]
-	m.history = m.history[:parentIdx]
-	m.current = parent
-	parent()
+	return m.history[parentIdx], m.history[:parentIdx]
+}
+
+// finishChildSelection unwinds the stack to the page that opened a child flow,
+// runs fn (persist/callback), then renders the target page ONCE — unless fn
+// already rendered/navigated (detected via navSeq). The parent is never rendered
+// before fn runs.
+func (m *configMenu) finishChildSelection(baseLen int, fn func()) {
+	target, hist := m.childTarget(baseLen)
+	m.history = hist
+	m.current = target
+	before := m.navSeq
+	if fn != nil {
+		fn()
+	}
+	if m.navSeq == before {
+		m.renderCurrent()
+	}
+}
+
+// selectPage shows a selector page tagged with the current generation so late
+// callbacks from a superseded page are ignored. SelectOption is the last call.
+func (m *configMenu) selectPage(title string, items []tui.SelectorItem, current string, cb func(string, bool)) {
+	m.pageGen++
+	m.navSeq++
+	gen := m.pageGen
+	m.ctx.SelectOption(title, items, current, func(v string, ok bool) {
+		if gen != m.pageGen {
+			return
+		}
+		cb(v, ok)
+	})
+}
+
+// showPrompt shows an input prompt page tagged with the current generation so
+// late callbacks from a superseded page are ignored. ShowInput is last.
+func (m *configMenu) showPrompt(prompt, current string, cb func(string, bool)) {
+	m.pageGen++
+	m.navSeq++
+	gen := m.pageGen
+	m.ctx.ShowInput(prompt, current, func(v string, ok bool) {
+		if gen != m.pageGen {
+			return
+		}
+		cb(v, ok)
+	})
 }
 
 func (m *configMenu) showRoot() error {
@@ -201,7 +324,7 @@ func (m *configMenu) showRoot() error {
 		{Value: "skills", Label: "Skills", Description: skillsLabel(m.ctx.SkillRegistry, cfg)},
 		{Value: "goals", Label: "Goals", Description: goalsRetentionLabel(cfg.Goals.Retention)},
 	}
-	m.ctx.SelectOption("Settings:", items, "", func(selected string, ok bool) {
+	m.selectPage("Settings:", items, "", func(selected string, ok bool) {
 		if !ok {
 			m.back()
 			return
@@ -326,10 +449,12 @@ func (m *configMenu) settingProvider() {
 			return
 		}
 		m.applySet("active_provider", v)
-		m.selectModelPage("Select model for provider:", "", func(modelID string) {
-			if modelID != "" {
-				m.applySet("active_model", modelID)
-			}
+		m.open(func() {
+			m.selectModelPage("Select model for provider:", "", func(modelID string) {
+				if modelID != "" {
+					m.applySet("active_model", modelID)
+				}
+			})
 		})
 	})
 }

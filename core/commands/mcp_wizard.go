@@ -58,7 +58,7 @@ func (w *mcpWizard) serverList() {
 	items = append(items,
 		tui.SelectorItem{Value: "__add__", Label: "＋ Add server", Description: "connect a new MCP server"},
 	)
-	w.ctx.SelectOption("MCP servers — select to edit, or add:", items, "", func(v string, ok bool) {
+	w.m.selectPage("MCP servers — select to edit, or add:", items, "", func(v string, ok bool) {
 		if !ok {
 			w.m.back()
 			return
@@ -118,7 +118,7 @@ func (w *mcpWizard) editMenu(name string) {
 		{Value: "edit", Label: "Edit", Description: mcpTarget(srv)},
 		{Value: "delete", Label: "Delete", Description: "remove from config and disconnect"},
 	}
-	w.ctx.SelectOption(fmt.Sprintf("MCP server %q:", name), items, "", func(v string, ok bool) {
+	w.m.selectPage(fmt.Sprintf("MCP server %q:", name), items, "", func(v string, ok bool) {
 		if !ok {
 			w.m.back()
 			return
@@ -156,7 +156,7 @@ func (w *mcpWizard) confirmDelete(name string) {
 		{Value: "no", Label: "No, keep it"},
 		{Value: "yes", Label: "Yes, delete " + name, Description: "cannot be undone"},
 	}
-	w.ctx.SelectOption("Delete MCP server "+name+"?", items, "no", func(v string, ok bool) {
+	w.m.selectPage("Delete MCP server "+name+"?", items, "no", func(v string, ok bool) {
 		if !ok || v != "yes" {
 			w.m.back()
 			return
@@ -167,14 +167,14 @@ func (w *mcpWizard) confirmDelete(name string) {
 			w.m.flash("MCP server '" + name + "' deleted.")
 		}
 		// Return to the (now shorter) server list.
-		w.m.returnTo(0)
+		w.m.backToPage(w.serverList)
 	})
 }
 
 // addPromptName is the first add step: collect the server name, then the type.
 func (w *mcpWizard) addPromptName() {
 	w.m.current = w.addPromptName
-	w.ctx.ShowInput("MCP server name (e.g. 'filesystem'):", "", func(name string, ok bool) {
+	w.m.showPrompt("MCP server name (e.g. 'filesystem'):", "", func(name string, ok bool) {
 		name = strings.TrimSpace(name)
 		if !ok || name == "" {
 			w.m.back()
@@ -192,6 +192,7 @@ func (w *mcpWizard) addPromptName() {
 // typeSelect chooses local (stdio) vs remote (url), then routes to the form.
 // existing carries the current values when editing (empty on add).
 func (w *mcpWizard) typeSelect(name string, existing config.MCPServerConfig) {
+	w.m.current = func() { w.typeSelect(name, existing) }
 	isEdit := existing.Type != ""
 	current := config.MCPTypeLocal
 	if isEdit {
@@ -201,7 +202,7 @@ func (w *mcpWizard) typeSelect(name string, existing config.MCPServerConfig) {
 		{Value: config.MCPTypeLocal, Label: "Local (stdio command)", Description: "spawn a child process"},
 		{Value: config.MCPTypeRemote, Label: "Remote (HTTP/SSE url)", Description: "connect over the network"},
 	}
-	w.ctx.SelectOption("Server type for "+name+":", items, current, func(v string, ok bool) {
+	w.m.selectPage("Server type for "+name+":", items, current, func(v string, ok bool) {
 		if !ok {
 			w.m.back()
 			return
@@ -228,7 +229,8 @@ func (w *mcpWizard) form(name string, srv config.MCPServerConfig) {
 
 // localForm collects command (space-separated argv) then optional env.
 func (w *mcpWizard) localForm(name string, srv config.MCPServerConfig) {
-	w.ctx.ShowInput("Command (argv, space-separated):", strings.Join(srv.Command, " "), func(cmdLine string, ok bool) {
+	w.m.current = func() { w.localForm(name, srv) }
+	w.m.showPrompt("Command (argv, space-separated):", strings.Join(srv.Command, " "), func(cmdLine string, ok bool) {
 		if !ok {
 			w.m.back()
 			return
@@ -247,7 +249,8 @@ func (w *mcpWizard) localForm(name string, srv config.MCPServerConfig) {
 // promptEnv collects optional KEY=VALUE pairs (comma-separated) for a local
 // server, then saves. Editing pre-fills the current environment.
 func (w *mcpWizard) promptEnv(name string, srv config.MCPServerConfig) {
-	w.ctx.ShowInput("Env vars (K=V,K2=V2, optional):", joinKV(srv.Environment), func(envStr string, ok bool) {
+	w.m.current = func() { w.promptEnv(name, srv) }
+	w.m.showPrompt("Env vars (K=V,K2=V2, optional):", joinKV(srv.Environment), func(envStr string, ok bool) {
 		if !ok {
 			w.m.back()
 			return
@@ -265,14 +268,15 @@ func (w *mcpWizard) promptEnv(name string, srv config.MCPServerConfig) {
 
 // remoteForm collects the URL then optional headers for a remote server.
 func (w *mcpWizard) remoteForm(name string, srv config.MCPServerConfig) {
-	w.ctx.ShowInput("Server URL:", srv.URL, func(url string, ok bool) {
+	w.m.current = func() { w.remoteForm(name, srv) }
+	w.m.showPrompt("Server URL:", srv.URL, func(url string, ok bool) {
 		url = strings.TrimSpace(url)
 		if !ok || url == "" {
 			w.m.back()
 			return
 		}
 		srv.URL = url
-		w.ctx.ShowInput("Headers (K=V,K2=V2, optional):", joinKV(srv.Headers), func(hStr string, ok bool) {
+		w.m.showPrompt("Headers (K=V,K2=V2, optional):", joinKV(srv.Headers), func(hStr string, ok bool) {
 			if !ok {
 				w.m.back()
 				return
@@ -299,7 +303,7 @@ func (w *mcpWizard) save(name string, srv config.MCPServerConfig) {
 		return
 	}
 	w.m.flash("MCP server '" + name + "' saved.")
-	w.m.returnTo(0)
+	w.m.backToPage(w.serverList)
 }
 
 // joinKV renders a K=V map as a comma-separated list for pre-filling inputs.
