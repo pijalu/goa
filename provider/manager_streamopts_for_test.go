@@ -109,3 +109,19 @@ func TestBuildStreamOptionsFor_ActivePairMatchesBuildStreamOptions(t *testing.T)
 	pm := NewProviderManager(twoProviderConfig())
 	assert.Equal(t, pm.BuildStreamOptions(), pm.BuildStreamOptionsFor("opencode", "big-pickle", ""))
 }
+
+// TestBuildStreamOptionsFor_MatchesAPIModelName pins lookup by models[].model
+// (the wire model name) when a role carries an API model name rather than its
+// models[].id: provider-scoped match first, never the provider's first model.
+func TestBuildStreamOptionsFor_MatchesAPIModelName(t *testing.T) {
+	pm := NewProviderManager(twoProviderConfig())
+
+	byAPIName := pm.BuildStreamOptionsFor("kimi-code", "k3.1-pro", "")
+	assert.Equal(t, "kimi-key", byAPIName.APIKey)
+	assert.Equal(t, provider.ThinkingLevel("low"), byAPIName.Reasoning,
+		"API model name k3.1-pro must resolve k3-1-pro options, not the provider's first model")
+
+	zaiByAPIName := pm.BuildStreamOptionsFor("zai", "glm-5.4", "")
+	assert.Equal(t, "zai-key", zaiByAPIName.APIKey)
+	assert.Equal(t, "zai", zaiByAPIName.Headers["X-Provider"])
+}

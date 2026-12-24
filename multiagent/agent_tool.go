@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core/tasks"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
@@ -34,6 +35,9 @@ type AgentTool struct {
 	// mode is planner, only plan sub-agents may be spawned to prevent the
 	// planner from escaping its restrictions via a coder/reviewer sub-agent.
 	CurrentMode func() internal.ModeState
+	// ConfigFunc returns the live config for tools.agent binding resolution.
+	// Nil defaults to Pool.GoaConfig() (see LivePoolConfig).
+	ConfigFunc func() *config.Config
 }
 
 // agentToolInput is the JSON input schema for the Agent tool.
@@ -113,6 +117,7 @@ func (t *AgentTool) ExecuteContext(ctx context.Context, input string) (string, e
 	}
 
 	cfg := t.agentConfig(agentType)
+	t.applyToolBinding(&cfg, agentType)
 	taskID := fmt.Sprintf("task-%d", time.Now().UnixNano())
 	role := fmt.Sprintf("%s-%s", agentType, taskID)
 	agent, err := t.Pool.CreateTaskAgent(role, cfg)
@@ -314,6 +319,16 @@ func (t *AgentTool) orchestrator() interface {
 		}
 	}
 	return nil
+}
+
+func (t *AgentTool) applyToolBinding(cfg *AgentConfig, agentType string) {
+	lcfg := LivePoolConfig(t.ConfigFunc, t.Pool)
+	if lcfg == nil {
+		return
+	}
+	if b, ok := ResolveToolRoleBinding(lcfg, lcfg.Tools.Agent, agentType); ok {
+		ApplyModelBinding(cfg, b)
+	}
 }
 
 func (t *AgentTool) agentConfig(agentType string) AgentConfig {

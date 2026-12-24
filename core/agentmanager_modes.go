@@ -36,6 +36,17 @@ func (am *AgentManager) AgentDrivenPrompt() string { return am.modeMgr.AgentDriv
 func (am *AgentManager) SetAgentDrivenChangeCallback(cb func(bool)) {
 	am.agentDriven.SetChangeCallback(cb)
 }
+
+// SetToolAvailabilityFunc installs a callback consulted when composing the
+// system prompt so tool instructions are only emitted for currently available
+// (registered and enabled) tools. Passing nil restores legacy prompt behavior.
+// Safe to call before or after StartSession; refreshes the composed prompt.
+func (am *AgentManager) SetToolAvailabilityFunc(fn func(name string) bool) {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	am.toolAvailabilityFn = fn
+	am.systemPrompt = am.augmentSystemPrompt(am.baseSystemPrompt)
+}
 func (am *AgentManager) CurrentMode() internal.ModeState { return am.modeMgr.CurrentMode() }
 func (am *AgentManager) SetMode(ms internal.ModeState) internal.ModeState {
 	old := am.CurrentMode()

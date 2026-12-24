@@ -14,7 +14,6 @@ import (
 	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/ansi"
 	"github.com/pijalu/goa/internal/lsp"
-	"github.com/pijalu/goa/multiagent"
 	"github.com/pijalu/goa/tools"
 	"github.com/pijalu/goa/tools/ask"
 	"github.com/pijalu/goa/tools/imagegen"
@@ -24,42 +23,44 @@ import (
 // coreContextForCommand builds the core.Context passed to slash commands.
 func coreContextForCommand(subs *subsystems, app *App) core.Context {
 	ctx := core.Context{
-		Config:                 subs.cfg,
-		ProjectDir:             subs.projectDir,
-		InitialActiveProvider:  subs.cfg.ActiveProvider,
-		InitialActiveModel:     subs.cfg.ActiveModel,
-		AgentManager:           subs.agentMgr,
-		ExecutionController:    subs.execCtrl,
-		ToolRegistry:           toolRegistryFor(subs),
-		ToolFactory:            makeToolFactory(subs),
-		ToolTeardown:           makeToolTeardown(subs),
-		ToolGateReason:         makeToolGateReason(subs),
-		LiveTools:              liveToolSetProvider(subs),
-		SkillRegistry:          skillRegistryFor(subs),
-		ProviderManager:        subs.providerMgr,
-		ModelValidator:         subs.modelValidator,
-		MemoryStore:            subs.memStore,
-		SessionStore:           subs.sessionStore,
-		ConfigSaver:            subs.loader,
-		DocsProvider:           &DocsProvider{},
-		EventBus:               subs.events,
-		ResetSessionTodosFunc:  func() { resetSessionTodos(subs) },
-		WorktreeManager:        subs.worktreeMgr,
-		PipelineRunner:         subs.pipelineRunner,
-		ModeRegistry:           subs.modeRegistry,
-		AssistantText:          lastAssistantText(subs),
-		ForegroundOrchestrator: subs.foregroundOrch,
-		AgentPool:              subs.agentPool,
-		TeamManager:            subs.teamManager,
-		SkillSubAgentRunner:    &skillSubAgentRunner{pool: subs.agentPool},
-		WorkflowRegistry:       subs.workflowReg,
-		GoalManager:            subs.goalManager,
-		GoalDriver:             subs.goalDriver,
-		MCP:                    subs.mcpManager,
-		ReloadHandler:          &ReloadHandler{subs: subs},
-		PTYManager:             subs.ptyMgr,
-		LoopDetector:           loopDetectorFrom(subs),
-		Steering:               steeringQueueFrom(subs),
+		Config:                        subs.cfg,
+		ProjectDir:                    subs.projectDir,
+		InitialActiveProvider:         subs.cfg.ActiveProvider,
+		InitialActiveModel:            subs.cfg.ActiveModel,
+		AgentManager:                  subs.agentMgr,
+		ExecutionController:           subs.execCtrl,
+		ToolRegistry:                  toolRegistryFor(subs),
+		ToolFactory:                   makeToolFactory(subs),
+		ToolTeardown:                  makeToolTeardown(subs),
+		ToolGateReason:                makeToolGateReason(subs),
+		LiveTools:                     liveToolSetProvider(subs),
+		SkillRegistry:                 skillRegistryFor(subs),
+		ProviderManager:               subs.providerMgr,
+		ModelValidator:                subs.modelValidator,
+		MemoryStore:                   subs.memStore,
+		SessionStore:                  subs.sessionStore,
+		ConfigSaver:                   subs.loader,
+		DocsProvider:                  &DocsProvider{},
+		EventBus:                      subs.events,
+		ResetSessionTodosFunc:         func() { resetSessionTodos(subs) },
+		WorktreeManager:               subs.worktreeMgr,
+		PipelineRunner:                subs.pipelineRunner,
+		ModeRegistry:                  subs.modeRegistry,
+		AssistantText:                 lastAssistantText(subs),
+		ForegroundOrchestrator:        subs.foregroundOrch,
+		AgentPool:                     subs.agentPool,
+		ReconcileAgentDrivenToolsFunc: subs.applyAgentDrivenToolExplicitToggle,
+		ReconfigurePoolRolesFunc:      subs.runReconfigurePoolRoles,
+		TeamManager:                   subs.teamManager,
+		SkillSubAgentRunner:           &skillSubAgentRunner{pool: subs.agentPool},
+		WorkflowRegistry:              subs.workflowReg,
+		GoalManager:                   subs.goalManager,
+		GoalDriver:                    subs.goalDriver,
+		MCP:                           subs.mcpManager,
+		ReloadHandler:                 &ReloadHandler{subs: subs},
+		PTYManager:                    subs.ptyMgr,
+		LoopDetector:                  loopDetectorFrom(subs),
+		Steering:                      steeringQueueFrom(subs),
 	}
 
 	if app != nil {
@@ -628,13 +629,18 @@ func makeTerminalsTool(subs *subsystems) (agentic.Tool, bool) {
 }
 
 func makeAgentDrivenTool(subs *subsystems, name string) (agentic.Tool, bool) {
-	if subs.agentPool == nil {
+	if subs == nil || subs.agentPool == nil {
 		return nil, false
 	}
-	toolsList := multiagent.AgentDrivenTools(subs.foregroundOrch, subs.agentPool)
-	for _, t := range toolsList {
-		if t.Schema().Name == name {
-			return t, true
+	ensureAgentDrivenSingletons(subs)
+	switch name {
+	case "request_review":
+		if subs.requestReviewTool != nil {
+			return subs.requestReviewTool, true
+		}
+	case "delegate_to":
+		if subs.delegateTool != nil {
+			return subs.delegateTool, true
 		}
 	}
 	return nil, false

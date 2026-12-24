@@ -48,30 +48,32 @@ func initPromptAndWorkflowLayer(cfg *config.Config, projectDir string) (*prompts
 	return promptReg, workflowReg
 }
 
-// registerAgentDrivenTools registers the agent-driven companion tools
-// (request_review, delegate_to). Registration is gated by the tools.enabled
-// config flags OR active companion intent (companionActive): the companion
-// mode gates execution via the tools' Enabled flag, and a user who turned
-// companion on must never find its tools missing because a config layer
-// persisted a stale `enabled: false`.
+// registerAgentDrivenTools captures the process-wide request_review and
+// delegate_to singleton pointers from the built tool slice and applies their
+// initial registry/gate state. Always returns non-nil singleton pointers (when
+// present in tools) even when disabled, so factory and toggles share them.
 func registerAgentDrivenTools(toolRegistry *tools.ToolRegistry, tools []agentic.Tool, cfg *config.Config, companionActive bool) (*multiagent.RequestReviewTool, *multiagent.DelegateTool) {
 	var requestReviewTool *multiagent.RequestReviewTool
 	var delegateTool *multiagent.DelegateTool
 	for _, t := range tools {
 		switch v := t.(type) {
 		case *multiagent.RequestReviewTool:
-			if !cfg.Tools.Enabled.RequestReview && !companionActive {
-				continue
-			}
 			requestReviewTool = v
 		case *multiagent.DelegateTool:
-			if !cfg.Tools.Enabled.DelegateTo && !companionActive {
-				continue
-			}
 			delegateTool = v
+		default:
+			if toolRegistry != nil {
+				toolRegistry.Register(t)
+			}
 		}
-		toolRegistry.Register(t)
 	}
+	cfgRR, cfgDT := false, false
+	if cfg != nil {
+		cfgRR = cfg.Tools.Enabled.RequestReview
+		cfgDT = cfg.Tools.Enabled.DelegateTo
+	}
+	applyAgentDrivenToolState(toolRegistry, "request_review", requestReviewTool, cfgRR || companionActive)
+	applyAgentDrivenToolState(toolRegistry, "delegate_to", delegateTool, cfgDT || companionActive)
 	return requestReviewTool, delegateTool
 }
 
@@ -108,11 +110,29 @@ func createAgentPool(mdl agenticprovider.Model, providerMgr *provider.ProviderMa
 	if agentMgr != nil {
 		pool.CompressionConfigFor = agentMgr.SubAgentCompressionConfig
 	}
-	if cfg != nil {
-		pool.ReasoningEffortFor = func(modelID string) agentic.ReasoningEffort {
-			return agentic.ReasoningEffort(cfg.ThinkingLevelForModel(modelID))
+	// Read pool.GoaConfig() live (never capture the boot cfg pointer): /config:set
+	// and SetGoaConfig replace the pool's config pointer at runtime.
+	pool.ReasoningEffortFor = func(modelID string) agentic.ReasoningEffort {
+		c := pool.GoaConfig()
+		if c == nil {
+			return ""
 		}
+		return agentic.ReasoningEffort(c.ThinkingLevelForModel(modelID))
 	}
+	pool.DefaultProviderIDFor = func() string {
+		pCfg, _ := providerMgr.Active()
+		if pCfg != nil {
+			return pCfg.ID
+		}
+		return ""
+	}
+	pool.SetDefaultModelProvider(func() agenticprovider.Model {
+		m, err := providerMgr.ResolveActiveModel()
+		if err != nil {
+			return agenticprovider.Model{}
+		}
+		return m
+	})
 
 	configureRoleModels(pool, cfg, modeRegistry)
 	// Register AgentTool and AgentSwarmTool with ModeResolver so sub-agents
@@ -121,7 +141,13 @@ func createAgentPool(mdl agenticprovider.Model, providerMgr *provider.ProviderMa
 	return pool
 }
 
-func configureRoleModels(pool *multiagent.AgentPool, cfg *config.Config, modeRegistry *core.ModeRegistry) {
+// poolRoleConfigs builds the pool's managed role table (companion, planner,
+// coder) from live config. Every role is always present: an empty ModelName
+// means "inherit the live main model" rather than "role removed".
+func poolRoleConfigs(cfg *config.Config, modeRegistry *core.ModeRegistry) map[string]multiagent.AgentConfig {
+	if cfg == nil {
+		return nil
+	}
 	resolveAllowed := func(major internal.MajorMode) []string {
 		if modeRegistry == nil {
 			return nil
@@ -131,34 +157,65 @@ func configureRoleModels(pool *multiagent.AgentPool, cfg *config.Config, modeReg
 		}
 		return nil
 	}
-	// Role thinking level: only an EXPLICIT thinking_levels.<role> is a role
-	// override. RoleThinkingLevel returns "" when unset so the pool resolves
-	// the role model's own level (GetThinkingLevel would force "medium" and
-	// shadow every model's thinking_level).
-	if cfg.MultiAgent.CompanionModel != "" {
-		allowed := resolveAllowed(internal.MajorReviewer)
-		pool.SetConfig("companion", multiagent.AgentConfig{
-			ModelName:       cfg.MultiAgent.CompanionModel,
-			ProviderID:      cfg.MultiAgent.CompanionProvider,
-			ReasoningEffort: agentic.ReasoningEffort(cfg.RoleThinkingLevel("companion")),
-			AllowedTools:    allowed,
-		})
+	roleEntry := func(role, model, providerID string, major internal.MajorMode) multiagent.AgentConfig {
+		if providerID == "" && model != "" {
+			providerID = cfg.ProviderForModel(model)
+		}
+		// RoleThinkingLevel returns only EXPLICIT role overrides (with
+		// companion's model fallback); "" lets the pool's per-model hook decide.
+		return multiagent.AgentConfig{
+			ModelName:       model,
+			ProviderID:      providerID,
+			ReasoningEffort: agentic.ReasoningEffort(cfg.RoleThinkingLevel(role)),
+			AllowedTools:    resolveAllowed(major),
+		}
 	}
-	if cfg.MultiAgent.PlannerModel != "" {
-		allowed := resolveAllowed(internal.MajorPlanner)
-		pool.SetConfig("planner", multiagent.AgentConfig{
-			ModelName:       cfg.MultiAgent.PlannerModel,
-			ReasoningEffort: agentic.ReasoningEffort(cfg.RoleThinkingLevel("planner")),
-			AllowedTools:    allowed,
-		})
+	return map[string]multiagent.AgentConfig{
+		"companion": roleEntry("companion", cfg.MultiAgent.CompanionModel, cfg.MultiAgent.CompanionProvider, internal.MajorReviewer),
+		"planner":   roleEntry("planner", cfg.MultiAgent.PlannerModel, cfg.MultiAgent.PlannerProvider, internal.MajorPlanner),
+		"coder":     roleEntry("coder", cfg.MultiAgent.CoderModel, cfg.MultiAgent.CoderProvider, internal.MajorCoder),
 	}
-	if cfg.MultiAgent.CoderModel != "" {
-		allowed := resolveAllowed(internal.MajorCoder)
-		pool.SetConfig("coder", multiagent.AgentConfig{
-			ModelName:       cfg.MultiAgent.CoderModel,
-			ReasoningEffort: agentic.ReasoningEffort(cfg.RoleThinkingLevel("coder")),
-			AllowedTools:    allowed,
-		})
+}
+
+func configureRoleModels(pool *multiagent.AgentPool, cfg *config.Config, modeRegistry *core.ModeRegistry) {
+	if pool == nil || cfg == nil {
+		return
+	}
+	pool.SetGoaConfig(cfg)
+	pool.ConfigureRoles(poolRoleConfigs(cfg, modeRegistry))
+}
+
+// newPoolRolesReconciler returns a closure that re-applies multi_agent role
+// models/providers and thinking_levels to the pool's managed roles. When a team
+// is active, companion is left untouched (the team owns it); planner and coder
+// still reconcile via ConfigureRolesKeepOthers.
+func newPoolRolesReconciler(s *subsystems) func(*config.Config) {
+	return func(cfg *config.Config) {
+		if s == nil || s.agentPool == nil {
+			return
+		}
+		c := cfg
+		if c == nil {
+			c = s.liveConfig()
+		}
+		if c == nil {
+			return
+		}
+		s.agentPool.SetGoaConfig(c)
+		roleCfgs := poolRoleConfigs(c, s.modeRegistry)
+		if s.teamManager != nil && s.teamManager.EffectiveTeam() != "" {
+			delete(roleCfgs, "companion")
+			s.agentPool.ConfigureRolesKeepOthers(roleCfgs)
+			return
+		}
+		s.agentPool.ConfigureRoles(roleCfgs)
+	}
+}
+
+// runReconfigurePoolRoles invokes the pool role reconciler when wired. Safe on nil receivers.
+func (s *subsystems) runReconfigurePoolRoles(cfg *config.Config) {
+	if s != nil && s.reconfigurePoolRoles != nil {
+		s.reconfigurePoolRoles(cfg)
 	}
 }
 
@@ -252,15 +309,19 @@ func registerBuiltinWorkflows(workflowReg *multiagent.WorkflowRegistry) {
 	}
 }
 
-func restoreSessionState(agentMgr *core.AgentManager, snap core.SessionStateSnapshot, requestReviewTool *multiagent.RequestReviewTool, delegateTool *multiagent.DelegateTool, cfg *config.Config) {
-	agentMgr.SetAgentDrivenChangeCallback(func(enabled bool) {
+func restoreSessionState(agentMgr *core.AgentManager, snap core.SessionStateSnapshot, requestReviewTool *multiagent.RequestReviewTool, delegateTool *multiagent.DelegateTool, cfg *config.Config, onAgentDrivenChange ...func(bool)) {
+	cb := func(enabled bool) {
 		if requestReviewTool != nil {
-			requestReviewTool.Enabled = enabled
+			requestReviewTool.SetEnabled(enabled)
 		}
 		if delegateTool != nil {
-			delegateTool.Enabled = enabled
+			delegateTool.SetEnabled(enabled)
 		}
-	})
+	}
+	if len(onAgentDrivenChange) > 0 && onAgentDrivenChange[0] != nil {
+		cb = onAgentDrivenChange[0]
+	}
+	agentMgr.SetAgentDrivenChangeCallback(cb)
 
 	// Only an explicit companion minor mode restores the companion minor-mode
 	// label. A bare AgentDrivenEnabled (e.g. left over from a team review
@@ -298,12 +359,18 @@ func wireAgentBus(agentMgr *core.AgentManager, pool *multiagent.AgentPool, orch 
 }
 
 func attachAgentDrivenToolPools(tools []agentic.Tool, pool *multiagent.AgentPool) {
+	var orch *multiagent.ForegroundOrchestrator
+	if pool != nil {
+		orch = pool.Orchestrator()
+	}
 	for _, t := range tools {
 		switch v := t.(type) {
 		case *multiagent.RequestReviewTool:
 			v.Pool = pool
+			v.Orchestrator = orch
 		case *multiagent.DelegateTool:
 			v.Pool = pool
+			v.Orchestrator = orch
 		}
 	}
 }

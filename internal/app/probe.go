@@ -35,11 +35,15 @@ func (s *subsystems) ProbeAgentDrivenToolState() (rrRegistered, rrEnabled, dtReg
 	if s == nil {
 		return false, false, false, false
 	}
-	if rrRegistered = s.requestReviewTool != nil; rrRegistered {
-		rrEnabled = s.requestReviewTool.Enabled
+	if s.toolRegistry != nil {
+		_, rrRegistered = s.toolRegistry.Get("request_review")
+		_, dtRegistered = s.toolRegistry.Get("delegate_to")
 	}
-	if dtRegistered = s.delegateTool != nil; dtRegistered {
-		dtEnabled = s.delegateTool.Enabled
+	if s.requestReviewTool != nil {
+		rrEnabled = s.requestReviewTool.IsEnabled()
+	}
+	if s.delegateTool != nil {
+		dtEnabled = s.delegateTool.IsEnabled()
 	}
 	return rrRegistered, rrEnabled, dtRegistered, dtEnabled
 }

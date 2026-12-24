@@ -64,6 +64,13 @@ type subsystems struct {
 	foregroundOrch *multiagent.ForegroundOrchestrator
 	workflowReg    *multiagent.WorkflowRegistry
 	agentPool      *multiagent.AgentPool
+	// reconfigurePoolRoles re-applies live multi_agent and thinking_levels role
+	// settings onto agentPool's managed roles. Rebuilt with the subsystems; nil-safe.
+	reconfigurePoolRoles func(*config.Config)
+	// agentDrivenEnsureMu guards lazy singleton/reconciler creation on subsystems.
+	agentDrivenEnsureMu *sync.Mutex
+	// agentDrivenRec reconciles request_review/delegate_to singletons and prompts.
+	agentDrivenRec *agentDrivenToolReconciler
 	teamManager    *team.Manager
 	events         *event.Bus
 	goaTool        *core.GoaCommandTool // retained so /tools:goa:on can re-register at runtime
@@ -426,6 +433,7 @@ func InitSubsystems(cfg *config.Config, loader *config.CascadeLoader, projectDir
 	var foregroundOrch *multiagent.ForegroundOrchestrator
 	var requestReviewTool *multiagent.RequestReviewTool
 	var delegateTool *multiagent.DelegateTool
+	var agentDrivenRec *agentDrivenToolReconciler
 	if subs.providerMgr != nil {
 		if mdl, err := subs.providerMgr.ResolveActiveModel(); err == nil {
 			agentDrivenTools := multiagent.AgentDrivenTools(nil, nil)
@@ -449,9 +457,9 @@ func InitSubsystems(cfg *config.Config, loader *config.CascadeLoader, projectDir
 			wireCompanionCreation(agentPool, agentBundle.agentMgr, agentBundle.stateSnapshot)
 			registerSkillRunner(subs.toolRegistry, skillBundle.skillRegistry, agentPool, promptReg, cfg)
 			registerBuiltinWorkflows(workflowReg)
-			restoreSessionState(agentBundle.agentMgr, agentBundle.stateSnapshot, requestReviewTool, delegateTool, cfg)
-			wireAgentBus(agentBundle.agentMgr, agentPool, foregroundOrch, cfg.MultiAgent.MaxCompanionCycles)
 			attachAgentDrivenToolPools(agentDrivenTools, agentPool)
+			wireAgentBus(agentBundle.agentMgr, agentPool, foregroundOrch, cfg.MultiAgent.MaxCompanionCycles)
+			agentDrivenRec = restoreAgentDrivenSessionState(subs.toolRegistry, agentBundle.agentMgr, agentBundle.stateSnapshot, requestReviewTool, delegateTool, cfg)
 			// Sticky knowledge skills (sticky: true frontmatter): always-on
 			// instruction blocks persisted into every agent's history — main
 			// agent and all pool-created sub-agents ("new context" agents).
@@ -472,6 +480,8 @@ func InitSubsystems(cfg *config.Config, loader *config.CascadeLoader, projectDir
 
 	assembled := assembleSubsystems(cfg, loader, projectDir, subs, agentBundle, skillBundle, promptReg, workflowReg, agentPool, foregroundOrch, requestReviewTool, delegateTool, pipelineRunner, goalManager, goalDriver, opts, registry, swarmState, taskBus)
 	assembled.todoList = todoList
+	assembled.reconfigurePoolRoles = newPoolRolesReconciler(assembled)
+	finishAgentDrivenToolWiring(assembled, agentDrivenRec)
 	// generate_image (specs/image-generation-plan.md §6.3): registered only when a
 	// configured provider can serve images. The gate is a provider capability — not a
 	// model list, and not the active chat model — so it is decided once here and

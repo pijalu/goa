@@ -481,39 +481,7 @@ func syncLoopDetectorConfig(ctx core.Context, key string) bool {
 }
 
 func syncRuntimeConfig(ctx core.Context, key, value string) error {
-	if syncRuntimeConfigWithoutAgent(ctx, key) {
-		return nil
-	}
-	if ctx.AgentManager == nil {
-		return nil
-	}
-	switch key {
-	case "thinking_level":
-		if err := ctx.AgentManager.SetThinkingLevel(value); err != nil {
-			return fmt.Errorf("set %s = %s (in memory, but failed to sync runtime: %v)", key, value, err)
-		}
-	case "mode.default.major", "execution.mode":
-		ctx.AgentManager.SetMode(ctx.Config.DefaultModeState())
-	case "execution.auto_heal_tool_calls":
-		// Tool-call fixing is snapshotted into the agent at session start;
-		// push the fresh value so an ongoing session uses it immediately
-		// (bugs-20260826-config-tool-live-sync).
-		ctx.AgentManager.RefreshAutoHeal()
-	case "execution.activity_timeout", "execution.activity_warn_after":
-		// Stream options are sampled once at session start
-		// (internal/app/prompt.go BuildStreamOptions → StartSession), so a stall
-		// timing change would otherwise only apply after a restart. Rebuild and
-		// push them so the running session warns/retries on the new schedule
-		// (SetStreamOptions preserves the session's cache identity).
-		syncStreamOptions(ctx)
-	default:
-		// context_compression.* changes apply to the live agent immediately
-		// (thresholds, strategy, max_tokens, on_context_error).
-		if strings.HasPrefix(key, "context_compression.") {
-			ctx.AgentManager.RefreshContextCompression()
-		}
-	}
-	return nil
+	return syncRuntimeConfigLive(ctx, key, value)
 }
 
 // syncRuntimeConfigWithoutAgent applies config keys whose runtime effect does

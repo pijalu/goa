@@ -93,6 +93,7 @@ type AgentManager struct {
 	baseSystemPrompt       string
 	companionReviewEnabled bool
 	companionReviewSet     bool
+	toolAvailabilityFn     func(name string) bool
 	hookEngine             hooks.AgentHookEngine
 
 	// lastToolNames mirrors the tool set pushed to the active agent
@@ -461,22 +462,7 @@ func (am *AgentManager) SystemPrompt() string {
 // so the resulting prompt always reflects the latest status.
 func (am *AgentManager) augmentSystemPrompt(base string) string {
 	parts := []string{base}
-	if am.companionReviewSet {
-		if am.companionReviewEnabled {
-			if p, err := prompts.LoadCompanionReviewEnabledPrompt(); err == nil && p != "" {
-				parts = append(parts, p)
-			}
-		} else {
-			if p, err := prompts.LoadCompanionReviewDisabledPrompt(); err == nil && p != "" {
-				parts = append(parts, p)
-			}
-		}
-	}
-	if am.modeMgr.AgentDrivenEnabled() {
-		if p := am.modeMgr.AgentDrivenPrompt(); p != "" {
-			parts = append(parts, p)
-		}
-	}
+	parts = augmentAvailabilityParts(parts, am.companionReviewSet, am.companionReviewEnabled, am.modeMgr.AgentDrivenEnabled(), am.toolAvailabilityFn, am.modeMgr.AgentDrivenPrompt())
 	return strings.Join(parts, "\n\n")
 }
 

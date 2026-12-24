@@ -231,6 +231,7 @@ func newAgentTool(pool *multiagent.AgentPool, modeRegistry *core.ModeRegistry, t
 		ModeResolver: &modeResolverAdapter{reg: modeRegistry},
 		TaskBus:      taskBus,
 		CurrentMode:  currentModeFunc(agentMgr),
+		ConfigFunc:   poolGoaConfigFunc(pool),
 	}
 }
 
@@ -244,5 +245,18 @@ func newAgentSwarmTool(pool *multiagent.AgentPool, modeRegistry *core.ModeRegist
 		SwarmState:   swarmState,
 		CurrentMode:  currentModeFunc(agentMgr),
 		Emitter:      &swarmEmitter{bus: eventBus},
+		ConfigFunc:   poolGoaConfigFunc(pool),
+	}
+}
+
+// poolGoaConfigFunc reads the pool's live GoaConfig (updated by SetGoaConfig on
+// reload and by syncRuntimeConfig on /config:set) so factory-built and startup
+// tools share one live config source.
+func poolGoaConfigFunc(pool *multiagent.AgentPool) func() *config.Config {
+	return func() *config.Config {
+		if pool == nil {
+			return nil
+		}
+		return pool.GoaConfig()
 	}
 }

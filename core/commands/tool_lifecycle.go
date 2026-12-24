@@ -113,6 +113,9 @@ func ApplyToolToggle(ctx core.Context, name string, enabled bool) (ToolToggleOut
 		return ToolToggleUnchanged, errToolToggleNoConfig
 	}
 	if getToolEnabled(ctx.Config, name) == enabled {
+		if isAgentDrivenToggleName(name) && ctx.ReconcileAgentDrivenToolsFunc != nil {
+			return ApplyToolToggleLive(ctx, name, enabled)
+		}
 		if !enabled {
 			return ToolToggleUnchanged, nil
 		}
@@ -124,11 +127,60 @@ func ApplyToolToggle(ctx core.Context, name string, enabled bool) (ToolToggleOut
 	if err := persistToolToggle(ctx, name, enabled); err != nil {
 		return ToolToggleUnchanged, err
 	}
+	return ApplyToolToggleLive(ctx, name, enabled)
+}
+
+// ApplyToolToggleLive applies a tool enable/disable to the live tool registry
+// and the running agent's pushed tool set WITHOUT writing to ConfigSaver (the
+// caller persists once: persistToolToggle in ApplyToolToggle, persistConfigSet
+// in applyConfigSet, or nothing in an atomic non-persisting sync pass). When
+// ctx.Config is non-nil the in-memory enabled flag is aligned with enabled.
+// For request_review/delegate_to with ReconcileAgentDrivenToolsFunc wired, live
+// application routes through the singleton reconcile hook (respecting session
+// agent-driven state and explicit-off overrides) rather than registering a
+// divergent factory instance. Returns a non-nil error on invalid input so
+// strict config wrappers can detect sync failure.
+func ApplyToolToggleLive(ctx core.Context, name string, enabled bool) (ToolToggleOutcome, error) {
+	if ctx.Config != nil {
+		setToolEnabled(ctx.Config, name, enabled)
+	}
+	return applyLiveToolToggle(ctx, name, enabled), nil
+}
+
+func applyLiveToolToggle(ctx core.Context, name string, enabled bool) ToolToggleOutcome {
+	if isAgentDrivenToggleName(name) && ctx.ReconcileAgentDrivenToolsFunc != nil {
+		return applyLiveAgentDrivenToggle(ctx, name, enabled)
+	}
 	if enabled {
-		return reconcileFamilyTools(ctx, name, true), nil
+		return reconcileFamilyTools(ctx, name, true)
 	}
 	disableFamilyTools(ctx, name)
-	return ToolToggleApplied, nil
+	return ToolToggleApplied
+}
+
+func isAgentDrivenToggleName(name string) bool {
+	return name == "request_review" || name == "delegate_to"
+}
+
+func applyLiveAgentDrivenToggle(ctx core.Context, name string, enabled bool) ToolToggleOutcome {
+	ctx.ReconcileAgentDrivenToolsFunc(name, enabled)
+	if ctx.ToolRegistry == nil {
+		return ToolToggleRestartRequired
+	}
+	cur, ok := ctx.ToolRegistry.Get(name)
+	if enabled && (!ok || cur == nil) {
+		return ToolToggleRestartRequired
+	}
+	if g, hasGate := cur.(interface{ IsEnabled() bool }); hasGate && g.IsEnabled() != enabled {
+		return ToolToggleRestartRequired
+	}
+	return ToolToggleApplied
+}
+
+func syncToolEnabledGate(tool any, enabled bool) {
+	if s, ok := tool.(interface{ SetEnabled(bool) }); ok {
+		s.SetEnabled(enabled)
+	}
 }
 
 // persistToolToggle writes the tool's enabled flag to the project config layer.
@@ -154,9 +206,10 @@ func enableRuntimeTool(ctx core.Context, name string) ToolToggleOutcome {
 	if ctx.ToolRegistry == nil {
 		return ToolToggleRestartRequired
 	}
-	if _, ok := ctx.ToolRegistry.Get(name); ok {
+	if existing, ok := ctx.ToolRegistry.Get(name); ok {
 		// Already live: never build a duplicate instance, just reconcile the
 		// pushed set (a toggle must not re-partition the tool set).
+		syncToolEnabledGate(existing, true)
 		refreshToolRegistry(ctx)
 		return ToolToggleApplied
 	}
@@ -168,6 +221,7 @@ func enableRuntimeTool(ctx core.Context, name string) ToolToggleOutcome {
 		return ToolToggleRestartRequired
 	}
 	ctx.ToolRegistry.Register(tool)
+	syncToolEnabledGate(tool, true)
 	// The model is notified by AgentManager.SetTools (batched toolset-change
 	// notice) — no separate injection here.
 	refreshToolRegistry(ctx)
@@ -222,6 +276,9 @@ func disableFamilyTools(ctx core.Context, name string) {
 // agent and runs the host teardown hook (integrations bound to the tool).
 func disableRuntimeTool(ctx core.Context, name string) {
 	if ctx.ToolRegistry != nil {
+		if t, ok := ctx.ToolRegistry.Get(name); ok {
+			syncToolEnabledGate(t, false)
+		}
 		ctx.ToolRegistry.Unregister(name)
 	}
 	refreshToolRegistry(ctx)

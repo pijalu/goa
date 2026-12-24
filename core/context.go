@@ -253,6 +253,15 @@ type Context struct {
 	// AgentPool creates and caches sub-agents for the Agent tool and workflows.
 	AgentPool *multiagent.AgentPool
 
+	// ReconcileAgentDrivenToolsFunc reconciles request_review/delegate_to singleton
+	// gate + registry presence for an explicit user toggle. Nil-safe hook; nil
+	// callers fall back to family toggle in ApplyToolToggleLive.
+	ReconcileAgentDrivenToolsFunc func(name string, enabled bool)
+
+	// ReconfigurePoolRolesFunc re-applies live multi_agent and thinking_levels role
+	// settings to pool managed roles. Nil-safe; may be nil in unit tests.
+	ReconfigurePoolRolesFunc func(cfg *config.Config)
+
 	// TeamManager applies named agent teams (main/companion pairings with a
 	// review policy) to the session; nil when teams are unavailable.
 	// Concrete type is *team.Manager — declared as any to avoid a core→team

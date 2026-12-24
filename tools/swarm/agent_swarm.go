@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core/swarm"
 	"github.com/pijalu/goa/core/tasks"
 	"github.com/pijalu/goa/internal"
@@ -46,6 +47,9 @@ type AgentSwarmTool struct {
 	// ProgressReporter receives a live text summary of sub-agent status so
 	// the TUI can display it inside the running agent_swarm tool widget.
 	ProgressReporter func(text string)
+	// ConfigFunc returns the live config for tools.agent_swarm binding
+	// resolution. Nil defaults to Pool.GoaConfig() (see LivePoolConfig).
+	ConfigFunc func() *config.Config
 }
 
 const (
@@ -124,6 +128,7 @@ func (t *AgentSwarmTool) Execute(input string) (string, error) {
 	}
 
 	cfg := t.prepareConfig(p.SubagentType)
+	cfg = t.withSwarmBinding(cfg, p.SubagentType)
 	results := t.runAll(p, cfg)
 	return renderSwarmResults(p.Task, results), nil
 }
@@ -135,6 +140,13 @@ func (t *AgentSwarmTool) parse(input string) (agentSwarmInput, error) {
 			Tool: "agent_swarm", Type: "invalid_input",
 			Detail:   fmt.Sprintf("Cannot parse parameters: %v", err),
 			HintText: "Provide valid JSON with task and items.",
+		}
+	}
+	if !validSwarmSubagentType(p.SubagentType) {
+		return p, &internal.ToolError{
+			Tool: "agent_swarm", Type: "invalid_subagent_type",
+			Detail:   fmt.Sprintf("unknown subagent_type %q (valid values: coder, explore, plan)", p.SubagentType),
+			HintText: "Use subagent_type \"coder\", \"explore\", or \"plan\".",
 		}
 	}
 	if strings.TrimSpace(p.Task) == "" {
@@ -183,6 +195,30 @@ func (t *AgentSwarmTool) parse(input string) (agentSwarmInput, error) {
 	p.Items = items
 	p.PromptTemplate = template
 	return p, nil
+}
+
+func validSwarmSubagentType(subagentType string) bool {
+	switch subagentType {
+	case "", "coder", "explore", "plan":
+		return true
+	default:
+		return false
+	}
+}
+
+func (t *AgentSwarmTool) withSwarmBinding(cfg multiagent.AgentConfig, subagentType string) multiagent.AgentConfig {
+	lcfg := multiagent.LivePoolConfig(t.ConfigFunc, t.Pool)
+	if lcfg == nil {
+		return cfg
+	}
+	subRole := subagentType
+	if subRole == "" {
+		subRole = defaultSubagentType
+	}
+	if b, ok := multiagent.ResolveToolRoleBinding(lcfg, lcfg.Tools.AgentSwarm, subRole); ok {
+		multiagent.ApplyModelBinding(&cfg, b)
+	}
+	return cfg
 }
 
 func normalizeItems(raw []string) []string {
