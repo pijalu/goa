@@ -29,10 +29,12 @@ func (c *Config) resolveThinkingLevel(r string) string {
 		return c.mainAgentThinkingLevel()
 	case role.Companion:
 		return c.companionThinkingLevel()
-	case role.Planner:
+	case role.Planner, "plan":
 		return c.ThinkingLevels.Planner
 	case role.Coder:
 		return c.ThinkingLevels.Coder
+	case "explore":
+		return c.ThinkingLevels.Explore
 	}
 	return ""
 }
@@ -90,7 +92,8 @@ func (c *Config) ThinkingLevelForModel(modelID string) string {
 }
 
 // RoleThinkingLevel returns the EXPLICIT thinking level configured for a
-// built-in role (thinking_levels.main_agent / companion / planner / coder),
+// role key (thinking_levels.main_agent / companion / planner / coder / explore;
+// "plan" aliases planner and "main" aliases main_agent),
 // or "" when none is set. Unlike GetThinkingLevel it never substitutes the
 // global default or "medium": the caller wires the result as a role override
 // that must win over the role model's own level, so an unset role has to stay

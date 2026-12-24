@@ -376,7 +376,7 @@ func removeTeamMemberByName(def *config.TeamDefinition, member string) {
 	}
 }
 
-// openMemberDetail edits one member: model, mode, thinking, role, remove.
+// openMemberDetail edits one member: model, provider, mode, thinking, role, remove.
 func (m *configMenu) openMemberDetail(teamName, member string) {
 	m.current = func() { m.openMemberDetail(teamName, member) }
 	cfg := m.ctx.Config
@@ -396,10 +396,12 @@ func (m *configMenu) openMemberDetail(teamName, member string) {
 	if modelDesc == "" {
 		modelDesc = "required (not set)"
 	}
+	provDesc, provCompact := memberProviderRowHints(cfg, mem)
 	modeDesc, modeCompact := valueHintRow(mem.Mode != "", mem.Mode, m.memberModeInheritValue(cfg, rm), "")
 	thinkDesc, thinkCompact := valueHintRow(mem.ThinkingLevel != "", mem.ThinkingLevel, m.memberThinkingInheritValue(cfg, def, rm), "")
 	items := []tui.SelectorItem{
 		{Value: "model", Label: "Model", Description: modelDesc},
+		{Value: "provider", Label: "Provider", Description: provDesc, CompactDescription: provCompact},
 		{Value: "mode", Label: "Mode", Description: modeDesc, CompactDescription: modeCompact},
 		{Value: "thinking", Label: "Thinking level", Description: thinkDesc, CompactDescription: thinkCompact},
 		{Value: "role", Label: "Role", Description: role},
@@ -415,9 +417,14 @@ func (m *configMenu) openMemberDetail(teamName, member string) {
 			m.open(func() {
 				m.selectModelPage("Member model:", mem.Model, func(modelID string) {
 					mem.Model = modelID
-					m.saveMember(teamName, member, mem)
+					// Contract: Model row sets model ID only and leaves an explicit
+					// member.Provider override unchanged (Provider row owns it).
+					// selectModelPage self-unwinds and renders parent once.
+					m.saveMemberValidated(teamName, member, mem)
 				})
 			})
+		case "provider":
+			m.open(func() { m.selectMemberProvider(teamName, member, mem) })
 		case "mode":
 			m.open(func() { m.selectMemberMode(teamName, member, mem) })
 		case "thinking":
@@ -439,6 +446,118 @@ func (m *configMenu) saveMember(teamName, member string, mem config.TeamMember) 
 	cfg.Teams.Definitions[teamName] = def
 	m.saveTeamsSection()
 	m.markActiveTeamDrift(teamName)
+}
+
+// memberInheritedProvider resolves the provider a member inherits when its
+// Provider override is empty (model's provider, else active provider).
+func memberInheritedProvider(cfg *config.Config, mem config.TeamMember) string {
+	inh := providerIDForModel(cfg, mem.Model)
+	if inh == "" {
+		inh = cfg.ProviderForModel(mem.Model)
+	}
+	if inh == "" {
+		inh = cfg.ActiveProvider
+	}
+	if inh == "" {
+		inh = "active provider"
+	}
+	return inh
+}
+
+func memberProviderRowHints(cfg *config.Config, mem config.TeamMember) (string, string) {
+	if mem.Provider != "" {
+		return mem.Provider + " (override; Model keeps provider)", mem.Provider
+	}
+	return valueHintRow(false, "", memberInheritedProvider(cfg, mem), "")
+}
+
+// teamMemberValidationProbe returns a candidate Config carrying only teamName's
+// definition plus cfg's Models/Providers so validation runs the real team rules
+// without failing on unrelated teams.
+func teamMemberValidationProbe(cfg *config.Config, teamName string, def config.TeamDefinition) *config.Config {
+	return &config.Config{
+		Models:    cfg.Models,
+		Providers: cfg.Providers,
+		Teams:     config.TeamsConfig{Definitions: map[string]config.TeamDefinition{teamName: def}},
+	}
+}
+
+func validationErrorLines(err error) []string {
+	if err == nil {
+		return nil
+	}
+	if ve, ok := err.(*internal.ValidationError); ok {
+		return ve.ErrList
+	}
+	return strings.Split(err.Error(), "\n")
+}
+
+// noNewValidationErrors reports whether candErr introduces zero new validation
+// messages relative to baseErr (pre-existing warnings on untouched fields never
+// block an edit, and no edit can introduce a new invalid save path).
+func noNewValidationErrors(baseErr, candErr error) bool {
+	if candErr == nil {
+		return true
+	}
+	remaining := make(map[string]int, len(validationErrorLines(baseErr)))
+	for _, msg := range validationErrorLines(baseErr) {
+		remaining[msg]++
+	}
+	for _, msg := range validationErrorLines(candErr) {
+		if remaining[msg] == 0 {
+			return false
+		}
+		remaining[msg]--
+	}
+	return true
+}
+
+// saveMemberValidated pre-checks the edited member on a candidate DeepCopy via
+// Config.Validate: saves only when the edit introduces no new validation errors
+// compared with the pre-edit candidate. Does not render or navigate.
+func (m *configMenu) saveMemberValidated(teamName, member string, mem config.TeamMember) bool {
+	cfg := m.ctx.Config
+	candidate := cfg.DeepCopy()
+	candDef := candidate.Teams.Definitions[teamName]
+	setTeamMemberByName(&candDef, member, mem)
+	baseDef := cfg.Teams.Definitions[teamName]
+	baseErr := teamMemberValidationProbe(candidate, teamName, baseDef).Validate()
+	candErr := teamMemberValidationProbe(candidate, teamName, candDef).Validate()
+	if !noNewValidationErrors(baseErr, candErr) {
+		m.flash("Invalid member settings: " + candErr.Error())
+		return false
+	}
+	m.saveMember(teamName, member, mem)
+	return true
+}
+
+// selectMemberProvider picks a provider override or (inherit) for one member.
+func (m *configMenu) selectMemberProvider(teamName, member string, mem config.TeamMember) {
+	m.current = func() { m.selectMemberProvider(teamName, member, mem) }
+	cfg := m.ctx.Config
+	items := []tui.SelectorItem{inheritPickerItem(memberInheritedProvider(cfg, mem))}
+	for _, it := range configuredProviderItems(cfg) {
+		if it.Value == "" {
+			continue
+		}
+		it.PreserveOrder = true
+		items = append(items, it)
+	}
+	m.selectPage("Member provider:", items, curOrInheritValue(mem.Provider), func(v string, ok bool) {
+		if !ok {
+			m.back()
+			return
+		}
+		if v == inheritClearValue {
+			v = ""
+		}
+		mem.Provider = v
+		if m.saveMemberValidated(teamName, member, mem) {
+			m.back()
+			return
+		}
+		m.renderCurrent()
+	})
 }
 
 // markActiveTeamDrift flags the active team drifted after a definition edit

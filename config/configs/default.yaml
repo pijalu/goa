@@ -221,8 +221,36 @@ multi_agent:
   companion_model: ""
   planner_model: ""
   coder_model: ""
+  # Optional per-role provider overrides and explore role defaults. Omitted /
+  # empty = inherit (role model's configured provider, then live active provider).
+  # planner_provider: ""
+  # coder_provider: ""
+  # explore_model: ""
+  # explore_provider: ""
   message_timeout: "120s"
   show_inter_agent_messages: true
+
+# Per-role thinking levels (keys: default, main_agent, companion, planner, coder,
+# explore). Values: off|minimal|low|medium|high|xhigh. Omit explore (or leave it
+# empty) to fall through to the resolved model's thinking_level, then default.
+# thinking_levels:
+#   explore: ""
+
+# Per-tool model/provider/thinking bindings for sub-agent tools. Every field is
+# optional and inherits when empty; roles.<name> overrides the tool default per
+# field. Allowed role keys: coder|explore|plan for agent and agent_swarm;
+# coder|companion|planner plus defined team member names for delegate_to.
+# Precedence:
+#   model: binding model (role > tool default; "main" = live main model) >
+#          multi_agent role model > live main model.
+#   provider: binding provider (role > tool default) > configured model's provider
+#             > multi_agent role provider > live active provider.
+#   thinking: binding thinking_level > thinking_levels.<role> > model thinking_level
+#             > thinking_levels.default > medium.
+# tools:
+#   agent:        {provider: "", model: "", thinking_level: "", roles: {}}
+#   agent_swarm:  {provider: "", model: "", thinking_level: "", roles: {}}
+#   delegate_to:  {provider: "", model: "", thinking_level: "", roles: {}}
 
 memory:
   enabled: true

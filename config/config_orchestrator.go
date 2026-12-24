@@ -4,6 +4,8 @@
 
 package config
 
+import "gopkg.in/yaml.v3"
+
 type MultiAgentConfig struct {
 	Enabled                bool   `yaml:"enabled"`
 	Pattern                string `yaml:"pattern"`
@@ -12,6 +14,10 @@ type MultiAgentConfig struct {
 	CompanionModel         string `yaml:"companion_model"`
 	PlannerModel           string `yaml:"planner_model"`
 	CoderModel             string `yaml:"coder_model"`
+	PlannerProvider        string `yaml:"planner_provider"`
+	CoderProvider          string `yaml:"coder_provider"`
+	ExploreModel           string `yaml:"explore_model"`
+	ExploreProvider        string `yaml:"explore_provider"`
 	MessageTimeout         string `yaml:"message_timeout"`
 	ShowInterAgentMessages bool   `yaml:"show_inter_agent_messages"`
 }
@@ -82,9 +88,36 @@ func cloneOrchestratorRoles(roles map[string]OrchestratorRole) map[string]Orches
 
 // OrchestratorRetentionConfig controls how long finished orchestration runs
 // are kept on disk. Enabled=false or Days=0 means "keep forever".
+//
+// enabledSet/daysSet record YAML key presence so cascade merges distinguish an
+// omitted key from an explicit `enabled: false` / `days: 0` override while keeping
+// plain bool/int struct literals source-compatible.
 type OrchestratorRetentionConfig struct {
 	Enabled bool `yaml:"enabled" json:"enabled"`
 	Days    int  `yaml:"days" json:"days"`
+
+	enabledSet bool
+	daysSet    bool
+}
+
+// UnmarshalYAML decodes retention and records which keys this YAML layer stated.
+func (r *OrchestratorRetentionConfig) UnmarshalYAML(value *yaml.Node) error {
+	var raw struct {
+		Enabled *bool `yaml:"enabled"`
+		Days    *int  `yaml:"days"`
+	}
+	if err := value.Decode(&raw); err != nil {
+		return err
+	}
+	if raw.Enabled != nil {
+		r.Enabled = *raw.Enabled
+		r.enabledSet = true
+	}
+	if raw.Days != nil {
+		r.Days = *raw.Days
+		r.daysSet = true
+	}
+	return nil
 }
 
 // OrchestratorRole binds a role to a specific model/provider, tool allowlist,

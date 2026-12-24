@@ -53,7 +53,7 @@ const (
 // memberNamePattern matches member names (TEAMS.md §3.5 rule 2). Member
 // names double as agent-pool roles: they are registered via
 // pool.SetConfig(role) and referenced by the main agent's delegation tools
-// (delegate_to role:"<member-name>"), so they keep the strict DNS-label
+// (delegate_to agent:"<member-name>"), so they keep the strict DNS-label
 // charset the LLM can reproduce reliably.
 var memberNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 

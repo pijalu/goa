@@ -306,6 +306,7 @@ func (c *Config) mergeMultiAgent(other *Config) {
 		c.MultiAgent.MessageTimeout = other.MultiAgent.MessageTimeout
 	}
 	c.MultiAgent.ShowInterAgentMessages = other.MultiAgent.ShowInterAgentMessages
+	mergeMultiAgentRoleBindings(&c.MultiAgent, &other.MultiAgent)
 }
 
 // mergeModels merges the models array by ID.
@@ -407,6 +408,29 @@ func (c *Config) mergeOrchestrator(other *Config) {
 	if other.Orchestrator.Defaults.IdleSummarizeSeconds != nil {
 		v := *other.Orchestrator.Defaults.IdleSummarizeSeconds
 		c.Orchestrator.Defaults.IdleSummarizeSeconds = &v
+	}
+	mergeOrchestratorRetention(&c.Orchestrator.Retention, other.Orchestrator.Retention)
+}
+
+// mergeOrchestratorRetention merges orchestrator.retention per key: YAML layers
+// track explicit key presence (so `enabled: false` and `days: 0` override an
+// inherited true / 7 while omitted keys inherit). Programmatic struct literals
+// without YAML presence flags merge non-zero values (Enabled=true, Days!=0).
+func mergeOrchestratorRetention(dst *OrchestratorRetentionConfig, src OrchestratorRetentionConfig) {
+	if src.enabledSet || src.daysSet {
+		if src.enabledSet {
+			dst.Enabled = src.Enabled
+		}
+		if src.daysSet {
+			dst.Days = src.Days
+		}
+		return
+	}
+	if src.Enabled {
+		dst.Enabled = true
+	}
+	if src.Days != 0 {
+		dst.Days = src.Days
 	}
 }
 

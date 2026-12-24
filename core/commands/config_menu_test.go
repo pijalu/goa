@@ -507,12 +507,21 @@ func TestConfigMenu_MultiAgentSubMenu(t *testing.T) {
 		t.Fatalf("expected multi-agent menu, got %q", sr.title)
 	}
 	// Bug B: companion provider+model is ONE row (selected together
-	// like /model); the separate companion_provider row is gone.
-	if len(sr.options) != 2 {
-		t.Fatalf("expected 2 multi-agent options, got %d", len(sr.options))
-	}
-	if sr.options[0].Value != "companion_model" || sr.options[1].Value != "enabled" {
-		t.Errorf("unexpected multi-agent rows: %q, %q", sr.options[0].Value, sr.options[1].Value)
+	// like /model); the separate companion_provider row is gone. The page now
+	// exposes all role model/thinking bindings and tool bindings in curated order.
+	assertMenuOptions(t, sr, []string{
+		"enabled", "pattern", "max_companion_cycles",
+		"companion_model", "companion_thinking",
+		"planner_model", "planner_thinking",
+		"coder_model", "coder_thinking",
+		"explore_model", "explore_thinking",
+		"tool_bindings",
+	})
+	assertAllPreserveOrder(t, sr.options)
+	for _, it := range sr.options {
+		if it.Value == "companion_provider" {
+			t.Fatal("multi-agent menu must not expose a separate companion_provider row")
+		}
 	}
 }
 

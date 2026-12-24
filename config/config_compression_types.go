@@ -10,6 +10,7 @@ type ThinkingLevelConfig struct {
 	Companion string `yaml:"companion"`
 	Planner   string `yaml:"planner"`
 	Coder     string `yaml:"coder"`
+	Explore   string `yaml:"explore,omitempty"`
 }
 
 // TimeContextConfig controls the per-turn temporal context injection (CX6):

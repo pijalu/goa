@@ -189,7 +189,57 @@ func (c *Config) mergeTools(other *Config) {
 	mergeRunCode(&c.Tools.RunCode, &other.Tools.RunCode)
 	mergeToolMeta(&c.Tools.Tool, &other.Tools.Tool)
 	mergeImageGen(&c.Tools.ImageGeneration, &other.Tools.ImageGeneration)
+	mergeToolModelBinding(&c.Tools.Agent, &other.Tools.Agent)
+	mergeToolModelBinding(&c.Tools.AgentSwarm, &other.Tools.AgentSwarm)
+	mergeToolModelBinding(&c.Tools.DelegateTo, &other.Tools.DelegateTo)
 	other.Tools.Enabled.ApplyTo(&c.Tools.Enabled)
+}
+
+// mergeToolModelBinding merges a tool binding section field by field: non-empty
+// strings win, and Roles merges per role key merging inner fields non-empty so a
+// higher layer can override only one field of one role.
+func mergeToolModelBinding(dst, src *ToolModelBindingConfig) {
+	cur := ModelBinding{Provider: dst.Provider, Model: dst.Model, ThinkingLevel: dst.ThinkingLevel}
+	mergeModelBindingFields(&cur, ModelBinding{Provider: src.Provider, Model: src.Model, ThinkingLevel: src.ThinkingLevel})
+	dst.Provider, dst.Model, dst.ThinkingLevel = cur.Provider, cur.Model, cur.ThinkingLevel
+	if len(src.Roles) == 0 {
+		return
+	}
+	if dst.Roles == nil {
+		dst.Roles = make(map[string]ModelBinding, len(src.Roles))
+	}
+	for roleName, rb := range src.Roles {
+		merged := dst.Roles[roleName]
+		mergeModelBindingFields(&merged, rb)
+		dst.Roles[roleName] = merged
+	}
+}
+
+func mergeModelBindingFields(dst *ModelBinding, src ModelBinding) {
+	if src.Provider != "" {
+		dst.Provider = src.Provider
+	}
+	if src.Model != "" {
+		dst.Model = src.Model
+	}
+	if src.ThinkingLevel != "" {
+		dst.ThinkingLevel = src.ThinkingLevel
+	}
+}
+
+func mergeMultiAgentRoleBindings(dst, src *MultiAgentConfig) {
+	if src.PlannerProvider != "" {
+		dst.PlannerProvider = src.PlannerProvider
+	}
+	if src.CoderProvider != "" {
+		dst.CoderProvider = src.CoderProvider
+	}
+	if src.ExploreModel != "" {
+		dst.ExploreModel = src.ExploreModel
+	}
+	if src.ExploreProvider != "" {
+		dst.ExploreProvider = src.ExploreProvider
+	}
 }
 
 // mergeToolMeta merges the core `tool` proxy config. MaxChainDepth is a plain
@@ -437,6 +487,9 @@ func (c *Config) mergeThinkingLevels(other *Config) {
 	}
 	if other.ThinkingLevels.Coder != "" {
 		c.ThinkingLevels.Coder = other.ThinkingLevels.Coder
+	}
+	if other.ThinkingLevels.Explore != "" {
+		c.ThinkingLevels.Explore = other.ThinkingLevels.Explore
 	}
 }
 

@@ -699,22 +699,12 @@ func (m *configMenu) settingShowThinking() {
 
 func (m *configMenu) settingMultiAgent() {
 	m.current = m.settingMultiAgent
-	cfg := m.ctx.Config
-	items := []tui.SelectorItem{
-		{Value: "companion_model", Label: "Companion model", Description: companionBindingSummary(cfg)},
-		{Value: "enabled", Label: "Multi-agent enabled", Description: boolLabel(cfg.MultiAgent.Enabled)},
-	}
-	m.ctx.SelectOption("Multi-agent settings:", items, "", func(selected string, ok bool) {
+	m.selectPage("Multi-agent settings:", multiAgentSettingsItems(m.ctx.Config), "", func(selected string, ok bool) {
 		if !ok {
 			m.back()
 			return
 		}
-		switch selected {
-		case "companion_model":
-			m.open(m.settingCompanionModel)
-		case "enabled":
-			m.settingMultiAgentEnabled()
-		}
+		m.openMultiAgentChild(selected)
 	})
 }
 
@@ -757,7 +747,7 @@ func (m *configMenu) settingMultiAgentEnabled() {
 		next = "false"
 	}
 	m.applySet("multi_agent.enabled", next)
-	m.settingMultiAgent()
+	m.renderCurrent()
 }
 
 // bashSettingsLabel summarizes bash-tool guard settings for the top-level menu.

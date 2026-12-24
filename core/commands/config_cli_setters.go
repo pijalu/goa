@@ -720,6 +720,9 @@ func setConfigField(cfg *config.Config, path []string, value string) error {
 	if err, handled := setToolsEnabledKey(cfg, path, value); handled {
 		return err
 	}
+	if err, handled := setToolRoleBindingKey(cfg, path, value); handled {
+		return err
+	}
 	return fmt.Errorf("unknown config key: %s", key)
 }
 

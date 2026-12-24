@@ -285,6 +285,11 @@ type ToolsConfig struct {
 	// set, and the output/limit policy.
 	ImageGeneration ImageGenConfig    `yaml:"image_generation"`
 	Enabled         ToolEnabledConfig `yaml:"enabled"`
+	// Agent, AgentSwarm, and DelegateTo hold per-tool and per-role model,
+	// provider, and thinking bindings. All zero fields inherit downstream.
+	Agent      ToolModelBindingConfig `yaml:"agent"`
+	AgentSwarm ToolModelBindingConfig `yaml:"agent_swarm"`
+	DelegateTo ToolModelBindingConfig `yaml:"delegate_to"`
 	// MaxInlineBytes caps the model-facing size of any single plain-text tool
 	// result (gap CX2 spill policy). A result over the cap is saved verbatim
 	// to ~/.goa/spill/<session>/ and replaced by a budgeted head/tail preview
