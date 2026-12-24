@@ -182,6 +182,26 @@ type TUIConfig struct {
 	Tools         ToolDisplayConfig `yaml:"tools"`
 	History       HistoryConfig     `yaml:"history"`
 	FontStyles    FontStylesConfig  `yaml:"font_styles"`
+	// MaxScrollbackLines caps the transcript lines kept in the chat viewport
+	// (and canvas) for rendering. nil inherits DefaultMaxScrollbackLines;
+	// explicit 0 disables the cap (unlimited, the historical behavior).
+	MaxScrollbackLines *int `yaml:"max_scrollback_lines,omitempty"`
+}
+
+// DefaultMaxScrollbackLines is the default transcript line budget, sized to
+// match Ghostty's default 50 MiB scrollback budget (~50 MB / ~1 KiB of cell,
+// style-reference, and row metadata per terminal line ≈ 50,000 lines).
+const DefaultMaxScrollbackLines = 50000
+
+// EffectiveMaxScrollbackLines returns the transcript line cap (0 = unlimited).
+func (c TUIConfig) EffectiveMaxScrollbackLines() int {
+	if c.MaxScrollbackLines == nil {
+		return DefaultMaxScrollbackLines
+	}
+	if *c.MaxScrollbackLines < 0 {
+		return DefaultMaxScrollbackLines
+	}
+	return *c.MaxScrollbackLines
 }
 
 // AnimatedTitleEnabled reports whether the animated title bar is enabled

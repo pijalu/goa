@@ -29,6 +29,10 @@ type Layer struct {
 	// frames while one is up; overlays without it (the autocomplete popup)
 	// merely extend the rendered band.
 	CapturesInput bool
+	// cursorClean guarantees Content contains no CURSOR_MARKER (e.g. the chat
+	// viewport strips markers from each entry at render time), letting
+	// stripAllCursorMarkers skip scanning its full transcript every frame.
+	cursorClean bool
 }
 
 // CursorPos is a logical cursor position in virtual-buffer coordinates.

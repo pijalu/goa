@@ -212,18 +212,9 @@ func (cv *ChatViewport) AddToolExecution(name, argsJSON string) *ToolExecutionCo
 		// Centralized transition: stamps the "waiting" clock (Bug W).
 		tc.markArgsComplete()
 	}
+	idx := len(cv.entries)
 	tc.SetOnInvalidate(func() {
-		for i := range cv.entries {
-			if cv.entries[i].View == tc {
-				cv.entries[i].dirty = true
-				cv.generation++
-				// Off-screen boundary: a live widget whose rows are committed to
-				// scrollback just changed (progress/status) — its update can never
-				// be painted there, so request the one-time scrollback resync.
-				cv.maybeResyncOffscreenTool(tc)
-				return
-			}
-		}
+		cv.markToolEntryDirty(tc, &idx)
 	})
 	// Track running-tool count for the render loop's live ticker (B002), and
 	// re-arm the off-screen resync at the completion boundary: the terminal
@@ -247,6 +238,33 @@ func (cv *ChatViewport) AddToolExecution(name, argsJSON string) *ToolExecutionCo
 	tc.SetToolViewPolicy(cv)
 	cv.Append(MessageEntry{Data: MessageData{Type: ConsoleToolCall, Text: name}, View: tc})
 	return tc
+}
+
+// markToolEntryDirty marks a tool widget's entry dirty in O(1) via its last
+// known index (falling back to a scan only if entries were removed in front of
+// it). Called from widget mutation hooks on the command loop, potentially on
+// every streamed tool token, so a linear scan per token made long sessions O(n²).
+func (cv *ChatViewport) markToolEntryDirty(tc *ToolExecutionComponent, idx *int) {
+	i := *idx
+	if i < 0 || i >= len(cv.entries) || cv.entries[i].View != tc {
+		i = -1
+		for j := range cv.entries {
+			if cv.entries[j].View == tc {
+				i = j
+				break
+			}
+		}
+		if i < 0 {
+			return
+		}
+		*idx = i
+	}
+	cv.entries[i].dirty = true
+	cv.generation++
+	// Off-screen boundary: a live widget whose rows are committed to scrollback
+	// just changed (progress/status) — its update can never be painted there,
+	// so request the one-time scrollback resync.
+	cv.maybeResyncOffscreenTool(tc)
 }
 
 // AddAgentThinkingBlock appends a thinking block labeled with the agent's
@@ -450,7 +468,7 @@ func isLiveToolWidget(tc *ToolExecutionComponent) bool {
 func (cv *ChatViewport) updateEntryInCache(i, width int) {
 	e := &cv.entries[i]
 	oldLen := len(e.renderedLines)
-	newLines := e.View.Render(width)
+	newLines := sanitizeCursorMarkerLines(e.View.Render(width))
 	e.renderedLines = newLines
 	e.renderedWidth = width
 	e.dirty = false

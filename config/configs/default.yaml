@@ -497,6 +497,12 @@ tui:
   tools:
     view: "summary"
     preview_lines: 10
+  # max_scrollback_lines caps in-memory rendered transcript lines kept for the
+  # canvas, sized to Ghostty's default 50 MiB terminal scrollback budget (~1 KiB
+  # of row storage per line). Already-committed scrollback rows above the
+  # compositor watermark are evicted in batches; visible rows are never dropped
+  # and terminal scrollback itself is not wiped. 0 = unlimited.
+  max_scrollback_lines: 50000
   # history controls per-session input history loading and search.
   # max_loaded: max entries loaded from session files (0 = disabled, default 100).
   history:

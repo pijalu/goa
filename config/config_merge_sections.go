@@ -369,6 +369,10 @@ func (c *Config) mergeTUI(other *Config) {
 	if other.TUI.SpinnerLocation != "" {
 		c.TUI.SpinnerLocation = other.TUI.SpinnerLocation
 	}
+	if other.TUI.MaxScrollbackLines != nil {
+		v := *other.TUI.MaxScrollbackLines
+		c.TUI.MaxScrollbackLines = &v
+	}
 	mergeToolDisplay(&c.TUI.Tools, &other.TUI.Tools)
 	mergeHistoryConfig(&c.TUI.History, &other.TUI.History)
 	mergeFontStyles(&c.TUI.FontStyles, &other.TUI.FontStyles)

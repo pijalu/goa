@@ -148,6 +148,7 @@ func (a *App) configureRenderTrace(engine *tui.TUI) {
 func (a *App) configureChat(chat *tui.ChatViewport) {
 	if cfg := a.subs.cfg; cfg != nil {
 		chat.SetToolsConfig(cfg.TUI.Tools.View == config.ToolViewFull, cfg.TUI.Tools.PreviewLines, cfg.TUI.Tools.ShowRead)
+		chat.SetMaxScrollbackLines(cfg.TUI.EffectiveMaxScrollbackLines())
 	}
 }
 

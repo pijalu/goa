@@ -94,7 +94,14 @@ func (t *TUI) buildScene(w, h int) *Scene {
 	scene.Layers, scene.Nodes = t.buildBaseLayers(rendered, w, h)
 	scene.ChromeHeight = t.bottomChromeHeight(rendered)
 	scene.OverlayCapturesInput = t.buildOverlayLayers(scene, w, h)
-	scene.Blocks, scene.BlockWidth = t.exportSceneBlocks(rendered, w)
+	scene.BlockWidth = w
+	// Blocks feed only the SceneObserver block plane (webui.VirtualTerminal);
+	// the terminal Compositor ignores them. Exporting all conversation blocks
+	// on every snapshot in terminal sessions allocated per-tool maps for the
+	// whole history every frame (O(history) allocations per frame).
+	if _, ok := t.terminal.(SceneObserver); ok {
+		scene.Blocks, scene.BlockWidth = t.exportSceneBlocks(rendered, w)
+	}
 	return scene
 }
 
@@ -183,7 +190,7 @@ func (t *TUI) renderChildren(w, h int) ([][]string, int) {
 			continue
 		}
 		t.setViewportHeight(child, h)
-		rendered[i] = child.Render(w)
+		rendered[i] = renderChildForScene(child, w)
 		chromeHeight += len(rendered[i])
 	}
 	if len(fills) > 0 {
@@ -194,11 +201,21 @@ func (t *TUI) renderChildren(w, h int) ([][]string, int) {
 		for _, idx := range fills {
 			t.children[idx].(HeightAllocated).SetAllocatedHeight(budget)
 			t.setViewportHeight(t.children[idx], h)
-			rendered[idx] = t.children[idx].Render(w)
+			rendered[idx] = renderChildForScene(t.children[idx], w)
 			chromeHeight += len(rendered[idx])
 		}
 	}
 	return rendered, chromeHeight
+}
+
+// renderChildForScene renders a child for buildScene. Components that can
+// safely share an immutable scene buffer across snapshots implement sceneLines
+// to avoid an O(history) slice copy per frame; all others use Component.Render.
+func renderChildForScene(child Component, w int) []string {
+	if p, ok := child.(interface{ sceneLines(int) []string }); ok {
+		return p.sceneLines(w)
+	}
+	return child.Render(w)
 }
 
 func (t *TUI) setViewportHeight(c Component, h int) {
@@ -237,12 +254,12 @@ func (t *TUI) buildBaseLayers(rendered [][]string, w, h int) ([]Layer, []AgentNo
 			rectY = y + totalH - len(lines)
 		}
 		rect := Rect{X: 0, Y: rectY, W: w, H: len(lines)}
-		layers = append(layers, Layer{
+		layer := Layer{
 			Name:    componentLayerName(child),
 			Kind:    LayerBase,
 			Rect:    rect,
 			Content: lines,
-		})
+		}
 		// Publish the transcript's canvas origin so ChatViewport.IsScrolledOff
 		// can map entry lineOffsets to canvas rows comparable to the
 		// compositor's scrollback watermark. The origin skips the rows stacked
@@ -251,7 +268,10 @@ func (t *TUI) buildBaseLayers(rendered [][]string, w, h int) ([]Layer, []AgentNo
 		// prepends (renderCache rows start after it).
 		if cv, ok := child.(*ChatViewport); ok {
 			cv.setTranscriptOrigin(rectY + max(0, len(lines)-totalH))
+			// ChatViewport strips CURSOR_MARKER from entry lines at render time.
+			layer.cursorClean = true
 		}
+		layers = append(layers, layer)
 		nodes = append(nodes, agentNodeFor(child, rect, lines))
 		if pr, ok := child.(PopupRenderer); ok {
 			if pl := pr.PopupLines(w); len(pl) > 0 {

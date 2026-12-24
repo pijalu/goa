@@ -532,6 +532,7 @@ func (t *TUI) Start() error {
 	// before the loops run so the callback is never raced.
 	if cv := t.findChatViewport(); cv != nil {
 		cv.SetScrollbackResyncRequest(t.compositor.RequestScrollbackResync)
+		cv.onTrimCommittedRows = t.compositor.DropCommittedRows
 	}
 
 	// Full screen clear then render first content (inline; loops not running).

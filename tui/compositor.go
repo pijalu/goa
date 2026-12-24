@@ -315,6 +315,34 @@ func (c *Compositor) InitialClear() {
 	c.terminal.Write([]byte("\x1b[?2026h\x1b[2J\x1b[H\x1b[3J\x1b[?2026l"))
 }
 
+// DropCommittedRows re-bases the compositor's canvas-indexed state after the
+// chat viewport dropped rows already committed to terminal scrollback from the
+// FRONT of its canvas. Unlike Clear it never wipes terminal scrollback and never
+// requests a full repaint: prevLines, scrollTop, vt and cursor rows all shift by
+// the same delta, so every surviving canvas row still maps to the exact physical
+// row the terminal already holds. clearGen advances so any in-flight pre-trim
+// scene snapshot is dropped instead of diffed against the rebased baseline.
+func (c *Compositor) DropCommittedRows(rows int) {
+	if rows <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.scrollTop = max(0, c.scrollTop-rows)
+	c.vt = max(0, c.vt-rows)
+	c.cursorRow = max(0, c.cursorRow-rows)
+	c.hardwareCursorRow = max(0, c.hardwareCursorRow-rows)
+	if rows < len(c.prevLines) {
+		c.prevLines = c.prevLines[rows:]
+	} else {
+		c.prevLines = nil
+	}
+	c.blackoutPending = nil
+	c.blackoutArmed = false
+	c.recoveryPending = false
+	c.clearGen++
+}
+
 // Clear resets the compositor for a deliberate content reset (e.g. /new, a
 // session switch): it wipes the screen AND terminal scrollback and zeroes the
 // scrollback watermark, so the next Render treats the new (typically short)
