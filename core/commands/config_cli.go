@@ -657,28 +657,44 @@ func applyTempOverride(ctx core.Context, kind string, enabled bool) error {
 	if !enabled {
 		state = "disabled"
 	}
-	label := "thinking-loop detection"
-	if kind == "tool" {
-		label = "tool-call loop detection"
+	persistKey := tempPersistConfigKey(kind)
+	if persistKey == "" {
+		ctx.Flash(fmt.Sprintf("Temporary: %s %s (current session only).", tempKindLabel(kind), state))
+		return nil
 	}
-	if kind == "stream" {
-		label = "stream-text loop detection"
-	}
-	ctx.Flash(fmt.Sprintf("Temporary: %s %s (current session only). To persist across sessions: /config set execution.disable_%s_loop_detection %v",
-		label, state, tempKindToConfigInfix(kind), !enabled))
+	ctx.Flash(fmt.Sprintf("Temporary: %s %s (current session only). To persist across sessions: /config:set %s %v",
+		tempKindLabel(kind), state, persistKey, !enabled))
 	return nil
 }
 
-// tempKindToConfigInfix maps the temp override kind to the infix used in the
-// persisted config key execution.disable_<infix>_loop_detection.
-func tempKindToConfigInfix(kind string) string {
-	if kind == "think" {
-		return "thinking"
+func tempKindLabel(kind string) string {
+	switch kind {
+	case "think":
+		return "thinking-loop detection"
+	case "tool":
+		return "tool-call loop detection"
+	case "stream":
+		return "stream-text loop detection"
+	case "stall":
+		return "thinking-stall detection"
 	}
-	if kind == "stream" {
-		return "stream"
+	return kind
+}
+
+// tempPersistConfigKey maps the temp override kind to its exact persistent
+// execution.disable_* config key (the four keys do not share one suffix).
+func tempPersistConfigKey(kind string) string {
+	switch kind {
+	case "think":
+		return "execution.disable_thinking_loop_detection"
+	case "tool":
+		return "execution.disable_tool_loop_detection"
+	case "stream":
+		return "execution.disable_stream_loop_detection"
+	case "stall":
+		return "execution.disable_thinking_stall_detection"
 	}
-	return "tool"
+	return ""
 }
 
 func handleConfigReload(ctx core.Context) error {

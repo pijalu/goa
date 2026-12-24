@@ -539,19 +539,109 @@ are injected into the system prompt.
 
 ### `goa` — Execute Goa slash commands from the model
 
-Runs any Goa slash command (e.g. `/help`, `/mode`, `/model`, `/config`,
-`/skills`) programmatically, as if the user had typed it.
+Runs a tightly scoped allowlist of non-interactive Goa slash commands from
+the model. It does **not** run arbitrary slash commands as if the user typed
+them, refuses interactive selectors/prompts and session-lifecycle commands,
+and never returns fake success.
+
+- **Default**: OFF (`tools.enabled.goa: false`). Enable with
+  `goa config set tools.enabled.goa true` (in `bash`, works even while `goa` is
+  OFF), `/config:set tools.enabled.goa true` typed by the user, or YAML
+  `tools.enabled.goa: true`. Applied live (no restart needed).
+- **Exposure**: direct non-deferred tool when enabled (does not implement
+  `Deferred()` — never placed behind the `tool` search proxy). `IsRetryable`
+  is `false` (command errors are deterministic).
+- **Config self-service**: see `goa://CONFIGURATION` section
+  `Model self-service configuration` for complete recipes.
 
 **Parameters:**
 | Field | Type | Description |
 |-------|------|-------------|
-| `command_string` | string | Full command string, e.g. `/mode confirm` (required) |
+| `command_string` | string | Non-interactive slash command string, e.g. `/config:get active_model` or `/config:set tools.agent.model fast-model` (required) |
 
-**Example:**
+**Allowed commands (built-ins):**
+- `/config` — only subcommands `/config:get <key>`, `/config:set <key> <value>`,
+  `/config:schema`, `/config:reload`. Bare `/config` is refused with
+  `bare /config opens an interactive menu; use /config:get <key>, /config:set <key> <value>, or /config:schema`.
+  Bare `/config:get` returns a usage line plus key-pattern list; `/config:get schema`
+  and `/config:schema` return the settable key-pattern schema list.
+- `/help` — bare `/help` prints the full command/tool index text; `/help <name>`
+  prints short + long help for one command (or pointers for tools/docs).
+  Writes text only — never opens a selector.
+- `/docs` — bare `/docs` lists embedded docs with descriptions; `/docs <NAME>`
+  prints the embedded document text. (Models can also read `goa://CONFIGURATION`
+  and other `goa://` URLs directly with `read` or `webfetch` — offline, no `goa`
+  tool required.)
+- `/mode <mode>` — non-empty `<mode>` required; bare `/mode` is refused
+  (`bare /mode opens a selector and is not supported by the goa tool; ...`).
+- `/model <model-id>` — non-empty `<model-id>` required; bare `/model` is refused
+  (`bare /model opens a selector and is not supported by the goa tool; ...`).
+- `/thinking [level]` — optional level argument.
+- `/team` — **only** `/team:status`, `/team:off`, `/team:deactivate`, and
+  `/team:activate <name>` (non-empty name required). Bare `/team`, `/team:run`,
+  `/team:list`, `/team:add`, `/team:remove`, `/team:sync`, etc. are refused with
+  `team subcommand /team:<sub> is not supported by the goa tool; use /team:status, /team:activate <name>, or /team:off (or /team:deactivate)`
+  (or the bare-`/team` / bare-`/team:activate` form of that message).
+- Custom (non-builtin) slash commands — commands registered from packages
+  outside `github.com/pijalu/goa/core/commands` (and its subpackages) are
+  admitted, still subject to the interactive-callback guard below.
+- Unknown (unregistered) command names — pass admission and return the
+  router's `Unknown command: /<name>. Type /help for available commands.`
+  message as normal tool output (no tool error).
+
+**Refusals (returned as tool errors):**
+- Session lifecycle denylist `/quit`, `/exit`, `/new`, `/clear`, `/restart`,
+  `/kill`, `/shutdown`: `command /<name> is not allowed from the goa tool (session lifecycle)`.
+- Non-allowlisted built-in commands: `command /<name> is not supported by the goa tool; allowed non-interactive commands include ...`.
+- Interactive callback guard: nine `Context` callbacks are replaced with
+  non-blocking guards (`SelectOptionFunc`, `SelectOptionKeyedFunc`,
+  `SelectOptionAsyncFunc`, `SelectOptionStickyFunc`, `ConfirmMultiFunc`,
+  `UpdateSelectorItemsFunc`, `ShowInputFunc`, `ClarifyFunc`,
+  `RequestMainInput`). If any is invoked, the call fails with
+  `command /<name> requires interactive selection/input and cannot be run by the goa tool; use non-interactive syntax such as /config:get <key> or /config:set <key> <value>`.
+- Empty command string: `no command provided; non-interactive examples: ...`.
+
+**`/config` round-trip semantics inside `goa`:**
+- `/config:set <key> <value>`: parsing consumes exactly **one** separator
+  character (space, tab, or `:`) after `<key>` and keeps the rest of `<value>`
+  verbatim. Write `/config:set <key> <value>` with **one space** between key and
+  value — never `=` and never shell single quotes around the value.
+  - Good: `/config:set tools.agent.model fast-model`,
+    `/config:set orchestrator.roles.coder {"provider":"local","model":"main-model","thinking_level":"medium"}`,
+    `/config:set teams.definitions.qa-team.description Pair review team`.
+  - Bad: `/config:set tools.agent.model=fast-model` (parsed as key
+    `tools.agent.model=fast-model` with empty value → `unknown config key:
+    tools.agent.model=fast-model`).
+  - Values run through strict validation (`SetConfigKeyFunc` →
+    `ApplyConfigSetStrict`): invalid keys, bad enums, or bad JSON return the
+    validation error and persist nothing.
+  - On success returns `set <key> = <shown>` where `<shown>` is read back live
+    from `GetConfigKeyFunc(key)` (`FormatConfigValue`: bare strings, compact
+    JSON for structs/maps/slices, sorted map keys).
+- `/config:get <key>`: returns bare `FormatConfigValue` (`fast-model`, `true`,
+  `{"model":...}`) with no quotes around strings, no `<key> = ` prefix, and no
+  `(layer: ...)` suffix (unlike the interactive TUI slash `/config:get`, which
+  prints `<key> = <value> (layer: ..., file: ...)`).
+- `/config:schema`: returns the formatted settable key-pattern list.
+- `/config:reload`: strictly reloads all cascade layers (refuses fallback to
+  defaults or dropped layers) and applies live without overwriting the current
+  session model selection; returns `config reloaded successfully` on success.
+- `/config:add`, `/config:remove`, `/config:temp` are not handled by the
+  dedicated config callback and are not recommended here — use `/config:set`
+  (or `goa config set` via `bash`) instead.
+
+**Examples (valid `command_string` arguments):**
 ```json
-{
-  "command_string": "/mode confirm"
-}
+{"command_string": "/config:get active_model"}
+```
+```json
+{"command_string": "/config:set tools.agent.model fast-model"}
+```
+```json
+{"command_string": "/config:schema"}
+```
+```json
+{"command_string": "/team:status"}
 ```
 
 ### `ask_user_question` — Ask clarifying questions
@@ -982,26 +1072,149 @@ works whenever a goal exists. See `goa://GOALS` for the full lifecycle.
 
 ### `delegate_to` — Delegate a task to a sub-agent
 
-Hands a task to a specific agent-driven role (coder, companion, planner)
-when companion/orchestrator mode is enabled (`/companion:on`). Each
-delegation gets a per-role id (`dlg-<role>-<NN>`) for attribution.
+Hands a task to a specific sub-agent role (built-ins `coder`, `companion`,
+`planner`, plus configured `tools.delegate_to.roles` targets and active team
+member names). Each run gets a per-role delegation id `dlg-<target>-<NN>` for
+attribution and mid-turn steering.
+
+- **Default**: OFF (`tools.enabled.delegate_to: false`). Enable via
+  `goa config set tools.enabled.delegate_to true`, `/config:set tools.enabled.delegate_to true`,
+  or YAML. Config cross-link: `goa://CONFIGURATION` → `Model self-service configuration`
+  → `Recipe 2: Delegate (delegate_to)`.
+- **Effective availability** reconciles three inputs (`agentDrivenToolWantEnabled`):
+  `want = cfgOn || (sessionOn && !explicitOff)` where `cfgOn` is
+  `tools.enabled.delegate_to`, `sessionOn` is session agent-driven mode
+  (e.g. `/companion:on` or an active team with `review: agent`), and
+  `explicitOff` is set by an explicit user toggle (`/tools` or tool toggle
+  command): an explicit OFF sets `explicitOff = true` (explicit ON sets
+  `explicitOff = false`); a fresh session agent-driven activation
+  (`onAgentDrivenChanged(true)`) clears all `explicitOff` flags.
+
+| `cfgOn` (`tools.enabled.delegate_to`) | `sessionOn` (agent-driven) | `explicitOff` | `delegate_to` available |
+|---|---|---|---|
+| `false` | `false` | `false` | `false` |
+| `false` | `false` | `true` | `false` |
+| `false` | `true` | `false` | `true` |
+| `false` | `true` | `true` | `false` |
+| `true` | `false` | `false` | `true` |
+| `true` | `false` | `true` | `true` |
+| `true` | `true` | `false` | `true` |
+| `true` | `true` | `true` | `true` |
+
+- **Exposure**: direct non-deferred tool when registered (no `Deferred()`).
+- **Team `delegation: off` policy**: denies **every** `delegate_to` call to
+  **any** target with exact error
+  `delegation is disabled by active team '<name>' (delegation: off)`. It is a
+  hard `Execute` gate checked after target allow-list validation and before
+  `LockRoleRun`, binding application, or pool agent creation; it also omits
+  `delegate_to` from the agent-driven tool availability prompt instructions.
+  It does **not** block `request_review`, `agent`, `agent_swarm`, or pool
+  member registration. Delegation is restored when `delegation` returns to
+  `agent`/`""` or the team is deactivated.
 
 **Parameters:**
 | Field | Type | Description |
 |-------|------|-------------|
-| `agent` | string | Role to delegate to: `coder` \| `companion` \| `planner` (required) |
-| `task` | string | Task description for the sub-agent (required) |
+| `task` | string | Task description for the sub-agent (required in JSON schema and `Execute`) |
+| `agent` | string | Canonical target name (`enum` in schema = `AllowedAgentNames()`). Required at runtime unless `role` is given |
+| `role` | string | Optional alias of `agent` with the same enum. If both are set they must match (`agent and role must match when both are provided`). Prefer `agent` |
+
+Notes:
+- Schema `required` lists only `["task"]` so `role`-only calls pass schema
+  validation, but `Execute` requires `agent` or `role` (`agent is required`)
+  and non-empty `task` (`task is required`).
+- There is **no** `model` parameter — never pass one. Model/provider/thinking
+  come from config bindings below.
+- Accepted `agent` targets at `Execute`: `coder`, `companion`, `planner` plus
+  `RoleNamesFunc()` entries (`ToolBindingRoleNames("delegate_to")` from
+  `tools.delegate_to.roles` ∪ active team member names) ∪ existing pool roles.
+
+**Model/provider/thinking binding precedence (`applyDelegateBinding` → `ResolveToolBinding` with `subRole = target`):**
+`RoleDefault` for `<target>` = member binding `{provider, model, thinking_level}`
+from the active team first, else the first sorted defined team containing that
+member; if not a team member, `MultiAgentRoleDefault(target)` (`multi_agent.*`
+for built-in roles, empty for others).
+1. **Model**: `tools.delegate_to.roles.<target>.model` →
+   `tools.delegate_to.model` → `RoleDefault.model` (member `model` or
+   `multi_agent.<role>_model` for built-ins) → live main model (`active_model`,
+   else active model's `ID`). Literal `"main"` at the winning value resolves
+   to the live main model.
+2. **Provider**: `tools.delegate_to.roles.<target>.provider` →
+   `tools.delegate_to.provider` → `ProviderForModel(resolvedModel)` (configured
+   model entry's `provider` ID) → `RoleDefault.provider` (member `provider` or
+   `multi_agent.<role>_provider`) → live `active_provider`.
+3. **Thinking level**: `tools.delegate_to.roles.<target>.thinking_level` →
+   `tools.delegate_to.thinking_level` → `thinking_levels.<target>` for built-in
+   roles only (`coder`/`companion`/`planner`) → `RoleDefault.thinking_level`
+   (member `thinking_level`) → `models[id].thinking_level` for resolved model
+   → `thinking_levels.default` → `"medium"`.
+
+**Result:**
+- Runs the target role under `Pool.LockRoleRun(target)` after `ResetLoopStop`.
+- Relays the sub-agent's final assistant output back to the main agent via
+  `sendToMain` for **every** target role (best effort).
+- Returns JSON ack `{"status":"completed","agent":"<target>","id":"dlg-<target>-NN"}`.
+
+**Examples (valid arguments):**
+```json
+{"task": "Implement the parser fix and run its unit tests", "agent": "coder"}
+```
+```json
+{"task": "Review the auth diff for edge cases", "agent": "coder", "role": "coder"}
+```
+```json
+{"task": "Summarize alternative designs", "role": "planner"}
+```
 
 ### `request_review` — Request a companion code review
 
-Sends code or an implementation to the companion agent for review in the
-background; the review stream is attributable to its delegation id.
-Requires agent-driven companion mode.
+Requests a code review from the companion agent (default behavior) or from
+all reviewers of the active team under its quorum policy when the active team
+sets `review: agent`.
+
+- **Default**: OFF (`tools.enabled.request_review: false`). Enable via
+  `goa config set tools.enabled.request_review true` or
+  `/config:set tools.enabled.request_review true` (note: as a deferred tool it
+  is still reached through `tool` proxy by default — see below). Runtime
+  execution also checks `IsEnabled()`: when disabled, `Execute` fails with
+  `agent-driven workflows are disabled. Enable with /companion:on, or use framework-driven companion mode with /companion:framework`.
+- **Effective availability**: uses the **same** reconciler and truth table as
+  `delegate_to` (`want = cfgOn || (sessionOn && !explicitOff)` with
+  `cfgOn = tools.enabled.request_review`, session agent-driven state, and
+  per-tool `explicitOff` from explicit user toggles). See the 8-row truth table
+  under `delegate_to` above.
+- **Deferred exposure**: implements `Deferred() bool` returning `true`.
+  `agentic.PartitionWithheld` (`WithholdThreshold = 2`) withholds it behind the
+  `tool` search/dispatch proxy whenever at least 2 deferred-eligible tools are
+  in the candidate set. With default `webfetch` + `lsp` + `mcp` enabled,
+  enabling `request_review` puts it behind the `tool` proxy, where the model
+  calls it via `{"operation":"exec","name":"request_review","args":{...}}`
+  (there is no load step; withheld tools execute through `exec`).
+
+**Team `review` policy interaction:**
+| Active team `review` | `TeamReviewFunc` override on `request_review` | Review behavior |
+|---|---|---|
+| `agent` | Set (when team has reviewers) | Model `request_review` runs team quorum review across `def.Reviewers()` with `def.EffectiveQuorum()` via `RunQuorumReview` and returns **pure result text** directly as the tool result (`Team review quorum approved (no changes requested).` on pass, or reviewer feedback text on fail) — never a duplicate bus message. Companion review prompt block is injected append-only into the system prompt only while `request_review` is available |
+| `framework` | Cleared (`nil`) | Framework runs minor review via pool `companion` after main turns; model `request_review` (if enabled/loaded) uses default non-quorum companion path below; no team review prompt injected |
+| `gated` | Cleared (`nil`) | Model `request_review` keeps default non-quorum behavior. Internal `ReviewGate` triggers run `RunRoleReview` (`LockRoleRun` + `ResetLoopStop`) directly and **never** call `RequestReviewTool.Execute` — internal gates fire even when `tools.enabled.request_review: false` and regardless of `tool` proxy withholding |
+| `off` | Cleared (`nil`) | Workflow inactive; no review prompt, no framework minor review, no internal gates |
 
 **Parameters:**
 | Field | Type | Description |
 |-------|------|-------------|
-| `content` | string | The code or implementation to review (required) |
+| `content` | string | The code or implementation to review (required, non-empty; `content is required` when empty) |
+
+**Default (non-team-override) execution and result:**
+Runs pool role `companion` under `LockRoleRun(companion)` with delegation id
+`dlg-companion-<NN>`, then returns
+`{"status":"review_complete","id":"dlg-companion-<NN>"}` (or with
+`"message":"no review output"` if empty) and relays the review text to main
+via `sendToMain`.
+
+**Example (valid arguments):**
+```json
+{"content": "func Add(a, b int) int { return a - b }"}
+```
 
 ### `schedule_create` — Create a session reminder
 
@@ -1062,39 +1275,150 @@ session. Omit `session_id` to read the current session. Read-only.
 
 ### `agent` — Spawn a sub-agent
 
-Spawns a focused sub-agent in an isolated context to execute a specific task.
-Returns the sub-agent's final result. Supports running in background mode
-for concurrent task processing.
+Spawns a focused one-shot sub-agent in an isolated context to execute a task
+and returns its final result. Supports background execution for concurrent
+work. One-shot foreground/background agents are evicted from the pool on
+completion (`resume` queries the background `TaskBus`, not pool history).
+
+- **Default**: OFF (`tools.enabled.agent: false`). Enable with
+  `goa config set tools.enabled.agent true`, `/config:set tools.enabled.agent true`,
+  or YAML `tools.enabled.agent: true`. Applied live.
+- **Exposure**: direct non-deferred tool when enabled (no `Deferred()`).
+- **Config bindings**: `goa://CONFIGURATION` → `Model self-service configuration`
+  → `Recipe 3: Agent (agent)`. Config prefix is `tools.agent.*`
+  (`tools.agent.model`, `tools.agent.provider`, `tools.agent.thinking_level`,
+  `tools.agent.roles.<type>.{model,provider,thinking_level}`).
+- **Model/provider/thinking precedence** (`ResolveToolRoleBinding` with
+  `RoleDefault = MultiAgentRoleDefault(type)` where `plan` maps to
+  `planner_model`/`planner_provider`):
+  - **Model**: `tools.agent.roles.<type>.model` → `tools.agent.model` →
+    `multi_agent.<role>_model` (`coder_model`, `explore_model`, `planner_model`
+    for `plan`) → live main model (`active_model` else active model `ID`).
+  - **Provider**: `tools.agent.roles.<type>.provider` → `tools.agent.provider`
+    → `ProviderForModel(resolvedModel)` → `multi_agent.<role>_provider` → live
+    `active_provider`.
+  - **Thinking level**: `tools.agent.roles.<type>.thinking_level` →
+    `tools.agent.thinking_level` → `thinking_levels.<type>` (`plan` reads
+    `thinking_levels.planner`, `explore` reads `thinking_levels.explore` —
+    never inherits `thinking_levels.companion`) → `models[id].thinking_level`
+    → `thinking_levels.default` → `"medium"`.
 
 **Parameters:**
 | Field | Type | Description |
 |-------|------|-------------|
-| `description` | string | Short task summary (3-5 words) for UI display |
-| `prompt` | string | Complete task description for the sub-agent |
-| `subagent_type` | string | `coder` (default), `explore`, or `plan` |
-| `run_in_background` | boolean | If true, return immediately with a task_id |
-| `resume` | string | Optional task ID to resume a background agent |
+| `prompt` | string | Complete task description for the sub-agent (required; non-blank enforced) |
+| `description` | string | Short task summary (3-5 words recommended for UI display; non-blank required, word count not enforced) (required) |
+| `subagent_type` | string | Enum: `coder` (default), `explore`, or `plan`. `explore` uses internal read-only reviewer major mode; `plan` uses planner major mode. `reviewer` is **not** a valid enum value — and in `tools.agent.roles` the planner key is `plan`, not `planner` |
+| `resume` | string | Optional background task ID to query/resume via the task bus |
+| `run_in_background` | boolean | If `true`, start in background and return immediately with `task_id` |
+
+Notes and errors:
+- Schema `required` is `["prompt", "description"]`. `parseAndValidate` also
+  rejects whitespace-only values with `ToolError` types `missing_prompt` and
+  `missing_description` (and `invalid_input` for malformed JSON).
+- There is **no** `model` parameter in the schema — never pass one.
+- `resume` non-empty is handled **before** the pool check, planner-mode check,
+  and binding resolution, so `resume` still needs non-blank `prompt` and
+  `description` to pass `parseAndValidate`. Unknown/failed task IDs return
+  `task_not_found` / `execution_failed` `ToolError`.
+- Planner major mode restriction: when current major mode is `planner`, only
+  `subagent_type: "plan"` is allowed — other types fail with `ToolError` type
+  `forbidden_subagent`.
+- Sub-agent spawn failure returns `ToolError` type `spawn_failed`; foreground
+  run failure returns `execution_failed`.
+- Sub-agent tool param names are fixed (`subagent_type` is not `role`, and
+  `subagent_type` never takes a `reviewer` value — use `explore` for read-only
+  exploration).
+
+**Examples (valid arguments):**
+```json
+{
+  "prompt": "Inspect config/tooling_bindings.go and summarize ResolveToolBinding precedence.",
+  "description": "Inspect binding precedence",
+  "subagent_type": "explore"
+}
+```
+```json
+{
+  "prompt": "Write a table-driven unit test for parseGoaConfigSetTail covering colon separators.",
+  "description": "Add parser unit tests",
+  "subagent_type": "coder",
+  "run_in_background": false
+}
+```
+```json
+{
+  "prompt": "Continue the investigation and report remaining files.",
+  "description": "Continue prior exploration",
+  "resume": "task-1234567890"
+}
+```
 
 ### `agent_swarm` — Spawn parallel sub-agents
 
-Spawns a swarm of sub-agents to process multiple items in parallel. Each
-item launches one sub-agent, and all run concurrently. The `prompt_template`
-uses `{{item}}` as a placeholder replaced with each item value.
+Spawns up to 128 one-shot sub-agents in parallel to process a list of items.
+Each normalized item launches one sub-agent using `prompt_template` with
+`{{item}}` substituted, and results are rendered into one XML result block.
+
+- **Default**: OFF (`tools.enabled.agent_swarm: false`). Enable with
+  `goa config set tools.enabled.agent_swarm true`,
+  `/config:set tools.enabled.agent_swarm true`, or YAML
+  `tools.enabled.agent_swarm: true`. Applied live.
+- **Exposure**: direct non-deferred tool when enabled (no `Deferred()`).
+- **Config bindings**: `goa://CONFIGURATION` → `Model self-service configuration`
+  → `Recipe 4: Agent swarm (agent_swarm)`. Config keys live under
+  `tools.agent_swarm.*` (`model`, `provider`, `thinking_level`,
+  `roles.<type>.{model,provider,thinking_level}`).
+- **Model/provider/thinking precedence** (`ResolveToolRoleBinding` with
+  `subRole = subagent_type` defaulting to `"coder"`, and
+  `RoleDefault = MultiAgentRoleDefault(subRole)`):
+  - **Model**: `tools.agent_swarm.roles.<type>.model` → `tools.agent_swarm.model`
+    → `multi_agent.<role>_model` (`coder_model`, `explore_model`, `planner_model`
+    for `plan`) → live main model (`active_model` else active model `ID`).
+  - **Provider**: `tools.agent_swarm.roles.<type>.provider` →
+    `tools.agent_swarm.provider` → `ProviderForModel(resolvedModel)` →
+    `multi_agent.<role>_provider` → live `active_provider`.
+  - **Thinking level**: `tools.agent_swarm.roles.<type>.thinking_level` →
+    `tools.agent_swarm.thinking_level` → `thinking_levels.<type>` (`plan` →
+    `thinking_levels.planner`; `explore` → `thinking_levels.explore`, never
+    `companion`) → `models[id].thinking_level` → `thinking_levels.default` →
+    `"medium"`.
 
 **Parameters:**
 | Field | Type | Description |
 |-------|------|-------------|
-| `task` | string | Overall swarm task description (required) |
-| `items` | array | List of items to process (required) |
-| `subagent_type` | string | `coder` (default), `explore`, or `plan` |
-| `prompt_template` | string | Template with `{{item}}` placeholder |
+| `task` | string | Overall swarm task description (in schema `required`; also must be non-blank at runtime) |
+| `items` | array of strings | Items substituted for `{{item}}` (in schema `required`; runtime trims whitespace, drops empty items, requires 1–128 remaining items) |
+| `prompt_template` | string | Template containing literal `{{item}}` (not listed in schema `required`, but **required at runtime** whenever `items` are provided, must contain `{{item}}`, and must expand to distinct prompts per item) |
+| `subagent_type` | string | Enum: `coder` (default), `explore`, or `plan`. `reviewer` is **not** valid — use `explore` for read-only review. Roles config key is `plan`, not `planner` |
 
-**Example:**
+Runtime validation (`parse()` — stricter than schema `required` alone):
+1. Invalid `subagent_type` (anything other than `""`, `"coder"`, `"explore"`,
+   `"plan"`) fails first with `ToolError` type `invalid_subagent_type`.
+2. Blank `task` → `missing_task`.
+3. `items` after trimming/dropping blanks empty → `missing_items`; more than
+   128 (`maxSwarmSubagents`) → `too_many_items`.
+4. Blank `prompt_template` → `missing_template`; template without `{{item}}`
+   → `bad_template`.
+5. Two items expanding to the identical prompt after `strings.ReplaceAll` →
+   `duplicate_prompts`.
+6. Planner major mode with non-empty `subagent_type` other than `plan` →
+   `forbidden_subagent`. Missing pool after valid parse → `not_configured`.
+
+**Examples (valid arguments — every example includes `prompt_template`):**
 ```json
 {
-  "task": "Review files for issues",
+  "task": "Review Go files for error-handling bugs",
   "items": ["src/main.go", "src/utils.go"],
-  "subagent_type": "reviewer"
+  "subagent_type": "explore",
+  "prompt_template": "Inspect {{item}} for error-handling bugs and report file:line findings."
+}
+```
+```json
+{
+  "task": "Summarize package responsibilities",
+  "items": ["config", "multiagent", "tools"],
+  "prompt_template": "Summarize the responsibility of package {{item}} in three bullets."
 }
 ```
 

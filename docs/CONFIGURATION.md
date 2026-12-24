@@ -22,9 +22,1341 @@ Goa uses a **6-level cascade** for configuration. Each level may override values
 
 ### Merge Rules
 
-- **Maps**: Deep-merged (nested keys from higher-priority sources win)
-- **Scalars**: Last-write-wins (highest priority source for each key)
-- **Slices**: Replaced entirely (not merged) by higher-priority sources
+Layer files merge bottom-up via `Config.DeepMerge` (`config/config_merge.go` and
+`config/config_merge_sections.go`) — section-specific rules apply on top of these
+defaults:
+
+- **Scalars**: Last-write-wins for plain struct scalars that are set, but many
+  sections merge **non-empty / non-zero** strings, ints, and bools only (an empty
+  `""` or `0` in a higher layer often inherits the lower layer instead of
+  clearing it — e.g. `thinking_levels.*`, `multi_agent` models/providers,
+  `tools.*` binding strings). Explicit `false`/`0` always overrides when the
+  field is a pointer (`*bool`/`*int`/`*string`, merged when non-nil) or tracked
+  per-set YAML key (`tools.enabled.*` via `ToolEnabledConfig.set`, and
+  `orchestrator.retention.*` via `enabledSet`/`daysSet`).
+- **Maps**: Deep-merged by key unless listed below. Whole-entry maps replace the
+  **complete map value** per key in a higher YAML layer: `orchestrator.roles`
+  (per role name), `orchestrator.templates` (per template ID), and
+  `teams.definitions` (per team name — whole `TeamDefinition`, sibling fields
+  inside that definition are not merged across layers). By contrast,
+  `tools.<agent|agent_swarm|delegate_to>.roles` merges per role key **and**
+  non-empty inner field (`mergeToolModelBinding`).
+- **Slices**: Replaced by higher layers for most lists, **except** `providers`
+  and `models` which merge **by `id`**: a higher-layer entry with an existing
+  `id` replaces that whole element (not field-by-field), and new `id`s are
+  appended (`mergeProviders`, `mergeModels`).
+- **Section caveats**: `multi_agent.enabled` and `multi_agent.max_companion_cycles`
+  are plain `bool`/`int` merged on `true`/non-zero only in YAML layers (`enabled: false`
+  in a higher YAML file does not clear `enabled: true` from a lower YAML layer).
+  `teams.active` adopts non-empty values on file merge (`teams.active: ""` in an
+  upper file does not clear a lower `teams.active` — remove the local override
+  with `/config:remove teams.active` or `/config:set teams.active ""` to remove
+  the local YAML key).
+- **Environment and CLI flags**: `GOA_*` scalar leaves and CLI flags apply after
+  YAML layers (`walkStructForEnv` recurses into structs, never maps — map fields
+  like `orchestrator.roles` and `orchestrator.templates` are not settable via
+  `GOA_*` variables). A file edit that does not change the effective value may
+  be shadowed by a higher YAML layer, a `GOA_*` variable, or a CLI flag; check
+  effective values with `/config:get <key>` or `goa config get <key>`.
+
+## Model self-service configuration
+
+**Model self-service configuration (set config without source or UI)** — this
+section is an executable runbook for models (and users) working in **any working
+directory outside the Goa source repository**. All instructions here use only
+capabilities built into the Goa binary or local files on disk: no Go source tree,
+no `docs/` directory, no network, and no provider API keys are needed to inspect
+or change configuration.
+
+The five toolings covered by the recipes below are **orchestrator**
+(`orchestrator.roles`), **delegate** (`delegate_to` / `tools.delegate_to`),
+**agent** (`agent` / `tools.agent`), **agent swarm** (`agent_swarm` /
+`tools.agent_swarm`), and **teams** (`teams`). For each one you can set `provider`,
+`model`, and `thinking_level` together or one field at a time.
+
+Direct vs deferred tools and default switches:
+
+- `goa`, `agent`, `agent_swarm`, and `delegate_to` are **direct (non-deferred)**
+  tools when enabled and registered — they appear in the model's tool list
+  directly, never behind the `tool` proxy.
+- All four are **OFF by default** in embedded `default.yaml`
+  (`tools.enabled.goa: false`, `tools.enabled.agent: false`,
+  `tools.enabled.agent_swarm: false`, `tools.enabled.delegate_to: false`).
+  `request_review` is also OFF by default (`tools.enabled.request_review: false`)
+  and is a **deferred** tool (behind the `tool` proxy when at least two deferred
+  tools are declared — see [Tool enable defaults](#tool-enable-defaults-toolsenabled)).
+
+### Three ways to set config (pick the first available in your tools)
+
+1. **`goa` tool (`/config:set`, `/config:get`) — direct tool, when enabled.**
+   The `goa` tool is enabled only when `tools.enabled.goa` is on (default `false`;
+   see bootstrap below). It is a direct tool (not inside the `tool` proxy). Pass
+   one JSON argument `command_string`:
+   - Read a key: `{"command_string": "/config:get tools.agent.model"}`
+   - Set a key: `{"command_string": "/config:set tools.agent.model fast-model"}`
+   - List settable key patterns: `{"command_string": "/config:schema"}`
+   - Reload from cascade files: `{"command_string": "/config:reload"}`
+
+   The `goa` tool runs **non-interactively**. Bare `/config` is refused with
+   `bare /config opens an interactive menu; use /config:get <key>, /config:set <key> <value>, or /config:schema`.
+   Interactive selectors/prompts, `/config` menus, and session lifecycle commands
+   are refused with tool errors. `/config:set`, `/config:get`, `/config:schema`,
+   and `/config:reload` run through the strict host callbacks; other admitted
+   non-interactive forms are restricted to the `goa` tool allowlist (see
+   `goa://TOOLS` section `### goa`).
+
+   Value syntax for `command_string` `/config:set`: write
+   `/config:set <key> <value>` with **exactly one space** between `<key>` and
+   `<value>` (colon after `set` also works, e.g. `/config:set:key:value`). The
+   separator after the key is a space, tab, or colon — **`=` is not a separator**
+   (`/config:set tools.agent.model=fast-model` is refused with
+   `unknown config key: tools.agent.model=fast-model` — never use `=`).
+   Everything after the single separator character is passed **verbatim** as
+   the value (spaces inside strings and JSON objects are preserved; do **not**
+   add shell quotes around values in `command_string` — write raw JSON such as
+   `{"command_string": "/config:set tools.agent.model fast-model"}`). A
+   `/config:set` failure (unknown key, invalid enum, failed `Config.Validate`,
+   disk error, or rolled-back transaction) returns a **non-nil tool error**, never
+   fake success. On success the `goa` tool returns `set <key> = <shown>` where
+   `<shown>` is the live formatted value; `/config:get <key>` via `goa` returns
+   just `<shown>` (bare formatted value, no `key =` prefix and no layer suffix).
+
+2. **`goa config` CLI via `bash` — works EVEN WHEN `goa` tool is OFF (best default for models).**
+   When you have `bash`, prefer `goa config` because it needs no bootstrap flag:
+   - `goa config get <key>` — prints bare formatted value (`FormatConfigValue`)
+   - `goa config get <key> --json` — prints JSON-encoded value (`-json` also works)
+   - `goa config set <key> '<value>'` — single quotes protect JSON double quotes
+   - `goa config schema` (or `goa config schema --json`) — lists settable patterns
+
+   Use the `goa` binary on `PATH`. If the user launched Goa from a custom binary
+   path and that binary is not on `PATH`, substitute that exact binary path for
+   `goa` in the commands below (e.g. `/path/to/goa config get active_model`).
+   `goa config` dispatches **offline and early** — it needs no provider API keys,
+   makes no model/network calls, and does not create `<cwd>/.goa` or `crash.log`.
+   It supports **only** `get`, `set`, and `schema` (no `add`, `remove`, `reload`,
+   or `temp` subcommands). `set` uses the exact same validation, layer placement,
+   and atomic rollback transaction as slash `/config:set`. Full reference:
+   `goa://CLI` section `Configuration CLI (goa config)`.
+
+   **Does a running session pick up CLI/YAML changes?**
+   - **Interactive TUI session**: `ConfigWatcher` watches home
+     `<H>/.goa/config.yaml`, project `<P>/.goa/config.yaml`, and local
+     `<P>/.goa/config.local.yaml` (or home plus the explicit `--config` file when
+     started with `--config`), with a 100 ms write debounce and a 2 s directory
+     rescan for newly created `.goa` directories. A clean cascade reload is
+     applied live on the command loop (even mid-turn) while keeping the user's
+     session `/model` selection (`keepSessionSelection`). `tools.enabled.*`
+     toggles apply live via `ApplyToolToggleLive`; `tools.agent` /
+     `tools.agent_swarm` / `tools.delegate_to` bindings apply to new sub-agent
+     calls immediately. Watcher reloads are skipped if a layer is dropped or
+     defaults fallback is used (last-good config stays active).
+   - **Headless / non-watching sessions**: file changes from `goa config` or
+     `edit` are **not** watched. Run `/config:reload` (typed by the user, or via
+     `{"command_string": "/config:reload"}` if the `goa` tool is already
+     enabled) — strict reload refuses broken/dropped-layer loads and keeps
+     last-good config — or restart the session. A session started after
+     `goa config set` always reads the new files.
+
+3. **Direct YAML edit with `read` + `edit` — when neither `goa` nor `bash` is available.**
+   `read` and `edit` are always available. **NEVER overwrite a whole existing
+   config file with `write`** — that destroys the user's `providers`, `models`,
+   and API keys. Always `read` the target file first and `edit` only the relevant
+   section (preserving surrounding YAML indentation). Use `write` to create a
+   config file **only** when `read` shows the file does not exist.
+
+   `read` expands a leading `~` to the user's home directory, so `~/.goa/config.yaml`
+   works directly in `read`. Note `$HOME` is shell notation — pass the expanded
+   absolute path (or `~/.goa/config.yaml`) to `read`, not a literal `$HOME` string.
+
+   Exact file paths and roles (`<H>` = Goa home root, resolved from `--home` flag,
+   else `GOA_HOME` env, else `os.UserHomeDir()`; `<project>` = project root, normally
+   current working directory):
+
+   | Layer (low → high) | File on disk | Default role |
+   | --- | --- | --- |
+   | embedded | compiled into binary (`config/configs/default.yaml`) | Base defaults; read via `goa config get` |
+   | home | `<H>/.goa/config.yaml` — normally `~/.goa/config.yaml` (`$HOME/.goa/config.yaml`); under `GOA_HOME=/x` it is `/x/.goa/config.yaml` | User-wide `providers`, `models`, `orchestrator.roles`, `tools.agent*`, `multi_agent`, `thinking_levels`, `tui` |
+   | project | `<project>/.goa/config.yaml` | Project-shared settings; default persist target for `tools.enabled.*`, `tools.image_generation.*`, and `execution.auto_heal_tool_calls` |
+   | local | `<project>/.goa/config.local.yaml` (in the **project** dir, **not** home) | Machine-local overrides; default persist target for `teams.active` |
+   | env | `GOA_*` environment variables | Override scalar YAML leaves (walks structs, not maps — `orchestrator.roles` cannot be set via `GOA_*`) |
+   | flags | CLI flags (`--model`, `--provider`, etc.) | Highest priority |
+
+   When Goa was started with `--config <path>`, load order is embedded → home →
+   `<path>` → `GOA_*` → CLI flags (project and local files are **skipped**), and
+   **all** `/config:set` / `goa config set` persistence is redirected to `<path>`.
+
+   **Layer merge & shadowing caveats when editing YAML by hand:**
+   - Cascade precedence: embedded → home → project → local → `GOA_*` → flags.
+     Higher YAML layers override home. Many sections merge **non-empty** values
+     only (`thinking_levels.*`, `multi_agent` strings, `tools.*` binding strings),
+     so writing `model: ""` in a higher YAML file does **not** clear a lower
+     layer's `model`. Whole-entry maps (`orchestrator.roles`,
+     `teams.definitions`) replace the **complete entry** per key across YAML
+     layers — include required fields like `model` in every YAML entry.
+   - `teams.active` merges non-empty only across YAML files, so clearing a local
+     `teams.active` override with `/config:remove teams.active` can still leave a
+     lower-layer `teams.active` value visible (`; lower layer teams.active = ... remains`).
+   - If editing `~/.goa/config.yaml` does not change what `/config:get` or
+     `goa config get` reports, a **project** `<project>/.goa/config.yaml`, **local**
+     `<project>/.goa/config.local.yaml`, or **`GOA_*` env var** is shadowing it.
+     Read those higher-layer files or edit them too. Slash `/config:get <key>`
+     typed in the TUI prints `<key> = <value> (layer: <layer>, file: <path>)`
+     showing the exact winning layer and file; `goa config get <key>` (and
+     `/config:get` inside the `goa` tool) shows the effective merged value.
+
+### Bootstrap: enabling the `goa` tool
+
+`tools.enabled.goa` defaults to `false`. From only `bash`, run the CLI command
+below — it writes the **project** file `<project>/.goa/config.yaml` (the
+`tools.enabled.*` default persist layer, unless `--config` redirects it):
+
+```sh
+goa config set tools.enabled.goa true
+goa config get tools.enabled.goa
+```
+
+Or merge this YAML into `<project>/.goa/config.yaml` (or `~/.goa/config.yaml`)
+with `edit`:
+
+```yaml
+tools:
+  enabled:
+    goa: true
+```
+
+In a running interactive TUI the watcher reload enables `goa` live via
+`ApplyToolToggleLive` on subsequent model requests (the current in-flight LLM
+request already has its tool schema list; the next model step sees `goa`). In a
+non-watching session run `/config:reload` or restart Goa. `goa` is a direct tool
+once enabled — never reached through the `tool` proxy.
+
+### Example providers and models (fixture for recipes)
+
+Every command and YAML block below uses these concrete example IDs so they can
+be run and verified end-to-end. **Before using them for real model calls, replace
+the provider/model IDs, `endpoint` URLs, and credentials with your own** — find
+your configured IDs with `goa config get providers`, `goa config get models`
+(both print compact JSON), `/config:get models`, or `read` on
+`~/.goa/config.yaml`. Leave existing `api_key` values untouched when editing.
+
+How the fields relate (verified against struct yaml tags):
+
+- `providers[].id` is your local provider ID (here `local` and `alt`).
+  `providers[].provider` is the **agentic provider profile** (`openai`,
+  `lm-studio`, `anthropic`, … — must be a known agentic provider name or `""`),
+  and `providers[].api` is the wire API (`openai-completions`,
+  `anthropic-messages`, …, or `""`).
+- `models[].id` is the local model ID referenced by `orchestrator.roles.*.model`,
+  `teams` member `model`, `active_model`, and tool bindings. `models[].model` is
+  the model name sent over the wire to the provider. `models[].provider` (Go
+  field `ProviderID`, yaml tag **`provider`**) links to `providers[].id` — not to
+  `providers[].provider`.
+- `orchestrator.roles.*.model` must be a `models[].id` (or `"main"`); team member
+  `model` must be a `models[].id`. Tool bindings `tools.*.model` may be a
+  `models[].id` or a raw model name (use `models[].id` so `ProviderForModel` and
+  model `thinking_level` lookup resolve cleanly).
+
+Save this prerequisite block into your **home** config `~/.goa/config.yaml`
+(merge with `edit` — do not overwrite existing `providers`/`models` entries; for
+a brand-new empty home file you can create it) before running the examples
+verbatim:
+
+```yaml
+active_provider: local
+active_model: main-model
+providers:
+  - id: local
+    endpoint: http://127.0.0.1:8080/v1/chat/completions
+    provider: openai
+    api: openai-completions
+    api_key: ""
+    timeout: 60s
+  - id: alt
+    endpoint: http://127.0.0.1:8081/v1/chat/completions
+    provider: openai
+    api: openai-completions
+    api_key: ""
+    timeout: 60s
+models:
+  - id: main-model
+    provider: local
+    model: main-model-api
+    context_window: 32768
+    max_tokens: 4096
+  - id: fast-model
+    provider: local
+    model: fast-model-api
+    thinking_level: low
+    context_window: 32768
+    max_tokens: 4096
+  - id: review-model
+    provider: local
+    model: review-model-api
+    thinking_level: high
+    context_window: 32768
+    max_tokens: 4096
+  - id: alt-model
+    provider: alt
+    model: alt-model-api
+    thinking_level: medium
+    context_window: 32768
+    max_tokens: 4096
+orchestrator:
+  roles:
+    coder:
+      model: main-model
+      provider: local
+      thinking_level: medium
+    reviewer:
+      model: review-model
+      provider: local
+      thinking_level: high
+teams:
+  definitions:
+    qa-team:
+      description: Example QA team
+      members:
+        lead:
+          role: main
+          model: main-model
+          provider: local
+          thinking_level: medium
+        critic:
+          role: reviewer
+          model: review-model
+          provider: local
+          thinking_level: high
+      review: agent
+      delegation: agent
+```
+
+Thinking-level vocabulary for all `thinking_level` fields below:
+`off`, `minimal`, `low`, `medium`, `high`, `xhigh` (lowercase in YAML/JSON
+validation; `/config:set` setters trim and lowercase input). Empty `""` means
+"unset / inherit".
+
+### Recipe 1: Orchestration (`orchestrator.roles`)
+
+Keys: `orchestrator.roles.<role>.{provider,model,thinking_level}` or the whole
+role `orchestrator.roles.<role>` (JSON/YAML object; fields also include
+`prompt`, `allowed_tools`, `context_window`, `max_tokens`).
+
+- Role names: built-ins (`orchestrator`, `coder`, `reviewer`, `companion`) or any
+  custom role name passing `ValidateOrchestratorRoleName` (non-empty, no leading
+  or trailing whitespace, no internal whitespace/control characters, no `:`,
+  `/`, or `\`; role names are case-insensitive at runtime and case-insensitive
+  duplicates fail `Validate()`). **A brand-new role name must be created with a
+  whole-object JSON set containing `model`** (or in YAML) — a leaf set like
+  `orchestrator.roles.newrole.provider local` fails validation because `model`
+  is required.
+- `model` validation: required and must be `"main"` or an existing `models[].id`
+  (when `models` is non-empty). `"main"` resolves to the session `active_model` at
+  run start on a run-scoped config copy — it never rewrites `active_model`.
+- Exact `provider` chain (`resolveRoleProvider` → `ResolveProviderPrecedence` on
+  live config): `role.provider` (used verbatim when non-empty) →
+  `ProviderForModel(role.model)` (`models[].provider` matched by `models[].id`,
+  then `models[].model`) → live `active_provider`. Set `role.provider` to the
+  `providers[].id` serving that model (or `""` to derive it from `model`).
+- Exact `thinking_level` chain: `role.thinking_level` (non-empty) → model's
+  `models[].thinking_level` (matched by `models[].id`) → `thinking_levels.default`.
+  Orchestrator roles do **not** read `thinking_levels.<role>` (e.g.
+  `thinking_levels.coder`); if all three are `""` the resolved level is `""`
+  (model's own default effort is used — no forced `"medium"` on this path).
+- Persistence & merge: `orchestrator.roles` YAML merges **whole role struct per
+  role name** (`mergeOrchestratorRoles`), so a higher YAML file specifying only
+  `thinking_level` for `coder` would replace the whole `coder` entry and lose
+  `model` (invalid!). `/config:set orchestrator.roles.<role> ...` and
+  `goa config set orchestrator.roles.<role> ...` write the **complete** role entry
+  to the highest layer (`local`/`project`/`home`) already defining that path, else
+  **home** `<H>/.goa/config.yaml`.
+- Live effect: **new** orchestration runs read updated `orchestrator.roles` from
+  the live config snapshot (via watcher or `/config:reload`). An **in-flight** run
+  keeps its per-run `oCfg` snapshot for model/prompt/thinking (provider is resolved
+  against live config when a role handle is created). `model: main` uses
+  `active_model` at new-run start; explicit `/config:set active_model ...` switches
+  session model immediately.
+
+`goa` tool examples (`command_string` — copy the whole JSON object as tool args):
+
+```json
+{"command_string": "/config:set orchestrator.roles.coder {\"provider\":\"alt\",\"model\":\"alt-model\",\"thinking_level\":\"xhigh\"}"}
+```
+
+```json
+{"command_string": "/config:set orchestrator.roles.coder.provider local"}
+```
+
+```json
+{"command_string": "/config:set orchestrator.roles.coder.model fast-model"}
+```
+
+```json
+{"command_string": "/config:set orchestrator.roles.coder.thinking_level high"}
+```
+
+```json
+{"command_string": "/config:set orchestrator.roles.tester {\"provider\":\"local\",\"model\":\"main-model\",\"thinking_level\":\"medium\"}"}
+```
+
+`goa config` CLI via `bash` (each `set` followed by a verifying `get`):
+
+```sh
+goa config set orchestrator.roles.coder '{"provider":"alt","model":"alt-model","thinking_level":"xhigh"}'
+goa config get orchestrator.roles.coder
+goa config set orchestrator.roles.coder.provider local
+goa config get orchestrator.roles.coder.provider
+goa config set orchestrator.roles.coder.model fast-model
+goa config get orchestrator.roles.coder.model
+goa config set orchestrator.roles.coder.thinking_level high
+goa config get orchestrator.roles.coder.thinking_level
+goa config get orchestrator.roles.coder.thinking_level --json
+goa config set orchestrator.roles.tester '{"provider":"local","model":"main-model","thinking_level":"medium"}'
+goa config get orchestrator.roles.tester
+```
+
+YAML (merge into home `~/.goa/config.yaml` — complete role entries, whole-entry
+replacement across layers):
+
+```yaml
+orchestrator:
+  roles:
+    coder:
+      provider: local
+      model: fast-model
+      thinking_level: high
+    reviewer:
+      provider: local
+      model: review-model
+      thinking_level: xhigh
+```
+
+### Recipe 2: Delegate (`delegate_to`)
+
+Config keys: `tools.delegate_to.{provider,model,thinking_level}` (tool defaults)
+and `tools.delegate_to.roles.<target>.{provider,model,thinking_level}` (per-role
+overrides), plus enable switch `tools.enabled.delegate_to` (**default `false`**).
+`delegate_to` is a **direct** tool when registered (no `Deferred()`).
+
+**Exact availability rule** (`agentDrivenToolWantEnabled`,
+`internal/app/agent_driven_reconcile.go`): a singleton `delegate_to` is in the
+registry and enabled iff
+
+`want = cfgOn || (sessionOn && !explicitOff)`
+
+- `cfgOn` = `tools.enabled.delegate_to` from live config.
+- `sessionOn` = session agent-driven mode enabled (e.g. a `review: agent` team
+  turns session agent-driven on **in memory only** — never persisted over your
+  saved config).
+- `explicitOff` = explicit session override for `delegate_to`. An explicit user
+  toggle of `delegate_to` (`explicitToggle`) records `explicitOff = !enabled`
+  after updating the flag (so explicit ON clears `explicitOff` to `false` and
+  explicit OFF sets it `true`). A fresh session agent-driven activation
+  (`onAgentDrivenChanged(true)`) resets all `explicitOff` flags to empty.
+
+| `cfgOn` | `sessionOn` | `explicitOff` | `want` (tool enabled) |
+| --- | --- | --- | --- |
+| false | false | false | false |
+| false | false | true | false |
+| false | true | false | true |
+| false | true | true | false |
+| true | false | false | true |
+| true | false | true | true |
+| true | true | false | true |
+| true | true | true | true |
+
+Team interaction (`delegation: off`): when the active team's `delegation` is
+`off`, `delegate_to` calls to **every** target are denied at `Execute` (after the
+target-name allow-list check, before pool lock or binding) with
+`delegation is disabled by active team '<name>' (delegation: off)`, and
+`delegate_to` instructions are omitted from the prompt availability helper even
+if `want` is `true`. `delegation: off` does **not** block `request_review`,
+`agent`, `agent_swarm`, or pool member registration, and switching back to
+`delegation: agent` (or `/team off`) restores it.
+
+Tool parameters (`goa://TOOLS` `### delegate_to`):
+
+- `task` (string, **required**) — task text delegated to the target.
+- `agent` (string, **canonical target parameter**) — target name. `role` is an
+  optional alias (`agent` is preferred); if both are given and differ the call
+  fails with `agent and role must match when both are provided`. Always pass
+  `agent`.
+- Valid `agent` values: built-ins `coder`, `companion`, `planner`, plus defined
+  team member names (and accepted pool roles) — live schema `enum` is built from
+  `AllowedAgentNames()` (`delegateRoleNamesFromConfig` includes
+  `ToolBindingRoleNames("delegate_to")` and active team member names). There is
+  **no** `model` tool parameter on `delegate_to` — bind models via config keys.
+
+Binding precedence (`applyDelegateBinding` → `ResolveToolRoleBindingWithDefault`
+→ `Config.ResolveToolBinding` with `subRole = <target>` and `Explicit` empty):
+
+- `RoleDefault` supplied by caller: if `<target>` is a member name in the active
+  team (`ActiveTeamFunc` or `teams.active`) — else in defined teams searched in
+  sorted name order — `RoleDefault` is that member's
+  `{provider, model, thinking_level}`. Otherwise `RoleDefault` is
+  `MultiAgentRoleDefault(target)`: `coder` → `multi_agent.coder_provider` /
+  `coder_model`, `companion` → `companion_provider` / `companion_model`,
+  `planner` (or `plan`) → `planner_provider` / `planner_model` (`ThinkingLevel`
+  always `""`).
+- **Model**: `tools.delegate_to.roles.<target>.model` → `tools.delegate_to.model`
+  → `RoleDefault.Model` (team member `model` or `multi_agent.*_model`) → live main
+  model (`active_model` / active model `id`). At the winning value `"main"`
+  resolves to the live main model.
+- **Provider**: `tools.delegate_to.roles.<target>.provider` →
+  `tools.delegate_to.provider` → `ProviderForModel(resolvedModel)` →
+  `RoleDefault.Provider` (team member `provider` or `multi_agent.*_provider`) →
+  live `active_provider`. Note `ProviderForModel(model)` sits **above**
+  `RoleDefault.Provider` (so a model ID belonging to a configured `models[]`
+  entry derives its provider before `multi_agent.*_provider`).
+- **Thinking**: `tools.delegate_to.roles.<target>.thinking_level` →
+  `tools.delegate_to.thinking_level` → `thinking_levels.<target>` for built-in
+  role names only (`coder` → `thinking_levels.coder`, `companion` →
+  `thinking_levels.companion`, `planner` → `thinking_levels.planner`; team member
+  names like `critic` have no `thinking_levels` key) → `RoleDefault.ThinkingLevel`
+  (team member `thinking_level` for member targets) → resolved model's
+  `models[].thinking_level` (matched by `models[].id`) → `thinking_levels.default`
+  → `"medium"`.
+
+Allowed `roles` keys for `tools.delegate_to.roles` (validated):
+`coder`, `companion`, `planner`, plus defined team member names from
+`teams.definitions` (fixture `qa-team` defines member `critic`, so
+`roles.critic` is valid). `tools.delegate_to.roles` YAML merges non-empty inner
+fields per role key. Default persist layer is **home** `<H>/.goa/config.yaml`
+(or highest layer already defining that path). Tool bindings apply live to new
+`delegate_to` calls after watcher reload or `/config:set` (pool roles
+reconfigured by live diff).
+
+`goa` tool examples:
+
+```json
+{"command_string": "/config:set tools.enabled.delegate_to true"}
+```
+
+```json
+{"command_string": "/config:set tools.delegate_to {\"provider\":\"local\",\"model\":\"fast-model\",\"thinking_level\":\"low\"}"}
+```
+
+```json
+{"command_string": "/config:set tools.delegate_to.provider local"}
+```
+
+```json
+{"command_string": "/config:set tools.delegate_to.model fast-model"}
+```
+
+```json
+{"command_string": "/config:set tools.delegate_to.thinking_level low"}
+```
+
+```json
+{"command_string": "/config:set tools.delegate_to.roles.critic {\"provider\":\"local\",\"model\":\"review-model\",\"thinking_level\":\"high\"}"}
+```
+
+```json
+{"command_string": "/config:set tools.delegate_to.roles.coder.model fast-model"}
+```
+
+`goa config` CLI via `bash`:
+
+```sh
+goa config set tools.enabled.delegate_to true
+goa config get tools.enabled.delegate_to
+goa config set tools.delegate_to '{"provider":"local","model":"fast-model","thinking_level":"low"}'
+goa config get tools.delegate_to
+goa config set tools.delegate_to.provider local
+goa config get tools.delegate_to.provider
+goa config set tools.delegate_to.model fast-model
+goa config get tools.delegate_to.model
+goa config set tools.delegate_to.thinking_level low
+goa config get tools.delegate_to.thinking_level
+goa config get tools.delegate_to.thinking_level --json
+goa config set tools.delegate_to.roles.critic '{"provider":"local","model":"review-model","thinking_level":"high"}'
+goa config get tools.delegate_to.roles.critic
+goa config set tools.delegate_to.roles.coder.model fast-model
+goa config get tools.delegate_to.roles.coder.model
+```
+
+YAML (merge into home `~/.goa/config.yaml`):
+
+```yaml
+tools:
+  enabled:
+    delegate_to: true
+  delegate_to:
+    provider: local
+    model: fast-model
+    thinking_level: low
+    roles:
+      companion:
+        provider: local
+        model: review-model
+        thinking_level: medium
+      coder:
+        provider: local
+        model: fast-model
+        thinking_level: low
+      critic:
+        provider: local
+        model: review-model
+        thinking_level: high
+```
+
+### Recipe 3: Agent (`agent`)
+
+Config keys: `tools.agent.{provider,model,thinking_level}` +
+`tools.agent.roles.<subagent_type>.{provider,model,thinking_level}` (allowed
+`roles` keys: **`coder`, `explore`, `plan`** — `plan`, **not** `planner`), plus
+`tools.enabled.agent` (**default `false`**). `agent` is a **direct** tool when
+enabled. Full tool reference: `goa://TOOLS` `### agent`.
+
+Tool parameters (`agent` schema — **no** `model` or `provider` tool parameter):
+
+- `prompt` (string, **required**, non-blank) — task prompt for the sub-agent.
+- `description` (string, **required**, non-blank) — short 3–5 word summary.
+- `subagent_type` (string, enum **`coder` | `explore` | `plan`**, optional — empty
+  defaults to `coder`). **`reviewer` is NOT a valid `subagent_type`** (schema enum
+  rejects it; use `explore` for read-only exploration/review-style inspection).
+- `resume` (string, optional) — existing sub-agent ID to resume; non-empty
+  `resume` resumes that agent early (before pool spawn/binding). Schema still
+  requires `prompt` and `description`, so include them on resume calls too.
+- `run_in_background` (boolean, optional).
+
+Mode restriction: in planner major mode, `agent` only allows
+`subagent_type: "plan"`; any other type fails with `ToolError` type
+`forbidden_subagent` (`planner mode may only spawn plan sub-agents, not ...`).
+
+Binding precedence (`agentConfig` → `applyToolBinding` →
+`ResolveToolRoleBinding(lcfg, lcfg.Tools.Agent, agentType)` →
+`ResolveToolBinding` with `RoleDefault = MultiAgentRoleDefault(agentType)`):
+
+- **Model**: `tools.agent.roles.<type>.model` → `tools.agent.model` →
+  `multi_agent.<role>_model` (`coder_model`, `explore_model`, or `planner_model`
+  for `plan`) → live main model (`active_model`). `"main"` at the winning value
+  resolves to live main model.
+- **Provider**: `tools.agent.roles.<type>.provider` → `tools.agent.provider` →
+  `ProviderForModel(resolvedModel)` → `multi_agent.<role>_provider`
+  (`coder_provider`, `explore_provider`, or `planner_provider` for `plan`) → live
+  `active_provider`.
+- **Thinking**: `tools.agent.roles.<type>.thinking_level` →
+  `tools.agent.thinking_level` → `thinking_levels.<type>` (`coder` → `coder`,
+  `explore` → `explore`, `plan` → `planner`; `explore` never inherits
+  `companion`) → `RoleDefault.ThinkingLevel` (`""` from `MultiAgentRoleDefault`)
+  → `models[resolvedModel].thinking_level` (by `models[].id`) →
+  `thinking_levels.default` → `"medium"`.
+
+YAML merge for `tools.agent`: top-level strings merge non-empty; `roles` merge
+per key with non-empty inner fields (an empty `""` in higher YAML inherits lower).
+`/config:set tools.agent.roles.<type> '<json>'` persists the **complete**
+`{provider, model, thinking_level}` binding entry from candidate (preserving
+sibling fields already set on that role). Default persist layer is **home**
+`<H>/.goa/config.yaml` (except `tools.enabled.agent`, which persists to
+**project** `<project>/.goa/config.yaml`). Applies live to new `agent` calls.
+
+`goa` tool examples:
+
+```json
+{"command_string": "/config:set tools.enabled.agent true"}
+```
+
+```json
+{"command_string": "/config:set tools.agent {\"provider\":\"local\",\"model\":\"fast-model\",\"thinking_level\":\"low\"}"}
+```
+
+```json
+{"command_string": "/config:set tools.agent.provider local"}
+```
+
+```json
+{"command_string": "/config:set tools.agent.model fast-model"}
+```
+
+```json
+{"command_string": "/config:set tools.agent.thinking_level low"}
+```
+
+```json
+{"command_string": "/config:set tools.agent.roles.explore {\"provider\":\"local\",\"model\":\"review-model\",\"thinking_level\":\"minimal\"}"}
+```
+
+```json
+{"command_string": "/config:set tools.agent.roles.plan.thinking_level high"}
+```
+
+`goa config` CLI via `bash`:
+
+```sh
+goa config set tools.enabled.agent true
+goa config get tools.enabled.agent
+goa config set tools.agent '{"provider":"local","model":"fast-model","thinking_level":"low"}'
+goa config get tools.agent
+goa config set tools.agent.provider local
+goa config get tools.agent.provider
+goa config set tools.agent.model fast-model
+goa config get tools.agent.model
+goa config set tools.agent.thinking_level low
+goa config get tools.agent.thinking_level
+goa config get tools.agent.thinking_level --json
+goa config set tools.agent.roles.explore '{"provider":"local","model":"review-model","thinking_level":"minimal"}'
+goa config get tools.agent.roles.explore
+goa config set tools.agent.roles.plan.thinking_level high
+goa config get tools.agent.roles.plan.thinking_level
+```
+
+YAML (merge into home `~/.goa/config.yaml`; partial `roles.plan` leaf shows
+single-field override):
+
+```yaml
+tools:
+  enabled:
+    agent: true
+  agent:
+    provider: local
+    model: fast-model
+    thinking_level: low
+    roles:
+      coder:
+        provider: local
+        model: fast-model
+        thinking_level: low
+      explore:
+        provider: local
+        model: review-model
+        thinking_level: minimal
+      plan:
+        thinking_level: high
+```
+
+### Recipe 4: Agent swarm (`agent_swarm`)
+
+Config keys: `tools.agent_swarm.{provider,model,thinking_level}` +
+`tools.agent_swarm.roles.<subagent_type>.{provider,model,thinking_level}`
+(allowed `roles` keys: **`coder`, `explore`, `plan`** — `plan`, **not** `planner`),
+plus `tools.enabled.agent_swarm` (**default `false`**). `agent_swarm` is a
+**direct** tool when enabled. Full tool reference: `goa://TOOLS` `### agent_swarm`.
+
+Tool parameters (`agent_swarm` — **no** `model` or `provider` tool parameter):
+
+- `task` (string, **required**, non-blank after trim) — overall swarm goal.
+- `items` (string array, **required**; blank/whitespace entries are dropped, must
+  have 1–128 non-empty items after normalization — max `maxSwarmSubagents = 128`).
+- `prompt_template` (string, **required at runtime** — although the JSON schema's
+  `required` array lists only `["task", "items"]`, `parse()` rejects empty
+  `prompt_template` with `missing_template`!). The template **must contain the
+  literal placeholder `{{item}}`** (`missing_template` / `bad_template` error
+  otherwise), and expanding `{{item}}` for each normalized item must produce
+  **distinct prompts** (duplicate expanded prompts fail `duplicate_prompts`).
+  Each item is substituted with `strings.ReplaceAll(template, "{{item}}", item)`.
+- `subagent_type` (string, enum **`coder` | `explore` | `plan`**, optional — empty
+  defaults to `coder`). Anything else returns `invalid_subagent_type` `ToolError`
+  before pool creation; `"reviewer"` is **not** accepted.
+
+Binding precedence (`withSwarmBinding` → `ResolveToolRoleBinding` with
+`lcfg.Tools.AgentSwarm` and `subagentType` → `Config.ResolveToolBinding` —
+identical chain to `agent` with `tools.agent_swarm` in place of `tools.agent`):
+
+- **Model**: `tools.agent_swarm.roles.<type>.model` → `tools.agent_swarm.model` →
+  `multi_agent.<role>_model` (`plan` → `planner_model`) → live main model (`"main"`
+  keyword resolves to live main model).
+- **Provider**: `tools.agent_swarm.roles.<type>.provider` →
+  `tools.agent_swarm.provider` → `ProviderForModel(resolvedModel)` →
+  `multi_agent.<role>_provider` (`plan` → `planner_provider`) → live `active_provider`.
+- **Thinking**: `tools.agent_swarm.roles.<type>.thinking_level` →
+  `tools.agent_swarm.thinking_level` → `thinking_levels.<type>` (`plan` →
+  `thinking_levels.planner`; `explore` → `thinking_levels.explore`) →
+  `models[resolvedModel].thinking_level` → `thinking_levels.default` → `"medium"`.
+
+Persistence & live effect match `agent` (default home `<H>/.goa/config.yaml` for
+`tools.agent_swarm.*`, project `<project>/.goa/config.yaml` for
+`tools.enabled.agent_swarm`; non-empty YAML field merge; live for new swarm
+calls after `/config:set`, watcher reload, or `/config:reload`).
+
+`goa` tool examples:
+
+```json
+{"command_string": "/config:set tools.enabled.agent_swarm true"}
+```
+
+```json
+{"command_string": "/config:set tools.agent_swarm {\"provider\":\"local\",\"model\":\"main-model\",\"thinking_level\":\"medium\"}"}
+```
+
+```json
+{"command_string": "/config:set tools.agent_swarm.provider alt"}
+```
+
+```json
+{"command_string": "/config:set tools.agent_swarm.model alt-model"}
+```
+
+```json
+{"command_string": "/config:set tools.agent_swarm.thinking_level medium"}
+```
+
+```json
+{"command_string": "/config:set tools.agent_swarm.roles.coder {\"provider\":\"local\",\"model\":\"fast-model\",\"thinking_level\":\"low\"}"}
+```
+
+```json
+{"command_string": "/config:set tools.agent_swarm.roles.plan.thinking_level high"}
+```
+
+`goa config` CLI via `bash`:
+
+```sh
+goa config set tools.enabled.agent_swarm true
+goa config get tools.enabled.agent_swarm
+goa config set tools.agent_swarm '{"provider":"local","model":"main-model","thinking_level":"medium"}'
+goa config get tools.agent_swarm
+goa config set tools.agent_swarm.provider alt
+goa config get tools.agent_swarm.provider
+goa config set tools.agent_swarm.model alt-model
+goa config get tools.agent_swarm.model
+goa config set tools.agent_swarm.thinking_level medium
+goa config get tools.agent_swarm.thinking_level
+goa config get tools.agent_swarm.thinking_level --json
+goa config set tools.agent_swarm.roles.coder '{"provider":"local","model":"fast-model","thinking_level":"low"}'
+goa config get tools.agent_swarm.roles.coder
+goa config set tools.agent_swarm.roles.plan.thinking_level high
+goa config get tools.agent_swarm.roles.plan.thinking_level
+```
+
+YAML (merge into home `~/.goa/config.yaml`):
+
+```yaml
+tools:
+  enabled:
+    agent_swarm: true
+  agent_swarm:
+    provider: local
+    model: main-model
+    thinking_level: medium
+    roles:
+      coder:
+        provider: local
+        model: fast-model
+        thinking_level: low
+      explore:
+        provider: local
+        model: review-model
+        thinking_level: low
+      plan:
+        thinking_level: high
+```
+
+### Recipe 5: Teams (`teams`)
+
+Config keys: `teams.definitions.<team>` (a complete `TeamDefinition`), leaf
+fields under `teams.definitions.<team>.*` (see patterns via `/config:schema`),
+and `teams.active`. Deep-dive reference: `goa://TEAMS` and
+[Team member bindings and thinking inheritance](#team-member-bindings-and-thinking-inheritance)
+below.
+
+Member shapes in `TeamDefinition` — **never mix them on the same team**
+(`cannot mix 'members' with 'main'/'companion' shorthand` fails validation):
+
+- Canonical `members` map: `members` maps each `<member-name>` to an object
+  `{model, provider, mode, thinking_level, role}`. `<member-name>` must match
+  `[a-z0-9][a-z0-9-]{0,63}`.
+  `role` is `main`, `reviewer`, or `worker` (empty defaults to `worker`);
+  **exactly one member must have `role: main`**. Member fields are **only**
+  `model`, `provider`, `mode`, `thinking_level`, `role` — `TeamMember` has **no**
+  `prompt` field (per-stage prompts belong to `workflow` stages; role prompts
+  come from modes).
+- Shorthand: `main` and/or `companion` sub-maps (fields `model`, `provider`,
+  `thinking_level`) normalize via `ResolvedMembers` to member `main` (role
+  `main`, `Role` forced to `main`) and member `companion` (role `reviewer`,
+  `Role` forced to `reviewer`).
+- Member validation: `model` must be a `models[].id` (when `models` is non-empty);
+  non-empty `provider` must be a `providers[].id` (otherwise leave `provider`
+  empty to derive it from the model); `thinking_level` must be empty or one of
+  `off|minimal|low|medium|high|xhigh`.
+
+Team policy fields and rules (all validated by `Config.Validate()`):
+
+- `review`: `off` | `agent` | `framework` | `gated` (empty `""` means inherit —
+  `EffectiveReview()` is `"agent"` when reviewers exist, else `""`).
+  `review: off` **with reviewer members present fails `Validate()`**
+  (`'off' with reviewer members present is a pointless configuration`) — loader
+  heals `off`+reviewers to `agent` in memory (below). Conversely `agent` /
+  `framework` / `gated` require at least one reviewer member. Worker-only teams
+  (all members `role: worker` except one `main`) may use `off` or omit `review`.
+  - `agent`: enables team quorum review through `request_review` (`TeamReviewFunc`
+    override), session agent-driven on (in memory), companion review prompt
+    instructions appended to system prompt.
+  - `framework`: runs framework minor review after main turns via companion pool
+    role (no model `request_review` needed); no `TeamReviewFunc` override.
+  - `gated`: internal review gates on `review_gates.triggers` (required non-empty:
+    any of `turn_end`, `goal_complete`, `goal_turn`, `file_commit`, `run_complete`)
+    with `review_gates.quorum` `all` (default) or `any` (lowercase in YAML). Model
+    `request_review` keeps default non-quorum behavior and internal gates run
+    even when `tools.enabled.request_review` is `false`.
+  - `off` (worker-only): disables review; members stay pool-registered.
+- `delegation`: `agent` (default) or `off` (`delegation: off` denies all
+  `delegate_to` targets as shown in Recipe 2).
+- `defaults`: `turn_budget` (integer `>= 0`; `0` inherits
+  `goals.default_turn_budget`; applied session-only for new goals) and
+  `autonomy` (`yolo`, `confirm`, `review`, `solo`, or `""` = inherit — applied to
+  session `ModeState` in memory, restored on switch/deactivate).
+- **Persistence layers & merge:**
+  - `teams.definitions.*` default persist layer is **home**
+    `<H>/.goa/config.yaml`. Across YAML layers `teams.definitions` merges **whole
+    definition per team name** (`mergeTeams` does
+    `c.Teams.Definitions[name] = def`) — a higher-layer YAML block for team `T`
+    **replaces** `T` completely, so always write a complete valid definition in
+    YAML (including `description`, `main`/`companion` or `members`, and `review`
+    settings you want). `/config:set teams.definitions.<name> '<json>'` likewise
+    writes the complete candidate team definition.
+  - `teams.active` default persist layer is **local**
+    `<project>/.goa/config.local.yaml` (never home). Setting
+    `/config:set teams.active <name>` or `goa config set teams.active <name>`
+    validates that `<name>` exists in `teams.definitions` and saves to local YAML.
+    `teams.active` merges non-empty across YAML files (`teams.active: ""` in an
+    upper file inherits lower). Setting `teams.active` applies live in a watching
+    session via `SyncRuntimeConfigDiff` (`Activate(new)` / `Deactivate()` when
+    cleared if active team matched previous `teams.active`).
+- **`teams.active` (persisted config) vs `/team` session activation:**
+  `/config:set teams.active` / `goa config set teams.active` / local YAML
+  `teams.active` change persisted configuration (applied to a running TUI via
+  watcher; applied at startup). `/team:activate <name>` (`/team activate <name>`)
+  activates in the session **and** persists `teams.active` to local config;
+  `/team:run <name> <task>` activates the team **in memory only for that run**
+  and leaves `teams.active` on disk unchanged (see `goa://TEAMS`). `/team off`
+  deactivates and clears local `teams.active`.
+
+**Loader heals and startup repair (what happens to slightly invalid team YAML):**
+Before `Validate()` on load, team field heals fix common invalid fields **in
+memory only** (never silently rewriting files) and record each heal in
+`LoadReport.Healed` with a diagnostic warning: unknown `review` → `agent` if
+reviewers else `off`; `agent`/`framework`/`gated` with 0 reviewers → `off`;
+`off` with reviewers → `agent` (reviewers kept); unknown triggers dropped (a
+`gated` team left with no triggers gets `["turn_end"]`); invalid `quorum` → `""`;
+invalid `delegation` → `""`; negative `defaults.turn_budget` → `0`. Healed-only
+loads do not set `UsedDefaults`/`FallbackErr`, so `goa config`, `ConfigWatcher`,
+and `/config:reload` accept them while keeping the on-disk file unchanged.
+Interactive TUI startup flashes `Config corrected in memory, file unchanged: ...`
+and offers `Repair configuration files?` with option `"Yes — write corrected values (backup kept)"` (writes byte-exact `.bak-<timestamp>` backups before rewriting)
+or `"No — leave the files; I'll fix them"` (leaves files untouched; asks again
+next start). Last-resort `recoverInvalidTeamsOnly` drops **only** structurally
+invalid team definitions (never models/providers/sibling teams) if
+`ValidateTeamsSection` fails while non-team validation passes. Non-team
+validation errors trigger defaults fallback, which strict `goa config set`,
+`/config:set` persistence, `/config:reload`, and `ConfigWatcher` refuse. See
+`goa://TEAMS` for full details.
+
+`goa` tool examples:
+
+```json
+{"command_string": "/config:set teams.active qa-team"}
+```
+
+```json
+{"command_string": "/config:set teams.definitions.qa-team {\"description\":\"QA review pair\",\"members\":{\"lead\":{\"role\":\"main\",\"model\":\"fast-model\",\"provider\":\"local\",\"thinking_level\":\"low\"},\"critic\":{\"role\":\"reviewer\",\"model\":\"review-model\",\"provider\":\"local\",\"thinking_level\":\"high\"}},\"review\":\"agent\",\"delegation\":\"agent\"}"}
+```
+
+```json
+{"command_string": "/config:set teams.definitions.qa-team.description Pair review team"}
+```
+
+```json
+{"command_string": "/config:set teams.definitions.qa-team.review framework"}
+```
+
+```json
+{"command_string": "/config:set teams.definitions.qa-team.delegation off"}
+```
+
+```json
+{"command_string": "/config:set teams.definitions.qa-team.members.critic.model review-model"}
+```
+
+`goa config` CLI via `bash` (notice `teams.active` read-back and local file):
+
+```sh
+goa config set teams.definitions.qa-team '{"description":"QA review pair","members":{"lead":{"role":"main","model":"fast-model","provider":"local","thinking_level":"low"},"critic":{"role":"reviewer","model":"review-model","provider":"local","thinking_level":"high"}},"review":"agent","delegation":"agent"}'
+goa config get teams.definitions.qa-team.description
+goa config set teams.active qa-team
+goa config get teams.active
+goa config get teams.active --json
+goa config set teams.definitions.qa-team.members.critic.provider local
+goa config get teams.definitions.qa-team.members.critic.provider
+goa config set teams.definitions.qa-team.members.critic.model review-model
+goa config get teams.definitions.qa-team.members.critic.model
+goa config set teams.definitions.qa-team.members.critic.thinking_level high
+goa config get teams.definitions.qa-team.members.critic.thinking_level
+goa config set teams.definitions.qa-team.review framework
+goa config get teams.definitions.qa-team.review
+goa config set teams.definitions.qa-team.delegation off
+goa config get teams.definitions.qa-team.delegation
+```
+
+YAML — canonical `members` shape (merge into home `~/.goa/config.yaml` or local
+file; complete definition for `qa-team`, and note `review: gated` uses lowercase
+`quorum: all`):
+
+```yaml
+teams:
+  active: qa-team
+  definitions:
+    qa-team:
+      description: Gated QA crew
+      review: gated
+      review_gates:
+        triggers:
+          - turn_end
+          - goal_complete
+        quorum: all
+      delegation: agent
+      members:
+        lead:
+          role: main
+          model: main-model
+          provider: local
+          thinking_level: medium
+        critic:
+          role: reviewer
+          model: review-model
+          provider: alt
+          thinking_level: high
+        helper:
+          role: worker
+          model: fast-model
+          provider: local
+          thinking_level: low
+      defaults:
+        autonomy: confirm
+        turn_budget: 30
+```
+
+YAML — `main`/`companion` shorthand on a separate team `pair-team`, plus
+worker-only `review: off` example on `solo-worker-team` (proving `off` without
+reviewers validates):
+
+```yaml
+teams:
+  definitions:
+    pair-team:
+      description: Shorthand pair team
+      main:
+        model: fast-model
+        provider: local
+        thinking_level: low
+      companion:
+        model: review-model
+        provider: local
+        thinking_level: high
+      review: agent
+      delegation: agent
+      defaults:
+        turn_budget: 20
+    solo-worker-team:
+      description: Main plus workers only, no review
+      members:
+        lead:
+          role: main
+          model: main-model
+          provider: local
+          thinking_level: medium
+        builder:
+          role: worker
+          model: fast-model
+          provider: local
+          thinking_level: low
+      review: off
+      delegation: agent
+```
+
+### Complete combined YAML example (all 5 toolings)
+
+One home YAML block setting `provider` + `model` + `thinking_level` cleanly for
+all five toolings at once (merge onto home `~/.goa/config.yaml` after the
+prerequisite `providers`/`models` block above, or replace the IDs with your own
+`providers[].id` and `models[].id`):
+
+```yaml
+tools:
+  enabled:
+    goa: true
+    delegate_to: true
+    agent: true
+    agent_swarm: true
+  delegate_to:
+    provider: local
+    model: fast-model
+    thinking_level: low
+    roles:
+      coder:
+        provider: local
+        model: fast-model
+        thinking_level: low
+  agent:
+    provider: local
+    model: fast-model
+    thinking_level: low
+    roles:
+      explore:
+        provider: local
+        model: review-model
+        thinking_level: medium
+  agent_swarm:
+    provider: local
+    model: main-model
+    thinking_level: medium
+    roles:
+      coder:
+        provider: local
+        model: fast-model
+        thinking_level: low
+orchestrator:
+  roles:
+    coder:
+      provider: local
+      model: fast-model
+      thinking_level: high
+teams:
+  active: qa-team
+  definitions:
+    qa-team:
+      description: Combined recipe QA team
+      review: agent
+      delegation: agent
+      members:
+        lead:
+          role: main
+          model: main-model
+          provider: local
+          thinking_level: medium
+        critic:
+          role: reviewer
+          model: review-model
+          provider: local
+          thinking_level: high
+```
+
+### Verification runbook (expected get outputs)
+
+Run a matching `get` right after each `set` (in `bash` CLI examples above, each
+`goa config set` is already paired with its `goa config get` on the next line).
+
+Exact output formats (all verified in automated tests):
+
+- `goa config get <key>` (`bash` CLI): stdout is exactly `FormatConfigValue(val)`
+  plus a trailing newline `\n` — strings print **bare without quotes**
+  (`fast-model\n`), booleans `true\n`/`false\n`, structs/maps/slices compact JSON
+  (keys sorted by `encoding/json`). Stderr empty, exit code `0`.
+- `goa config get <key> --json` (`bash` CLI): stdout is `json.Marshal(ToJSONCompatible(val))`
+  plus `\n` — **strings are double-quoted** (`"high"\n`). Exit code `0`.
+- `goa` tool `{"command_string": "/config:get <key>"}`: returns bare
+  `FormatConfigValue(val)` via `GetConfigKeyFunc` — e.g. `fast-model` (no quotes,
+  no `<key> = ` prefix, no `(layer: ...)` suffix). `goa` tool `/config:set` returns
+  `set <key> = <expected>` on success.
+- Slash `/config:get <key>` typed directly in the TUI (or slash router): outputs
+  `<canonical-key> = <FormatConfigValue> (layer: <layer>, file: <file>)` (omits
+  `, file: ...` when source file is empty). Bare `/config:get` (with no key)
+  prints a summary (`N settable config key patterns...`), not all values — use
+  `/config:schema` or `goa config schema` to list key patterns.
+- Discovering models/providers: `goa config get models` and
+  `goa config get providers` print JSON arrays of configured entries
+  (`models[].id`, `models[].provider`, `models[].model` are present). Tested
+  explicitly in `TestDocumentedConfigCLIExamplesRoundTripOutsideRepo`.
+
+Pairing table below is machine-checked in document order against fixture-seeded
+cascade: every fenced `command_string` in this section and every `goa config`
+line in fenced `sh` blocks appears exactly once as a `command` cell. For a `set`
+row, `expected` is `get <key>` output immediately after that `set` (and the
+`<shown>` part of the `goa` tool's `set <key> = <shown>` response). For a `get`
+row, `expected` is the exact trimmed stdout of that `get`.
+
+| command | key | expected |
+| --- | --- | --- |
+| `/config:set orchestrator.roles.coder {"provider":"alt","model":"alt-model","thinking_level":"xhigh"}` | `orchestrator.roles.coder` | `{"model":"alt-model","provider":"alt","thinking_level":"xhigh"}` |
+| `/config:set orchestrator.roles.coder.provider local` | `orchestrator.roles.coder.provider` | `local` |
+| `/config:set orchestrator.roles.coder.model fast-model` | `orchestrator.roles.coder.model` | `fast-model` |
+| `/config:set orchestrator.roles.coder.thinking_level high` | `orchestrator.roles.coder.thinking_level` | `high` |
+| `/config:set orchestrator.roles.tester {"provider":"local","model":"main-model","thinking_level":"medium"}` | `orchestrator.roles.tester` | `{"model":"main-model","provider":"local","thinking_level":"medium"}` |
+| `/config:set tools.enabled.delegate_to true` | `tools.enabled.delegate_to` | `true` |
+| `/config:set tools.delegate_to {"provider":"local","model":"fast-model","thinking_level":"low"}` | `tools.delegate_to` | `{"model":"fast-model","provider":"local","thinking_level":"low"}` |
+| `/config:set tools.delegate_to.provider local` | `tools.delegate_to.provider` | `local` |
+| `/config:set tools.delegate_to.model fast-model` | `tools.delegate_to.model` | `fast-model` |
+| `/config:set tools.delegate_to.thinking_level low` | `tools.delegate_to.thinking_level` | `low` |
+| `/config:set tools.delegate_to.roles.critic {"provider":"local","model":"review-model","thinking_level":"high"}` | `tools.delegate_to.roles.critic` | `{"model":"review-model","provider":"local","thinking_level":"high"}` |
+| `/config:set tools.delegate_to.roles.coder.model fast-model` | `tools.delegate_to.roles.coder.model` | `fast-model` |
+| `/config:set tools.enabled.agent true` | `tools.enabled.agent` | `true` |
+| `/config:set tools.agent {"provider":"local","model":"fast-model","thinking_level":"low"}` | `tools.agent` | `{"model":"fast-model","provider":"local","thinking_level":"low"}` |
+| `/config:set tools.agent.provider local` | `tools.agent.provider` | `local` |
+| `/config:set tools.agent.model fast-model` | `tools.agent.model` | `fast-model` |
+| `/config:set tools.agent.thinking_level low` | `tools.agent.thinking_level` | `low` |
+| `/config:set tools.agent.roles.explore {"provider":"local","model":"review-model","thinking_level":"minimal"}` | `tools.agent.roles.explore` | `{"model":"review-model","provider":"local","thinking_level":"minimal"}` |
+| `/config:set tools.agent.roles.plan.thinking_level high` | `tools.agent.roles.plan.thinking_level` | `high` |
+| `/config:set tools.enabled.agent_swarm true` | `tools.enabled.agent_swarm` | `true` |
+| `/config:set tools.agent_swarm {"provider":"local","model":"main-model","thinking_level":"medium"}` | `tools.agent_swarm` | `{"model":"main-model","provider":"local","thinking_level":"medium"}` |
+| `/config:set tools.agent_swarm.provider alt` | `tools.agent_swarm.provider` | `alt` |
+| `/config:set tools.agent_swarm.model alt-model` | `tools.agent_swarm.model` | `alt-model` |
+| `/config:set tools.agent_swarm.thinking_level medium` | `tools.agent_swarm.thinking_level` | `medium` |
+| `/config:set tools.agent_swarm.roles.coder {"provider":"local","model":"fast-model","thinking_level":"low"}` | `tools.agent_swarm.roles.coder` | `{"model":"fast-model","provider":"local","thinking_level":"low"}` |
+| `/config:set tools.agent_swarm.roles.plan.thinking_level high` | `tools.agent_swarm.roles.plan.thinking_level` | `high` |
+| `/config:set teams.active qa-team` | `teams.active` | `qa-team` |
+| `/config:set teams.definitions.qa-team {"description":"QA review pair","members":{"lead":{"role":"main","model":"fast-model","provider":"local","thinking_level":"low"},"critic":{"role":"reviewer","model":"review-model","provider":"local","thinking_level":"high"}},"review":"agent","delegation":"agent"}` | `teams.definitions.qa-team` | `{"delegation":"agent","description":"QA review pair","members":{"critic":{"model":"review-model","provider":"local","role":"reviewer","thinking_level":"high"},"lead":{"model":"fast-model","provider":"local","role":"main","thinking_level":"low"}},"review":"agent"}` |
+| `/config:set teams.definitions.qa-team.description Pair review team` | `teams.definitions.qa-team.description` | `Pair review team` |
+| `/config:set teams.definitions.qa-team.review framework` | `teams.definitions.qa-team.review` | `framework` |
+| `/config:set teams.definitions.qa-team.delegation off` | `teams.definitions.qa-team.delegation` | `off` |
+| `/config:set teams.definitions.qa-team.members.critic.model review-model` | `teams.definitions.qa-team.members.critic.model` | `review-model` |
+| `goa config set tools.enabled.goa true` | `tools.enabled.goa` | `true` |
+| `goa config get tools.enabled.goa` | `tools.enabled.goa` | `true` |
+| `goa config set orchestrator.roles.coder '{"provider":"alt","model":"alt-model","thinking_level":"xhigh"}'` | `orchestrator.roles.coder` | `{"model":"alt-model","provider":"alt","thinking_level":"xhigh"}` |
+| `goa config get orchestrator.roles.coder` | `orchestrator.roles.coder` | `{"model":"alt-model","provider":"alt","thinking_level":"xhigh"}` |
+| `goa config set orchestrator.roles.coder.provider local` | `orchestrator.roles.coder.provider` | `local` |
+| `goa config get orchestrator.roles.coder.provider` | `orchestrator.roles.coder.provider` | `local` |
+| `goa config set orchestrator.roles.coder.model fast-model` | `orchestrator.roles.coder.model` | `fast-model` |
+| `goa config get orchestrator.roles.coder.model` | `orchestrator.roles.coder.model` | `fast-model` |
+| `goa config set orchestrator.roles.coder.thinking_level high` | `orchestrator.roles.coder.thinking_level` | `high` |
+| `goa config get orchestrator.roles.coder.thinking_level` | `orchestrator.roles.coder.thinking_level` | `high` |
+| `goa config get orchestrator.roles.coder.thinking_level --json` | `orchestrator.roles.coder.thinking_level` | `"high"` |
+| `goa config set orchestrator.roles.tester '{"provider":"local","model":"main-model","thinking_level":"medium"}'` | `orchestrator.roles.tester` | `{"model":"main-model","provider":"local","thinking_level":"medium"}` |
+| `goa config get orchestrator.roles.tester` | `orchestrator.roles.tester` | `{"model":"main-model","provider":"local","thinking_level":"medium"}` |
+| `goa config set tools.enabled.delegate_to true` | `tools.enabled.delegate_to` | `true` |
+| `goa config get tools.enabled.delegate_to` | `tools.enabled.delegate_to` | `true` |
+| `goa config set tools.delegate_to '{"provider":"local","model":"fast-model","thinking_level":"low"}'` | `tools.delegate_to` | `{"model":"fast-model","provider":"local","thinking_level":"low"}` |
+| `goa config get tools.delegate_to` | `tools.delegate_to` | `{"model":"fast-model","provider":"local","thinking_level":"low"}` |
+| `goa config set tools.delegate_to.provider local` | `tools.delegate_to.provider` | `local` |
+| `goa config get tools.delegate_to.provider` | `tools.delegate_to.provider` | `local` |
+| `goa config set tools.delegate_to.model fast-model` | `tools.delegate_to.model` | `fast-model` |
+| `goa config get tools.delegate_to.model` | `tools.delegate_to.model` | `fast-model` |
+| `goa config set tools.delegate_to.thinking_level low` | `tools.delegate_to.thinking_level` | `low` |
+| `goa config get tools.delegate_to.thinking_level` | `tools.delegate_to.thinking_level` | `low` |
+| `goa config get tools.delegate_to.thinking_level --json` | `tools.delegate_to.thinking_level` | `"low"` |
+| `goa config set tools.delegate_to.roles.critic '{"provider":"local","model":"review-model","thinking_level":"high"}'` | `tools.delegate_to.roles.critic` | `{"model":"review-model","provider":"local","thinking_level":"high"}` |
+| `goa config get tools.delegate_to.roles.critic` | `tools.delegate_to.roles.critic` | `{"model":"review-model","provider":"local","thinking_level":"high"}` |
+| `goa config set tools.delegate_to.roles.coder.model fast-model` | `tools.delegate_to.roles.coder.model` | `fast-model` |
+| `goa config get tools.delegate_to.roles.coder.model` | `tools.delegate_to.roles.coder.model` | `fast-model` |
+| `goa config set tools.enabled.agent true` | `tools.enabled.agent` | `true` |
+| `goa config get tools.enabled.agent` | `tools.enabled.agent` | `true` |
+| `goa config set tools.agent '{"provider":"local","model":"fast-model","thinking_level":"low"}'` | `tools.agent` | `{"model":"fast-model","provider":"local","thinking_level":"low"}` |
+| `goa config get tools.agent` | `tools.agent` | `{"model":"fast-model","provider":"local","thinking_level":"low"}` |
+| `goa config set tools.agent.provider local` | `tools.agent.provider` | `local` |
+| `goa config get tools.agent.provider` | `tools.agent.provider` | `local` |
+| `goa config set tools.agent.model fast-model` | `tools.agent.model` | `fast-model` |
+| `goa config get tools.agent.model` | `tools.agent.model` | `fast-model` |
+| `goa config set tools.agent.thinking_level low` | `tools.agent.thinking_level` | `low` |
+| `goa config get tools.agent.thinking_level` | `tools.agent.thinking_level` | `low` |
+| `goa config get tools.agent.thinking_level --json` | `tools.agent.thinking_level` | `"low"` |
+| `goa config set tools.agent.roles.explore '{"provider":"local","model":"review-model","thinking_level":"minimal"}'` | `tools.agent.roles.explore` | `{"model":"review-model","provider":"local","thinking_level":"minimal"}` |
+| `goa config get tools.agent.roles.explore` | `tools.agent.roles.explore` | `{"model":"review-model","provider":"local","thinking_level":"minimal"}` |
+| `goa config set tools.agent.roles.plan.thinking_level high` | `tools.agent.roles.plan.thinking_level` | `high` |
+| `goa config get tools.agent.roles.plan.thinking_level` | `tools.agent.roles.plan.thinking_level` | `high` |
+| `goa config set tools.enabled.agent_swarm true` | `tools.enabled.agent_swarm` | `true` |
+| `goa config get tools.enabled.agent_swarm` | `tools.enabled.agent_swarm` | `true` |
+| `goa config set tools.agent_swarm '{"provider":"local","model":"main-model","thinking_level":"medium"}'` | `tools.agent_swarm` | `{"model":"main-model","provider":"local","thinking_level":"medium"}` |
+| `goa config get tools.agent_swarm` | `tools.agent_swarm` | `{"model":"main-model","provider":"local","thinking_level":"medium"}` |
+| `goa config set tools.agent_swarm.provider alt` | `tools.agent_swarm.provider` | `alt` |
+| `goa config get tools.agent_swarm.provider` | `tools.agent_swarm.provider` | `alt` |
+| `goa config set tools.agent_swarm.model alt-model` | `tools.agent_swarm.model` | `alt-model` |
+| `goa config get tools.agent_swarm.model` | `tools.agent_swarm.model` | `alt-model` |
+| `goa config set tools.agent_swarm.thinking_level medium` | `tools.agent_swarm.thinking_level` | `medium` |
+| `goa config get tools.agent_swarm.thinking_level` | `tools.agent_swarm.thinking_level` | `medium` |
+| `goa config get tools.agent_swarm.thinking_level --json` | `tools.agent_swarm.thinking_level` | `"medium"` |
+| `goa config set tools.agent_swarm.roles.coder '{"provider":"local","model":"fast-model","thinking_level":"low"}'` | `tools.agent_swarm.roles.coder` | `{"model":"fast-model","provider":"local","thinking_level":"low"}` |
+| `goa config get tools.agent_swarm.roles.coder` | `tools.agent_swarm.roles.coder` | `{"model":"fast-model","provider":"local","thinking_level":"low"}` |
+| `goa config set tools.agent_swarm.roles.plan.thinking_level high` | `tools.agent_swarm.roles.plan.thinking_level` | `high` |
+| `goa config get tools.agent_swarm.roles.plan.thinking_level` | `tools.agent_swarm.roles.plan.thinking_level` | `high` |
+| `goa config set teams.definitions.qa-team '{"description":"QA review pair","members":{"lead":{"role":"main","model":"fast-model","provider":"local","thinking_level":"low"},"critic":{"role":"reviewer","model":"review-model","provider":"local","thinking_level":"high"}},"review":"agent","delegation":"agent"}'` | `teams.definitions.qa-team` | `{"delegation":"agent","description":"QA review pair","members":{"critic":{"model":"review-model","provider":"local","role":"reviewer","thinking_level":"high"},"lead":{"model":"fast-model","provider":"local","role":"main","thinking_level":"low"}},"review":"agent"}` |
+| `goa config get teams.definitions.qa-team.description` | `teams.definitions.qa-team.description` | `QA review pair` |
+| `goa config set teams.active qa-team` | `teams.active` | `qa-team` |
+| `goa config get teams.active` | `teams.active` | `qa-team` |
+| `goa config get teams.active --json` | `teams.active` | `"qa-team"` |
+| `goa config set teams.definitions.qa-team.members.critic.provider local` | `teams.definitions.qa-team.members.critic.provider` | `local` |
+| `goa config get teams.definitions.qa-team.members.critic.provider` | `teams.definitions.qa-team.members.critic.provider` | `local` |
+| `goa config set teams.definitions.qa-team.members.critic.model review-model` | `teams.definitions.qa-team.members.critic.model` | `review-model` |
+| `goa config get teams.definitions.qa-team.members.critic.model` | `teams.definitions.qa-team.members.critic.model` | `review-model` |
+| `goa config set teams.definitions.qa-team.members.critic.thinking_level high` | `teams.definitions.qa-team.members.critic.thinking_level` | `high` |
+| `goa config get teams.definitions.qa-team.members.critic.thinking_level` | `teams.definitions.qa-team.members.critic.thinking_level` | `high` |
+| `goa config set teams.definitions.qa-team.review framework` | `teams.definitions.qa-team.review` | `framework` |
+| `goa config get teams.definitions.qa-team.review` | `teams.definitions.qa-team.review` | `framework` |
+| `goa config set teams.definitions.qa-team.delegation off` | `teams.definitions.qa-team.delegation` | `off` |
+| `goa config get teams.definitions.qa-team.delegation` | `teams.definitions.qa-team.delegation` | `off` |
+
+If `goa config get <key>` or `/config:get <key>` does not match `expected` after
+your edit:
+
+1. Check which layer won: run slash `/config:get <key>` in TUI (prints
+   `layer: ... file: ...`) and inspect project `<project>/.goa/config.yaml` and
+   local `<project>/.goa/config.local.yaml` for the same key. Higher layers
+   shadow home edits.
+2. Check `GOA_*` environment overrides (`env | grep ^GOA_` via `bash`) and CLI
+   flags the session was started with — both outrank every YAML file.
+3. If you edited YAML in a non-watching (headless) session, run `/config:reload`
+   or restart Goa — non-watching sessions do not auto-reload file edits.
+4. If `goa config` CLI refuses a write with `config load failed` / strict load
+   refusal, an existing config file has invalid YAML or failed validation and
+   `LoadWithReport` dropped a layer or fell back to defaults — `read` and fix the
+   broken file first (nothing is overwritten on refusal).
+
+### Common pitfalls
+
+- **Section name `multi_agent`:** write `multi_agent` (with an underscore, not
+  `multiagent`). Keys like `multi_agent.companion_model`,
+  `multi_agent.companion_provider`, `multi_agent.coder_model` live under
+  `multi_agent:`. In YAML merge `multi_agent.enabled` and `max_companion_cycles`
+  only override when `true`/non-zero — use `/config:set` (or `goa config set`)
+  when you need to set `multi_agent.enabled false` reliably across layers.
+- **`subagent_type` vs role names:** `subagent_type` on `agent` and `agent_swarm`
+  is only `coder`, `explore`, or `plan` — never `"reviewer"`. In `roles` maps under
+  `tools.agent` / `tools.agent_swarm` the key is `plan` (not `planner`), while
+  `thinking_levels` and `multi_agent` use `planner` (`thinking_levels.planner`,
+  `multi_agent.planner_model`). `tools.delegate_to.roles` accepts `coder`,
+  `companion`, `planner`, and defined team member names.
+- **`delegate_to` parameter is `agent`:** canonical parameter is `agent` (with
+  `task`); `role` is only a legacy alias and mismatching both errors. Do not pass
+  `model` or `provider` as tool arguments to `agent`, `agent_swarm`, or
+  `delegate_to` — set `tools.<name>[.roles.<r>]` config keys instead.
+- **`goa` tool is off by default:** enable with `goa config set tools.enabled.goa true`
+  (project file) or `edit` YAML, then wait for watcher apply or `/config:reload`.
+  Until enabled it is not in your tool list. `agent`, `agent_swarm`,
+  `delegate_to` are also default-OFF. `goa`, `agent`, `agent_swarm`, `delegate_to`
+  are direct tools when enabled; `request_review` is deferred behind `tool` proxy.
+- **No `/config` menus or `=` separators in `command_string`:** bare
+  `/config` is refused by `goa` tool. Always write `/config:set <key> <value>`
+  (one space, raw unquoted value — for JSON objects write `{"k":"v"}` directly
+  without surrounding single quotes inside `command_string`). In `bash` shell
+  commands do the opposite: wrap JSON values in single quotes
+  `goa config set <key> '{"k":"v"}'` so the shell strips the quotes before `goa`
+  sees them. Never write `/config:set key=value` — `=` is not a separator.
+- **`/config:set` spaces vs slash `config set`:** slash command requires a colon
+  after `config` (`/config:set k v`, `/config:set:k:v`). Space-only
+  `/config set k v` does **not** route (`ConfigCommand` is not `SpaceArgsCapable`).
+  No `/cfg` alias exists (`Aliases()` is empty).
+- **`teams.active` lives in local file:** default write target is
+  `<project>/.goa/config.local.yaml` — check local (and project/home) files if a
+  team stays active after you edited home YAML. `teams.active` YAML merge adopts
+  non-empty strings only.
+- **Whole-definition replacement on YAML `teams.definitions` and
+  `orchestrator.roles`:** YAML merge replaces the complete team or role entry for
+  that key (`c.Teams.Definitions[name] = def`, `c.Orchestrator.Roles[name] = r`).
+  Omitting `main` or `members` in a partial team YAML replaces the whole team
+  with one missing a `main` member (invalid). Use `edit` on the specific leaf or
+  write the complete definition.
+- **Non-empty YAML merge on `thinking_levels.*` and `tools.*` bindings:** setting
+  `model: ""` or `thinking_level: ""` in a higher YAML file does not clear a lower
+  file's value. (`thinking_levels` merge skips empty strings; `off` is a
+  non-empty value and does override.) To clear a string/pointer override via
+  setter, pass `""` (`/config:set <key> ""` sets empty string and is subject to
+  candidate validation — required fields like `model` on roles reject `""`); use
+  `/config:remove <key>` to delete the leaf from its highest defining layer so
+  lower layers re-merge on reload, or remove the leaf key with `edit`.
+- **`review: off` requires no reviewers:** `review: off` on a team that has
+  `reviewer` members fails `Config.Validate()` (and loader heals to `agent` on
+  load). Remove reviewer roles (switch them to `worker` or drop them, keeping one
+  `main`) before using `review: off`. Never mix `members` with `main`/`companion`
+  shorthand, and never omit `main` (exactly one `main` required). `TeamMember`
+  has no `prompt` key. Keep `review_gates.quorum` lowercase `all` or `any` and
+  member names lowercase (`[a-z0-9][a-z0-9-]{0,63}`).
+- **`GOA_*` env overrides and higher cascade layers:** environment variables
+  (`GOA_*`) and CLI flags outrank all YAML layers, and project/local YAML
+  outrank home YAML. A successful `set` that does not show up in `get` usually
+  means a higher layer or env var is winning — verify with slash
+  `/config:get <key>` which prints `(layer: ..., file: ...)`.
+- **Never clobber user config files with `write`:** use `goa` tool `/config:set`
+  or `goa config set` (both validate and roll back atomically on error), or
+  `read` + `edit` YAML surgically. Only create a file with `write` after `read`
+  confirms it does not exist.
 
 ## Config File Structure
 
@@ -202,25 +1534,56 @@ tools:
                                  # (0=disabled). Over-cap plain-text results are saved
                                  # verbatim to ~/.goa/spill/<session>/ and replaced by a
                                  # bounded head/tail preview + locator notice.
-  # Optional tools toggles. Most are opt-IN (default false).
-  # `clarify_disabled` is the exception: it is opt-OUT (default false),
-  # so the ask_user_question tool is ENABLED by default.
-  # The default set is: bash/edit/write/read (ungated), goal, lsp,
-  # webfetch, and mcp — everything else ships off and is discovered via
-  # tool search.
+  # Tool toggles (defaults match config/configs/default.yaml — see the full
+  # defaults table in "Tool enable defaults (tools.enabled)" below).
+  # Enabled by default: webfetch, lsp, mcp, goal (autonomous-create caveat),
+  # ask_user_question (inverted clarify_disabled: false), and generate_image
+  # (via tools.image_generation.enabled below). All other switches ship false.
+  # Note: smartsearch lives at tools.smartsearch.enabled (below), not here.
   enabled:
     bg_exec: false            # background process execution
-    memento: false           # thinking artifacts
-    terminals: false          # Persistent terminal sessions
+    delegate_to: false       # multi-agent delegation (direct tool when enabled)
+    goal: true               # false blocks ONLY autonomous goal create when no goal exists
+    memento: false           # memory file tools
+    terminals: false         # persistent terminal sessions
+    request_review: false    # multi-agent review requests (deferred-eligible)
     ssh_bash: false          # remote shell execution
-    delegate_to: false       # multi-agent delegation
-    request_review: false    # multi-agent review requests
-    webfetch: true            # web fetching (on by default)
-    python: false            # embedded gpython interpreter (opt-in since B46)
-    todo_list: false         # session todo list (opt-in; goal-linked when a goal is active)
-    mcp: true                # drive MCP servers via agent-mcp (default on, opt-out)
+    webfetch: true           # web fetching (on by default, deferred-eligible)
+    verify: false            # verify tool (run the test suite)
+    python: false            # embedded gpython interpreter
+    run_code: false          # code-mode multi-tool dispatch
+    agent: false             # sub-agent tool (direct tool when enabled)
+    agent_swarm: false       # swarm fan-out tool (direct tool when enabled)
+    goa: false               # model-run slash commands (direct tool when enabled)
     lsp: true                # LSP code navigation (default on, opt-out)
-    clarify_disabled: false  # set true to remove the ask_user_question tool
+    todo_list: false         # session todo list (goal-linked when a goal is active)
+    clarify_disabled: false  # set true to remove ask_user_question (default enabled)
+    mcp: true                # drive MCP servers via agent-mcp (default on, deferred)
+    schedule: false          # schedule_create/schedule_delete/schedule_list family
+    session: false           # session_search/session_event_read family
+  # Per-tool model/provider/thinking bindings (all optional; empty = inherit).
+  # Allowed roles.<role> keys: coder|explore|plan for agent and agent_swarm
+  # (never planner or reviewer); coder|companion|planner plus any defined team
+  # member name for delegate_to. Resolution chains in
+  # "Sub-agent tool bindings (tools.agent, tools.agent_swarm, tools.delegate_to)".
+  agent:
+    provider: ""
+    model: ""
+    thinking_level: ""
+    roles: {}
+    # roles:
+    #   coder: {provider: "", model: "fast-model", thinking_level: "low"}
+    #   plan: {provider: "", model: "review-model", thinking_level: "high"}
+  agent_swarm:
+    provider: ""
+    model: ""
+    thinking_level: ""
+    roles: {}
+  delegate_to:
+    provider: ""
+    model: ""
+    thinking_level: ""
+    roles: {}
   edit:
     allow_fuzz_on_edits: true        # DEFAULT: enabled
                                      # 3-tier fuzzy matching:
@@ -374,6 +1737,10 @@ lsp:
 tui:
   theme: dark                        # dark | light | custom
   layout: default                    # default | wide | minimal | debug
+  # max_scrollback_lines (*int, default 50000): in-memory rendered transcript
+  # line cap. 0 = unlimited scrollback; nil/unset or <0 = 50000. Applies on the
+  # NEXT TUI start (SetMaxScrollbackLines is called only at TUI startup).
+  max_scrollback_lines: 50000
   spinner: hexagon                   # hexagon (default), arc, dots, line, star, orbit, quadrant, flare, none
   animated_title: true               # Animate the terminal title with the spinner while working (default: true)
   show_timestamps: false             # Show timestamps in the chat viewport
@@ -424,16 +1791,44 @@ memory:
     apply_after_review: false     # auto-apply without manual review
 
 # ── Multi-Agent ────────────────────────────────────────────────────
+# Section name is `multi_agent` (with an underscore — never `multiagent`).
+# Role thinking levels live in `thinking_levels` below, never in `multi_agent`.
 multi_agent:
   enabled: false
   pattern: pair
   max_companion_cycles: 2
-  companion_provider: ""
-  companion_model: ""
-  planner_model: ""
-  coder_model: ""
+  companion_provider: ""              # "" = inherit (role model's provider, then active provider)
+  companion_model: ""                 # "" = inherit (active model); RoleDefault for companion
+  planner_model: ""                   # RoleDefault model for plan/planner targets
+  coder_model: ""                     # RoleDefault model for coder targets
+  planner_provider: ""                # RoleDefault provider for plan/planner targets
+  coder_provider: ""                  # RoleDefault provider for coder targets
+  explore_model: ""                   # RoleDefault model for explore targets (no companion fallback)
+  explore_provider: ""                # RoleDefault provider for explore targets
   message_timeout: 120s
   show_inter_agent_messages: true
+
+# ── Thinking levels ──────────────────────────────────────────────────
+# Per-role thinking levels; values: off | minimal | low | medium | high | xhigh,
+# or "" (unset) to inherit. All six keys default to "" in embedded defaults.
+# Higher YAML layers override per NON-EMPTY value (thinking_levels merges only
+# non-empty strings — `off` is a non-empty value and DOES override!).
+# Precedence by consumer:
+#   - agent / agent_swarm / delegate_to bindings: thinking_levels.<role> where
+#     <role> is plan->planner (roles.plan maps to planner), coder, explore,
+#     companion, or main_agent — see "Sub-agent tool bindings" below.
+#   - pool managed roles (companion/planner/coder): thinking_levels.<role> via
+#     RoleThinkingLevel (companion also falls back to companion model's level).
+#   - orchestrator.roles.<role>: does NOT read thinking_levels.<role>; an
+#     orchestrator role falls back to its model's thinking_level, then default.
+#   - main agent session: active model's thinking_level wins over main_agent.
+thinking_levels:
+  default: ""                         # global fallback level ("" = model/provider default unless chain forces medium)
+  main_agent: ""                      # main agent level (active model's models[].thinking_level outranks this)
+  companion: ""                       # companion / first team reviewer fallback level
+  planner: ""                         # planner level (also `plan` in sub-agent tools)
+  coder: ""                           # coder role level
+  explore: ""                         # explore level (never inherits `companion`; empty falls to model level)
 
 # ── Orchestrator ───────────────────────────────────────────────────
 # Layer merge is section-specific (see "Orchestrator and named templates" below):
@@ -446,10 +1841,11 @@ orchestrator:
   # synthesizes orchestrator/coder/reviewer roles on active_model for legacy runs.
   roles:
     orchestrator:
-      model: my-model-id
+      model: my-model-id             # models[].id or "main" (= live active_model at run start)
     coder:
       model: my-model-id
-      provider: ""                   # optional per-role provider override
+      provider: ""                   # optional override; fallback: provider of model in models[] → active_provider
+      thinking_level: ""             # off|minimal|low|medium|high|xhigh; "" → model thinking_level → thinking_levels.default
       allowed_tools: [bash, edit]     # optional tool allowlist
   pool:
     max_total_agents: 8              # embedded default 8; pool treats 0 as unlimited,
@@ -463,15 +1859,18 @@ orchestrator:
                                      # (overrides context_compression.idle_summarize.delay_seconds)
     run_timeout: 10m                 # embedded default 10m; fallback 1h if empty/invalid
     # activity_timeout: 2m           # inactivity budget; unset/invalid falls back to 2m
-  # retention:                     # NOTE: mergeOrchestrator currently does NOT
-  #   enabled: true                  # merge retention from YAML layers: YAML
-  #   days: 7                        # retention keys are ignored on load. Embedded
-                                     # defaults true/7 always load; /config →
-                                     # Orchestrator → Retention changes apply only
-                                     # to the current session (revert on restart
-                                     # or /config:reload). Finished runs older
-                                     # than days (by UpdatedAt) are cleaned at
-                                     # startup and hourly when enabled.
+  # Run-record retention (merges per explicitly stated YAML key — enabledSet/daysSet).
+  # An omitted key inherits the lower layer's value; explicit enabled: false
+  # overrides true (while omitted days still inherits 7) and explicit days: 0
+  # overrides 7 (while omitted enabled still inherits true). days must be >= 0.
+  # enabled: false OR days: 0 disables pruning (finished runs are kept forever).
+  # When enabled && days > 0, finished runs whose UpdatedAt is older than days
+  # are deleted at startup and every 60m by the cleanup goroutine — which reads
+  # the BOOT config snapshot (s.cfg), so changed retention applies to cleanup
+  # after a restart (though /config:set / /config:reload update config & YAML).
+  retention:
+    enabled: true
+    days: 7
 
   # Optional named templates: topology + optional entry_role + role map.
   # Managed per-ID by whole-template replacement across layers (higher layer
@@ -551,10 +1950,10 @@ aliases:
   # Aliases support baked-in args: "session:new" is a shortcut for
   # "/session:new". Plain command names like "session" also work.
 
-Define custom shortcuts for any command. The key is the alias name,
-the value is the target command (optionally with colon-separated args).
-Aliases appear in tab completion and support the full command syntax
-including subcommands and doc suffixes.
+# Define custom shortcuts for any command. The key is the alias name,
+# the value is the target command (optionally with colon-separated args).
+# Aliases appear in tab completion and support the full command syntax
+# including subcommands and doc suffixes.
 
 # ── Logging ────────────────────────────────────────────────────────
 logging:
@@ -573,6 +1972,255 @@ features:
   # switched-to agent's history is faithful and scrollable.
   multi_agent_scrollback_replay: false
 ```
+
+### Tool enable defaults (tools.enabled)
+
+Every switch in `ToolEnabledConfig` (`tools.enabled.*`) defaults to the embedded
+value in `config/configs/default.yaml` and is mirrored by `tools/registry.go`
+`ConfigurableTools()` (`Default` field), pinned by
+`config/tools_default_mirror_test.go`:
+
+| Toggle name (`/tools`, `tools.enabled.<name>`) | Embedded default | Canonical YAML path written on set | Exposure / notes |
+|---|---|---|---|
+| `webfetch` | `true` | `tools.enabled.webfetch` | Deferred-eligible (behind `tool` proxy when withheld) |
+| `lsp` | `true` | `tools.enabled.lsp` | Deferred-eligible |
+| `mcp` | `true` | `tools.enabled.mcp` | Deferred-eligible |
+| `goal` | `true` | `tools.enabled.goal` | Always registered when enabled; `false` blocks **only** autonomous `goal` `create` when no goal exists (`--goal` also permits create); all other goal actions and `create` while a goal exists keep working |
+| `ask_user_question` | `true` (via `clarify_disabled: false`) | `tools.enabled.clarify_disabled` (**inverted raw bool**) | `tools.enabled.ask_user_question true` stores `clarify_disabled: false`; `goa config get tools.enabled.clarify_disabled` returns the raw stored `false` |
+| `generate_image` | `true` (`tools.image_generation.enabled: true`) | `tools.image_generation.enabled` | Also gated by provider image capability (`ToolGateReasonText`); deferred-eligible |
+| `smartsearch` | `false` (`tools.smartsearch.enabled: false`) | `tools.smartsearch.enabled` | **Restart-only** live toggle (registration changes need restart); deferred-eligible |
+| `agent` | `false` | `tools.enabled.agent` | **Direct** non-deferred tool when enabled |
+| `agent_swarm` | `false` | `tools.enabled.agent_swarm` | **Direct** non-deferred tool when enabled |
+| `goa` | `false` | `tools.enabled.goa` | **Direct** non-deferred tool when enabled |
+| `delegate_to` | `false` (`tools.enabled.delegate_to`) | `tools.enabled.delegate_to` | **Direct** non-deferred tool when registered; also gated by agent-driven session state (see `goa://TOOLS` `delegate_to`) and team `delegation: off` |
+| `request_review` | `false` (`tools.enabled.request_review`) | `tools.enabled.request_review` | **Deferred-eligible** (`Deferred() == true`); availability also reconciles with agent-driven session state (see `goa://TOOLS` `request_review`); team `review: gated` internal gates do **not** require this tool |
+| `verify` | `false` | `tools.enabled.verify` | Deferred-eligible |
+| `python` | `false` | `tools.enabled.python` | Deferred-eligible |
+| `run_code` | `false` | `tools.enabled.run_code` | Deferred-eligible |
+| `bg_exec` | `false` | `tools.enabled.bg_exec` | Deferred-eligible |
+| `memento` | `false` | `tools.enabled.memento` | Deferred-eligible |
+| `terminals` | `false` | `tools.enabled.terminals` | Deferred-eligible |
+| `ssh_bash` | `false` | `tools.enabled.ssh_bash` | Deferred-eligible |
+| `todo_list` | `false` | `tools.enabled.todo_list` | Deferred-eligible |
+| `schedule` | `false` | `tools.enabled.schedule` | Family flag for `schedule_create`/`schedule_delete`/`schedule_list`; deferred-eligible |
+| `session` | `false` | `tools.enabled.session` | Family flag for `session_search`/`session_event_read`; deferred-eligible |
+
+Always-on ungated tools (`read`, `write`, `edit`, `bash`, `search`, `tool` proxy,
+`run_skill`, etc.) are outside `tools.enabled` and ship in the base tool set.
+
+**Direct vs deferred (`tool` proxy)**: tools implementing `Deferred() bool` with
+`true` are *withheld-eligible*: `agentic.PartitionWithheld` (`WithholdThreshold = 2`)
+places them behind the `tool` search/dispatch proxy only when **at least 2**
+deferred-eligible tools are in the candidate tool set; below 2 all tools are
+declared directly. With default `webfetch` + `lsp` + `mcp` enabled, any additional
+deferred-eligible tool you enable (including `request_review`) is withheld behind
+the `tool` proxy by default. `agent`, `agent_swarm`, `goa`, and `delegate_to` do
+**not** implement `Deferred()` — when enabled/registered they always appear
+directly in the tool list, never inside `tool` search.
+
+Tool toggles persist to the **project** layer `<project>/.goa/config.yaml` at the
+canonical YAML path in the table (including `tools.enabled.*` aliases —
+`/config:set tools.enabled.agent true` and `goa config set tools.enabled.agent true`
+both write `agent: true` under `tools.enabled` into `<project>/.goa/config.yaml`). In a running interactive TUI,
+toggle changes apply live through `ApplyToolToggleLive` (registry membership, tool
+`SetEnabled` gates, pushed tool list, and `request_review`/`delegate_to` singleton
+reconciliation) — both via `/config:set` and via the config watcher when you edit
+or `goa config set` a project toggle file.
+
+### Sub-agent tool bindings (tools.agent, tools.agent_swarm, tools.delegate_to)
+
+`tools.agent`, `tools.agent_swarm`, and `tools.delegate_to` are `ToolModelBindingConfig`
+structs with yaml keys `provider`, `model`, `thinking_level`, and `roles` (all
+`omitempty`, all default empty):
+
+| Section | Purpose | Allowed `roles.<role>` keys | Tool parameters (`Schema()`) |
+|---|---|---|---|
+| `tools.agent` | Default & per-role model binding for `agent` sub-agents | `coder`, `explore`, `plan` (never `planner`, never `reviewer`) | `prompt` (req), `description` (req), `subagent_type` (`coder\|explore\|plan`, default `coder`), `resume`, `run_in_background` — **no per-call `model` param** |
+| `tools.agent_swarm` | Default & per-role model binding for `agent_swarm` fan-out | `coder`, `explore`, `plan` | `task` (req), `items` (req array of strings), `subagent_type` (`coder\|explore\|plan`, default `coder`), `prompt_template` — **required non-empty in `parse()` when `items` provided**, use `{{item}}` placeholder; `subagent_type` outside enum rejected before pool calls — **no per-call `model` param** |
+| `tools.delegate_to` | Default & per-role model binding for `delegate_to` | `coder`, `companion`, `planner`, **plus any defined team member name** across `teams.definitions` | `agent` (canonical target name; schema enum `AllowedAgentNames()` = built-ins `coder`/`companion`/`planner` + role names from config/active team), `role` (optional alias that must equal `agent` when both set), `task` (schema `required` is `task`; execution also requires `agent` or `role`) — **no per-call `model` param** |
+
+Validation (`Config.Validate()` → `validateToolingBindings`):
+- `provider` (top-level and `roles.<r>.provider`) must be `""` or an existing
+  `providers[].id`. `multi_agent.{planner,coder,explore}_provider` have the same rule.
+- `thinking_level` (top-level and `roles.<r>.thinking_level`) must be `""` or one of
+  `off`, `minimal`, `low`, `medium`, `high`, `xhigh` (lowercase in YAML `Config.Validate()`).
+- `model` is **not** required by `Config.Validate()` to be a `models[].id` — `""`
+  (inherit), `"main"` (live main model keyword), a `models[].id`, or a raw model
+  string all pass validation. Prefer `models[].id` or `"main"` so
+  `ProviderForModel` can resolve the model's configured provider and the model
+  is actually servable by your providers.
+- `tools.agent`/`agent_swarm` extra `roles` keys (such as `planner` or `reviewer`)
+  are rejected with `unknown role ... (allowed: coder, explore, plan)`.
+
+**Exact resolution chains at runtime (`Config.ResolveToolBinding`)** — all three
+tools read live config per call and pass `Explicit = ModelBinding{}` (none has
+caller-supplied model/provider/thinking parameters), with `LiveMainModel` = live
+`active_model` and `LiveActiveProvider` = live `active_provider`:
+
+- **Model**: `tools.<t>.roles.<role>.model` → `tools.<t>.model` →
+  `RoleDefault.Model` → live `active_model`. At the winning value, literal
+  **`"main"`** resolves to live `active_model` (`resolveBindingModelKeyword`).
+- **Provider**: `tools.<t>.roles.<role>.provider` → `tools.<t>.provider` →
+  **`ProviderForModel(resolvedModel)`** (provider of the model matching
+  `models[].id` first, then `models[].model` API name) → `RoleDefault.Provider` →
+  live `active_provider`. Notice `ProviderForModel` ranks **above**
+  `RoleDefault.Provider` (`multi_agent.<role>_provider`).
+- **Thinking level**: `tools.<t>.roles.<role>.thinking_level` →
+  `tools.<t>.thinking_level` → `thinking_levels.<mapped-role>` →
+  `RoleDefault.ThinkingLevel` → `models[resolvedModel].thinking_level` (matched by
+  `models[].id` only) → `thinking_levels.default` → `"medium"`.
+  Mapped thinking roles: `plan`/`planner` → `thinking_levels.planner`, `coder` →
+  `thinking_levels.coder`, `explore` → `thinking_levels.explore`, `companion` →
+  `thinking_levels.companion`. Team member names (e.g. `worker`) have **no**
+  `thinking_levels` key. `explore` with empty `thinking_levels.explore` **never**
+  inherits `thinking_levels.companion`.
+
+What supplies `RoleDefault` per target:
+
+| Target | `RoleDefault` passed to `ResolveToolBinding` |
+|---|---|
+| `agent` or `agent_swarm` with `subagent_type: coder` (also default `coder`) | `{provider: multi_agent.coder_provider, model: multi_agent.coder_model, thinking_level: ""}` (`thinking_levels.coder` applies via thinking chain above) |
+| `agent` or `agent_swarm` with `subagent_type: plan` | `{provider: multi_agent.planner_provider, model: multi_agent.planner_model, thinking_level: ""}` (role binding key is `roles.plan`, thinking key is `thinking_levels.planner`) |
+| `agent` or `agent_swarm` with `subagent_type: explore` | `{provider: multi_agent.explore_provider, model: multi_agent.explore_model, thinking_level: ""}` (uses `explore_*`, **not** `companion_*`) |
+| `delegate_to` to built-in non-team-member target (`coder`/`planner`/`companion` when not overridden by a team member match) | `MultiAgentRoleDefault(target)`: `coder` → `coder_*`, `planner` → `planner_*`, `companion` → `companion_*` |
+| `delegate_to` to a target that is a member of a team (`teams.definitions` — active team first, else defined teams sorted by name) | `{provider: member.provider, model: member.model, thinking_level: member.thinking_level}` from that team member — **not** `multi_agent` defaults |
+
+Additional per-tool notes:
+- `agent` mode prompt, tool set, and temperature come from `ModeResolver` / sub-agent
+  mode mapping (`subagent_type: explore` maps to the read-only reviewer major
+  mode's tool set and prompt); `subagent_type` only selects binding/role config
+  keys here. `subagent_type` `""` defaults to `coder`. In planner major mode,
+  `agent` restricts `subagent_type` to `plan` (`forbidden_subagent` error
+  otherwise). Passing `resume` (an existing task ID) early-returns to resume that
+  task's existing agent/session **before** applying `tools.agent` bindings (schema
+  still requires `prompt` and `description`).
+- `agent_swarm` `parse()` validates `task` non-empty, `items` non-empty and bounded
+  by `maxSwarmSubagents`, non-empty trimmed `prompt_template` (with `{{item}}`
+  placeholder convention), and `subagent_type` in `coder|explore|plan` (`""` →
+  `coder`; anything else returns `ToolError` `unknown subagent_type ...`). It
+  resolves one binding per swarm call via `ResolveToolRoleBinding(lcfg,
+  lcfg.Tools.AgentSwarm, subagentType)`.
+- `delegate_to` canonical parameter is `agent`; `role` is an accepted alias but
+  passing both with different values fails with `agent and role must match when
+  both are provided`. Valid targets are checked on every `Execute` against live
+  `AllowedAgentNames()` (built-ins + `RoleNamesFunc()` host role names + active
+  team member names) — team member names work even if a cached wire schema enum
+  has not rebuilt yet (`Execute` validates live, `Schema()` builds a fresh enum).
+- `delegate_to` and `request_review` are **singleton tools** whose registration
+  is reconciled from `tools.enabled.*`, session agent-driven state, and explicit
+  session toggles (full truth table in `goa://TOOLS`); `agent` and `agent_swarm`
+  are ordinary config-toggle tools (`tools.enabled.agent`, `tools.enabled.agent_swarm`).
+- **Cascade merge and `/config:set` persistence for bindings**: file merge
+  (`mergeToolModelBinding`) merges `roles` per role key **field by field on non-empty
+  strings** — so `thinking_level: ""` in a higher YAML file does **not** clear a
+  lower layer's `thinking_level` on reload. `/config:set` and `goa config set` on
+  `tools.<t>.roles.<role>` or `tools.<t>.roles.<role>.<field>` write the **complete
+  `ModelBinding` map entry** (sibling fields from the validated candidate are
+  preserved) to the highest layer (`local > project > home`) whose YAML already
+  defines `tools.<t>.roles.<role>`, else home `<home>/.goa/config.yaml`. Top-level
+  leaves `tools.<t>.model` / `.provider` / `.thinking_level` write to the highest
+  layer defining that leaf, else home. To clear a binding value across reloads,
+  clear it on every YAML layer where it is non-empty (or `/config:remove` the
+  higher-layer key and ensure no lower YAML layer re-states it).
+- **Live timing**: `/config:set` and watcher/`/config:reload` apply `tools.*`
+  binding changes via `reconfigurePoolRolesLive` and publish a new live config
+  snapshot; `AgentTool.ConfigFunc`, `AgentSwarmTool.ConfigFunc`, and
+  `DelegateTool.ConfigFunc` read that live snapshot per call, so **new** sub-agent,
+  swarm, and delegation calls use the updated bindings without restart. Pool
+  managed roles (`companion`, `planner`, `coder`) also reconfigure live from
+  `multi_agent.*` and `thinking_levels.*`.
+
+### Team member bindings and thinking inheritance
+
+Team members are defined in `teams.definitions.<team>` either with the
+`members` map or with `main`/`companion` shorthand — **never mix both** in one
+definition (`cannot mix 'members' with 'main'/'companion' shorthand`). `main` +
+optional `companion` shorthand expands to role `main` and role `reviewer`
+respectively (`ResolvedMembers`); in `members`, `role` is `main`, `reviewer`, or
+`worker` (default `worker` when omitted) and **exactly one** member must have
+`role: main`. A `TeamMember` has yaml fields `model` (required; must be in
+`models[].id` when `models` is non-empty), `provider` (optional; must be `""` or
+in `providers[].id` when set), `mode`, `thinking_level`, and `role` — there is
+**no** per-member `prompt` field.
+
+**Model and provider binding at runtime**:
+- Pool non-main members are registered under their **member name** (the first
+  reviewer is also registered under the pool role name `companion` for
+  compatibility); `main` is not registered as a pool member — the `main` member
+  drives the **session agent** (switched in-session via `SwitchModel` to
+  `main.model`, session-only, never persisted over your `active_model` in YAML).
+- Pool member provider chain: `member.provider` (when non-empty) → provider of
+  `member.model` from `models[]` (`providerIDForModelConfig` / `ProviderForModel`)
+  → pool active provider fallback.
+- Workflow `main` stage (`GetOrCreate("main")`) uses the live session default
+  model (i.e. the team-switched session model).
+- When `delegate_to` targets a team member by member name, `tools.delegate_to`
+  bindings still outrank member defaults (exact order in the table above: role
+  binding → tool default → `ProviderForModel` → member `provider`/`model`/`thinking_level` via `RoleDefault`).
+
+**Thinking chains** (two distinct helpers in `config/teams.go` — do not confuse them):
+1. **Pool member runtime chain (`TeamMemberThinking`, non-main pool roles)**:
+   `member.thinking_level` → (only if member is the **first reviewer**,
+   `def.Reviewers()[0].Name == member`) `thinking_levels.companion` →
+   `models[member.model].thinking_level` (by `models[].id`). If still `""` when the
+   pool resolves effort for the stream (`resolveTargetEffort` →
+   `ThinkingLevelForModel`), it applies `models[resolvedModel].thinking_level` →
+   `thinking_levels.default`; if that is **still `""`**, no role override is
+   passed (`roleThinkingLevel = ""` to `BuildStreamOptionsFor`) so the model's
+   own default reasoning effort is used — **no forced `"medium"`**.
+2. **UI preview, `/team:status` `thinking=`, and `main` member session chain
+   (`TeamMemberEffectiveThinking`)**: `TeamMemberThinking` →
+   `ThinkingLevelForModel` (`models[].thinking_level` → `thinking_levels.default`)
+   → `GetThinkingLevel("main_agent")` (`mainAgentThinkingLevel`: active model
+   `thinking_level` → `thinking_levels.main_agent` → `thinking_levels.default` →
+   `"medium"`).
+
+**Team validation, loader heals, and startup repair prompts** (reference summary;
+full rules and exact strings in Recipe 5 above and `goa://TEAMS` §3.5 / §8.4):
+`Config.Validate()` calls `config.ValidateTeamsSection` (`config/teams.go`), so
+`/config:set` and `goa config set` reject invalid `teams.*` values before writing
+(`review: off` with reviewers → `pointless configuration`, `review != off` without
+reviewers → `requires at least one reviewer member`, `turn_budget < 0`, empty
+`gated` triggers, invalid `quorum`/`delegation`, `member.model` not in `models[].id`).
+On **file load**, narrow team field heals run in memory before `Validate()`
+(`healTeamReviewFields`): unknown `review` → `agent` (reviewers present) or `off`;
+review-requiring policy with 0 reviewers → `off`; `off` with reviewers → `agent`
+(**members/models kept**); unknown triggers dropped and `gated` with 0 valid
+triggers → `[turn_end]`; invalid `quorum` → `""` (inherits `all`); invalid
+`delegation` → `""` (inherits `agent`); negative `turn_budget` → `0`. Heals never
+rewrite YAML on their own (`UsedDefaults=false`, `FallbackErr` nil, `Dropped`
+empty — accepted by watcher, `goa config` CLI, and `/config:reload`), flash
+`Config corrected in memory, file unchanged: <Heal.Describe()>` at startup
+(exact `Heal.Describe()` layout: `<Key> in <Source>: <Bad> is invalid — <Reason>; <fix>`,
+where `<Bad>` and non-empty `<Fixed>` are `strconv.Quote` double-quoted or `(empty)`
+when empty, and `<fix>` is `loaded as "<Fixed>"` when `Fixed != ""` else
+`override dropped, goa derives the value automatically`), and offer the closed
+`"Repair configuration files?"` selector with row 0 `"Yes — write corrected values (backup kept)"`
+(writes `.bak-<timestamp>` backups via `RepairLayerFile`) and row 1 `"No — leave the files; I'll fix them"`
+(or Esc: files byte-identical, no `.bak`, corrections kept in memory and re-asked
+next start). If structural team errors still fail validation after field heals,
+`recoverInvalidTeamsOnly` drops **only** the failing team definitions in memory
+(and clears a dangling `teams.active`) rather than falling back to embedded
+defaults that would lose your `models`/`providers`.
+
+### Scrollback budget (`tui.max_scrollback_lines`)
+
+`tui.max_scrollback_lines` is an `*int` (`yaml:"max_scrollback_lines,omitempty"`):
+embedded default `50000` (`default.yaml`), explicit `0` = unlimited scrollback
+lines kept in memory, and `nil` (unset) or a negative value resolves to `50000`
+(`TUIConfig.EffectiveMaxScrollbackLines()`). It is settable like any scalar leaf:
+
+- `/config:set tui.max_scrollback_lines 25000`
+- `goa config set tui.max_scrollback_lines 25000`
+- YAML `tui: {max_scrollback_lines: 25000}` in a layer file.
+
+It persists to the default **home** layer `<home>/.goa/config.yaml` (or the
+highest layer `local > project > home` whose YAML already defines that leaf).
+Because `chat.SetMaxScrollbackLines(cfg.TUI.EffectiveMaxScrollbackLines())` runs
+only during TUI construction at startup (`internal/app/tui.go`), changing the key
+applies to the **next TUI start** — a running TUI keeps its current scrollback cap
+until restarted. Explicit `0` on a higher layer overrides a lower non-zero value
+(pointer merge).
 
 ### SSH host field reference
 
@@ -771,7 +2419,7 @@ Orchestrator file layers merge via `Config.DeepMerge` → `mergeOrchestrator`
 | `pool.max_agents_per_model` | Merged per model key when non-nil in the higher layer (each cap must be `>= 1`). |
 | `defaults.topology`, `defaults.entry_role`, `defaults.run_timeout`, `defaults.activity_timeout` | Non-empty value overrides inherited value. Embedded defaults: `topology: hub`, `entry_role` unset (resolves to `orchestrator`), `run_timeout: "10m"` (`1h` fallback if empty/unparseable/non-positive), `activity_timeout` unset (`2m` fallback if empty/unparseable/non-positive). |
 | `defaults.idle_summarize_seconds` | `*int` pointer merged by deep copy: non-nil value in a higher layer overrides inherited value **including explicit `0`** (`0` disables orchestration idle summarize; unlike `*string` timeouts, `0` is meaningful here). Unset (`nil`) leaves inherited value, then falls back to explicit `context_compression.idle_summarize.delay_seconds` or `300` at run time. Must be `>= 0` (negative fails `Config.Validate()`). |
-| `retention` | **Not merged from YAML layers**: `mergeOrchestrator` does not copy `Retention`, so YAML `retention:` keys are ignored on load and `/config:reload`. Embedded defaults (`enabled: true, days: 7`) always load. `/config → Orchestrator → Retention` updates the running session's `cfg.Orchestrator.Retention` (and writes home YAML), but restart or `/config:reload` reverts it to `true/7`. When enabled with `days > 0`, cleanup deletes finished runs whose `UpdatedAt` is older than `days` at startup and every hour. |
+| `retention` | **Merged per explicitly stated YAML key** (`mergeOrchestratorRetention` via `UnmarshalYAML` flags `enabledSet`/`daysSet`): a higher layer's `enabled:` overrides `Enabled` (including explicit `false`) and `days:` overrides `Days` (including explicit `0`) independently; omitted keys inherit the lower layer's value (embedded default `enabled: true, days: 7`). `Config.Validate()` requires `days >= 0`. `enabled: false` or `days: 0` disables cleanup (keep runs forever); when `enabled && days > 0`, finished runs with `UpdatedAt` older than `days` are pruned at startup and every 60 minutes. The cleanup goroutine reads the **boot** config snapshot `s.cfg.Orchestrator.Retention`, so retention changes written by `/config:set` or reloaded from YAML take effect for pruning after **restart** (though the live config snapshot and YAML update immediately). |
 
 **Pool limits, retention, and run/activity timeouts are global `orchestrator`
 settings, never template-scoped.** A template carries `topology`, optional
@@ -805,11 +2453,23 @@ settings, never template-scoped.** A template carries `topology`, optional
   default for noninteractive new runs without an explicit template and is marked
   `(default)` + initially highlighted in the interactive picker (when unset,
   built-in `"default"` is initially highlighted).
-- **Role names**: case-insensitive, canonicalized to lowercase at config
-  validation/runtime boundaries (`CanonicalOrchestratorRoleName`,
-  `NormalizeOrchestratorRoles`). Defining two keys that differ only in case (e.g.
-  `Executor` and `executor`) is rejected as a duplicate role error. Non-empty,
-  trimmed, no whitespace or control characters, and none of `:`, `/`, `\`.
+- **Role names**: case-insensitive — `Config.Validate()` rejects two keys that
+  differ only in case (`Executor` and `executor`) via `DuplicateOrchestratorRoleName`,
+  and run-time/template boundaries canonicalize keys to lowercase
+  (`NormalizeOrchestratorRoles` in `orchestrator_adapter.go` and
+  `core/orchestrator`). `mergeOrchestratorRoles` and YAML maps store keys verbatim
+  as written, so write lowercase role keys (e.g. `coder`) in YAML and `/config:set`.
+  Non-empty, trimmed, no whitespace or control characters, and none of `:`, `/`, `\`.
+  Arbitrary custom role names (not only `orchestrator`/`coder`/`reviewer`) are
+  allowed as long as each role sets a valid `model` (`"main"` or `models[].id`).
+- **Global `orchestrator.roles` `model` and `provider` validation**: in
+  `orchestrator.roles` (unlike template roles), `model` must be non-empty and
+  either `main` or in `models[].id` when `models` is non-empty (`validateRoles`),
+  while `provider` is **not** cross-checked against `providers[].id` by
+  `Config.Validate()` — a non-empty `role.provider` is used verbatim first by
+  `resolveRoleProvider`, so set it to a real `providers[].id` (template roles
+  additionally enforce provider/model consistency via
+  `ValidateOrchestratorTemplate`).
   Templates are validated after normalization too, so capitalized roles like
   `Orchestrator`/`Executor` run proper hub coordination rather than falling back
   to fanout.
@@ -855,11 +2515,47 @@ settings, never template-scoped.** A template carries `topology`, optional
   overrides it. Built-in `default` is non-deletable in pickers until user-owned;
   deleting a user `default` override restores the built-in.
 - **Optional role fields**: `thinking_level` (`off`, `minimal`, `low`, `medium`,
-  `high`, `xhigh`, or omitted/`""` to inherit `models[].thinking_level` then
-  `thinking_levels.default`); `allowed_tools` (tool allowlist — see coordinator
+  `high`, `xhigh`, or omitted/`""` to inherit — exact chain below); `provider`
+  (provider ID override); `allowed_tools` (tool allowlist — see coordinator
   default tools below); `context_window` and `max_tokens` (`>= 0`, `0` = default);
   `prompt` (inline role instructions — "a role = a prompt" — honored for **both
   coordinator and specialist roles**).
+- **Orchestrator role `model`, `provider`, and `thinking_level` runtime chains**:
+  - `model`: `orchestrator.roles.<role>.model` (`"main"` → session `active_model`
+    at run start on a **cloned** run config, never rewriting `active_model`;
+    otherwise a `models[].id`). Whole-role YAML merge applies per role name, so a
+    higher YAML layer redefining `roles.coder` with only `model:` resets
+    `thinking_level`/`provider`/`allowed_tools` to zero values on reload — while
+    `/config:set orchestrator.roles.coder.<field>` writes the **complete** candidate
+    role entry to the highest layer defining `orchestrator.roles.<role>` (else home),
+    preserving siblings. Note role leaves for a **brand-new** role name require
+    setting a whole role object first (e.g.
+    `/config:set orchestrator.roles.tester '{"model":"m","thinking_level":"low"}'`)
+    or writing complete `roles.<name>` YAML because `Validate` rejects a role with
+    missing `model`.
+  - `provider` (`resolveRoleProvider` → `cfg.ResolveProviderPrecedence` on live
+    config when the role handle is created): `role.provider` (non-empty, verbatim)
+    → `ProviderForModel(role.model)` (provider of model matching `models[].id`
+    then `models[].model` in live `models`) → live `active_provider`.
+  - `thinking_level`: `orchestrator.roles.<role>.thinking_level` (becomes the
+    pool target `agentConfig.ReasoningEffort`) → when `""`, pool `resolveTargetEffort`
+    applies `ThinkingLevelForModel(streamModelID)` =
+    `models[streamModelID].thinking_level` (by `models[].id`) → `thinking_levels.default`
+    → passed to `BuildStreamOptionsFor` as role thinking (if still `""`, model's
+    own `thinking_level` / provider default applies — **no forced `"medium"`**).
+    Orchestrator role thinking **does not** consult `thinking_levels.coder` or
+    other `thinking_levels.<role>` keys (those apply to pool managed roles and
+    `agent`/`agent_swarm`/`delegate_to` tool bindings).
+  - **In-flight vs new runs and hot reload**: a running orchestrator `Runtime`
+    keeps its per-run resolved role config (`oCfg` model/prompt/thinking snapshot)
+    for that run; **new** runs resolve roles from the live config snapshot
+    (provider lookup also reads live config at handle creation). In an
+    interactive TUI, `orchestrator.*` edits in YAML are picked up by the config
+    watcher or `/config:reload` without restarting Goa (headless/non-watching
+    sessions need `/config:reload` via `goa` tool where applicable or restart).
+    Programmatic configuration recipes (outside a source checkout) are in
+    [Model self-service configuration](#model-self-service-configuration) and
+    `goa://CONFIGURATION`.
 - **Role prompt presets (UI)**: choosing `Instructions / prompt` on global role
   detail (`/config → Orchestrator → Roles` → role) or template role detail — or
   reaching the prompt step of an add-role flow — opens `Role prompt (<role>):`
@@ -1284,7 +2980,7 @@ context after sitting idle past `X` seconds so they do not pay a silent provider
 prompt-cache miss when they next wake up.
 
 - Setting: `orchestrator.defaults.idle_summarize_seconds` (`*int`, YAML only;
-  not in `/config` menu or `config:set`).
+  not in `/config` menu or `/config:set`).
   - Non-nil value in effective config wins — **`0` explicitly disables**
     orchestration idle summarize even when global idle summarize is enabled.
   - When unset (`nil`), an explicit non-nil global
@@ -1500,7 +3196,7 @@ execution:
 
 A per-provider `providers[].idle_timeout` overrides the byte budget for that
 provider only; the same `3/4` split applies. Both keys are editable live at
-`/config` → Retry settings or with `/config:set execution.activity_timeout=…`
+`/config` → Retry settings or with `/config:set execution.activity_timeout 2m` (note: a space or colon separates key and value — `key=value` is **not** supported)
 (the running session picks them up without a restart).
 
 ## Provider Custom Registry
@@ -1794,4 +3490,197 @@ injected into the conversation; `UserPromptSubmit`, `Stop`, `SubagentStart`,
 
 ## Saving Config Changes
 
-Runtime config changes (e.g., via `/config set`) are persisted to `~/.goa/config.yaml` via `ConfigSaver`:
+`/config:set` (slash command or via `goa` tool), `goa config set` (CLI), and the
+interactive `/config` menu write YAML layer files and — where live sync applies —
+update the running session without editing user source code. They do **not** all
+write `~/.goa/config.yaml`: target layer depends on the key and on which layer
+already defines it (tables below). For a model-facing executable runbook from any
+directory, see [Model self-service configuration](#model-self-service-configuration).
+
+### Slash `/config` syntax and subcommands
+
+`ConfigCommand` has name `config` (`Aliases()` returns none — there is **no** `/cfg`
+alias in code). It is **not** `SpaceArgsCapable`,
+so a space-only line `/config set k v` (no colon after `config`) does **not**
+resolve in `CommandRouter`. Always put a colon after `config`:
+
+- Colon form: `/config:set:<key>:<value>` (and `/config:get:<key>`)
+- Mixed colon+space form: `/config:set <key> <value>` (colon after `config`, space
+  or colon between `<key>` and `<value>`)
+
+Subcommands (`runConfigSubcommand`):
+
+| Subcommand | Exact behavior |
+|---|---|
+| `/config` (bare) | In interactive TUI opens the `Settings:` selector with rows: Mode, Active model, Provider, Manage models, Execution mode, Retry settings, Compression, Theme, Spinner, Spinner location, Thinking level, Thinking blocks, Show thinking, Multi-agent, Orchestrator, Teams, Tools, Image generation, Bash, MCP servers, Sandbox, Loop detection, Skills, Goals. When `NonInteractive` (or via `goa` tool — `goa` tool refuses bare `/config` with an error before invoking it), emits the non-interactive `ConfigGetBareSummary()` text and opens no selector. |
+| `/config:get [<key>]` | With `<key>`: prints `<canonical-key> = <formatted> (layer: <layer>, file: <path>)` (`file:` omitted when path empty), where `<formatted>` is `config.FormatConfigValue` (strings raw unquoted, bools/ints plain, structs/maps/slices compact JSON with snake_case yaml keys). `layer:`/`file:` come from `LayerSourceForPath`: highest-precedence YAML file on disk (`local > project > home`) whose YAML defines that path, else default layer file (with `--config`, layer = default layer label and file = explicit path). Without `<key>`: prints `ConfigGetBareSummary()` (count of settable patterns + top-level section names + usage hint), never an interactive selector. |
+| `/config:schema [<filter>]` | Lists settable key patterns as `<pattern> — <summary> (e.g. <exampleKey> = <exampleValue>)`, one per line. Optional `<filter>` is a case-insensitive substring matched against pattern or summary; zero matches returns error `no settable config keys match filter "<filter>"`. (Contrast CLI `goa config schema`, which takes no filter argument and supports `--json`.) |
+| `/config:set <key> <value>` | Validates on a `DeepCopy` candidate (`PreviewConfigField` typed setter + `ValidateSetCandidate` including `Config.Validate()`, `teams.active` existence, and stall warn/window pair rules), plans persistence, snapshots target files, writes them, runs live diff sync on the command loop and publishes a new immutable live snapshot. If persistence or live sync fails, rolls back all target files to exact prior bytes (deleting files that did not exist before) and rolls back live state/snapshot. Success outputs `Set <key> = <value>` (in human TUI also a chat system line; markdown rendering collapses double spaces visually while file and `get` keep them). Human TUI errors `Flash` (`Invalid value for <key>: <detail>` for field parse/set errors) and write nothing; non-interactive tool runs return non-nil errors. |
+| `/config:remove <key>` and legacy targets | `/config:remove <key>` (`ApplyConfigRemoveStrict`) runs the same validate-preview → file-snapshot → persist → live-sync pipeline as `set` with `remove=true` and rolls back on failure. What it removes on YAML and live candidate: whole map entries (`orchestrator.roles.<name>`, `orchestrator.templates.<id>`, `teams.definitions.<name>`, `tools.<t>.roles.<role>`) and sequence items (`models.<id>`) are removed as whole entries from the layer file that defines them; `teams.active` deletes the local `teams.active` key in `<project>/.goa/config.local.yaml`; tool toggles (`tools.enabled.<name>` or canonical flag path) delete the canonical flag YAML key from the defining layer file (project by default) and reset the live toggle to its tool default; general scalar/pointer leaves remove the YAML key from the **highest** layer file (`local > project > home`) defining that leaf (set leaf in candidate zeroed; lower layers' YAML values re-merge on next cascade load/reload; removing a path defined in several layers removes the highest layer's copy per call). Removing a team definition that `teams.active` points to also clears `teams.active` in candidate. Legacy forms `/config:remove provider <id>` (removes provider and its models) and `/config:remove model <id>` keep their dedicated handlers. |
+| `/config:add provider <id> <endpoint> [api-key]` / `/config:add model <id> <provider-id> <model-name>` | Legacy add helpers for providers and models only — `/config:add` is **not** a generic key setter (use `/config:set` or `goa config set` for arbitrary keys). |
+| `/config:reload` | Calls host `ReloadConfigFunc` (`reloadConfigFromDisk` → strict cascade load `loadStrictCascadeForReload`). Refuses on `LoadWithReport` error, `FallbackErr != nil`, `UsedDefaults == true`, **any** `len(rep.Dropped) > 0` (even nonexistent-layer entries if reported), or nil config — keeps last-good config and fails with `config reload failed: <cause>` (Flash / tool error). On success applies `SyncRuntimeConfigDiff` (`explicitKey == ""`) + host apply on the command loop, keeps session `/model` selection (`keepSessionSelection`), and emits `Config reloaded from all cascade layers.` (via `goa` tool `/config:reload` returns `config reloaded successfully`). Unlike `ConfigWatcher`/`goa config` CLI, it refuses on **any** non-empty `Dropped` list. Distinct from `/reload`, which reloads only skills and `AGENTS.md` context files. |
+| `/config:temp <setting> <on\|off>` | Session-only loop-detector override — **never persisted** to any YAML file or session state store. `<setting>` must be exactly one of `think_loop_detection`, `tool_loop_detection`, `stream_loop_detection`, `thinking_stall_detection`. `<on\|off>` accepts case-insensitive `on`/`true`/`1`/`yes` or `off`/`false`/`0`/`no` (anything else errors `value must be 'on' or 'off'`). Calls `ctx.LoopDetector.SetTempOverride(kind, !enabled)`. With `ctx.LoopDetector == nil` (headless), flashes `Loop detector not available (headless mode). Override not applied.` and performs no write. Persistent equivalents (persisted to home YAML via normal set): `/config:set execution.disable_thinking_loop_detection true\|false`, `/config:set execution.disable_tool_loop_detection true\|false`, `/config:set execution.disable_stream_loop_detection true\|false`, `/config:set execution.disable_thinking_stall_detection true\|false` (printed after each temp override as `To persist across sessions: /config:set <key> <bool>`). |
+
+#### `/config:set` value parsing rules (slash and `goa` tool)
+
+- Exactly **one** separator (`:` for colon form, one space/tab for space form)
+  after `<key>` is consumed. Missing `<value>` separator or empty key returns
+  `usage: /config:set <key> <value>` with zero disk writes.
+- The value is everything after that single separator (trailing `\r`/`\n`
+  stripped): interior multiple spaces and colons (URLs like
+  `http://127.0.0.1:8080/v1`, JSON objects) are preserved verbatim. Strings unquote
+  one surrounding pair of double quotes (`"hello world"` → `hello world`).
+- `[]string` fields accept JSON array (`["a","b"]`) or comma-separated list (`a,b`).
+- Struct/map/slice values (e.g. whole `orchestrator.roles.<name>` object, whole
+  `teams.definitions.<name>` definition, `teams.definitions` map) accept **JSON or
+  YAML** text (quote JSON with double quotes inside shell single quotes when using
+  `goa config set`, or unquoted in `/config:set`).
+- Pointer fields (`*string`/`*int`/`*bool`) clear to `nil` on `""`, `"null"`,
+  `"inherit"`, or `"(inherit)"`. For non-pointer `string` leaves, `set key ""`
+  stores `""` (for `teams.active`, `BuildPersistPlan` treats `""` as removing the
+  local override and reports `local override removed`, plus
+  `; lower layer teams.active = <val> remains` if a home/project file also sets it).
+- Thinking level values for `thinking_levels.*` and tool `thinking_level` bindings
+  (`tools.*.thinking_level`, `tools.*.roles.*.thinking_level`, and team member
+  `thinking_level` via struct set) are trimmed and lowercased by setters — `""` is
+  accepted to mean inherit, and non-empty must be one of `off`, `minimal`, `low`,
+  `medium`, `high`, `xhigh` (error mentions `thinking_level must be one of: off,
+  minimal, low, medium, high, xhigh`). YAML `Config.Validate()` checks
+  case-sensitively (lowercase values in YAML files). The legacy alias
+  `thinking_level` maps to `thinking_levels.main_agent`, **rejects `""`**, and sets
+  the main-agent thinking level (live setter also saves the model's
+  `thinking_level`). Only two canonical key aliases exist
+  (`config.CanonicalConfigKey`): `thinking_level` → `thinking_levels.main_agent`
+  and `execution.max_tool_repeat` → `execution.max_tool_repeat_total`.
+
+### Persistence layer locations and target selection
+
+Home root `H` (the **parent** of `.goa`) resolves in `internal.GoaHome()` as:
+`--home` CLI flag (or `goa config --home <dir>`) → `GOA_HOME` environment variable
+→ `os.UserHomeDir()` (`$HOME`). Project root `P` is the working project directory
+passed to `CascadeLoader` (normally the current project root). With these, the
+cascade YAML files are:
+
+| Layer | Label | Exact file path |
+|---|---|---|
+| Embedded defaults | (compiled in) | `config/configs/default.yaml` embedded in binary |
+| Home | `home` | `<H>/.goa/config.yaml` (normally `~/.goa/config.yaml`; `$GOA_HOME/.goa/config.yaml` when `GOA_HOME` is set — note `.goa` is INSIDE `GOA_HOME`) |
+| Project | `project` | `<P>/.goa/config.yaml` |
+| Local | `local` | `<P>/.goa/config.local.yaml` (in the **project**, never in `$HOME`) |
+
+**With `--config <path>`** (explicit config file): cascade load merges embedded
+defaults + `<H>/.goa/config.yaml` + `<path>` + `GOA_*` env + CLI flags (the two
+project layers `<P>/.goa/config.yaml` and `<P>/.goa/config.local.yaml` are skipped).
+All persistence (`set`/`remove` plans, `/config:set` via `ConfigSaver` bound to the
+loader, and `goa config set` when given `--config`) is redirected to `<path>`
+(`adjustPlanLayer` is a no-op and `PersistFilePath` returns `cl.configPath`), and
+the watcher watches `<H>/.goa/config.yaml` and `<path>`.
+
+Without `--config`, **default target layer** (`config.PersistLayerForKey` /
+`buildPersistPlan`) is:
+
+| Key group | Default layer (label) | Default file | Canonical YAML path written |
+|---|---|---|---|
+| `teams.active` | `local` | `<P>/.goa/config.local.yaml` | `teams.active` (always pinned to local by `adjustPlanLayer`; setting `""` or `/config:remove teams.active` removes the key from that local file) |
+| `tools.enabled.<tool>` and canonical toggle paths (`tools.enabled.clarify_disabled`, `tools.smartsearch.enabled`, `tools.image_generation.enabled`) | `project` | `<P>/.goa/config.yaml` | `ct.FlagPath()` with raw stored polarity (`ask_user_question` → `tools.enabled.clarify_disabled` inverted; `smartsearch` → `tools.smartsearch.enabled`) |
+| `tools.image_generation.*` (other keys), `execution.auto_heal_tool_calls` | `project` | `<P>/.goa/config.yaml` | Key's canonical YAML segments |
+| Everything else — `orchestrator.*` (roles, templates, defaults, retention, pool), `multi_agent.*`, `thinking_levels.*`, `tools.agent.*`, `tools.agent_swarm.*`, `tools.delegate_to.*`, `teams.definitions.*`, `providers*`, `models*`, `tui.*` (including `tui.max_scrollback_lines`), `active_model`, `active_provider` | `home` | `<H>/.goa/config.yaml` | Key's canonical YAML segments |
+
+**Actual write layer after `adjustPlanLayer` (`config/field_persist_loader.go`)** —
+plans are adjusted to avoid being shadowed by a higher layer:
+
+1. `teams.active` stays pinned to `local` (`<P>/.goa/config.local.yaml`) in all cases.
+2. Sequence items (`providers`/`models` elements or element leaves): written as
+the **complete element** (by `id`) to the highest layer (`local > project > home`)
+whose YAML sequence contains that `id`; if no layer file contains the `id`, to the
+default layer (home).
+3. Whole map entries — `orchestrator.roles.<name>`, `orchestrator.templates.<id>`,
+`teams.definitions.<name>` (3-segment prefix) and
+`tools.{agent,agent_swarm,delegate_to}.roles.<role>` (5-segment prefix): written as
+the **complete map entry** computed from the validated candidate (so editing one
+field via `set` never drops sibling fields inside that entry!) to the highest
+layer (`local > project > home`) whose YAML already contains that entry path;
+otherwise home. (Note: whole-entry removal `remove=true` removes the entry key
+from the matching file; general leaf removals remove from the highest layer
+containing the leaf path.)
+4. General leaves and side-effect plans: written to the highest layer
+(`local > project > home`) whose YAML already contains that exact leaf path;
+if no layer file contains it, to the **default layer** from the table above.
+
+Consequence: in a clean non-repo directory with only a home `config.yaml` (or no
+YAML files at all), setting `tools.agent.model` or `orchestrator.roles.coder.model`
+writes `<H>/.goa/config.yaml`, while `goa config set tools.enabled.goa true`
+writes `<P>/.goa/config.yaml` and `/config:set teams.active qa` writes
+`<P>/.goa/config.local.yaml`.
+
+**Side plans that accompany `set`** (`BuildPersistPlans`): setting
+`active_provider` also sets and persists a compatible `active_model` on that
+provider (`modelIDForProviderSwitch`); setting `active_model` also persists
+`active_provider` when its provider changed; clearing `execution.activity_timeout`
+when `activity_warn_after` was set removes stale warn-after; legacy threshold
+aliases clean up old keys. `active_provider`/`active_model` default layer is home.
+
+### Strict load rules, live sync, and config watcher
+
+**Strict load refusal (`goa config get/set` and watcher)**:
+`goa config` CLI (`loadStrictConfigCLICascade`) and `ConfigWatcher` (`w.reload`)
+load via `CascadeLoader.LoadWithReport()` and refuse to apply/publish when:
+- `LoadWithReport` returns an error or `rep == nil`, or
+- `rep.FallbackErr != nil` or `rep.UsedDefaults == true` (loader fell back to
+  embedded defaults after an invalid non-team config error), or
+- any real dropped/unreadable layer is reported in `rep.Dropped` — `goa config`
+  CLI ignores `LayerProblem` entries whose `Source` file no longer exists on
+  disk (`realDroppedConfigLayers`), whereas `ConfigWatcher` skips on
+  `len(rep.Dropped) > 0` (`config/watcher.go`), or
+- `/config:reload` specifically: `rep == nil || rep.FallbackErr != nil ||
+  rep.UsedDefaults || len(rep.Dropped) > 0` (`loadStrictCascadeForReload`).
+
+In-memory heals (`rep.Healed` non-empty — e.g. corrected invalid team policy
+values or startup team-only recovery) have `FallbackErr == nil` and
+`UsedDefaults == false` and **are** accepted by `goa config` CLI and the watcher
+without failing the load; they are reported via warnings/heal reports and are
+**never** written to YAML automatically unless the user accepts startup repair.
+When `goa config get`/`set` or `/config:reload` refuses a broken file, existing
+files stay byte-identical (exit 1 with stderr `goa config: <err>` for CLI, Flash /
+`config reload failed: ...` for slash reload) and a running session keeps its
+last-good config.
+
+**What applies live (no restart) vs later** in a running session:
+
+| Config change | Via `/config:set` (or `goa` tool `/config:set`) | Via YAML edit in interactive TUI (watcher) or `/config:reload` |
+|---|---|---|
+| `tools.enabled.*` toggles (and canonical toggle paths) | Live immediately (`ApplyToolToggleLive`, registry + `AgentManager.SetTools` + singleton reconcile); explicit set also clears session `explicitOff` for that tool | Live immediately via same diff sync (watcher only in interactive TUI; `/config:reload` works in sessions with host reload) |
+| `tools.agent.*`, `tools.agent_swarm.*`, `tools.delegate_to.*` (incl. `.roles.*`) and `orchestrator.*` | Pool roles reconfigured (`reconfigurePoolRolesLive`); **new** `agent`, `agent_swarm`, `delegate_to`, and orchestrator runs read live config per call / at run start | Same live snapshot publish + pool reconfigure; in-flight orchestrator runs keep their per-run role `oCfg` snapshot |
+| `multi_agent.*` and `thinking_levels.*` | Pool roles + companion limits live (`SetGoaConfig`, `ReconfigurePoolRolesFunc`); `thinking_levels.main_agent` also applies session `RestoreThinkingLevel`; explicit `multi_agent.enabled` also switches workflow mode and session `AgentDrivenEnabled` (persisting for explicit set) | Same live sync with `explicitKey == ""` (`multi_agent.enabled` diff also switches workflow/session agent-driven); session thinking level left untouched when `thinking_levels` unchanged |
+| `active_model` / `active_provider` | Immediate session model switch (`pm.SetActive` + stream options + pool reconfig); `active_provider` set also switches to a model on that provider | External reload/watcher/snapshot apply uses `keepSessionSelection()` — preserves user's current session `/model` choice instead of stomping it with file `active_model` |
+| `teams.active` | Live activation (`Activate(new)`) when non-empty; clearing `teams.active` (`""`/remove) deactivates **only if** current session active team is still that config team (`shouldDeactivateOnEmptyTeamActive`) — a manually `/team:activate other` team survives | Manual `/team` activations survive external reloads where `teams.active` is unchanged; when `teams.active` changes, activates new value or deactivates per same rule |
+| `teams.definitions.*` changed while `teams.active` unchanged | Updates team manager config and **marks active team drifted** (`MarkDrift`) — does **not** overwrite session model/mode/review mid-turn; apply with `/team:sync` or `/team:activate <name>` | Same drift marking (or `UpdateConfig` in host apply); applies on next activation / `/team:sync` |
+| Session leaf keys (`tools.strip_ansi`, `execution.*` runtime keys, `context_compression.*`, `goals.*`, `mode.*`) | Live via `syncAgentSessionRuntimeConfig` / host apply where wired | Live via same snapshot diff sync (subject to each section's live hooks) |
+| `tui.max_scrollback_lines` | Written to YAML + published in live config snapshot, **not** applied to open chat viewport | **Next TUI start only** (read at `internal/app/tui.go` startup) |
+| `smartsearch` (`tools.smartsearch.enabled`) | Persisted to project YAML; **restart required** for tool registration change | **Restart required** |
+| `generate_image` toggle when provider capability gate blocks | `ToolToggleRestartRequired` tolerated when blocked by provider capability gate (`ToolGateReasonText != ""`); provider capability changes refresh registration | Provider capability / `image_generation` gate changes refresh imagegen tool registration via `applyHostConfigOnly` |
+| `orchestrator.retention.*` | Persisted to YAML and live config snapshot updated; running cleanup goroutine reads boot `s.cfg` (see retention note) | **Restart** for cleanup goroutine schedule/threshold change |
+
+**Interactive TUI `ConfigWatcher` (`config/watcher.go`, started by
+`startConfigWatcher` only for interactive TUI — never headless, ACP, dream,
+export, or `goa config` CLI)**:
+- Watches `CascadeLoader.WritableConfigPaths()`: `<H>/.goa/config.yaml`,
+  `<P>/.goa/config.yaml`, and `<P>/.goa/config.local.yaml` — or `<H>/.goa/config.yaml`
+  plus `<path>` when `--config <path>` is used.
+- Uses `fsnotify` on existing parent directories and pre-registers writable base
+  filenames per watched directory, so a **late-created `config.local.yaml`**
+  inside an already-existing `.goa` directory is caught on the debounce. Only a
+  late-created `.goa` **directory itself** waits for the periodic directory
+  rescan (`WatcherDirRescan = 2s`).
+- Debounce: `WatcherDebounce = 100ms` (rapid save bursts coalesce). Unchanged
+  file bytes are skipped via content cache.
+- On clean load (`err == nil`, `rep != nil`, `FallbackErr == nil`,
+  `UsedDefaults == false`, `len(rep.Dropped) == 0`), delivers new config to the
+  command loop (`applyReloadedConfig` → `applyLiveConfigSnapshot(cfg,
+  keepSessionSelection())` under `configApplyMu`) using the same `SyncRuntimeConfigDiff`
+  + `applyHostConfigOnly` pipeline. On broken load, skips publishing and keeps
+  last-good config (and prior content cache so a later valid write re-triggers).
+  Works mid-turn without cancelling the active model stream.
+
+For `goa config` CLI exact commands, flags, stdout/stderr formats and exit codes,
+see `goa://CLI` (`Configuration CLI (goa config)`).

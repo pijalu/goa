@@ -5,6 +5,7 @@
 package docs
 
 import (
+	"sort"
 	"strings"
 	"testing"
 )
@@ -288,5 +289,181 @@ func TestGet_CLI(t *testing.T) {
 	}
 	if _, err := Get("cli"); err != nil {
 		t.Errorf("Get(cli) must resolve case-insensitively: %v", err)
+	}
+}
+
+func TestReferenceListContainsOnlyReferenceDocsAndAllDescriptionsAreExplicit(t *testing.T) {
+	refs := ReferenceList()
+	if !sort.StringsAreSorted(refs) {
+		t.Fatalf("ReferenceList() is not sorted: %v", refs)
+	}
+	refSet := docReferenceSet(t, refs)
+	list, err := List()
+	if err != nil {
+		t.Fatalf("List() failed: %v", err)
+	}
+	listed := make(map[string]DocInfo, len(list))
+	for _, d := range list {
+		listed[d.Name] = d
+	}
+	for name := range refSet {
+		assertReferenceEntryListed(t, name, listed)
+	}
+	for _, d := range list {
+		assertListedDocMetadata(t, d, refSet[d.Name])
+	}
+	assertNonReferenceDocsPreserved(t, refSet, listed)
+	assertCoreReferenceDocsListed(t, refSet)
+	if IsReferenceDoc("DOES_NOT_EXIST") {
+		t.Error("IsReferenceDoc(DOES_NOT_EXIST) must be false")
+	}
+}
+
+func docReferenceSet(t *testing.T, refs []string) map[string]bool {
+	t.Helper()
+	refSet := make(map[string]bool, len(refs))
+	for _, name := range refs {
+		if refSet[name] {
+			t.Errorf("ReferenceList() has duplicate entry %q", name)
+		}
+		refSet[name] = true
+	}
+	return refSet
+}
+
+func assertNonReferenceDocsPreserved(t *testing.T, refSet map[string]bool, listed map[string]DocInfo) {
+	t.Helper()
+	for name := range docDescriptions {
+		if _, ok := listed[name]; !ok {
+			t.Errorf("docDescriptions has stale key %q not present in docs.List()", name)
+		}
+	}
+	for _, name := range nonReferenceDocs {
+		if refSet[name] || IsReferenceDoc(name) {
+			t.Errorf("non-reference doc %q must not be advertised in ReferenceList()", name)
+		}
+		if _, ok := listed[name]; !ok {
+			t.Errorf("docs.List() must keep non-reference doc %q for backwards compatibility", name)
+		}
+	}
+}
+
+func assertCoreReferenceDocsListed(t *testing.T, refSet map[string]bool) {
+	t.Helper()
+	for _, name := range []string{"CONFIGURATION", "TOOLS", "TEAMS", "ORCHESTRATOR", "COMMANDS", "CLI"} {
+		if !refSet[name] {
+			t.Errorf("core reference doc %q missing from ReferenceList()", name)
+		}
+	}
+}
+
+func assertReferenceEntryListed(t *testing.T, name string, listed map[string]DocInfo) {
+	t.Helper()
+	if _, ok := listed[name]; !ok {
+		t.Errorf("ReferenceList() entry %q is not returned by docs.List()", name)
+	}
+	if !IsReferenceDoc(name) {
+		t.Errorf("IsReferenceDoc(%q) = false for a ReferenceList() entry", name)
+	}
+}
+
+func assertListedDocMetadata(t *testing.T, d DocInfo, inRefs bool) {
+	t.Helper()
+	if IsReferenceDoc(d.Name) != inRefs {
+		t.Errorf("IsReferenceDoc(%q) disagrees with ReferenceList() membership %v", d.Name, inRefs)
+	}
+	desc, ok := docDescriptions[d.Name]
+	if !ok || strings.TrimSpace(desc) == "" {
+		t.Errorf("doc %q has no explicit non-empty docDescriptions entry", d.Name)
+		return
+	}
+	if d.Description != desc {
+		t.Errorf("doc %q Description = %q, want explicit description %q", d.Name, d.Description, desc)
+	}
+	if desc == strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(d.Name, "-", " "), "_", " "))+" documentation" {
+		t.Errorf("doc %q uses generic fallback description %q", d.Name, desc)
+	}
+}
+
+func TestEveryListedAndReferenceDocResolvesViaGoaURLs(t *testing.T) {
+	list, err := List()
+	if err != nil {
+		t.Fatalf("List() failed: %v", err)
+	}
+	for _, d := range list {
+		t.Run(d.Name, func(t *testing.T) { assertDocResolvesViaAllGoaURLs(t, d.Name) })
+	}
+	for _, name := range ReferenceList() {
+		t.Run("ref_"+name, func(t *testing.T) { assertDocResolvesViaAllGoaURLs(t, name) })
+	}
+}
+
+func assertDocResolvesViaAllGoaURLs(t *testing.T, name string) {
+	t.Helper()
+	want, err := Get(name)
+	if err != nil || want == "" {
+		t.Fatalf("Get(%q) failed or empty: err=%v len=%d", name, err, len(want))
+	}
+	urls := []string{
+		"goa://" + name,
+		"goa://" + name + ".md",
+		"goa://docs/" + name,
+		"goa://docs/" + name + ".md",
+	}
+	for _, rawURL := range urls {
+		assertSingleGoaURLBody(t, rawURL, want)
+	}
+}
+
+func assertSingleGoaURLBody(t *testing.T, rawURL, want string) {
+	t.Helper()
+	parsed, ok := ParseGoaURL(rawURL)
+	if !ok {
+		t.Errorf("ParseGoaURL(%q) returned ok=false", rawURL)
+		return
+	}
+	got, err := Get(parsed)
+	if err != nil {
+		t.Errorf("Get(ParseGoaURL(%q)) failed: %v", rawURL, err)
+		return
+	}
+	if got != want {
+		t.Errorf("%s resolved body differs from docs.Get(name)", rawURL)
+	}
+}
+
+func TestReferenceListExcludesPlanningTrackersAndKeepsCoreReferences(t *testing.T) {
+	refs := ReferenceList()
+	refSet := make(map[string]bool, len(refs))
+	for _, name := range refs {
+		refSet[name] = true
+	}
+	for _, banned := range []string{
+		"TEAMS-PLAN", "ORCHESTRATION-DESIGN", "ORCHESTRATION-RESEARCH",
+		"TUI-REWORK-PROGRESS", "HANDOVER-SPEC",
+	} {
+		if refSet[banned] || IsReferenceDoc(banned) {
+			t.Errorf("planning/design tracker %q must not be advertised in ReferenceList()", banned)
+		}
+	}
+	for _, name := range []string{"CONFIGURATION", "TOOLS", "TEAMS", "ORCHESTRATOR", "COMMANDS", "CLI"} {
+		if !refSet[name] {
+			t.Errorf("core reference doc %q missing from ReferenceList()", name)
+		}
+	}
+	list, err := List()
+	if err != nil {
+		t.Fatalf("List() failed: %v", err)
+	}
+	listed := make(map[string]bool, len(list))
+	for _, d := range list {
+		listed[d.Name] = true
+		assertListedDocMetadata(t, d, refSet[d.Name])
+		assertDocResolvesViaAllGoaURLs(t, d.Name)
+	}
+	for _, name := range refs {
+		if !listed[name] {
+			t.Errorf("ReferenceList() entry %q is not in docs.List()", name)
+		}
 	}
 }

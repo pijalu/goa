@@ -329,8 +329,8 @@ func (t *WebFetchTool) goaDoc(p webfetchParams, name string) (string, error) {
 	if err != nil {
 		return "", &internal.ToolError{
 			Tool: "webfetch", Type: "doc_not_found",
-			Detail:   fmt.Sprintf("%v", err),
-			HintText: "Use /docs to list available documents; the read tool also accepts goa:// URLs.",
+			Detail:   fmt.Sprintf("documentation not found: %s", name),
+			HintText: "Use a goa://DOCNAME URL from <goa_documentation> (for configuration help read goa://CONFIGURATION); the read tool also accepts goa:// URLs.",
 		}
 	}
 	return renderGoaDocEntry(p.URL, content, p), nil

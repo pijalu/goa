@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -121,7 +122,11 @@ var docDescriptions = map[string]string{
 	"GOALS":                 "Autonomous goals — lifecycle, budgets, queues, and control commands",
 	"LIMITS":                "Limits & defaults reference — every cap, threshold, timeout and built-in default, with keys to customize",
 	"MCP":                   "MCP servers — install via CLI or /mcp, global vs project scope, enable/disable",
-	"ORCHESTRATION-DESIGN":  "Design document for the orchestration track",
+	"HANDOVER-SPEC":         "Internal design spec for explicit goal handover (pre-implementation proposal)",
+	"HOTKEYS":               "Keyboard shortcuts reference — global, editor, selector, and modal keybindings",
+	"LOOP-DETECTION":        "Loop detection safeguards — tool-call, stream, and thinking detectors and settings",
+	"ORCHESTRATION-DESIGN":  "Historical orchestration microstep execution plan (superseded plan record)",
+	"ORCHESTRATION-RESEARCH": "Orchestration research and pre-implementation design decisions (internal notes)",
 	"ORCHESTRATOR":          "Orchestrator usage, roles, topologies, and quick start",
 	"PLAN":                  "Plan mode — structured work planning with review pager and annotation",
 	"PLUGINS":               "JS extensions — create custom tools, commands, and UI elements",
@@ -133,11 +138,56 @@ var docDescriptions = map[string]string{
 	"SETUP":                 "Installation and setup guide — first-run wizard, provider configuration",
 	"SKILL-EXECUTION":       "Skill execution modes, sub-agent isolation, and sub-skills",
 	"SKILLS":                "Skills system — built-in skills, custom skills, inline vs sub-agent",
+	"TEAMS":                 "Teams of agents — definitions, review policies, quorum gates, delegation, and workflows",
+	"TEAMS-PLAN":            "Teams microstep execution plan (internal historical plan)",
 	"TOOLS":                 "Tool system reference — all native tools, schemas, examples",
 	"TUI":                   "TUI layout and usage — keybindings, panes, transparency features",
 	"WEBUI":                 "Web UI (`goa server`) — security model, transports, URLs, browser key map",
 	"TUI-REWORK-PROGRESS":   "TUI rework progress tracker — rendering, streaming, tooling fixes status",
 	"WORKFLOWS":             "Workflows — pre-defined agent pipelines and task automation",
+}
+
+// nonReferenceDocs lists internal planning, progress-tracker, research, and
+// pre-implementation design documents embedded alongside user reference docs.
+// They are excluded from the <goa_documentation> prompt block because models
+// reading historical plans or research notes mistake stale draft steps for
+// shipped behavior. List() and Get() still expose them unchanged so explicit
+// goa:// links and /docs keep working for backwards compatibility.
+var nonReferenceDocs = []string{
+	"HANDOVER-SPEC",
+	"ORCHESTRATION-DESIGN",
+	"ORCHESTRATION-RESEARCH",
+	"TEAMS-PLAN",
+	"TUI-REWORK-PROGRESS",
+}
+
+// IsReferenceDoc reports whether name is an embedded user/developer reference
+// doc that should be advertised in the <goa_documentation> prompt section.
+// Names are matched case-insensitively after trimming whitespace.
+func IsReferenceDoc(name string) bool {
+	canonical := strings.ToUpper(strings.TrimSpace(name))
+	if canonical == "" || slices.Contains(nonReferenceDocs, canonical) {
+		return false
+	}
+	_, err := fs.Stat(embeddedDocs, canonical+".md")
+	return err == nil
+}
+
+// ReferenceList returns the sorted names of reference docs to advertise in
+// <goa_documentation>. It is a subset of List(); List() itself is unchanged.
+func ReferenceList() []string {
+	list, err := List()
+	if err != nil {
+		return nil
+	}
+	refs := make([]string, 0, len(list))
+	for _, d := range list {
+		if IsReferenceDoc(d.Name) {
+			refs = append(refs, d.Name)
+		}
+	}
+	sort.Strings(refs)
+	return refs
 }
 
 // LookupDoc tries to find a doc file matching the given query.

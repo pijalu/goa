@@ -12,6 +12,19 @@ See [`ORCHESTRATION-DESIGN.md`](ORCHESTRATION-DESIGN.md) for the original design
 plan and [`CONFIGURATION.md`](CONFIGURATION.md#orchestrator-and-named-templates)
 for configuration cascade and merge details.
 
+> **Model self-service config (no source checkout, no UI needed):** read
+> `goa://CONFIGURATION` section **Model self-service configuration**
+> (`Recipe 1: Orchestration (orchestrator.roles)`). Three offline-capable paths:
+> `goa config set orchestrator.roles.<name> '<json>'` / `goa config get ...` via
+> `bash` (works from any directory, offline, even while `goa` tool is OFF);
+> the `goa` tool `{"command_string": "/config:set orchestrator.roles.<name> ..."}`
+> (when `tools.enabled.goa: true`); or `read` + `edit` on the YAML layer files
+> (`<home>/.goa/config.yaml`, `<project>/.goa/config.yaml`,
+> `<project>/.goa/config.local.yaml`). All three strict-validate before write.
+> Note `goa` tool `/orchestrate` is **not** in its allowlist — start runs via
+> the user's `/orchestrate` command; `goa` tool `/model` and `/config:set` can
+> change active model and role bindings.
+
 ## Quick start
 
 1. Configure roles + caps (legacy roles) or named templates under `orchestrator:`
@@ -676,9 +689,47 @@ cascade](CONFIGURATION.md) (lowest → highest precedence):
 6. CLI flags
 
 UI edits (`/config → Orchestrator`) write home config on explicit save and update
-the live session's config in memory. For hand-edited YAML files, **restart Goa**
-to apply changes (`/reload` reloads skills and `AGENTS.md` context files only;
-`/config:reload` re-runs the config cascade load).
+the live session's config in memory. Hand-edited YAML files do **not** generally
+require a restart for `orchestrator.*` settings:
+
+- **ConfigWatcher** (interactive TUI only): watches writable cascade layer
+  paths (`WritableConfigPaths()` — home + project + local YAML files, or home
+  plus the explicit `--config` file), with `WatcherDebounce = 100ms` and a 2s
+  directory rescan (`WatcherDirRescan`) that also catches a newly created
+  `.goa` directory. Clean loads (including in-memory team heals without dropped
+  layers) are applied on the command loop mid-turn via `applyReloadedConfig` →
+  `applyLiveConfigSnapshot(..., keepSessionSelection: true)` — external file
+  edits do **not** switch away your current session model selection.
+  **Skipped loads**: if `LoadWithReport` errors, `rep == nil`, `FallbackErr != nil`,
+  `UsedDefaults == true` (defaults fallback), or `len(rep.Dropped) > 0` (a broken
+  layer file was dropped), the watcher publishes nothing and the running session
+  keeps its last-good config.
+- **`/config:reload`** forces an immediate strict reload (`loadStrictCascadeForReload`):
+  refuses `err != nil`, `rep == nil`, `FallbackErr != nil`, `UsedDefaults == true`,
+  or **any** `rep.Dropped` entry (stricter on `Dropped` than `goa config` CLI, which
+  ignores dropped entries whose source file no longer exists on disk), keeps
+  last-good config and session model selection on refusal. Success emits
+  `Config reloaded from all cascade layers.`; failure flashes/reports
+  `config reload failed: <cause>`. (`/reload` is different: it reloads skills and
+  `AGENTS.md` context files, not the config cascade.)
+- **`goa config set <key> <value>`** from any shell or `bash` tool writes the
+  appropriate layer file offline (early-dispatched before crash logging or
+  provider setup). A running TUI in that project picks the change up via
+  `ConfigWatcher` (or `/config:reload`).
+
+**New runs vs in-flight runs**: each new run resolves its `OrchestratorConfig`
+(`oCfg`) from live config when the `Runtime` is created (`NewRuntime(oCfg, ...)`),
+and `runtimeAgentFactory` snapshots that per-run `oCfg` (`oCfg.Roles` normalized
+with `NormalizeOrchestratorRoles`) for the life of that run. Changing
+`orchestrator.roles` or templates mid-run does **not** re-bind roles of an
+in-flight `Runtime` — new runs use the new values. Values deliberately read from
+live config at handle/agent creation still see updates inside an in-flight run:
+handle display `Provider` (`resolveRoleProvider(rcfg, f.adapter.liveCfg())` at
+`newHandle`) and pool per-model/provider hooks (`pool.GoaConfig()` kept current
+via `SetGoaConfig` on reload for `ThinkingLevelForModel` / `ProviderForModel`),
+though already-instantiated cached pooled role agents keep the model they were
+built with. `orchestrator.retention` cleanup is an exception that always uses
+boot settings — see the `retention` row below.
 
 ### Orchestrator merge rules and defaults
 
@@ -697,7 +748,7 @@ Orchestrator merging does not follow plain recursive map merging for every key
 | `defaults.idle_summarize_seconds` | `*int` pointer merged by deep copy: non-nil value in a higher layer overrides inherited value **including explicit `0`** (`0` disables orchestration idle summarize). Unset (`nil`) leaves inherited value, then explicit `context_compression.idle_summarize.delay_seconds` or `300` applies at run time. Must be `>= 0`. | `nil` (300s fallback) |
 | `defaults.run_timeout` | Higher layer wins when non-empty; run launcher falls back to `1h` when empty, unparseable, or `<= 0`. | `"10m"` |
 | `defaults.activity_timeout` | Higher layer wins when non-empty; run launcher falls back to `2m` when empty, unparseable, or `<= 0` (atomic `lastActivity` updated on runtime events, checked by one ticker; subscription removed via `Unsubscribe` on watcher exit). | unset (`2m` fallback) |
-| `retention` | **Not merged from YAML layers**: `mergeOrchestrator` omits `Retention`, so `orchestrator.retention.*` in YAML files is ignored on load and `/config:reload`. `/config → Orchestrator → Retention` updates the live session (and writes YAML) until restart/reload. Cleanup deletes **finished** runs whose `UpdatedAt` is older than `days` at startup and every hour when `enabled` and `days > 0`. | `enabled: true, days: 7` |
+| `retention` | **Per-key merge by stated YAML keys** (`enabledSet` / `daysSet` recorded by `OrchestratorRetentionConfig.UnmarshalYAML` from `*bool`/`*int` — merged by `mergeOrchestratorRetention` when `mergeOrchestrator` runs): an explicit `enabled: false` in a higher layer overrides inherited `enabled: true` while keeping the inherited `days` when `days` is omitted; an explicit `days: 0` overrides inherited `days` (e.g. `7` or `30`) while keeping inherited `enabled` (and `days: 0` at cleanup time means **keep runs forever** because cleanup requires `Days > 0`). Programmatic struct literals with zero values and unset flags keep non-zero/default merge behavior. Validation (`Config.Validate`) requires `days >= 0` (`< 0` fails). Cleanup (`runOrchestratorRunCleanup` under `startOrchestratorCleanup`) runs once at startup and then on a `60m` ticker (`orchestratorCleanupInterval`) over `<project>/.goa/orchestrator` via `orchestrator.CleanupExpiredRuns`, deleting **finished** runs older than `days` only when `Enabled && Days > 0`; when `!Enabled || Days <= 0` it skips and keeps runs forever. **Important**: the cleanup goroutine reads static boot `s.cfg.Orchestrator.Retention` (`s.cfg` is never swapped on live config reload), so changing retention via YAML reload or `/config` applies to new loads in `ctx.Config` but the periodic run-cleanup loop keeps using **boot** retention settings until **restart Goa**. | `enabled: true, days: 7` |
 
 Scalar environment overrides (`GOA_` reflection walk over struct fields with
 string/bool/int/float leaves):
@@ -763,10 +814,29 @@ in the resolved roles map). `fanout` and `pipeline` treat every role except
 `coordinatorRole()` and `"orchestrator"` as a **managed** role (`managedRoles()`,
 returned in sorted order).
 
-Legacy `orchestrator.roles` allow omitting `provider` (provider resolved from the
-model / pool defaults). Template roles must set `model` (a `models[].id` or
-`"main"`); non-`main` template roles must also set `provider` (matching the
-model's provider), while `model: main` roles may omit `provider`.
+Legacy `orchestrator.roles` allow omitting `provider`. Provider resolution chain
+(`ResolveProviderPrecedence` / `resolveRoleProvider` and pool
+`resolveStreamIdentifiers`):
+
+```
+role.provider (verbatim when non-empty)
+  → ProviderForModel(role.model) (models[].id match first via GetModelByID,
+    then models[].model wire-name match → that entry's provider ID; skipped
+    for "" and "main")
+  → live active provider (cfg.ActiveProvider / pool active provider ID)
+```
+
+Note: `Config.Validate()` `validateRoles` on `orchestrator.roles` checks role name,
+non-empty `model` (or `"main"` / `models[].id`), `thinking_level`, and numeric
+fields — it does **not** cross-check `orchestrator.roles.<r>.provider` membership
+or provider/model match (unlike **template** roles checked by
+`ValidateOrchestratorTemplate`). Pair `provider` and `model` coherently yourself
+or omit `provider` to derive it from `model`. `role.provider` is passed verbatim
+to pool `AgentConfig.ProviderID` and used verbatim in `resolveRoleProvider`.
+
+Template roles must set `model` (a `models[].id` or `"main"`); non-`main`
+template roles must also set `provider` (matching the model's provider), while
+`model: main` roles may omit `provider`.
 
 Full example — planner/reviewer on one provider, coder on another:
 
@@ -821,11 +891,29 @@ A role agent is built from its own binding, never from the active pair:
         thinking_level: high
   ```
 
-  Resolution order for a role: `roles.<role>.thinking_level` → the role
-  model's `models[].thinking_level` → `thinking_levels.default`. Valid
-  canonical values are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`.
-  The level is sent on the wire (`reasoning` via `StreamOptionsForRole`) and
-  displayed in stats.
+  Resolution order for an orchestrator role (`AgentConfig.ReasoningEffort` →
+  pool `resolveTargetEffort`):
+
+  ```
+  role.thinking_level (non-empty wins verbatim)
+    → ThinkingLevelForModel(streamModelID) on live pool.GoaConfig():
+        models[].thinking_level looked up by models[].id (ID match in
+        modelThinkingLevel; streamModelID is resolved models[].id when the
+        model is in models[], else role model string)
+        → thinking_levels.default
+    → "" (when all above are empty: leaves reasoning effort unset so model /
+      provider default effort applies — NO forced "medium")
+  ```
+
+  Valid canonical values in YAML are lowercase `off`, `minimal`, `low`,
+  `medium`, `high`, `xhigh` (or `""` to unset on `roles.<r>.thinking_level`).
+  Unlike sub-agent tool bindings (`agent`/`agent_swarm`/`delegate_to`),
+  orchestrator role thinking resolution does **not** read
+  `thinking_levels.coder` / `thinking_levels.planner` / `thinking_levels.companion`
+  for a role named `coder`/`planner`/`companion` — set `roles.<role>.thinking_level`
+  or the model's `models[].thinking_level` instead. The resolved level is used
+  for the role's stream `reasoning` effort (`BuildStreamOptionsFor`) and shown
+  as the handle's `Thinking` stat (`agent.ReasoningEffort()`).
 - **role instructions (both coordinator and specialist roles)** — every role,
   including the hub coordinator, resolves its own `roleInstructions` with
   precedence:
