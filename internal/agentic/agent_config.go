@@ -59,6 +59,23 @@ func (a *Agent) SetModel(mdl provider.Model) {
 	}
 }
 
+// SetSystemPrompt replaces the system prompt sent to the provider on
+// subsequent requests without modifying conversation history (which remains
+// append-only) or rotating the conversation cache identity.
+func (a *Agent) SetSystemPrompt(systemPrompt string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cfg.SystemPrompt = systemPrompt
+}
+
+// SystemPrompt returns the system prompt sent to the provider on the next
+// request.
+func (a *Agent) SystemPrompt() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.SystemPrompt
+}
+
 // SetContextCompression replaces the context compression configuration for
 // subsequent turns. Used when the model changes mid-session so the context
 // ceiling tracks the new model's context window.

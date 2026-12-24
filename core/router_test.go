@@ -229,6 +229,66 @@ func TestRouterParseWithAlias(t *testing.T) {
 	}
 }
 
+type spaceArgsTestCommand struct {
+	testCommand
+	allow bool
+}
+
+func (c *spaceArgsTestCommand) AcceptsSpaceArgs() bool { return c.allow }
+
+func TestRouterSpaceArgsOptIn(t *testing.T) {
+	reg := NewCommandRegistry()
+	if err := reg.Register(&spaceArgsTestCommand{testCommand: testCommand{name: "team"}, allow: true}); err != nil {
+		t.Fatalf("register team: %v", err)
+	}
+	if err := reg.Register(&spaceArgsTestCommand{testCommand: testCommand{name: "mode"}, allow: false}); err != nil {
+		t.Fatalf("register mode: %v", err)
+	}
+	if err := reg.Register(&testCommand{name: "plain"}); err != nil {
+		t.Fatalf("register plain: %v", err)
+	}
+	router := NewCommandRouter(reg, nil)
+
+	cases := []struct {
+		name    string
+		input   string
+		wantCmd string
+		wantArg []string
+	}{
+		{"opt-in resolves space-only subcommand", "/team run qa-pair fix the bug", "team", []string{"run", "qa-pair", "fix", "the", "bug"}},
+		{"opt-in bare name resolves without args", "/team", "team", nil},
+		{"opt-in colon form args", "/team:run:qa-pair:fix a:b", "team", []string{"run", "qa-pair", "fix a", "b"}},
+		{"opt-out explicit false stays colon-only", "/mode confirm", "", nil},
+		{"command without interface stays colon-only", "/plain run x", "", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { assertSpaceArgsParseCase(t, router, tc.input, tc.wantCmd, tc.wantArg) })
+	}
+}
+
+func assertSpaceArgsParseCase(t *testing.T, router *CommandRouter, input, wantCmd string, wantArg []string) {
+	t.Helper()
+	res := router.Parse(input)
+	if res == nil {
+		t.Fatalf("Parse(%q) returned nil", input)
+	}
+	if wantCmd == "" {
+		if res.Command != nil {
+			t.Fatalf("Parse(%q) resolved %q, want space-only not resolved", input, res.Command.Name())
+		}
+		return
+	}
+	if res.Command == nil || res.Command.Name() != wantCmd {
+		t.Fatalf("Parse(%q) command = %+v, want %q", input, res.Command, wantCmd)
+	}
+	if !equalArgs(res.Args, wantArg) {
+		t.Fatalf("Parse(%q) args = %v, want %v", input, res.Args, wantArg)
+	}
+	if res.RawInput != input {
+		t.Fatalf("Parse(%q) RawInput = %q", input, res.RawInput)
+	}
+}
+
 // TestRouterCanonicalColonForms locks the colon-only syntax the help docs now
 // describe. Each entry is a documented canonical form and the args the
 // corresponding command's Run must receive. If the router ever regressed to

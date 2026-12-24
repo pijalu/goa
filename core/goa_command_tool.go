@@ -90,6 +90,9 @@ func (g *GoaCommandTool) Execute(input string) (string, error) {
 	if g.ctxFn != nil {
 		ctx = g.ctxFn()
 	}
+	// The goa command tool executes on behalf of the model, not an interactive
+	// human at the terminal: never open selectors/prompts that would block.
+	ctx.NonInteractive = true
 
 	output, err := g.router.Execute(ctx, result)
 	if err != nil {

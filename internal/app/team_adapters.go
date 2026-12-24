@@ -7,6 +7,7 @@ package app
 import (
 	"fmt"
 	"log"
+	"sync"
 
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
@@ -19,77 +20,152 @@ import (
 
 // teamSessionController adapts *core.AgentManager + the provider manager to
 // team.SessionController (TEAMS.md §4.2 step 3). Model switches go through
-// the same path as /model; thinking through RestoreThinkingLevel (team
-// overlays never stamp the model's saved level, §3.6).
+// pm.SetActive + am.SetSessionModel + am.SetStreamOptions (never writing
+// c.cfg.ActiveProvider/ActiveModel directly on the live path, and never
+// persisting model/mode/thinking/agent-driven state to disk or state store).
+// The last switched pair is tracked under mu so CurrentModel() snapshots and
+// restores read session state rather than shared config fields.
 type teamSessionController struct {
 	cfg *config.Config
 	pm  core.ProviderManager
 	am  *core.AgentManager
+
+	// cfgFn optionally supplies the current config (live-config seam for
+	// Micro-goal 6); nil falls back to cfg.
+	cfgFn func() *config.Config
+
+	mu          sync.Mutex
+	curInit     bool
+	curProvider string
+	curModel    string
+}
+
+func (c *teamSessionController) config() *config.Config {
+	if c.cfgFn != nil {
+		if cfg := c.cfgFn(); cfg != nil {
+			return cfg
+		}
+	}
+	return c.cfg
 }
 
 func (c *teamSessionController) SwitchModel(providerID, modelID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cfg := c.config()
+	curProvider, curModel := c.currentLocked()
 	pid := providerID
 	if pid == "" {
 		// A team member with no explicit provider: binds on the provider its
 		// model is configured for (same semantics as /model's
 		// providerIDForModel); only when the model names no provider do we
 		// keep the session's current provider.
-		pid = providerIDForModelConfig(c.cfg, modelID)
+		pid = providerIDForModelConfig(cfg, modelID)
 	}
 	if pid == "" {
-		pid = c.cfg.ActiveProvider
+		pid = curProvider
 	}
-	if _, ok := modelByID(c.cfg, modelID); !ok && modelID != c.cfg.ActiveModel {
+	if _, ok := modelByID(cfg, modelID); !ok && modelID != curModel {
 		return fmt.Errorf("model %q not found in models list", modelID)
 	}
-	prevProvider, prevModel := c.cfg.ActiveProvider, c.cfg.ActiveModel
-	c.cfg.ActiveProvider, c.cfg.ActiveModel = pid, modelID
-	if c.pm == nil || c.am == nil {
-		return nil // headless construction: config-level switch only
+	if c.pm == nil {
+		// Headless construction without a provider manager: config-only view
+		// update (e.g. startup config tests with no live subsystems).
+		if cfg != nil {
+			cfg.ActiveProvider, cfg.ActiveModel = pid, modelID
+		}
+	} else {
+		if err := c.pm.SetActive(pid, modelID); err != nil {
+			return fmt.Errorf("switch to %s: %w", modelID, err)
+		}
+		if c.am != nil {
+			if mdl, err := c.pm.ResolveActiveModel(); err == nil {
+				c.am.SetSessionModel(mdl)
+			}
+			c.am.SetStreamOptions(c.pm.BuildStreamOptions())
+		}
 	}
-	if err := c.pm.SetActive(pid, modelID); err != nil {
-		c.cfg.ActiveProvider, c.cfg.ActiveModel = prevProvider, prevModel
-		return fmt.Errorf("switch to %s: %w", modelID, err)
-	}
-	if mdl, err := c.pm.ResolveActiveModel(); err == nil {
-		c.am.SetModel(mdl)
-	}
-	c.am.SetStreamOptions(c.pm.BuildStreamOptions())
+	c.curProvider, c.curModel, c.curInit = pid, modelID, true
 	return nil
 }
 
 func (c *teamSessionController) CurrentModel() (string, string) {
-	return c.cfg.ActiveProvider, c.cfg.ActiveModel
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.currentLocked()
+}
+
+// currentLocked returns the tracked session pair (once set) or the config's
+// initial active pair before the first team switch. Caller holds c.mu.
+func (c *teamSessionController) currentLocked() (string, string) {
+	if c.curInit {
+		return c.curProvider, c.curModel
+	}
+	if cfg := c.config(); cfg != nil {
+		return cfg.ActiveProvider, cfg.ActiveModel
+	}
+	return "", ""
 }
 
 func (c *teamSessionController) CurrentMode() internal.ModeState {
 	if c.am == nil {
-		return c.cfg.DefaultModeState()
+		if cfg := c.config(); cfg != nil {
+			return cfg.DefaultModeState()
+		}
+		return internal.ModeState{}
 	}
 	return c.am.CurrentMode()
 }
 
+// SetMode applies team mode state to the runtime session only (team mode
+// overrides are session-scoped and never persisted to state.json).
 func (c *teamSessionController) SetMode(ms internal.ModeState) error {
+	return c.SetSessionMode(ms)
+}
+
+// SetSessionMode implements team.SessionModeController.
+func (c *teamSessionController) SetSessionMode(ms internal.ModeState) error {
 	if c.am != nil {
-		c.am.SetMode(ms)
+		c.am.SetSessionMode(ms)
 	}
 	return nil
 }
 
+// SetThinkingLevel applies a team thinking level to the runtime session only.
 func (c *teamSessionController) SetThinkingLevel(level string) error {
+	return c.SetSessionThinkingLevel(level)
+}
+
+// SetSessionThinkingLevel implements team.SessionThinkingController.
+func (c *teamSessionController) SetSessionThinkingLevel(level string) error {
 	if c.am == nil {
 		return nil
 	}
-	// RestoreThinkingLevel: apply without saving onto the model's config
-	// entry — the team's override is an overlay, §3.6.
-	return c.am.RestoreThinkingLevel(level)
+	return c.am.SetSessionThinkingLevel(level)
 }
 
 func (c *teamSessionController) CurrentThinkingLevel() string {
-	// Resolve from config: the main-agent thinking level reflects runtime
-	// /thinking changes (saved per model) and the global defaults — the same
-	// value the session restores on model switch.
-	return string(c.cfg.GetThinkingLevel("main_agent"))
+	if c.am != nil {
+		return c.am.GetThinkingLevel()
+	}
+	if cfg := c.config(); cfg != nil {
+		return string(cfg.GetThinkingLevel("main_agent"))
+	}
+	return ""
+}
+
+// AgentDrivenEnabled reports the runtime agent-driven gate state.
+func (c *teamSessionController) AgentDrivenEnabled() bool {
+	return c.am != nil && c.am.AgentDrivenEnabled()
+}
+
+// SetSessionAgentDrivenEnabled implements team.SessionAgentDrivenController
+// (runtime gate + system prompt only; user's persisted preference untouched).
+func (c *teamSessionController) SetSessionAgentDrivenEnabled(enabled bool) error {
+	if c.am == nil {
+		return nil
+	}
+	return c.am.SetSessionAgentDrivenEnabled(enabled)
 }
 
 // SuppressModelPersistence implements team.ModelPersistenceGuard (RC-5):
@@ -104,6 +180,9 @@ func (c *teamSessionController) SuppressModelPersistence(suppressed bool) {
 
 // modelByID reports whether a model ID exists in the config.
 func modelByID(cfg *config.Config, id string) (config.ModelConfig, bool) {
+	if cfg == nil {
+		return config.ModelConfig{}, false
+	}
 	for _, m := range cfg.Models {
 		if m.ID == id {
 			return m, true
@@ -152,50 +231,97 @@ func (p *teamPoolConfigurer) Evict(role string) {
 
 // teamReviewController adapts the companion subsystem (*core.AgentManager +
 // *multiagent.ForegroundOrchestrator) to team.ReviewController (§4.2 step 5).
-// The gated policy is introduced in Phase 5; applying it now records the
-// triggers and behaves like framework until WorkflowCompanionGated lands.
+// All policy flags are applied through non-persisting session setters.
+// Gated policies delegate to applyGated (Micro-goal 5 replaces its body with
+// the real WorkflowCompanionGated runtime without touching ApplyReview).
 type teamReviewController struct {
 	am   *core.AgentManager
 	orch *multiagent.ForegroundOrchestrator
 
-	gatedTriggers []string // recorded for Phase 5 wiring
+	mu            sync.Mutex
+	policy        string   // last applied policy (distinguishes gated from framework, which share WorkflowCompanionMinor until MG5)
+	gatedTriggers []string // triggers of last applied gated policy, reported by CurrentReview
 }
 
 func (r *teamReviewController) ApplyReview(policy string, triggers []string) error {
-	r.gatedTriggers = append([]string(nil), triggers...)
-	if r.orch == nil || r.am == nil {
-		return nil
+	def := config.TeamDefinition{
+		Review:      policy,
+		ReviewGates: config.TeamReviewGates{Triggers: append([]string(nil), triggers...)},
+	}
+	return r.applyDefinition(def)
+}
+
+// ApplyReviewDefinition implements team.DefinitionReviewController so the
+// full team definition (including ReviewGates quorum) reaches applyGated.
+func (r *teamReviewController) ApplyReviewDefinition(def config.TeamDefinition) error {
+	return r.applyDefinition(def)
+}
+
+func (r *teamReviewController) applyDefinition(def config.TeamDefinition) error {
+	policy := def.EffectiveReview()
+	if policy == "" {
+		policy = team.ReviewApplyOff
 	}
 	switch policy {
-	case team.ReviewApplyOff:
-		r.orch.SetMode(multiagent.WorkflowInactive)
-		// Fully tear down the companion/agent-driven state, not just the
-		// orchestrator mode: a prior agent/framework apply enabled agent-driven
-		// (persisted), and leaving it set re-asserts companion on every restart.
-		if err := r.am.SetAgentDrivenEnabled(false); err != nil {
-			return err
-		}
-		return r.am.InjectCompanionReview(false)
 	case team.ReviewApplyAgent:
-		r.orch.SetMode(multiagent.WorkflowAgentDriven)
-		if err := r.am.SetAgentDrivenEnabled(true); err != nil {
-			return err
-		}
-		return r.am.InjectCompanionReview(true)
-	case team.ReviewApplyFramework, team.ReviewApplyGated:
-		// Phase 5 replaces this with WorkflowCompanionGated when policy ==
-		// gated; framework semantics are the safe interim.
-		r.orch.SetMode(multiagent.WorkflowCompanionMinor)
-		if err := r.am.SetAgentDrivenEnabled(true); err != nil {
-			return err
-		}
-		return r.am.InjectCompanionReview(false)
+		return r.applySessionReviewPolicy(team.ReviewApplyAgent, multiagent.WorkflowAgentDriven, true)
+	case team.ReviewApplyFramework:
+		// Framework review runs WorkflowCompanionMinor (AfterMainTurn runs
+		// the pool "companion" role directly via renderCompanionPrompt); it
+		// needs neither agent-driven autonomy nor the main-agent review prompt.
+		return r.applySessionReviewPolicy(team.ReviewApplyFramework, multiagent.WorkflowCompanionMinor, false)
+	case team.ReviewApplyGated:
+		return r.applyGated(def)
+	case team.ReviewApplyOff:
+		return r.applySessionReviewPolicy(team.ReviewApplyOff, multiagent.WorkflowInactive, false)
 	default:
 		return fmt.Errorf("unknown review policy %q", policy)
 	}
 }
 
+func (r *teamReviewController) applySessionReviewPolicy(policy string, mode multiagent.WorkflowMode, agentDriven bool) error {
+	r.setReviewState(policy, nil)
+	if r.orch != nil {
+		r.orch.SetMode(mode)
+	}
+	if r.am == nil {
+		return nil
+	}
+	if err := r.am.SetSessionAgentDrivenEnabled(agentDriven); err != nil {
+		return err
+	}
+	return r.am.InjectCompanionReview(agentDriven)
+}
+
+// applyGated applies the gated review policy session-only.
+// Micro-goal 5 replaces this body with the real gated trigger/quorum runtime
+// (reading def.ReviewGates.Triggers and def.EffectiveQuorum()) without
+// changing ApplyReview or TeamManager snapshot/persistence handling.
+func (r *teamReviewController) applyGated(def config.TeamDefinition) error {
+	triggers := append([]string(nil), def.ReviewGates.Triggers...)
+	r.setReviewState(team.ReviewApplyGated, triggers)
+	if r.orch != nil {
+		r.orch.SetMode(multiagent.WorkflowCompanionMinor)
+	}
+	if r.am == nil {
+		return nil
+	}
+	if err := r.am.SetSessionAgentDrivenEnabled(false); err != nil {
+		return err
+	}
+	return r.am.InjectCompanionReview(false)
+}
+
+func (r *teamReviewController) setReviewState(policy string, triggers []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.policy = policy
+	r.gatedTriggers = append([]string(nil), triggers...)
+}
+
 func (r *teamReviewController) CurrentReview() (string, []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.orch == nil {
 		return "", nil
 	}
@@ -203,7 +329,7 @@ func (r *teamReviewController) CurrentReview() (string, []string) {
 	case multiagent.WorkflowAgentDriven:
 		return team.ReviewApplyAgent, nil
 	case multiagent.WorkflowCompanionMinor:
-		if len(r.gatedTriggers) > 0 {
+		if r.policy == team.ReviewApplyGated {
 			return team.ReviewApplyGated, append([]string(nil), r.gatedTriggers...)
 		}
 		return team.ReviewApplyFramework, nil
@@ -218,24 +344,42 @@ func (r *teamReviewController) CurrentReview() (string, []string) {
 type teamMemberApplier struct {
 	cfg          *config.Config
 	modeRegistry *core.ModeRegistry
+
+	// cfgFn optionally supplies the current config (live-config seam for
+	// Micro-goal 6); nil falls back to cfg.
+	cfgFn func() *config.Config
+}
+
+func (a *teamMemberApplier) config() *config.Config {
+	if a.cfgFn != nil {
+		if cfg := a.cfgFn(); cfg != nil {
+			return cfg
+		}
+	}
+	return a.cfg
 }
 
 func (a *teamMemberApplier) MemberConfig(def config.TeamDefinition, rm config.ResolvedMember) (multiagent.AgentConfig, error) {
 	if rm.Member.Model == "" {
 		return multiagent.AgentConfig{}, fmt.Errorf("member %q has no model", rm.Name)
 	}
+	cfg := a.config()
 	// A member with no explicit provider: binds on the provider its model is
 	// configured for, so pool members land on the right endpoint. When the
 	// model names no provider either, ProviderID stays empty and the pool
 	// keeps its legacy default wiring.
 	providerID := rm.Member.Provider
 	if providerID == "" {
-		providerID = providerIDForModelConfig(a.cfg, rm.Member.Model)
+		providerID = providerIDForModelConfig(cfg, rm.Member.Model)
+	}
+	thinking := ""
+	if cfg != nil {
+		thinking = cfg.TeamMemberThinking(def, rm)
 	}
 	ac := multiagent.AgentConfig{
 		ModelName:       rm.Member.Model,
 		ProviderID:      providerID,
-		ReasoningEffort: agentic.ReasoningEffort(a.cfg.TeamMemberThinking(def, rm)),
+		ReasoningEffort: agentic.ReasoningEffort(thinking),
 	}
 	if rm.Member.Mode != "" && a.modeRegistry != nil {
 		if spec, err := a.modeRegistry.Resolve(internal.MajorMode(rm.Member.Mode)); err == nil && len(spec.AllowedTools) > 0 {

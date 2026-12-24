@@ -536,6 +536,12 @@ func (o *ForegroundOrchestrator) RunWorkflow(ctx context.Context, reg *WorkflowR
 // cursor advances forward normally; a completed stage with a Loop back-edge
 // repositions the cursor to the target while iterations remain.
 func (o *ForegroundOrchestrator) RunPipeline(ctx context.Context, p *Pipeline, userInput string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if p == nil || len(p.Stages) == 0 {
 		return fmt.Errorf("pipeline has no stages")
 	}
@@ -563,14 +569,21 @@ func (o *ForegroundOrchestrator) RunPipeline(ctx context.Context, p *Pipeline, u
 
 	total := len(p.Stages)
 	o.setProgress(WorkflowProgress{StageIndex: 0, TotalStages: total, StageName: "starting", Status: "running"})
+	if err := o.runPipelineStages(ctx, p, run, userInput); err != nil {
+		return err
+	}
+	o.setProgress(WorkflowProgress{Status: "complete"})
+	o.emit("system", "user", fmt.Sprintf("Workflow %q complete.", p.ID))
+	return nil
+}
 
+func (o *ForegroundOrchestrator) runPipelineStages(ctx context.Context, p *Pipeline, run *PipelineRun, userInput string) error {
+	total := len(p.Stages)
 	// iterations[i] counts how many times stage i's loop back-edge has fired.
 	iterations := make(map[int]int)
-	idx := 0
-	for idx >= 0 && idx < total {
-		if o.Stopped() {
-			o.setProgress(WorkflowProgress{Status: "failed"})
-			return fmt.Errorf("orchestrator stopped")
+	for idx := 0; idx >= 0 && idx < total; {
+		if err := o.pipelineAbortErr(ctx); err != nil {
+			return err
 		}
 		stage := p.Stages[idx]
 		// RunStageAt (not NextStage): loop-backs revisit earlier stages, which
@@ -588,9 +601,18 @@ func (o *ForegroundOrchestrator) RunPipeline(ctx context.Context, p *Pipeline, u
 		}
 		idx = nextStageIndex(p, idx, iterations)
 	}
+	return nil
+}
 
-	o.setProgress(WorkflowProgress{Status: "complete"})
-	o.emit("system", "user", fmt.Sprintf("Workflow %q complete.", p.ID))
+func (o *ForegroundOrchestrator) pipelineAbortErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		o.setProgress(WorkflowProgress{Status: "failed"})
+		return err
+	}
+	if o.Stopped() {
+		o.setProgress(WorkflowProgress{Status: "failed"})
+		return fmt.Errorf("orchestrator stopped")
+	}
 	return nil
 }
 
@@ -629,6 +651,9 @@ func stageIndexByID(p *Pipeline, id string) int {
 }
 
 func (o *ForegroundOrchestrator) runStage(ctx context.Context, run *PipelineRun, stage PipelineStage, userInput string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	o.emit("system", stage.Agent, fmt.Sprintf("Running %s...", stage.Name))
 	// Fresh stage: clear leftover transient state so counts or a stale advance
 	// sentinel from a previous stage cannot leak into this one (BUG-12).
@@ -704,9 +729,14 @@ func (o *ForegroundOrchestrator) handleStageRunError(ctx context.Context, run *P
 	}
 	o.emit("system", stage.Agent, fmt.Sprintf("%s error: %v", stage.Name, err))
 	o.resetStageState()
+	// Parent cancellation wins over a non-context error surfaced by the
+	// transport when its socket/HTTP request is torn down on cancel.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if errors.Is(err, context.Canceled) {
-		// User/parent cancellation — hard abort, do not advance.
-		return ctx.Err()
+		// Stage cancelled without parent ctx cancellation — still a cancel.
+		return context.Canceled
 	}
 	return err
 }

@@ -25,6 +25,10 @@ type RouteResult struct {
 	DocLevel DocSuffix
 	IsHelp   bool   // true if the user asked for help on a command
 	CmdName  string // original command name (for not-found messages)
+	// RawInput is the original input line passed to Parse (including leading
+	// '/'), preserved so commands can reconstruct free-text arguments that
+	// contain colons (URLs, paths) without losing spacing.
+	RawInput string
 }
 
 // CommandRouter parses user input and routes it to the appropriate
@@ -54,6 +58,15 @@ func (r *CommandRouter) Registry() *CommandRegistry {
 // up the command in the registry.
 func (r *CommandRouter) SetAliases(aliases map[string]string) {
 	r.aliases = aliases
+}
+
+// SpaceArgsCapable is an optional command interface for commands with a
+// multi-word subcommand grammar (such as /team run <name> <task>) that also
+// accept a space separator between command and first subcommand even when the
+// line contains no colon. Commands that do not implement it (or return false)
+// remain strictly colon-only per TestRouterParseSpaceOnly.
+type SpaceArgsCapable interface {
+	AcceptsSpaceArgs() bool
 }
 
 // Parse parses a user input string and returns the route result.
@@ -99,6 +112,8 @@ func (r *CommandRouter) Parse(input string) *RouteResult {
 		}
 	}
 
+	cmdName, args = r.resolveSpaceOnlyHead(cmdName, args)
+
 	cmd, found := r.registry.Resolve(cmdName)
 	if !found {
 		return &RouteResult{
@@ -106,6 +121,7 @@ func (r *CommandRouter) Parse(input string) *RouteResult {
 			DocLevel: docLevel,
 			Args:     args,
 			CmdName:  cmdName,
+			RawInput: input,
 		}
 	}
 
@@ -115,7 +131,34 @@ func (r *CommandRouter) Parse(input string) *RouteResult {
 		DocLevel: docLevel,
 		IsHelp:   docLevel != DocSuffixNone,
 		CmdName:  cmdName,
+		RawInput: input,
 	}
+}
+
+// resolveSpaceOnlyHead resolves a space-separated command head ("/team run …")
+// only when the target command explicitly opts in via SpaceArgsCapable.
+func (r *CommandRouter) resolveSpaceOnlyHead(cmdName string, args []string) (string, []string) {
+	if len(args) > 0 || !strings.ContainsAny(cmdName, " \t") {
+		return cmdName, args
+	}
+	fields := strings.Fields(cmdName)
+	if len(fields) < 2 {
+		return cmdName, args
+	}
+	lookup := fields[0]
+	if r.aliases != nil {
+		if target, ok := r.aliases[lookup]; ok {
+			lookup = strings.Split(target, ":")[0]
+		}
+	}
+	cmd, found := r.registry.Resolve(lookup)
+	if !found {
+		return cmdName, args
+	}
+	if sa, ok := cmd.(SpaceArgsCapable); !ok || !sa.AcceptsSpaceArgs() {
+		return cmdName, args
+	}
+	return fields[0], fields[1:]
 }
 
 // splitColonHead separates the command token and any space-separated leading
@@ -205,6 +248,9 @@ func (r *CommandRouter) Execute(ctx Context, result *RouteResult) (string, error
 	// Set up OutputBuffer so commands can write their response
 	buf := new(strings.Builder)
 	ctx.OutputBuffer = buf
+	if result.RawInput != "" {
+		ctx.CommandLine = result.RawInput
+	}
 
 	// Execute the command
 	err := result.Command.Run(ctx, result.Args)

@@ -71,7 +71,9 @@ func providerTestConfig() *config.Config {
 // Regression (bug: team activation does not switch to the member model's
 // provider): a team main member with no explicit provider: whose model is
 // configured with provider: lmstudio must activate the session on lmstudio,
-// not reuse the current provider (kimi-code).
+// not reuse the current provider (kimi-code), without teamSessionController
+// mutating shared config fields directly (switch goes through pm.SetActive
+// and tracked session state).
 func TestTeamSessionController_SwitchModelResolvesModelProvider(t *testing.T) {
 	cfg := providerTestConfig()
 	c, pm := newProviderTestController(cfg)
@@ -80,14 +82,18 @@ func TestTeamSessionController_SwitchModelResolvesModelProvider(t *testing.T) {
 	if err := c.SwitchModel("", "gemma-local"); err != nil {
 		t.Fatalf("SwitchModel: %v", err)
 	}
-	if cfg.ActiveProvider != "lmstudio" {
-		t.Errorf("ActiveProvider=%q, want lmstudio (gemma's configured provider)", cfg.ActiveProvider)
-	}
 	if pm.setProvider != "lmstudio" {
-		t.Errorf("ProviderManager.SetActive provider=%q, want lmstudio", pm.setProvider)
+		t.Errorf("ProviderManager.SetActive provider=%q, want lmstudio (gemma's configured provider)", pm.setProvider)
 	}
-	if cfg.ActiveModel != "gemma-local" || pm.setModel != "gemma-local" {
-		t.Errorf("model=(%q,%q), want gemma-local", cfg.ActiveModel, pm.setModel)
+	gotPID, gotMID := c.CurrentModel()
+	if gotPID != "lmstudio" || gotMID != "gemma-local" {
+		t.Errorf("CurrentModel() = (%q,%q), want (lmstudio,gemma-local)", gotPID, gotMID)
+	}
+	if pm.setModel != "gemma-local" {
+		t.Errorf("ProviderManager.SetActive model=%q, want gemma-local", pm.setModel)
+	}
+	if cfg.ActiveProvider != "kimi-code" || cfg.ActiveModel != "kimi-for-coding" {
+		t.Errorf("shared cfg mutated by controller directly: ActiveProvider=%q ActiveModel=%q", cfg.ActiveProvider, cfg.ActiveModel)
 	}
 }
 
@@ -100,11 +106,15 @@ func TestTeamSessionController_SwitchModelExplicitProviderWins(t *testing.T) {
 	if err := c.SwitchModel("kimi-code", "gemma-local"); err != nil {
 		t.Fatalf("SwitchModel: %v", err)
 	}
-	if cfg.ActiveProvider != "kimi-code" {
-		t.Errorf("ActiveProvider=%q, want kimi-code (explicit override)", cfg.ActiveProvider)
-	}
 	if pm.setProvider != "kimi-code" {
 		t.Errorf("SetActive provider=%q, want kimi-code", pm.setProvider)
+	}
+	gotPID, gotMID := c.CurrentModel()
+	if gotPID != "kimi-code" || gotMID != "gemma-local" {
+		t.Errorf("CurrentModel() = (%q,%q), want (kimi-code,gemma-local)", gotPID, gotMID)
+	}
+	if cfg.ActiveProvider != "kimi-code" || cfg.ActiveModel != "kimi-for-coding" {
+		t.Errorf("shared cfg mutated by controller directly: ActiveProvider=%q ActiveModel=%q", cfg.ActiveProvider, cfg.ActiveModel)
 	}
 }
 
@@ -117,11 +127,15 @@ func TestTeamSessionController_SwitchModelFallsBackToActiveProvider(t *testing.T
 	if err := c.SwitchModel("", "orphan-model"); err != nil {
 		t.Fatalf("SwitchModel: %v", err)
 	}
-	if cfg.ActiveProvider != "kimi-code" {
-		t.Errorf("ActiveProvider=%q, want kimi-code (fallback to current)", cfg.ActiveProvider)
-	}
 	if pm.setProvider != "kimi-code" {
-		t.Errorf("SetActive provider=%q, want kimi-code", pm.setProvider)
+		t.Errorf("SetActive provider=%q, want kimi-code (fallback to current)", pm.setProvider)
+	}
+	gotPID, gotMID := c.CurrentModel()
+	if gotPID != "kimi-code" || gotMID != "orphan-model" {
+		t.Errorf("CurrentModel() = (%q,%q), want (kimi-code,orphan-model)", gotPID, gotMID)
+	}
+	if cfg.ActiveProvider != "kimi-code" || cfg.ActiveModel != "kimi-for-coding" {
+		t.Errorf("shared cfg mutated by controller directly: ActiveProvider=%q ActiveModel=%q", cfg.ActiveProvider, cfg.ActiveModel)
 	}
 }
 

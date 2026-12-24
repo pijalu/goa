@@ -50,6 +50,35 @@ type SessionController interface {
 	CurrentThinkingLevel() string
 }
 
+// SessionModeController is an optional SessionController extension that
+// applies a mode state to the runtime session only (never persisted to the
+// session state store). Manager falls back to SetMode when unimplemented.
+type SessionModeController interface {
+	SetSessionMode(ms internal.ModeState) error
+}
+
+// SessionThinkingController is an optional SessionController extension that
+// applies a thinking level to the runtime session only (never persisted to
+// state store or model YAML). Manager falls back to SetThinkingLevel.
+type SessionThinkingController interface {
+	SetSessionThinkingLevel(level string) error
+}
+
+// SessionAgentDrivenController is an optional SessionController extension
+// exposing session-only agent-driven autonomy so team review policies can be
+// applied and restored without overwriting the user's persisted preference.
+type SessionAgentDrivenController interface {
+	AgentDrivenEnabled() bool
+	SetSessionAgentDrivenEnabled(enabled bool) error
+}
+
+// DefinitionReviewController is an optional ReviewController extension that
+// receives the full team definition on review policy application so review
+// gates (triggers, quorum, etc.) reach the controller intact.
+type DefinitionReviewController interface {
+	ApplyReviewDefinition(def config.TeamDefinition) error
+}
+
 // PoolConfigurer applies team members to the agent pool.
 // Production implementation wraps *multiagent.AgentPool.
 type PoolConfigurer interface {
@@ -87,14 +116,16 @@ type MemberApplier interface {
 // sessionSnapshot captures the pre-team session state for restore (§4.2
 // step 2). Pool role configs are snapshotted separately per touched role.
 type sessionSnapshot struct {
-	providerID    string
-	modelID       string
-	mode          internal.ModeState
-	thinkingLevel string
-	reviewPolicy  string
-	reviewTrigger []string
-	roleConfigs   map[string]multiagent.AgentConfig
-	roleExisted   map[string]bool
+	providerID     string
+	modelID        string
+	mode           internal.ModeState
+	thinkingLevel  string
+	agentDriven    bool
+	hasAgentDriven bool
+	reviewPolicy   string
+	reviewTrigger  []string
+	roleConfigs    map[string]multiagent.AgentConfig
+	roleExisted    map[string]bool
 }
 
 // Manager applies team definitions to the session with snapshot/restore
@@ -124,6 +155,10 @@ type Manager struct {
 	// refresh so a team is never hidden from the user (team UI bug RC-4).
 	// Called with the manager lock NOT held; must not re-enter the manager.
 	onChange func(effective, reason string)
+
+	// runs tracks at most one in-flight /team:run workflow pipeline; its
+	// mutex is independent of mu and never nested with mu.
+	runs workflowRunTracker
 }
 
 // SetChangeCallback installs the transition observer (nil disables).
@@ -201,8 +236,38 @@ func (m *Manager) MarkDrift() {
 
 // Resolve returns a defined team by name.
 func (m *Manager) Resolve(name string) (config.TeamDefinition, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.resolveLocked(name)
+}
+
+func (m *Manager) resolveLocked(name string) (config.TeamDefinition, bool) {
+	if m.cfg == nil {
+		return config.TeamDefinition{}, false
+	}
 	def, ok := m.cfg.Teams.Definitions[name]
 	return def, ok
+}
+
+// EffectiveDefinition returns the definition of the currently effective team
+// (goal overlay first, else session team) and whether one is active/defined.
+func (m *Manager) EffectiveDefinition() (config.TeamDefinition, bool) {
+	name := m.EffectiveTeam()
+	if name == "" {
+		return config.TeamDefinition{}, false
+	}
+	return m.Resolve(name)
+}
+
+// ConfiguredActive returns the configured teams.active value (startup/local
+// config default), distinct from the live session Active()/EffectiveTeam().
+func (m *Manager) ConfiguredActive() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cfg == nil {
+		return ""
+	}
+	return m.cfg.Teams.Active
 }
 
 // Activate applies a session-level team (§4.2). Re-activation restores the
@@ -386,6 +451,9 @@ func (m *Manager) snapshotLocked(def config.TeamDefinition) (*sessionSnapshot, e
 		roleExisted:   map[string]bool{},
 	}
 	snap.providerID, snap.modelID = m.session.CurrentModel()
+	if ad, ok := m.session.(SessionAgentDrivenController); ok {
+		snap.agentDriven, snap.hasAgentDriven = ad.AgentDrivenEnabled(), true
+	}
 	if m.review != nil {
 		snap.reviewPolicy, snap.reviewTrigger = m.review.CurrentReview()
 	}
@@ -443,14 +511,36 @@ func (m *Manager) applyMainMemberLocked(def config.TeamDefinition, main config.R
 	if err := m.applyMainModeLocked(def, main); err != nil {
 		return err
 	}
-	if tl := main.Member.ThinkingLevel; tl != "" {
-		// Member override wins (§3.6); the model's own saved level already
-		// applies via SwitchModel (SetModel restores the per-model level).
-		if err := m.session.SetThinkingLevel(tl); err != nil {
+	// Always apply the resolved effective thinking level for the main member
+	// (member override → model thinking_level → global default) so activating
+	// a member with empty thinking_level after a prior override never leaves
+	// the previous team's thinking stuck on the session.
+	tl := main.Member.ThinkingLevel
+	if m.cfg != nil {
+		tl = m.cfg.TeamMemberEffectiveThinking(def, main)
+	}
+	if tl != "" {
+		if err := m.setSessionThinkingLevel(tl); err != nil {
 			return fmt.Errorf("apply thinking level: %w", err)
 		}
 	}
 	return nil
+}
+
+// setSessionMode applies a runtime-only mode change when supported.
+func (m *Manager) setSessionMode(ms internal.ModeState) error {
+	if sc, ok := m.session.(SessionModeController); ok {
+		return sc.SetSessionMode(ms)
+	}
+	return m.session.SetMode(ms)
+}
+
+// setSessionThinkingLevel applies a runtime-only thinking level when supported.
+func (m *Manager) setSessionThinkingLevel(level string) error {
+	if sc, ok := m.session.(SessionThinkingController); ok {
+		return sc.SetSessionThinkingLevel(level)
+	}
+	return m.session.SetThinkingLevel(level)
 }
 
 // applyMainModeLocked switches the session mode when the main member names
@@ -467,7 +557,7 @@ func (m *Manager) applyMainModeLocked(def config.TeamDefinition, main config.Res
 	if reflect.DeepEqual(next, cur) {
 		return nil
 	}
-	if err := m.session.SetMode(next); err != nil {
+	if err := m.setSessionMode(next); err != nil {
 		return fmt.Errorf("switch mode: %w", err)
 	}
 	return nil
@@ -511,6 +601,12 @@ func (m *Manager) applyPoolMembersLocked(def config.TeamDefinition) error {
 // applyReviewPolicyLocked implements §4.2 step 5.
 func (m *Manager) applyReviewPolicyLocked(def config.TeamDefinition) error {
 	if m.review == nil {
+		return nil
+	}
+	if rc, ok := m.review.(DefinitionReviewController); ok {
+		if err := rc.ApplyReviewDefinition(def); err != nil {
+			return fmt.Errorf("apply review policy: %w", err)
+		}
 		return nil
 	}
 	policy := def.EffectiveReview()
@@ -567,17 +663,25 @@ func (m *Manager) restoreReviewLocked(snap *sessionSnapshot) error {
 	return nil
 }
 
-// restoreSessionLocked re-applies the snapshotted model/mode/thinking.
+// restoreSessionLocked re-applies the snapshotted model/mode/thinking and
+// pre-team agent-driven state through non-persisting session setters.
 func (m *Manager) restoreSessionLocked(snap *sessionSnapshot) error {
 	if err := m.session.SwitchModel(snap.providerID, snap.modelID); err != nil {
 		return fmt.Errorf("restore model: %w", err)
 	}
-	if err := m.session.SetMode(snap.mode); err != nil {
+	if err := m.setSessionMode(snap.mode); err != nil {
 		return fmt.Errorf("restore mode: %w", err)
 	}
 	if snap.thinkingLevel != "" {
-		if err := m.session.SetThinkingLevel(snap.thinkingLevel); err != nil {
+		if err := m.setSessionThinkingLevel(snap.thinkingLevel); err != nil {
 			return fmt.Errorf("restore thinking level: %w", err)
+		}
+	}
+	if snap.hasAgentDriven {
+		if ad, ok := m.session.(SessionAgentDrivenController); ok {
+			if err := ad.SetSessionAgentDrivenEnabled(snap.agentDriven); err != nil {
+				return fmt.Errorf("restore agent-driven state: %w", err)
+			}
 		}
 	}
 	return nil

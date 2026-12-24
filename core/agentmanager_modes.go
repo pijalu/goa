@@ -23,11 +23,29 @@ func (am *AgentManager) GetAndClearPendingInputHistory() []string {
 	return h
 }
 func (am *AgentManager) SetAgentDrivenEnabled(enabled bool) error {
+	return am.applyAgentDriven(enabled, true)
+}
+
+// SetSessionAgentDrivenEnabled updates the runtime agent-driven gate, prompt,
+// tool reconciliation (via the gate change callback) and composed system
+// prompt WITHOUT persisting to the session state store. Team review policies
+// use this so they never overwrite the user's persisted agent_driven choice.
+func (am *AgentManager) SetSessionAgentDrivenEnabled(enabled bool) error {
+	return am.applyAgentDriven(enabled, false)
+}
+
+func (am *AgentManager) applyAgentDriven(enabled bool, persist bool) error {
 	if err := am.modeMgr.SetAgentDrivenEnabled(enabled); err != nil {
 		am.emitFlash("Failed to load agent-driven prompt: " + err.Error())
+		if !persist {
+			return err
+		}
 	}
-	if err := am.persistState(); err != nil {
-		return fmt.Errorf("failed to save agent-driven state: %w", err)
+	am.refreshSystemPrompt()
+	if persist {
+		if err := am.persistState(); err != nil {
+			return fmt.Errorf("failed to save agent-driven state: %w", err)
+		}
 	}
 	return nil
 }
@@ -43,12 +61,22 @@ func (am *AgentManager) SetAgentDrivenChangeCallback(cb func(bool)) {
 // Safe to call before or after StartSession; refreshes the composed prompt.
 func (am *AgentManager) SetToolAvailabilityFunc(fn func(name string) bool) {
 	am.mu.Lock()
-	defer am.mu.Unlock()
 	am.toolAvailabilityFn = fn
-	am.systemPrompt = am.augmentSystemPrompt(am.baseSystemPrompt)
+	am.mu.Unlock()
+	am.refreshSystemPrompt()
 }
 func (am *AgentManager) CurrentMode() internal.ModeState { return am.modeMgr.CurrentMode() }
 func (am *AgentManager) SetMode(ms internal.ModeState) internal.ModeState {
+	return am.applyMode(ms, true)
+}
+
+// SetSessionMode applies a mode state to the running session without
+// persisting it to the session state store (team mode overlays and restores).
+func (am *AgentManager) SetSessionMode(ms internal.ModeState) internal.ModeState {
+	return am.applyMode(ms, false)
+}
+
+func (am *AgentManager) applyMode(ms internal.ModeState, persist bool) internal.ModeState {
 	old := am.CurrentMode()
 	if info := am.modeMgr.SetMode(ms); info != nil {
 		am.emitModeChange(info.OldMode, info.NewMode, info.Source)
@@ -56,8 +84,10 @@ func (am *AgentManager) SetMode(ms internal.ModeState) internal.ModeState {
 		am.dispatchLifecycle("mode_enter", map[string]any{"old_mode": string(old.Major), "new_mode": string(info.NewMode.Major), "autonomy": string(info.NewMode.Autonomy), "source": info.Source})
 		am.queueMajorModePrompt(ms.Major)
 	}
-	if err := am.persistState(); err != nil {
-		am.emitFlash("Failed to save mode state: " + err.Error())
+	if persist {
+		if err := am.persistState(); err != nil {
+			am.emitFlash("Failed to save mode state: " + err.Error())
+		}
 	}
 	return ms
 }
@@ -139,11 +169,23 @@ func (am *AgentManager) SetThinkingLevel(level string) error {
 func (am *AgentManager) RestoreThinkingLevel(level string) error {
 	return am.applySessionThinkingLevel(level)
 }
+// SetSessionThinkingLevel applies a session thinking level without writing
+// either the session state store or the model's saved thinking_level config.
+func (am *AgentManager) SetSessionThinkingLevel(level string) error {
+	return am.applyThinkingLevel(level, false)
+}
+
 func (am *AgentManager) applySessionThinkingLevel(level string) error {
+	return am.applyThinkingLevel(level, true)
+}
+
+func (am *AgentManager) applyThinkingLevel(level string, persist bool) error {
 	am.modeMgr.SetThinkingLevel(level)
 	am.queueThinkingLevel(level)
-	if err := am.persistState(); err != nil {
-		return fmt.Errorf("failed to save thinking level: %w", err)
+	if persist {
+		if err := am.persistState(); err != nil {
+			return fmt.Errorf("failed to save thinking level: %w", err)
+		}
 	}
 	am.emitThinkingLevel(level)
 	return nil

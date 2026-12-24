@@ -320,7 +320,12 @@ func (a *App) cancelActiveOrchestrations() {
 		rt.Cancel()
 		rt.ClearSteering()
 	}
-	stopping := rtWasRunning || fgRunning
+	teamWfRunning := false
+	if subs.teamManager != nil {
+		_, teamWfRunning = subs.teamManager.ActiveWorkflowRun()
+		subs.teamManager.CancelWorkflowRun()
+	}
+	stopping := rtWasRunning || fgRunning || teamWfRunning
 	alreadyStopping := a.orchStopping.Swap(stopping)
 	if stopping && !alreadyStopping && subs.chat != nil {
 		subs.chat.AddFlashMessage("⏹ orchestration stop requested (Esc)")

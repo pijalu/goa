@@ -465,12 +465,12 @@ func (a *Agent) buildProviderHistory() []provider.Message {
 }
 
 func (a *Agent) buildSystemPrompt() string {
-	// The system prompt is the provider-cached prefix: it must stay
-	// byte-identical across the whole session, including goal create/destroy/
-	// status-flips. Goal text therefore does NOT belong here — it is injected
-	// as volatile slot messages by mergeGoalProgress instead
-	// "CRITICAL: /goal destroy caching": a goal reminder in this prefix busted
-	// the entire prompt cache on every goal transition).
+	// Goal text does NOT belong here — it is injected as volatile slot
+	// messages by mergeGoalProgress instead ("CRITICAL: /goal destroy
+	// caching"). Review/agent-driven overlays update SystemPrompt as a single
+	// block via SetSystemPrompt without rewriting conversation history.
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	return a.cfg.SystemPrompt
 }
 

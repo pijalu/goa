@@ -138,6 +138,17 @@ type Context struct {
 	// Nil means context.Background(); use GoContext rather than reading it directly.
 	Context context.Context
 
+	// CommandLine is the raw slash-command line that routed to this command
+	// (e.g. "/team run qa-pair fix http://x/y"), set by CommandRouter.Execute
+	// from RouteResult.RawInput so commands taking free-text arguments can
+	// recover colons/spaces the router split on. Empty for direct Run calls.
+	CommandLine string
+
+	// NonInteractive marks a context where interactive selectors/prompts
+	// cannot be shown to a human (e.g. the goa LLM command tool). Commands
+	// should print text summaries or return usage errors instead of prompting.
+	NonInteractive bool
+
 	// Config is the current active configuration.
 	Config *config.Config
 

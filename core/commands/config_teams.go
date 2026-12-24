@@ -153,10 +153,11 @@ func (m *configMenu) openTeamDetail(name string) {
 	cfg := m.ctx.Config
 	def := cfg.Teams.Definitions[name]
 	items := []tui.SelectorItem{
-		{Value: "description", Label: "Description", Description: orNone(def.Description)},
-		{Value: "review", Label: "Review policy", Description: def.EffectiveReview()},
-		{Value: "members", Label: "Members", Description: teamMembersSummary(def)},
-		{Value: "remove", Label: "Remove team", Description: name},
+		{Value: "description", Label: "Description", Description: orNone(def.Description), PreserveOrder: true},
+		{Value: "review", Label: "Review policy", Description: def.EffectiveReview(), PreserveOrder: true},
+		{Value: "members", Label: "Members", Description: teamMembersSummary(def), PreserveOrder: true},
+		{Value: "workflow", Label: teamWorkflowRowLabel(def), Description: workflowRowDescription(def), PreserveOrder: true},
+		{Value: "remove", Label: "Remove team", Description: name, PreserveOrder: true},
 	}
 	if def.EffectiveReview() == config.TeamReviewGated {
 		items = insertSelectorItem(items, 2, tui.SelectorItem{
@@ -179,6 +180,8 @@ func (m *configMenu) openTeamDetail(name string) {
 			m.open(func() { m.openTeamGates(name) })
 		case "members":
 			m.open(func() { m.openTeamMembers(name) })
+		case "workflow":
+			m.open(func() { m.openTeamWorkflow(name) })
 		case "remove":
 			m.open(func() { m.confirmRemoveTeam(name) })
 		}
@@ -943,9 +946,9 @@ func (m *configMenu) wizardSave(teamName, mainModel, policy, reviewerModel strin
 	}
 	cfg.Teams.Definitions[teamName] = def
 	m.saveTeamsSection()
-	if !m.unwindToFunc(m.openTeams) {
-		m.history = nil
-		m.current = nil
-	}
-	m.open(func() { m.openTeamDetail(teamName) })
+	// Land on a clean Teams-list-rooted stack so Esc from the post-save
+	// workflow prompt / team detail never bounces back into wizard steps.
+	m.history = nil
+	m.current = m.openTeams
+	m.open(func() { m.offerWizardWorkflowPrompt(teamName) })
 }
