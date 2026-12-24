@@ -130,6 +130,16 @@ func LoadOrchestrateRolePrompt(role, userPromptDir string) (string, error) {
 	return stripLicense(data), nil
 }
 
+// LoadTeamReviewQuorumPrompt returns the review instruction appended to team
+// review rounds so every reviewer emits a parseable last-line verdict marker.
+func LoadTeamReviewQuorumPrompt() (string, error) {
+	data, err := embeddedFS.ReadFile("team_review_quorum.md")
+	if err != nil {
+		return "", fmt.Errorf("team review quorum prompt not found: %w", err)
+	}
+	return stripLicense(data), nil
+}
+
 // LoadCompanionReviewEnabledPrompt returns the system prompt addition used
 // when companion review is enabled mid-conversation.
 func LoadCompanionReviewEnabledPrompt() (string, error) {

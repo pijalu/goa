@@ -59,7 +59,7 @@ func multiAgentLabel(c *config.Config, o *multiagent.ForegroundOrchestrator) str
 	if c.MultiAgent.Enabled {
 		return "on"
 	}
-	if o != nil && (o.Mode() == multiagent.WorkflowAgentDriven || o.Mode() == multiagent.WorkflowCompanionMinor) {
+	if o != nil && (o.Mode() == multiagent.WorkflowAgentDriven || o.Mode() == multiagent.WorkflowCompanionMinor || o.Mode() == multiagent.WorkflowCompanionGated) {
 		return "on"
 	}
 	return "off"

@@ -49,6 +49,7 @@ const (
 	WorkflowCompanionMinor              // companion after each main turn
 	WorkflowAgentDriven                 // agent calls request_review/delegate_to
 	WorkflowRunning                     // workflow execution — suspends companion mode
+	WorkflowCompanionGated              // team gated review — fires on configured team review triggers via ReviewGate
 )
 
 // OutputHandler is called when a sub-agent produces output text.
@@ -85,8 +86,12 @@ type ForegroundOrchestrator struct {
 	mainAgent *agentic.Agent
 	subAgents map[string]*agentic.Agent // role name → agent
 	pool      *AgentPool
-	mode      WorkflowMode
-	promptReg *prompts.Registry
+	// mode is guarded by mu.
+	mode WorkflowMode
+	// reviewGate is the team gated review coordinator active when mode ==
+	// WorkflowCompanionGated (nil otherwise). Guarded by mu.
+	reviewGate *ReviewGate
+	promptReg  *prompts.Registry
 
 	// Steering
 	steerQueue SteeringQueue

@@ -401,6 +401,7 @@ func (d *GoalDriver) checkStall(current *goal.GoalSnapshot) {
 // a visible boundary. Default goals (and runners without fresh support) use
 // the ordinary Run path against the current conversation.
 func (d *GoalDriver) runTurn(ctx context.Context, active *goal.GoalSnapshot) error {
+	ctx = WithGoalTurnContext(ctx)
 	prompt := d.turnPrompt(active)
 	var err error
 	if active.FreshContext {

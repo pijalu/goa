@@ -138,7 +138,7 @@ func TestTeamReviewPoliciesDoNotPersistAgentDrivenFlagOrRewriteHistory(t *testin
 	}{
 		{team.ReviewApplyAgent, multiagent.WorkflowAgentDriven, true},
 		{team.ReviewApplyFramework, multiagent.WorkflowCompanionMinor, false},
-		{team.ReviewApplyGated, multiagent.WorkflowCompanionMinor, false},
+		{team.ReviewApplyGated, multiagent.WorkflowCompanionGated, false},
 		{team.ReviewApplyOff, multiagent.WorkflowInactive, false},
 	}
 	users := []struct {

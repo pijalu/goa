@@ -262,6 +262,11 @@ func (cl *CascadeLoader) loadCascade(useLayers bool, rep *LoadReport) (*Config, 
 	}
 
 	if err := cfg.Validate(); err != nil {
+		if useLayers && cl.recoverInvalidTeamsOnly(cfg, rep) {
+			if verr := cfg.Validate(); verr == nil {
+				return cfg, nil
+			}
+		}
 		return nil, err
 	}
 	return cfg, nil
@@ -320,6 +325,11 @@ func (cl *CascadeLoader) normalizeWithReport(cfg *Config, rep *LoadReport) error
 	// persisted). An empty model falls back to the active model at activation
 	// time, so heal instead of failing validation and refusing to start.
 	cfg.sanitizeDanglingModelRefs(report)
+
+	// Heal narrow cross-field team review/gate/quorum/delegation/turn_budget
+	// inconsistencies in memory (never touching member models or providers)
+	// and record them in LoadReport so user layers are never discarded.
+	cl.healTeamReviewFieldsWithReport(cfg, rep)
 
 	return nil
 }

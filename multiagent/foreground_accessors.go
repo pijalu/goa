@@ -52,7 +52,7 @@ func (o *ForegroundOrchestrator) SetStageToolCount(n int) { o.stageToolCount.Sto
 func (o *ForegroundOrchestrator) SuspendCompanion() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.mode == WorkflowCompanionMinor {
+	if o.mode == WorkflowCompanionMinor || o.mode == WorkflowCompanionGated {
 		o.savedMode = o.mode
 		o.mode = WorkflowInactive
 	}
@@ -60,8 +60,8 @@ func (o *ForegroundOrchestrator) SuspendCompanion() {
 func (o *ForegroundOrchestrator) ResumeCompanion() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.savedMode == WorkflowCompanionMinor {
-		o.mode = WorkflowCompanionMinor
+	if o.savedMode == WorkflowCompanionMinor || o.savedMode == WorkflowCompanionGated {
+		o.mode = o.savedMode
 		o.savedMode = WorkflowInactive
 	}
 }

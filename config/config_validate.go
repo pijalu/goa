@@ -24,7 +24,7 @@ func (c *Config) Validate() error {
 	c.validateContextCompression(&ve)
 	c.validateSkillMode(&ve)
 	c.validateOrchestrator(&ve)
-	c.validateTeams(&ve)
+	appendTeamValidation(&ve, ValidateTeamsSection(c))
 	c.validateGoals(&ve)
 	c.validatePlan(&ve)
 	c.validateMCP(&ve)

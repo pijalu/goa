@@ -15,6 +15,7 @@ import (
 	"github.com/pijalu/goa/core/orchestrator"
 	"github.com/pijalu/goa/core/swarm"
 	"github.com/pijalu/goa/core/tasks"
+	"github.com/pijalu/goa/core/team"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/event"
 	"github.com/pijalu/goa/internal/telemetry"
@@ -32,6 +33,8 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 	// Per-model thinking-level changes made at runtime (/thinking, level
 	// cycle shortcut, /config) are persisted through the config cascade.
 	ab.agentMgr.SetConfigSaver(loader)
+	var teamMgrRef *team.Manager
+	teamConfigure := appTeamManagerConfigure(goalManager, projectDir, requestReviewTool, func() *team.Manager { return teamMgrRef })
 	s := &subsystems{
 		cfg:               cfg,
 		loader:            loader,
@@ -64,7 +67,7 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 		goalManager:       goalManager,
 		goalDriver:        goalDriver,
 		orchAdapter:       NewOrchestratorAdapter(agentPool, cfg, promptDir),
-		teamManager:       newTeamManager(cfg, base.providerMgr, ab.agentMgr, agentPool, foregroundOrch, sc.modeRegistry, nil),
+		teamManager:       newTeamManager(cfg, base.providerMgr, ab.agentMgr, agentPool, foregroundOrch, sc.modeRegistry, nil, teamConfigure),
 		orchActive:        orchestrator.NewActiveRuntime(),
 		contextFiles:      internal.LoadProjectContextFiles(projectDir, cfg.ConfigDir),
 		requestReviewTool: requestReviewTool,
@@ -92,6 +95,10 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 		lspMgr:            base.lspMgr,
 		mcpManager:        base.mcpManager,
 	}
+	teamMgrRef = s.teamManager
+	wireTeamReviewRuntime(s)
+	wireTeamDelegationRuntime(s)
+	wireTeamTurnBudgetRuntime(s)
 	// Wire the goal drive loop's team-overlay manager now that both the goal
 	// driver and the team manager exist (TEAMS.md §5.2: a team-bound goal
 	// applies the team's overlay for its duration). The driver no-ops the
@@ -116,7 +123,11 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 		case s.events.Footer <- event.FooterEvent{FooterRefresh: true}:
 		default:
 		}
+		// Team delegation policy can hide/show delegate_to in the system prompt
+		// and live toolset; refresh both on every team transition.
+		refreshAgentDrivenToolSurfaces(s)
 	})
+	refreshAgentDrivenToolSurfaces(s)
 	// Startup activation: teams.active from config is APPLIED here so the
 	// configured team is real from the first turn — previously the config
 	// value was inert and the team stayed hidden until manually activated.

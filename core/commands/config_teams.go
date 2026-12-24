@@ -28,29 +28,145 @@ func teamsLabel(cfg *config.Config) string {
 	return fmt.Sprintf("%d defined", n)
 }
 
-// saveTeamsSection persists the teams config section to the home config.
-func (m *configMenu) saveTeamsSection() {
-	m.saveHomeSection([]string{"teams"}, m.ctx.Config.Teams)
-	if err := m.ctx.Config.Validate(); err != nil {
-		m.flash("Saved with validation warning: " + err.Error())
+// previewTeamsMutation applies mutate to a DeepCopy of cfg's Teams section and
+// validates the candidate teams section BEFORE any ConfigSaver write. Neither
+// cfg nor m.ctx.Config is mutated.
+//
+// Pre-existing team validation errors on untouched fields (e.g. a member model
+// no longer present in models) never block an unrelated edit that introduces
+// zero new validation messages (MG2 noNewValidationErrors contract); a clean
+// baseline requires a clean candidate.
+func validationErrorLines(err error) []string {
+	if err == nil {
+		return nil
 	}
+	if ve, ok := err.(*internal.ValidationError); ok {
+		return ve.ErrList
+	}
+	return strings.Split(err.Error(), "\n")
 }
 
-// saveTeamsActive persists ONLY teams.active to the project local layer
-// (.goa/config.local.yaml — gitignored, per-developer), matching /team
-// activation (persistActiveTeam): a team is a project-scoped working set, so
-// its selection must neither leak across projects (home layer) nor dirty the
-// committed project config.
-func (m *configMenu) saveTeamsActive() {
-	if m.ctx.ConfigSaver == nil {
-		return
+// noNewValidationErrors reports whether candErr introduces zero new validation
+// messages relative to baseErr (multiset comparison, independent of map
+// iteration order of team definitions).
+func noNewValidationErrors(baseErr, candErr error) bool {
+	if candErr == nil {
+		return true
 	}
-	if err := m.ctx.ConfigSaver.SaveLocalFieldValue([]string{"teams", "active"}, m.ctx.Config.Teams.Active); err != nil {
-		m.flash("Failed to save config: " + err.Error())
+	remaining := make(map[string]int, len(validationErrorLines(baseErr)))
+	for _, msg := range validationErrorLines(baseErr) {
+		remaining[msg]++
 	}
-	if err := m.ctx.Config.Validate(); err != nil {
-		m.flash("Saved with validation warning: " + err.Error())
+	for _, msg := range validationErrorLines(candErr) {
+		if remaining[msg] == 0 {
+			return false
+		}
+		remaining[msg]--
 	}
+	return true
+}
+
+func previewTeamsMutation(cfg *config.Config, mutate func(t *config.TeamsConfig) error) (*config.Config, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("config not available")
+	}
+	candidate := cfg.DeepCopy()
+	if candidate.Teams.Definitions == nil {
+		candidate.Teams.Definitions = map[string]config.TeamDefinition{}
+	}
+	if mutate != nil {
+		if err := mutate(&candidate.Teams); err != nil {
+			return nil, err
+		}
+	}
+	candErr := config.ValidateTeamsSection(candidate)
+	if candErr == nil {
+		return candidate, nil
+	}
+	baseErr := config.ValidateTeamsSection(cfg)
+	if baseErr != nil && noNewValidationErrors(baseErr, candErr) {
+		return candidate, nil
+	}
+	return nil, candErr
+}
+
+// previewTeamDefinitionMutation previews one team definition edit on a
+// deep-copied candidate without mutating m.ctx.Config.
+func previewTeamDefinitionMutation(cfg *config.Config, teamName string, mutate func(*config.TeamDefinition)) (*config.Config, error) {
+	return previewTeamsMutation(cfg, func(tc *config.TeamsConfig) error {
+		def, ok := tc.Definitions[teamName]
+		if !ok {
+			return fmt.Errorf("team %q is not defined", teamName)
+		}
+		mutate(&def)
+		tc.Definitions[teamName] = def
+		return nil
+	})
+}
+
+// persistTeamsCandidate writes a preview-validated candidate teams section to
+// home, committing to m.ctx.Config.Teams only after the saver succeeds. Every
+// caller runs previewTeamsMutation / previewTeamDefinitionMutation first.
+func (m *configMenu) persistTeamsCandidate(candidate *config.Config) bool {
+	if candidate == nil {
+		m.flash("Invalid team config: config not available")
+		return false
+	}
+	if m.ctx.ConfigSaver != nil {
+		if err := m.ctx.ConfigSaver.SaveHomeFieldValue([]string{"teams"}, candidate.Teams); err != nil {
+			m.flash("Failed to save config: " + err.Error())
+			return false
+		}
+	}
+	m.ctx.Config.Teams = candidate.Teams
+	return true
+}
+
+// persistTeamsActiveCandidate persists ONLY teams.active (from a validated
+// candidate) to the project local layer, committing m.ctx.Config.Teams.Active
+// only after the local write succeeds.
+func (m *configMenu) persistTeamsActiveCandidate(candidate *config.Config) bool {
+	if candidate == nil {
+		m.flash("Invalid team config: config not available")
+		return false
+	}
+	if m.ctx.ConfigSaver != nil {
+		if err := m.ctx.ConfigSaver.SaveLocalFieldValue([]string{"teams", "active"}, candidate.Teams.Active); err != nil {
+			m.flash("Failed to save config: " + err.Error())
+			return false
+		}
+	}
+	m.ctx.Config.Teams.Active = candidate.Teams.Active
+	return true
+}
+
+// saveTeamsSection validates the current m.ctx.Config.Teams on a DeepCopy
+// strictly before saving (for direct callers that already mutated m.ctx.Config).
+func (m *configMenu) saveTeamsSection() bool {
+	if m.ctx.Config == nil {
+		m.flash("Invalid team config: config not available")
+		return false
+	}
+	candidate := m.ctx.Config.DeepCopy()
+	if err := config.ValidateTeamsSection(candidate); err != nil {
+		m.flash("Invalid team config: " + err.Error())
+		return false
+	}
+	return m.persistTeamsCandidate(candidate)
+}
+
+// saveTeamsActive validates teams.active on a DeepCopy strictly before saving.
+func (m *configMenu) saveTeamsActive() bool {
+	if m.ctx.Config == nil {
+		m.flash("Invalid team config: config not available")
+		return false
+	}
+	candidate := m.ctx.Config.DeepCopy()
+	if err := config.ValidateTeamsSection(candidate); err != nil {
+		m.flash("Invalid team config: " + err.Error())
+		return false
+	}
+	return m.persistTeamsActiveCandidate(candidate)
 }
 
 // openTeams is the entry point for /config → Teams. It presents one flat,
@@ -112,39 +228,67 @@ func orNone(s string) string {
 func (m *configMenu) openTeamsActive() {
 	m.current = m.openTeamsActive
 	cfg := m.ctx.Config
-	items := []tui.SelectorItem{{Value: "", Label: "(none)", Description: "no active team"}}
+	items := []tui.SelectorItem{{Value: inheritClearValue, Label: "(none)", Description: "no active team"}}
 	for _, name := range cfg.TeamNames() {
 		def := cfg.Teams.Definitions[name]
-		items = append(items, tui.SelectorItem{Value: name, Label: name, Description: teamOneLiner(def)})
+		items = append(items, tui.SelectorItem{Value: name, Label: name, Description: teamOneLiner(def), PreserveOrder: true})
 	}
-	m.selectPage("Active team:", items, cfg.Teams.Active, func(selected string, ok bool) {
-		if !ok {
-			m.back()
-			return
-		}
-		// Route through the team manager so config and RUNTIME state move
-		// together — previously this selector wrote config only, so the team
-		// stayed active (hidden) until restart, and teams.active resurrected
-		// it at the next start (RC-4). Fall back to config-only when no
-		// manager is wired (headless contexts).
-		if tm := teamManager(m.ctx); tm != nil {
-			if selected == "" {
-				if err := tm.Deactivate(); err != nil {
-					m.flash("Cannot deactivate team: " + err.Error())
-					m.backOr(m.openTeams)
-					return
-				}
-			} else if err := tm.Activate(selected); err != nil {
-				m.flash("Cannot activate team " + selected + ": " + err.Error())
-				m.backOr(m.openTeams)
-				return
-			}
-		}
-		cfg.Teams.Active = selected
-		m.saveTeamsActive()
-		m.ctx.FooterRefresh()
-		m.backOr(m.openTeams)
+	m.selectPage("Active team:", items, curOrInheritValue(cfg.Teams.Active), func(selected string, ok bool) {
+		m.applyActiveTeamSelection(selected, ok)
 	})
+}
+
+func (m *configMenu) applyActiveTeamSelection(selected string, ok bool) {
+	if !ok {
+		m.back()
+		return
+	}
+	if selected == inheritClearValue {
+		selected = ""
+	}
+	cfg := m.ctx.Config
+	candidate, err := previewTeamsMutation(cfg, func(tc *config.TeamsConfig) error {
+		tc.Active = selected
+		return nil
+	})
+	if err != nil {
+		m.flash("Invalid team config: " + err.Error())
+		m.renderCurrent()
+		return
+	}
+	if !m.activateTeamInRuntime(selected) {
+		m.renderCurrent()
+		return
+	}
+	if !m.persistTeamsActiveCandidate(candidate) {
+		m.renderCurrent()
+		return
+	}
+	m.ctx.FooterRefresh()
+	m.backOr(m.openTeams)
+}
+
+// activateTeamInRuntime routes runtime activation/deactivation through the
+// team manager so config and RUNTIME state move together, after candidate
+// validation passed and before persisting m.ctx.Config.Teams.Active. Falls back
+// to config-only when no manager is wired (headless contexts).
+func (m *configMenu) activateTeamInRuntime(selected string) bool {
+	tm := teamManager(m.ctx)
+	if tm == nil {
+		return true
+	}
+	if selected == "" {
+		if err := tm.Deactivate(); err != nil {
+			m.flash("Cannot deactivate team: " + err.Error())
+			return false
+		}
+		return true
+	}
+	if err := tm.Activate(selected); err != nil {
+		m.flash("Cannot activate team " + selected + ": " + err.Error())
+		return false
+	}
+	return true
 }
 
 // openTeamDetail edits one team definition.
@@ -155,13 +299,15 @@ func (m *configMenu) openTeamDetail(name string) {
 	items := []tui.SelectorItem{
 		{Value: "description", Label: "Description", Description: orNone(def.Description), PreserveOrder: true},
 		{Value: "review", Label: "Review policy", Description: def.EffectiveReview(), PreserveOrder: true},
+		{Value: "delegation", Label: "Delegation", Description: inheritOrValueLabel(def.Delegation, config.TeamDelegationAgent), PreserveOrder: true},
 		{Value: "members", Label: "Members", Description: teamMembersSummary(def), PreserveOrder: true},
 		{Value: "workflow", Label: teamWorkflowRowLabel(def), Description: workflowRowDescription(def), PreserveOrder: true},
+		{Value: "defaults", Label: "Defaults", Description: teamDefaultsSummary(def), PreserveOrder: true},
 		{Value: "remove", Label: "Remove team", Description: name, PreserveOrder: true},
 	}
 	if def.EffectiveReview() == config.TeamReviewGated {
 		items = insertSelectorItem(items, 2, tui.SelectorItem{
-			Value: "gates", Label: "Gated triggers", Description: fmt.Sprintf("%s (quorum: %s)", strings.Join(def.ReviewGates.Triggers, ","), def.EffectiveQuorum()),
+			Value: "gates", Label: "Gated triggers", Description: fmt.Sprintf("%s (quorum: %s)", strings.Join(def.ReviewGates.Triggers, ","), def.EffectiveQuorum()), PreserveOrder: true,
 		})
 	}
 	m.selectPage("Edit team "+name+":", items, "", func(field string, ok bool) {
@@ -178,6 +324,10 @@ func (m *configMenu) openTeamDetail(name string) {
 			m.open(func() { m.openTeamReviewPolicy(name) })
 		case "gates":
 			m.open(func() { m.openTeamGates(name) })
+		case "delegation":
+			m.open(func() { m.openTeamDelegation(name) })
+		case "defaults":
+			m.open(func() { m.openTeamDefaults(name) })
 		case "members":
 			m.open(func() { m.openTeamMembers(name) })
 		case "workflow":
@@ -218,9 +368,19 @@ func (m *configMenu) promptTeamField(name, field string) {
 			m.back()
 			return
 		}
-		def.Description = strings.TrimSpace(value)
-		cfg.Teams.Definitions[name] = def
-		m.saveTeamsSection()
+		candidate, err := previewTeamDefinitionMutation(cfg, name, func(d *config.TeamDefinition) {
+			d.Description = strings.TrimSpace(value)
+		})
+		if err != nil {
+			m.flash("Invalid team config: " + err.Error())
+			m.renderCurrent()
+			return
+		}
+		if !m.persistTeamsCandidate(candidate) {
+			m.renderCurrent()
+			return
+		}
+		m.markActiveTeamDrift(name)
 		// Return to the (already-pushed) team detail page.
 		m.back()
 	})
@@ -231,33 +391,60 @@ func (m *configMenu) openTeamReviewPolicy(name string) {
 	m.current = func() { m.openTeamReviewPolicy(name) }
 	cfg := m.ctx.Config
 	def := cfg.Teams.Definitions[name]
-	items := []tui.SelectorItem{
-		{Value: config.TeamReviewOff, Label: "off", Description: "no reviewer"},
-		{Value: config.TeamReviewAgent, Label: "agent", Description: "main agent requests reviews"},
-		{Value: config.TeamReviewFramework, Label: "framework", Description: "review after every main turn"},
-		{Value: config.TeamReviewGated, Label: "gated", Description: "review only on defined triggers"},
-	}
-	m.selectPage("Review policy:", items, def.EffectiveReview(), func(v string, ok bool) {
-		if !ok {
-			m.back()
-			return
+	hasReviewers := len(def.Reviewers()) > 0
+	items := teamReviewPolicyItems(hasReviewers)
+	current := def.Review
+	if current == "" {
+		if hasReviewers {
+			current = def.EffectiveReview()
+		} else {
+			current = inheritClearValue
 		}
-		def.Review = v
-		cfg.Teams.Definitions[name] = def
-		m.saveTeamsSection()
-		// Return to the (already-pushed) team detail page.
-		m.back()
+	}
+	title := "Review policy:"
+	if hasReviewers {
+		title = "Review policy (switch reviewer roles to worker for off):"
+	}
+	m.selectPage(title, items, current, func(v string, ok bool) {
+		m.applyTeamReviewPolicyChoice(name, v, ok)
 	})
 }
 
-// openTeamGates edits gated triggers (comma list) and quorum.
+func (m *configMenu) applyTeamReviewPolicyChoice(name, v string, ok bool) {
+	if !ok {
+		m.back()
+		return
+	}
+	if v == inheritClearValue {
+		v = ""
+	}
+	candidate, err := previewTeamDefinitionMutation(m.ctx.Config, name, func(d *config.TeamDefinition) {
+		d.Review = v
+		if v == config.TeamReviewGated && len(d.ReviewGates.Triggers) == 0 {
+			d.ReviewGates.Triggers = []string{config.TeamTriggerTurnEnd}
+		}
+	})
+	if err != nil {
+		m.flash("Invalid team config: " + err.Error())
+		m.renderCurrent()
+		return
+	}
+	if !m.persistTeamsCandidate(candidate) {
+		m.renderCurrent()
+		return
+	}
+	m.markActiveTeamDrift(name)
+	// Return to the (already-pushed) team detail page.
+	m.back()
+}
+
+// openTeamGates edits gated triggers (multi-select) and quorum.
 func (m *configMenu) openTeamGates(name string) {
 	m.current = func() { m.openTeamGates(name) }
-	cfg := m.ctx.Config
-	def := cfg.Teams.Definitions[name]
+	def := m.ctx.Config.Teams.Definitions[name]
 	items := []tui.SelectorItem{
-		{Value: "triggers", Label: "Triggers", Description: strings.Join(def.ReviewGates.Triggers, ",")},
-		{Value: "quorum", Label: "Quorum", Description: def.EffectiveQuorum()},
+		{Value: "triggers", Label: "Triggers", Description: orNone(strings.Join(def.ReviewGates.Triggers, ",")), PreserveOrder: true},
+		{Value: "quorum", Label: "Quorum", Description: inheritOrValueLabel(def.ReviewGates.Quorum, config.TeamQuorumAll), PreserveOrder: true},
 	}
 	m.selectPage("Gated review:", items, "", func(v string, ok bool) {
 		if !ok {
@@ -266,32 +453,9 @@ func (m *configMenu) openTeamGates(name string) {
 		}
 		switch v {
 		case "triggers":
-			m.showPrompt("Triggers (comma-separated: turn_end,goal_complete,goal_turn,file_commit,run_complete):", strings.Join(def.ReviewGates.Triggers, ","), func(value string, ok bool) {
-				if !ok {
-					m.back()
-					return
-				}
-				def.ReviewGates.Triggers = splitTrim(value, ",")
-				cfg.Teams.Definitions[name] = def
-				m.saveTeamsSection()
-				// Return to the (already-pushed) team detail page.
-				m.back()
-			})
+			m.openGatedTriggersMultiSelect(name)
 		case "quorum":
-			m.selectPage("Quorum:", []tui.SelectorItem{
-				{Value: config.TeamQuorumAll, Label: "all", Description: "every reviewer must PASS"},
-				{Value: config.TeamQuorumAny, Label: "any", Description: "first PASS wins"},
-			}, def.EffectiveQuorum(), func(q string, ok bool) {
-				if !ok {
-					m.back()
-					return
-				}
-				def.ReviewGates.Quorum = q
-				cfg.Teams.Definitions[name] = def
-				m.saveTeamsSection()
-				// Return to the (already-pushed) team detail page.
-				m.back()
-			})
+			m.open(func() { m.openTeamQuorum(name) })
 		}
 	})
 }
@@ -440,15 +604,24 @@ func (m *configMenu) openMemberDetail(teamName, member string) {
 	})
 }
 
-// saveMember writes a member back, persists, and marks drift when the edited
-// team is active. Navigation is owned by callers so pages render at most once.
-func (m *configMenu) saveMember(teamName, member string, mem config.TeamMember) {
-	cfg := m.ctx.Config
-	def := cfg.Teams.Definitions[teamName]
-	setTeamMemberByName(&def, member, mem)
-	cfg.Teams.Definitions[teamName] = def
-	m.saveTeamsSection()
+// saveMember validates the edited team on a candidate DeepCopy BEFORE
+// persisting, then commits to m.ctx.Config and marks active-team drift.
+// Navigation is owned by callers so pages render at most once; returns false
+// (with flash, zero ConfigSaver writes, and m.ctx.Config untouched) on error.
+func (m *configMenu) saveMember(teamName, member string, mem config.TeamMember) bool {
+	candidate, err := previewTeamDefinitionMutation(m.ctx.Config, teamName, func(def *config.TeamDefinition) {
+		setTeamMemberByName(def, member, mem)
+		normalizeTeamReviewForMembers(def)
+	})
+	if err != nil {
+		m.flash("Invalid team config: " + err.Error())
+		return false
+	}
+	if !m.persistTeamsCandidate(candidate) {
+		return false
+	}
 	m.markActiveTeamDrift(teamName)
+	return true
 }
 
 // memberInheritedProvider resolves the provider a member inherits when its
@@ -474,64 +647,12 @@ func memberProviderRowHints(cfg *config.Config, mem config.TeamMember) (string, 
 	return valueHintRow(false, "", memberInheritedProvider(cfg, mem), "")
 }
 
-// teamMemberValidationProbe returns a candidate Config carrying only teamName's
-// definition plus cfg's Models/Providers so validation runs the real team rules
-// without failing on unrelated teams.
-func teamMemberValidationProbe(cfg *config.Config, teamName string, def config.TeamDefinition) *config.Config {
-	return &config.Config{
-		Models:    cfg.Models,
-		Providers: cfg.Providers,
-		Teams:     config.TeamsConfig{Definitions: map[string]config.TeamDefinition{teamName: def}},
-	}
-}
-
-func validationErrorLines(err error) []string {
-	if err == nil {
-		return nil
-	}
-	if ve, ok := err.(*internal.ValidationError); ok {
-		return ve.ErrList
-	}
-	return strings.Split(err.Error(), "\n")
-}
-
-// noNewValidationErrors reports whether candErr introduces zero new validation
-// messages relative to baseErr (pre-existing warnings on untouched fields never
-// block an edit, and no edit can introduce a new invalid save path).
-func noNewValidationErrors(baseErr, candErr error) bool {
-	if candErr == nil {
-		return true
-	}
-	remaining := make(map[string]int, len(validationErrorLines(baseErr)))
-	for _, msg := range validationErrorLines(baseErr) {
-		remaining[msg]++
-	}
-	for _, msg := range validationErrorLines(candErr) {
-		if remaining[msg] == 0 {
-			return false
-		}
-		remaining[msg]--
-	}
-	return true
-}
-
+// Member validation goes through previewTeamDefinitionMutation /
+// ValidateTeamsSection on a candidate DeepCopy (see saveMember).
 // saveMemberValidated pre-checks the edited member on a candidate DeepCopy via
-// Config.Validate: saves only when the edit introduces no new validation errors
-// compared with the pre-edit candidate. Does not render or navigate.
+// ValidateTeamsSection before persisting. Does not render or navigate.
 func (m *configMenu) saveMemberValidated(teamName, member string, mem config.TeamMember) bool {
-	cfg := m.ctx.Config
-	candidate := cfg.DeepCopy()
-	candDef := candidate.Teams.Definitions[teamName]
-	setTeamMemberByName(&candDef, member, mem)
-	baseDef := cfg.Teams.Definitions[teamName]
-	baseErr := teamMemberValidationProbe(candidate, teamName, baseDef).Validate()
-	candErr := teamMemberValidationProbe(candidate, teamName, candDef).Validate()
-	if !noNewValidationErrors(baseErr, candErr) {
-		m.flash("Invalid member settings: " + candErr.Error())
-		return false
-	}
-	m.saveMember(teamName, member, mem)
-	return true
+	return m.saveMember(teamName, member, mem)
 }
 
 // selectMemberProvider picks a provider override or (inherit) for one member.
@@ -667,8 +788,11 @@ func (m *configMenu) selectMemberMode(teamName, member string, mem config.TeamMe
 			v = ""
 		}
 		mem.Mode = v
-		m.saveMember(teamName, member, mem)
-		m.back()
+		if m.saveMember(teamName, member, mem) {
+			m.back()
+			return
+		}
+		m.renderCurrent()
 	})
 }
 
@@ -701,13 +825,16 @@ func (m *configMenu) selectMemberThinking(teamName, member string, mem config.Te
 			v = ""
 		}
 		mem.ThinkingLevel = v
-		m.saveMember(teamName, member, mem)
-		m.back()
+		if m.saveMember(teamName, member, mem) {
+			m.back()
+			return
+		}
+		m.renderCurrent()
 	})
 }
 
 // selectMemberRole picks the role tag; promoting to main demotes the
-// previous main to worker after the write (validation keeps exactly one).
+// previous main to worker on the candidate before validation and save.
 func (m *configMenu) selectMemberRole(teamName, member string, mem config.TeamMember) {
 	m.current = func() { m.selectMemberRole(teamName, member, mem) }
 	role := mem.Role
@@ -724,20 +851,31 @@ func (m *configMenu) selectMemberRole(teamName, member string, mem config.TeamMe
 			m.back()
 			return
 		}
-		if v == config.TeamRoleMain {
-			m.demoteExistingMain(teamName, member)
+		candidate, err := previewTeamDefinitionMutation(m.ctx.Config, teamName, func(def *config.TeamDefinition) {
+			if v == config.TeamRoleMain {
+				demoteMainInDefinition(def, member)
+			}
+			mem.Role = v
+			setTeamMemberByName(def, member, mem)
+			normalizeTeamReviewForMembers(def)
+		})
+		if err != nil {
+			m.flash("Invalid team config: " + err.Error())
+			m.renderCurrent()
+			return
 		}
-		mem.Role = v
-		m.saveMember(teamName, member, mem)
+		if !m.persistTeamsCandidate(candidate) {
+			m.renderCurrent()
+			return
+		}
+		m.markActiveTeamDrift(teamName)
 		m.back()
 	})
 }
 
-// demoteExistingMain sets any current main member (other than keepMember)
-// to worker, so promoting a new main keeps exactly one.
-func (m *configMenu) demoteExistingMain(teamName, keepMember string) {
-	cfg := m.ctx.Config
-	def := cfg.Teams.Definitions[teamName]
+// demoteMainInDefinition sets any current main member (other than keepMember)
+// to worker on def so promoting a new main keeps exactly one.
+func demoteMainInDefinition(def *config.TeamDefinition, keepMember string) {
 	members, err := def.ResolvedMembers()
 	if err != nil {
 		return
@@ -746,10 +884,21 @@ func (m *configMenu) demoteExistingMain(teamName, keepMember string) {
 		if rm.Member.Role == config.TeamRoleMain && rm.Name != keepMember {
 			demoted := rm.Member
 			demoted.Role = config.TeamRoleWorker
-			setTeamMemberByName(&def, rm.Name, demoted)
+			setTeamMemberByName(def, rm.Name, demoted)
 		}
 	}
-	cfg.Teams.Definitions[teamName] = def
+}
+
+// normalizeTeamReviewForMembers downgrades a review policy that requires
+// reviewers to off on candidate definitions that no longer have reviewers.
+func normalizeTeamReviewForMembers(def *config.TeamDefinition) {
+	if len(def.Reviewers()) > 0 {
+		return
+	}
+	switch def.Review {
+	case config.TeamReviewAgent, config.TeamReviewFramework, config.TeamReviewGated:
+		def.Review = config.TeamReviewOff
+	}
 }
 
 // addTeamMember prompts for a member name then opens its detail for editing.
@@ -773,42 +922,51 @@ func (m *configMenu) addTeamMember(teamName string) {
 			m.backOr(func() { m.openTeamMembers(teamName) })
 			return
 		}
-		// Shorthand teams upgrade to the canonical members map on first add
-		// (the shorthand only holds main+companion).
-		if len(def.Members) == 0 {
-			def.Members = map[string]config.TeamMember{}
-			if def.Main != nil {
-				main := *def.Main
-				main.Role = config.TeamRoleMain
-				def.Members["main"] = main
-				def.Main = nil
-			}
-			if def.Companion != nil {
-				comp := *def.Companion
-				comp.Role = config.TeamRoleReviewer
-				def.Members["companion"] = comp
-				def.Companion = nil
-			}
+		candidate, err := previewTeamDefinitionMutation(cfg, teamName, func(d *config.TeamDefinition) {
+			upgradeShorthandMembers(d)
+			defaultModel := defaultTeamMemberModel(cfg, *d)
+			d.Members[name] = config.TeamMember{Role: config.TeamRoleWorker, Model: defaultModel}
+		})
+		if err != nil {
+			m.flash("Invalid team config: " + err.Error())
+			m.renderCurrent()
+			return
 		}
-		def.Members[name] = config.TeamMember{Role: config.TeamRoleWorker}
-		cfg.Teams.Definitions[teamName] = def
-		m.saveTeamsSection()
+		if !m.persistTeamsCandidate(candidate) {
+			m.renderCurrent()
+			return
+		}
+		m.markActiveTeamDrift(teamName)
 		m.replace(func() { m.openMemberDetail(teamName, name) })
 	})
 }
 
-// confirmRemoveMember deletes a member after confirmation; removing the last
-// main is refused (validation would reject the team).
-func (m *configMenu) confirmRemoveMember(teamName, member string) {
-	m.current = func() { m.confirmRemoveMember(teamName, member) }
-	cfg := m.ctx.Config
-	def := cfg.Teams.Definitions[teamName]
-	mem, _ := teamMemberByName(def, member)
-	if mem.Role == config.TeamRoleMain {
-		m.flash("Cannot remove the main member — promote another member to main first")
-		m.backOr(func() { m.openTeamMembers(teamName) })
+// upgradeShorthandMembers converts main/companion shorthand to the canonical
+// Members map on a candidate definition (no-op when already canonical).
+func upgradeShorthandMembers(def *config.TeamDefinition) {
+	if len(def.Members) > 0 {
 		return
 	}
+	def.Members = map[string]config.TeamMember{}
+	if def.Main != nil {
+		main := *def.Main
+		main.Role = config.TeamRoleMain
+		def.Members["main"] = main
+		def.Main = nil
+	}
+	if def.Companion != nil {
+		comp := *def.Companion
+		comp.Role = config.TeamRoleReviewer
+		def.Members["companion"] = comp
+		def.Companion = nil
+	}
+}
+
+// confirmRemoveMember asks for confirmation before deleting a member. Last-main
+// removal is refused by ValidateTeamsSection on the candidate preview (so the
+// confirm prompt and its Cancel/Esc navigation round-trip stay intact).
+func (m *configMenu) confirmRemoveMember(teamName, member string) {
+	m.current = func() { m.confirmRemoveMember(teamName, member) }
 	items := []tui.SelectorItem{
 		{Value: "yes", Label: "Remove " + member},
 		{Value: "no", Label: "Cancel"},
@@ -818,9 +976,20 @@ func (m *configMenu) confirmRemoveMember(teamName, member string) {
 			m.back()
 			return
 		}
-		removeTeamMemberByName(&def, member)
-		cfg.Teams.Definitions[teamName] = def
-		m.saveTeamsSection()
+		candidate, err := previewTeamDefinitionMutation(m.ctx.Config, teamName, func(d *config.TeamDefinition) {
+			removeTeamMemberByName(d, member)
+			normalizeTeamReviewForMembers(d)
+		})
+		if err != nil {
+			m.flash("Invalid team config: " + err.Error())
+			m.renderCurrent()
+			return
+		}
+		if !m.persistTeamsCandidate(candidate) {
+			m.renderCurrent()
+			return
+		}
+		m.markActiveTeamDrift(teamName)
 		// Skip the deleted member's detail frame without rendering it, then
 		// pop back to the members list one level up.
 		if len(m.history) > 0 {
@@ -835,7 +1004,6 @@ func (m *configMenu) confirmRemoveMember(teamName, member string) {
 // selector's delete action always has the expected confirm/remove behavior.
 func (m *configMenu) confirmRemoveTeam(name string) {
 	m.current = func() { m.confirmRemoveTeam(name) }
-	cfg := m.ctx.Config
 	items := []tui.SelectorItem{
 		{Value: "yes", Label: "Remove " + name},
 		{Value: "no", Label: "Cancel"},
@@ -845,14 +1013,47 @@ func (m *configMenu) confirmRemoveTeam(name string) {
 			m.backOr(func() { m.openTeamDetail(name) })
 			return
 		}
-		delete(cfg.Teams.Definitions, name)
-		if cfg.Teams.Active == name {
-			cfg.Teams.Active = ""
-			m.saveTeamsActive()
-		}
-		m.saveTeamsSection()
-		m.backToPage(m.openTeams)
+		m.applyConfirmedTeamRemoval(name)
 	})
+}
+
+func (m *configMenu) applyConfirmedTeamRemoval(name string) {
+	candidate, err := previewTeamsMutation(m.ctx.Config, func(tc *config.TeamsConfig) error {
+		delete(tc.Definitions, name)
+		if tc.Active == name {
+			tc.Active = ""
+		}
+		return nil
+	})
+	if err != nil {
+		m.flash("Invalid team config: " + err.Error())
+		m.renderCurrent()
+		return
+	}
+	if !m.persistRemovedTeam(candidate) {
+		m.renderCurrent()
+		return
+	}
+	m.backToPage(m.openTeams)
+}
+
+func (m *configMenu) persistRemovedTeam(candidate *config.Config) bool {
+	prevActive := m.ctx.Config.Teams.Active
+	if m.ctx.ConfigSaver != nil {
+		if err := m.ctx.ConfigSaver.SaveHomeFieldValue([]string{"teams"}, candidate.Teams); err != nil {
+			m.flash("Failed to save config: " + err.Error())
+			return false
+		}
+		if candidate.Teams.Active != prevActive {
+			if err := m.ctx.ConfigSaver.SaveLocalFieldValue([]string{"teams", "active"}, candidate.Teams.Active); err != nil {
+				m.flash("Failed to save active team clear: " + err.Error())
+				m.ctx.Config.Teams = candidate.Teams
+				return false
+			}
+		}
+	}
+	m.ctx.Config.Teams = candidate.Teams
+	return true
 }
 
 // addTeamWizard creates a team: name → main model → review policy → reviewer
@@ -944,8 +1145,19 @@ func (m *configMenu) wizardSave(teamName, mainModel, policy, reviewerModel strin
 	if policy == config.TeamReviewGated {
 		def.ReviewGates = config.TeamReviewGates{Triggers: []string{config.TeamTriggerGoalComplete}}
 	}
-	cfg.Teams.Definitions[teamName] = def
-	m.saveTeamsSection()
+	candidate, err := previewTeamsMutation(cfg, func(tc *config.TeamsConfig) error {
+		tc.Definitions[teamName] = def
+		return nil
+	})
+	if err != nil {
+		m.flash("Invalid team config: " + err.Error())
+		m.renderCurrent()
+		return
+	}
+	if !m.persistTeamsCandidate(candidate) {
+		m.renderCurrent()
+		return
+	}
 	// Land on a clean Teams-list-rooted stack so Esc from the post-save
 	// workflow prompt / team detail never bounces back into wizard steps.
 	m.history = nil

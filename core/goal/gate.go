@@ -206,11 +206,39 @@ type completionDecision struct {
 	err     error
 }
 
+// CompletionReviewInput describes a claimed model goal completion for team review.
+type CompletionReviewInput struct {
+	GoalID    string
+	Objective string
+	Criterion string
+	Evidence  string
+}
+
+// CompletionReviewFunc reviews a model completion claim before the done-gate
+// challenge. pass=false rejects completion like a judge FAIL; err aborts the
+// completion attempt without closing the goal (e.g. cancellation).
+type CompletionReviewFunc func(ctx context.Context, in CompletionReviewInput) (pass bool, rationale string, err error)
+
+// SetCompletionReviewFunc installs (or clears with nil) the pre-gate completion reviewer.
+func (m *GoalMode) SetCompletionReviewFunc(fn CompletionReviewFunc) {
+	m.mu.Lock()
+	m.completionReviewFn = fn
+	m.mu.Unlock()
+}
+
 // RequestComplete attempts to complete the active goal under the configured
 // done-gate, machine verification (verify command), and judge. The slow
 // verification steps run WITHOUT holding the mode lock; the goal is only
 // closed afterwards, and only if its state did not change meanwhile.
 func (m *GoalMode) RequestComplete(ctx context.Context, input GoalReasonInput, actor GoalActor) (CompleteResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if early, err := m.preCompleteTeamReview(ctx, input, actor); err != nil {
+		return CompleteResult{}, err
+	} else if early != nil {
+		return *early, nil
+	}
 	decision := m.beginCompletion(input, actor)
 	if decision.err != nil {
 		return CompleteResult{}, decision.err
@@ -235,6 +263,40 @@ func (m *GoalMode) RequestComplete(ctx context.Context, input GoalReasonInput, a
 	res := m.failCompletion(decision, failure)
 	res.Verification = evidence
 	return res, nil
+}
+
+func (m *GoalMode) preCompleteTeamReview(ctx context.Context, input GoalReasonInput, actor GoalActor) (*CompleteResult, error) {
+	if actor != GoalActorModel || input.Reason == nil || strings.TrimSpace(*input.Reason) == "" {
+		return nil, nil
+	}
+	m.mu.Lock()
+	fn := m.completionReviewFn
+	state := m.state
+	if fn == nil || state == nil || state.status != GoalActive {
+		m.mu.Unlock()
+		return nil, nil
+	}
+	in := CompletionReviewInput{GoalID: state.goalID, Objective: state.objective, Evidence: strings.TrimSpace(*input.Reason)}
+	if state.completionCriterion != nil {
+		in.Criterion = *state.completionCriterion
+	}
+	m.mu.Unlock()
+
+	pass, rationale, err := fn(ctx, in)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if pass {
+		return nil, nil
+	}
+	if strings.TrimSpace(rationale) == "" {
+		rationale = "Team review requested changes without additional rationale."
+	}
+	res := m.failCompletion(completionDecision{}, &VerifyFailure{Kind: "team_review", Detail: rationale})
+	return &res, nil
 }
 
 // beginCompletion performs the fast, locked part of RequestComplete: no-goal
@@ -512,6 +574,8 @@ func BuildVerifyFailureMessage(result CompleteResult) string {
 			formatMs(f.DurationMs), formatMs(f.TimeoutMs)))
 	case f.Kind == "command":
 		b.WriteString("The recorded verify command FAILED (exit non-zero). Output tail:\n")
+	case f.Kind == "team_review":
+		b.WriteString("Team review REJECTED the completion (review: gated, trigger goal_complete). Reviewer findings:\n")
 	default:
 		b.WriteString("The completion judge REJECTED the evidence. Rationale:\n")
 	}

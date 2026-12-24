@@ -5,16 +5,22 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
+	"github.com/pijalu/goa/core/goal"
 	"github.com/pijalu/goa/core/team"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/event"
+	gorole "github.com/pijalu/goa/internal/role"
 	"github.com/pijalu/goa/multiagent"
 )
 
@@ -29,6 +35,10 @@ type teamSessionController struct {
 	cfg *config.Config
 	pm  core.ProviderManager
 	am  *core.AgentManager
+
+	// goalMode optionally receives session-only defaults.turn_budget overrides
+	// while a team governs the session (never persisted to goals.default_turn_budget).
+	goalMode *goal.GoalMode
 
 	// cfgFn optionally supplies the current config (live-config seam for
 	// Micro-goal 6); nil falls back to cfg.
@@ -105,6 +115,21 @@ func (c *teamSessionController) currentLocked() (string, string) {
 		return cfg.ActiveProvider, cfg.ActiveModel
 	}
 	return "", ""
+}
+
+// SessionTurnBudget returns the session-only new-goal turn budget override.
+func (c *teamSessionController) SessionTurnBudget() int {
+	if c.goalMode == nil {
+		return 0
+	}
+	return c.goalMode.SessionTurnBudget()
+}
+
+// SetSessionTurnBudget sets (or clears with 0) the session-only turn budget override.
+func (c *teamSessionController) SetSessionTurnBudget(n int) {
+	if c.goalMode != nil {
+		c.goalMode.SetSessionTurnBudget(n)
+	}
 }
 
 func (c *teamSessionController) CurrentMode() internal.ModeState {
@@ -238,12 +263,22 @@ type teamReviewController struct {
 	am   *core.AgentManager
 	orch *multiagent.ForegroundOrchestrator
 
-	mu            sync.Mutex
-	policy        string   // last applied policy (distinguishes gated from framework, which share WorkflowCompanionMinor until MG5)
-	gatedTriggers []string // triggers of last applied gated policy, reported by CurrentReview
+	pool              *multiagent.AgentPool
+	projectDir        string
+	requestReviewTool *multiagent.RequestReviewTool
+	teamDefFn         func() (config.TeamDefinition, bool)
+	gitHeadFn         func(ctx context.Context, dir string) string
+
+	mu             sync.Mutex
+	gatedTriggers  []string // triggers of last applied gated policy, reported by CurrentReview
+	lastTeamDef    config.TeamDefinition
+	lastTeamDefSet bool
 }
 
 func (r *teamReviewController) ApplyReview(policy string, triggers []string) error {
+	r.mu.Lock()
+	r.lastTeamDefSet = false
+	r.mu.Unlock()
 	def := config.TeamDefinition{
 		Review:      policy,
 		ReviewGates: config.TeamReviewGates{Triggers: append([]string(nil), triggers...)},
@@ -254,7 +289,25 @@ func (r *teamReviewController) ApplyReview(policy string, triggers []string) err
 // ApplyReviewDefinition implements team.DefinitionReviewController so the
 // full team definition (including ReviewGates quorum) reaches applyGated.
 func (r *teamReviewController) ApplyReviewDefinition(def config.TeamDefinition) error {
+	r.mu.Lock()
+	r.lastTeamDef = def
+	r.lastTeamDefSet = true
+	r.mu.Unlock()
 	return r.applyDefinition(def)
+}
+
+// CurrentReviewDefinition lets TeamManager snapshot the full applied team
+// definition (quorum, reviewers, gates) so restore re-applies the exact policy.
+func (r *teamReviewController) CurrentReviewDefinition() (config.TeamDefinition, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastTeamDef, r.lastTeamDefSet
+}
+
+func (r *teamReviewController) setRequestReviewOverride(fn func(ctx context.Context, content string) (string, error)) {
+	if r.requestReviewTool != nil {
+		r.requestReviewTool.SetTeamReviewFunc(fn)
+	}
 }
 
 func (r *teamReviewController) applyDefinition(def config.TeamDefinition) error {
@@ -264,24 +317,30 @@ func (r *teamReviewController) applyDefinition(def config.TeamDefinition) error 
 	}
 	switch policy {
 	case team.ReviewApplyAgent:
-		return r.applySessionReviewPolicy(team.ReviewApplyAgent, multiagent.WorkflowAgentDriven, true)
+		if len(def.Reviewers()) > 0 {
+			r.setRequestReviewOverride(r.runTeamRequestReview)
+		} else {
+			r.setRequestReviewOverride(nil)
+		}
+		return r.applySessionReviewPolicy(multiagent.WorkflowAgentDriven, true)
 	case team.ReviewApplyFramework:
-		// Framework review runs WorkflowCompanionMinor (AfterMainTurn runs
-		// the pool "companion" role directly via renderCompanionPrompt); it
-		// needs neither agent-driven autonomy nor the main-agent review prompt.
-		return r.applySessionReviewPolicy(team.ReviewApplyFramework, multiagent.WorkflowCompanionMinor, false)
+		r.setRequestReviewOverride(nil)
+		return r.applySessionReviewPolicy(multiagent.WorkflowCompanionMinor, false)
 	case team.ReviewApplyGated:
+		r.setRequestReviewOverride(nil)
 		return r.applyGated(def)
 	case team.ReviewApplyOff:
-		return r.applySessionReviewPolicy(team.ReviewApplyOff, multiagent.WorkflowInactive, false)
+		r.setRequestReviewOverride(nil)
+		return r.applySessionReviewPolicy(multiagent.WorkflowInactive, false)
 	default:
 		return fmt.Errorf("unknown review policy %q", policy)
 	}
 }
 
-func (r *teamReviewController) applySessionReviewPolicy(policy string, mode multiagent.WorkflowMode, agentDriven bool) error {
-	r.setReviewState(policy, nil)
+func (r *teamReviewController) applySessionReviewPolicy(mode multiagent.WorkflowMode, agentDriven bool) error {
+	r.setGatedTriggers(nil)
 	if r.orch != nil {
+		r.orch.SetReviewGate(nil)
 		r.orch.SetMode(mode)
 	}
 	if r.am == nil {
@@ -293,15 +352,32 @@ func (r *teamReviewController) applySessionReviewPolicy(policy string, mode mult
 	return r.am.InjectCompanionReview(agentDriven)
 }
 
-// applyGated applies the gated review policy session-only.
-// Micro-goal 5 replaces this body with the real gated trigger/quorum runtime
-// (reading def.ReviewGates.Triggers and def.EffectiveQuorum()) without
-// changing ApplyReview or TeamManager snapshot/persistence handling.
+// applyGated applies the gated review policy session-only, attaching a real
+// ReviewGate (configured triggers, reviewers, quorum) to WorkflowCompanionGated.
 func (r *teamReviewController) applyGated(def config.TeamDefinition) error {
 	triggers := append([]string(nil), def.ReviewGates.Triggers...)
-	r.setReviewState(team.ReviewApplyGated, triggers)
+	if len(triggers) == 0 {
+		triggers = []string{config.TeamTriggerTurnEnd}
+	}
+	r.setGatedTriggers(triggers)
+	roles := reviewerRoleNames(def)
+	gate := &multiagent.ReviewGate{
+		Triggers:  triggers,
+		Quorum:    def.EffectiveQuorum(),
+		Reviewers: roles,
+		RunFn:     r.runGatedReviewer,
+		Deliver:   func(ctx context.Context, res multiagent.ReviewRoundResult) { r.deliverGatedResult(ctx, res) },
+	}
+	if slices.Contains(triggers, config.TeamTriggerFileCommit) && r.projectDir != "" {
+		headFn := r.gitHeadFn
+		if headFn == nil {
+			headFn = defaultGitHEAD
+		}
+		gate.SeedGitHEAD(headFn(context.Background(), r.projectDir))
+	}
 	if r.orch != nil {
-		r.orch.SetMode(multiagent.WorkflowCompanionMinor)
+		r.orch.SetReviewGate(gate)
+		r.orch.SetMode(multiagent.WorkflowCompanionGated)
 	}
 	if r.am == nil {
 		return nil
@@ -312,16 +388,78 @@ func (r *teamReviewController) applyGated(def config.TeamDefinition) error {
 	return r.am.InjectCompanionReview(false)
 }
 
-func (r *teamReviewController) setReviewState(policy string, triggers []string) {
+func reviewerRoleNames(def config.TeamDefinition) []string {
+	var roles []string
+	for _, rm := range def.Reviewers() {
+		roles = append(roles, rm.Name)
+	}
+	if len(roles) == 0 {
+		roles = []string{gorole.Companion}
+	}
+	return roles
+}
+
+func (r *teamReviewController) runGatedReviewer(ctx context.Context, reviewer string) (string, error) {
+	sig, _ := multiagent.TriggerSignalFromContext(ctx)
+	return multiagent.RunRoleReview(ctx, r.pool, r.orch, reviewer, buildGatedReviewPrompt(sig))
+}
+
+// deliverGatedResult mirrors minor review's channel: silent on pass/cancel,
+// consolidated findings via append-only bus feedback on changes requested.
+func (r *teamReviewController) deliverGatedResult(ctx context.Context, res multiagent.ReviewRoundResult) {
+	if ctx == nil || ctx.Err() != nil || res.Err != nil || res.Pass || strings.TrimSpace(res.Feedback) == "" {
+		return
+	}
+	if r.orch == nil {
+		return
+	}
+	if err := r.orch.DeliverReviewFeedback(ctx, res.Feedback); err != nil && !errors.Is(err, context.Canceled) {
+		log.Printf("team gated review feedback delivery: %v", err)
+	}
+}
+
+func (r *teamReviewController) currentTeamDef() (config.TeamDefinition, bool) {
+	if r.teamDefFn != nil {
+		if def, ok := r.teamDefFn(); ok {
+			return def, true
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.policy = policy
+	return r.lastTeamDef, r.lastTeamDefSet
+}
+
+// runTeamRequestReview is the request_review TeamReviewFunc override while a
+// team with review: agent and reviewers is active. Returns text as tool result.
+func (r *teamReviewController) runTeamRequestReview(ctx context.Context, content string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	def, ok := r.currentTeamDef()
+	roles := reviewerRoleNames(def)
+	quorum := config.TeamQuorumAll
+	if ok {
+		quorum = def.EffectiveQuorum()
+	}
+	res := multiagent.RunQuorumReview(ctx, roles, quorum, func(rctx context.Context, role string) (string, error) {
+		return multiagent.RunRoleReview(rctx, r.pool, r.orch, role, content)
+	})
+	if res.Err != nil {
+		return "", res.Err
+	}
+	if res.Pass {
+		return "Team review quorum approved (no changes requested).", nil
+	}
+	return res.Feedback, nil
+}
+
+func (r *teamReviewController) setGatedTriggers(triggers []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.gatedTriggers = append([]string(nil), triggers...)
 }
 
 func (r *teamReviewController) CurrentReview() (string, []string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.orch == nil {
 		return "", nil
 	}
@@ -329,10 +467,11 @@ func (r *teamReviewController) CurrentReview() (string, []string) {
 	case multiagent.WorkflowAgentDriven:
 		return team.ReviewApplyAgent, nil
 	case multiagent.WorkflowCompanionMinor:
-		if r.policy == team.ReviewApplyGated {
-			return team.ReviewApplyGated, append([]string(nil), r.gatedTriggers...)
-		}
 		return team.ReviewApplyFramework, nil
+	case multiagent.WorkflowCompanionGated:
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return team.ReviewApplyGated, append([]string(nil), r.gatedTriggers...)
 	default:
 		return "", nil
 	}
@@ -435,13 +574,40 @@ func teamChangeAnnouncement(effective, reason string) string {
 // newTeamManager constructs the TeamManager and its adapters (TEAMS-PLAN
 // Phase 2 step 13). Nil pool/orchestrator/agentMgr are tolerated for
 // headless construction; activation then reduces to config-level switches.
-func newTeamManager(cfg *config.Config, pm core.ProviderManager, agentMgr *core.AgentManager, pool *multiagent.AgentPool, orch *multiagent.ForegroundOrchestrator, modeRegistry *core.ModeRegistry, emitLog func(string, map[string]any)) *team.Manager {
+func newTeamManager(cfg *config.Config, pm core.ProviderManager, agentMgr *core.AgentManager, pool *multiagent.AgentPool, orch *multiagent.ForegroundOrchestrator, modeRegistry *core.ModeRegistry, emitLog func(string, map[string]any), configure ...func(*teamSessionController, *teamReviewController)) *team.Manager {
+	rc := &teamReviewController{am: agentMgr, orch: orch, pool: pool}
+	sc := &teamSessionController{cfg: cfg, pm: pm, am: agentMgr}
+	for _, fn := range configure {
+		if fn != nil {
+			fn(sc, rc)
+		}
+	}
 	return team.NewManager(
 		cfg,
-		&teamSessionController{cfg: cfg, pm: pm, am: agentMgr},
+		sc,
 		&teamPoolConfigurer{pool: pool},
-		&teamReviewController{am: agentMgr, orch: orch},
+		rc,
 		&teamMemberApplier{cfg: cfg, modeRegistry: modeRegistry},
 		emitLog,
 	)
+}
+
+// appTeamManagerConfigure builds the teamManager configure option for
+// assembleSubsystems without nesting closures inside the subsystems literal
+// (keeps assembleSubsystems cognitive complexity low). tmFn supplies the
+// constructed *team.Manager once assembly completes.
+func appTeamManagerConfigure(goalManager *core.GoalManager, projectDir string, requestReviewTool *multiagent.RequestReviewTool, tmFn func() *team.Manager) func(*teamSessionController, *teamReviewController) {
+	return func(sc *teamSessionController, rc *teamReviewController) {
+		if goalManager != nil {
+			sc.goalMode = goalManager.Mode
+		}
+		rc.projectDir = projectDir
+		rc.requestReviewTool = requestReviewTool
+		rc.teamDefFn = func() (config.TeamDefinition, bool) {
+			if tm := tmFn(); tm != nil {
+				return tm.EffectiveDefinition()
+			}
+			return config.TeamDefinition{}, false
+		}
+	}
 }

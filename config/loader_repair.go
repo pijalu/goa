@@ -42,8 +42,13 @@ func (cl *CascadeLoader) RepairLayerFile(path string) (string, error) {
 	if root == nil {
 		root = emptyMappingDocument()
 		changed = true
-	} else if repairStallNodes(root, path, report) {
-		changed = true
+	} else {
+		if repairStallNodes(root, path, report) {
+			changed = true
+		}
+		if repairTeamNodes(root, path, report) {
+			changed = true
+		}
 	}
 
 	out, err := yaml.Marshal(root)

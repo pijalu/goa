@@ -134,7 +134,7 @@ func (am *AgentManager) handleTypedEvent(event agentic.OutputEvent) {
 			am.turnRecorder.MarkContextReset()
 		}
 	case agentic.EventEnd:
-		am.finalizeTurn()
+		am.finalizeTurn(event)
 	}
 }
 
@@ -251,7 +251,7 @@ func (am *AgentManager) handleContextStatsEvent(event agentic.OutputEvent) {
 	)
 }
 
-func (am *AgentManager) finalizeTurn() {
+func (am *AgentManager) finalizeTurn(ev agentic.OutputEvent) {
 	am.mu.Lock()
 	agent := am.activeAgent
 	am.mu.Unlock()
@@ -268,6 +268,7 @@ func (am *AgentManager) finalizeTurn() {
 	am.companionBuf.Reset()
 
 	am.companion.RunPostTurn(mainOutput, am.emitFlash)
+	am.emitTurnReviewSignal(ev, mainOutput)
 }
 
 func (am *AgentManager) logEvent(event agentic.OutputEvent) {

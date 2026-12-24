@@ -15,8 +15,9 @@ import (
 
 // Workflow editor UI (/config → Teams → <team> → Workflow (N stages)).
 // All saves go through saveTeamWorkflowCandidate, which validates a candidate
-// DeepCopy (Config.Validate + TeamDefinition.ValidateWorkflow) BEFORE touching
-// live config or calling saveTeamsSection, so invalid workflows never reach disk.
+// DeepCopy (config.ValidateTeamsSection + TeamDefinition.ValidateWorkflow) BEFORE
+// touching live config or calling any ConfigSaver method, so invalid workflows
+// never reach disk.
 // loop_back_to stores the EARLIER stage's member name (config.TeamWorkflowStage.LoopBackTo).
 
 const noLoopOptionValue = "__none__"
@@ -105,20 +106,17 @@ func (m *configMenu) saveTeamWorkflowCandidate(teamName string, stages []config.
 		m.flash("Invalid workflow: " + err.Error())
 		return false
 	}
-	candidate := cfg.DeepCopy()
-	if candidate.Teams.Definitions == nil {
-		candidate.Teams.Definitions = map[string]config.TeamDefinition{}
-	}
-	candidate.Teams.Definitions[teamName] = candDef
-	if err := candidate.Validate(); err != nil {
+	candidate, err := previewTeamsMutation(cfg, func(tc *config.TeamsConfig) error {
+		tc.Definitions[teamName] = candDef
+		return nil
+	})
+	if err != nil {
 		m.flash("Invalid workflow: " + err.Error())
 		return false
 	}
-	if cfg.Teams.Definitions == nil {
-		cfg.Teams.Definitions = map[string]config.TeamDefinition{}
+	if !m.persistTeamsCandidate(candidate) {
+		return false
 	}
-	cfg.Teams.Definitions[teamName] = candDef
-	m.saveTeamsSection()
 	m.markActiveTeamDrift(teamName)
 	return true
 }

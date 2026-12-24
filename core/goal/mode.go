@@ -83,7 +83,10 @@ type GoalMode struct {
 	maxVerifyFailures int
 	// defaultTurnBudget, when > 0, gives every newly created goal a hard
 	// turn ceiling unless one is set explicitly later.
-	defaultTurnBudget int
+	defaultTurnBudget  int
+	sessionTurnBudget  int
+	teamBudgetFn       func(teamName string) int
+	completionReviewFn CompletionReviewFunc
 }
 
 // NamePool returns the set of friendly names already in use, so newly created
@@ -156,10 +159,17 @@ func (m *GoalMode) SetMaxVerifyFailures(n int) { m.maxVerifyFailures = n }
 
 // SetDefaultTurnBudget gives newly created goals a hard turn ceiling when
 // n > 0; 0 means no implicit budget.
-func (m *GoalMode) SetDefaultTurnBudget(n int) { m.defaultTurnBudget = n }
+func (m *GoalMode) SetDefaultTurnBudget(n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.defaultTurnBudget = n
+}
 
 // CreateGoal creates a new active goal.
 func (m *GoalMode) CreateGoal(input CreateGoalInput, actor GoalActor) (GoalSnapshot, error) {
+	// Resolve any bound-team budget before taking m.mu: teamBudgetFn may acquire
+	// team.Manager.mu, and lock order is always team.Manager.mu -> GoalMode.mu.
+	teamBudget := m.teamBudgetFor(strings.TrimSpace(input.Team))
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	objective := strings.TrimSpace(input.Objective)
@@ -204,8 +214,7 @@ func (m *GoalMode) CreateGoal(input CreateGoalInput, actor GoalActor) (GoalSnaps
 		name = internal.FriendlyNameUnique(m.queuedGoalNames())
 	}
 	budgetLimits := GoalBudgetLimits{}
-	if m.defaultTurnBudget > 0 {
-		budget := m.defaultTurnBudget
+	if budget := m.resolveNewGoalTurnBudgetLocked(strings.TrimSpace(input.Team), teamBudget); budget > 0 {
 		budgetLimits.TurnBudget = &budget
 	}
 	state := &goalStage{

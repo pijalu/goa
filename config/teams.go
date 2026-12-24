@@ -383,14 +383,40 @@ func validateWorkflowStage(ve *internal.ValidationError, sp string, s TeamWorkfl
 	}
 }
 
-// validateTeams enforces TEAMS.md §3.5 rules 1–10.
-func (c *Config) validateTeams(ve *internal.ValidationError) {
-	tc := c.Teams
-	if tc.Active != "" {
-		if _, ok := tc.Definitions[tc.Active]; !ok {
-			ve.Add(fmt.Sprintf("teams.active: team %q not defined in teams.definitions", tc.Active))
-		}
+// ValidateTeamsSection runs the team-section validation rules used by
+// Config.Validate against c and returns an *internal.ValidationError when
+// any team rule fails (nil when the teams section is valid). Keeping a single
+// implementation guarantees menu validate-before-save, config set previews,
+// and loader recovery validate the exact same contract without being blocked
+// by unrelated non-team settings.
+func ValidateTeamsSection(c *Config) error {
+	var ve internal.ValidationError
+	c.validateTeams(&ve)
+	if ve.HasErrors() {
+		return &ve
 	}
+	return nil
+}
+
+// appendTeamValidation merges ValidateTeamsSection's result into ve so
+// Config.Validate delegates to the single exported team validation entry.
+func appendTeamValidation(ve *internal.ValidationError, err error) {
+	if err == nil {
+		return
+	}
+	var tve *internal.ValidationError
+	if errors.As(err, &tve) {
+		for _, msg := range tve.ErrList {
+			ve.Add(msg)
+		}
+		return
+	}
+	ve.Add(err.Error())
+}
+
+// teamValidationCatalogs builds the model/provider lookup sets shared by
+// whole-section and single-definition team validation.
+func (c *Config) teamValidationCatalogs() (bool, map[string]struct{}, map[string]struct{}) {
 	// When no models are configured at all (early bootstrap), skip model
 	// existence checks so an empty embedded config validates cleanly —
 	// mirrors validateOrchestrator.
@@ -403,8 +429,39 @@ func (c *Config) validateTeams(ve *internal.ValidationError) {
 	for _, p := range c.Providers {
 		knownProviders[p.ID] = struct{}{}
 	}
+	return skipModelCheck, knownModels, knownProviders
+}
+
+// validateSingleTeamDefinition validates one named definition against c's
+// model/provider catalog, returning nil when that team is valid.
+func (c *Config) validateSingleTeamDefinition(name string, def TeamDefinition) error {
+	var ve internal.ValidationError
+	skipModelCheck, knownModels, knownProviders := c.teamValidationCatalogs()
+	c.validateTeamDefinition(&ve, name, def, skipModelCheck, knownModels, knownProviders)
+	if ve.HasErrors() {
+		return &ve
+	}
+	return nil
+}
+
+// validateTeams enforces TEAMS.md §3.5 rules 1–10.
+func (c *Config) validateTeams(ve *internal.ValidationError) {
+	tc := c.Teams
+	if tc.Active != "" {
+		if _, ok := tc.Definitions[tc.Active]; !ok {
+			ve.Add(fmt.Sprintf("teams.active: team %q not defined in teams.definitions", tc.Active))
+		}
+	}
+	skipModelCheck, knownModels, knownProviders := c.teamValidationCatalogs()
 	for name, def := range tc.Definitions {
 		c.validateTeamDefinition(ve, name, def, skipModelCheck, knownModels, knownProviders)
+	}
+}
+
+// validateTeamDefaults checks the defaults block (turn_budget >= 0).
+func validateTeamDefaults(ve *internal.ValidationError, prefix string, def TeamDefinition) {
+	if def.Defaults.TurnBudget < 0 {
+		ve.Add(fmt.Sprintf("%s.defaults.turn_budget: must be >= 0 (got %d)", prefix, def.Defaults.TurnBudget))
 	}
 }
 
@@ -420,6 +477,7 @@ func (c *Config) validateTeamDefinition(ve *internal.ValidationError, name strin
 		return
 	}
 	validateTeamReview(ve, prefix, def)
+	validateTeamDefaults(ve, prefix, def)
 	c.validateTeamMembers(ve, prefix, members, skipModelCheck, knownModels, knownProviders)
 	validateTeamWorkflow(ve, prefix, def, members)
 }

@@ -105,7 +105,19 @@ func wireInteractiveCallbacks(ctx *core.Context, subs *subsystems, app *App) {
 	// selector — show on the command loop via ShowConfirmMulti's overlay,
 	// deliver on app.apply so callbacks re-enter command-loop state safely.
 	ctx.ConfirmMultiFunc = func(title, body string, options []tui.ConfirmOption, defaultID string, allowCancel bool, onDone func(tui.MultiConfirmResult)) {
-		ch, _ := subs.tuiEngine.ShowConfirmMulti(title, body, options, defaultID, allowCancel)
+		// Hide any prior selector/overlay on the command loop before showing the
+		// multi-select card so overlayStack depth never exceeds 1 (MG1 rule).
+		var ch <-chan tui.MultiConfirmResult
+		if subs.tuiEngine != nil {
+			subs.tuiEngine.ApplySync(func() {
+				subs.tuiEngine.HideAllOverlaysSync()
+				ch, _ = subs.tuiEngine.ShowConfirmMulti(title, body, options, defaultID, allowCancel)
+			})
+		} else {
+			cancelled := make(chan tui.MultiConfirmResult, 1)
+			cancelled <- tui.MultiConfirmResult{Cancelled: true}
+			ch = cancelled
+		}
 		go func() {
 			res := <-ch
 			if onDone != nil {

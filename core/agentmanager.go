@@ -78,6 +78,11 @@ type AgentManager struct {
 	projectDir         string
 	confirmTool        func(ctx context.Context, toolName, input string) (bool, error)
 
+	turnReviewHook func(ctx context.Context, ev TurnReviewEvent)
+	reviewCtx      context.Context
+	reviewCancel   context.CancelFunc
+	turnRunCtx     context.Context
+
 	// goalTokenRecorder is called with the latest total token count for
 	// the active agent turn. Used by the goal system to track token budget.
 	goalTokenRecorder func(totalTokens int)
@@ -313,6 +318,7 @@ func (am *AgentManager) SendUserInputWithImages(input string, images []string) e
 func (am *AgentManager) StopSession() error {
 	am.mu.Lock()
 	defer am.mu.Unlock()
+	am.cancelReviewLocked()
 
 	if am.activeAgent == nil {
 		return nil
@@ -389,6 +395,7 @@ func (am *AgentManager) CancelTurn(source, reason string) error {
 	_, file, line, _ := runtime.Caller(1)
 	am.mu.Lock()
 	defer am.mu.Unlock()
+	am.cancelReviewLocked()
 	if am.cancel != nil {
 		am.cancelSource = source
 		am.cancelReason = reason

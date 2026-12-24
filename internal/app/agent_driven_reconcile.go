@@ -219,6 +219,9 @@ func agentDrivenToolAvailabilityFn(subs *subsystems) func(string) bool {
 		if _, ok := subs.toolRegistry.Get(name); !ok {
 			return false
 		}
+		if name == "delegate_to" && !teamDelegationToolAvailable(subs) {
+			return false
+		}
 		return agentDrivenSingletonEnabled(subs, name)
 	}
 }
