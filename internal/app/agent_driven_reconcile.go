@@ -316,10 +316,10 @@ func ensureAgentDrivenReconcilerLocked(subs *subsystems) {
 	subs.agentDrivenRec = newAgentDrivenToolReconciler(
 		subs.toolRegistry, subs.requestReviewTool, subs.delegateTool,
 		func() *config.Config {
-			if subs.cfg != nil {
-				return subs.cfg
+			if c := subs.liveConfig(); c != nil {
+				return c
 			}
-			return subs.liveConfig()
+			return subs.cfg
 		},
 		func() bool {
 			return subs.agentMgr != nil && subs.agentMgr.AgentDrivenEnabled()

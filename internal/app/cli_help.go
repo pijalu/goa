@@ -80,6 +80,12 @@ var cliUnits = []cliUnit{
 		Summary: "Find and confirm removal of stale model-specific configuration",
 		Body:    func() string { return doctorCLIUsage },
 	},
+	{
+		Name:    "config",
+		Title:   "Configuration CLI (goa config)",
+		Summary: "Get, validate and set cascade config keys without entering the TUI",
+		Body:    func() string { return configCLIUsage },
+	},
 }
 
 // cliUnitByName resolves a verb (case-insensitively) to its unit.
@@ -147,6 +153,7 @@ const cliShortUsage = `Usage:
   goa attach --server HOST:PORT        Drive a goa server session from here
   goa mcp <subcommand>                 Manage MCP servers from the shell
   goa cleanup                          Clean up project configuration (no TUI)
+  goa config <subcommand>              Get, validate and set config (no TUI)
   goa help [topic]                     Full manual, or one topic
 
 Run "goa --help" for the complete manual: all modes, every option, and the

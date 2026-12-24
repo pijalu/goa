@@ -7,6 +7,7 @@ package app
 import (
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pijalu/goa/config"
@@ -44,26 +45,34 @@ import (
 
 // subsystems bundles all initialized subsystems for clean return from InitSubsystems.
 type subsystems struct {
-	cfg            *config.Config
-	loader         *config.CascadeLoader
-	worktreeMgr    *internal.WorktreeManager
-	memStore       *memory.MemoryStore
-	sessionStore   *core.SessionStore
-	skillRegistry  *skills.SkillRegistry
-	promptReg      *prompts.Registry
-	providerMgr    *provider.ProviderManager
-	modelValidator *provider.ModelValidator
-	agentMgr       *core.AgentManager
-	execCtrl       *core.ExecutionController
-	cmdRouter      *core.CommandRouter
-	docEngine      *core.DocEngine
-	modeRegistry   *core.ModeRegistry
-	toolRegistry   *tools.ToolRegistry
-	ptyMgr         *internal.PTYManager
-	pipelineRunner *multiagent.PipelineRunner
-	foregroundOrch *multiagent.ForegroundOrchestrator
-	workflowReg    *multiagent.WorkflowRegistry
-	agentPool      *multiagent.AgentPool
+	cfg *config.Config
+	// cfgStore holds the immutable published live config snapshot (never
+	// mutated after Store). Readers load it via liveConfig.
+	cfgStore atomic.Pointer[config.Config]
+	// configApplyMu serializes live config apply/publish transactions; it is
+	// acquired ONLY inside the command-loop (or inline) closure.
+	configApplyMu     sync.Mutex
+	loopRunnerMu      sync.RWMutex
+	commandLoopRunner func(func() error) error
+	loader            *config.CascadeLoader
+	worktreeMgr       *internal.WorktreeManager
+	memStore          *memory.MemoryStore
+	sessionStore      *core.SessionStore
+	skillRegistry     *skills.SkillRegistry
+	promptReg         *prompts.Registry
+	providerMgr       *provider.ProviderManager
+	modelValidator    *provider.ModelValidator
+	agentMgr          *core.AgentManager
+	execCtrl          *core.ExecutionController
+	cmdRouter         *core.CommandRouter
+	docEngine         *core.DocEngine
+	modeRegistry      *core.ModeRegistry
+	toolRegistry      *tools.ToolRegistry
+	ptyMgr            *internal.PTYManager
+	pipelineRunner    *multiagent.PipelineRunner
+	foregroundOrch    *multiagent.ForegroundOrchestrator
+	workflowReg       *multiagent.WorkflowRegistry
+	agentPool         *multiagent.AgentPool
 	// reconfigurePoolRoles re-applies live multi_agent and thinking_levels role
 	// settings onto agentPool's managed roles. Rebuilt with the subsystems; nil-safe.
 	reconfigurePoolRoles func(*config.Config)
@@ -248,7 +257,7 @@ type subsystems struct {
 	mcpManager *mcp.Manager
 
 	// configWatcher watches the writable config cascade layers and hot-applies
-	// reloaded provider profiles. Started for the interactive TUI session and
+	// reloaded live config snapshots. Started for the interactive TUI session and
 	// closed on shutdown (no goroutine leaks). configWatchWG tracks the change
 	// consumer goroutine so stopConfigWatcher can wait for it to exit.
 	configWatcher *config.ConfigWatcher
@@ -257,14 +266,20 @@ type subsystems struct {
 
 func (s *subsystems) getInput() *tui.Editor { return s.inputEditor }
 
-// liveConfig returns the config for the next request: the hot-reloaded config
-// once the config watcher has published one, otherwise the boot config. The
-// request path (StartSession) must read through here — never the static
-// subs.cfg — so an external config edit applies on the next request without a
-// restart (P22/DS6).
+// liveConfig returns the authoritative published live config snapshot.
+// Immutability rule: snapshots in cfgStore are NEVER mutated after Store; every
+// modification creates a DeepCopy, mutates the clone privately, and Stores it.
+// subs.cfg is the static boot pointer and is never swapped or written by config
+// transactions. When cfgStore is uninitialized (bare test subsystems), a config
+// published directly through providerMgr is read without caching so direct
+// pm.SetConfig calls stay visible; with no providerMgr (or nil manager config)
+// the boot pointer is returned directly without caching into cfgStore.
 func (s *subsystems) liveConfig() *config.Config {
 	if s == nil {
 		return nil
+	}
+	if c := s.cfgStore.Load(); c != nil {
+		return c
 	}
 	if s.providerMgr != nil {
 		if c := s.providerMgr.Config(); c != nil {
@@ -310,29 +325,20 @@ func (s *subsystems) stopConfigWatcher() {
 	s.configWatcher = nil
 }
 
-// applyReloadedConfig swaps the live provider profile to a freshly reloaded
-// config so the next request resolves the new provider/model/effort. The
-// boot-time subs.cfg is intentionally not replaced: it is read from many
-// goroutines without synchronization, and the request path already reads the
-// live config via liveConfig.
+// applyReloadedConfig applies a freshly loaded external config through the shared
+// live snapshot pipeline on the command loop (pools, pool roles, tools.enabled,
+// thinking levels, teams, orchestrator getters, provider manager, ansi/imagegen
+// host gates). Session /model selection and session-only thinking survive. The
+// static boot subs.cfg is never swapped or mutated in place.
 func (s *subsystems) applyReloadedConfig(cfg *config.Config) {
-	if cfg == nil {
+	if s == nil || cfg == nil {
 		return
 	}
-	applyANSIOutputConfig(cfg)
-	if s.providerMgr != nil {
-		s.providerMgr.SetConfig(cfg)
+	if err := s.applyLiveConfigSnapshot(cfg, keepSessionSelection()); err != nil {
+		log.Printf("config hot-reload apply failed, keeping last-good config: %v", err)
+		return
 	}
-	if s.agentPool != nil {
-		s.agentPool.SetGoaConfig(cfg)
-	}
-	// Config-gated tools are re-evaluated on reload: the tool registry is built once
-	// at boot, so a provider added (or an image generation switch flipped) in the file
-	// would otherwise only apply after a restart. generate_image is the first such
-	// tool; the hook is scoped to the gates that read config rather than re-running
-	// the whole registration.
-	s.refreshImageGenTool()
-	log.Printf("config hot-reloaded: provider profile updated from disk")
+	log.Printf("config hot-reloaded: live snapshot updated from disk")
 }
 
 // effectiveModeState returns the live session mode — the value restored from

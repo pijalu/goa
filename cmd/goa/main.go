@@ -6,6 +6,8 @@
 package main
 
 import (
+	"os"
+
 	"github.com/pijalu/goa/internal/app"
 
 	// Register LLM provider backends.
@@ -18,5 +20,8 @@ import (
 )
 
 func main() {
+	if handled, code := dispatchEarlyCLI(os.Args[1:], os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
 	app.Main()
 }

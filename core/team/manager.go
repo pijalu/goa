@@ -149,6 +149,7 @@ type Manager struct {
 	mu sync.Mutex
 
 	cfg     *config.Config
+	cfgPtr  atomic.Pointer[config.Config] // lock-free mirror of cfg for re-entrant Resolve calls
 	session SessionController
 	pool    PoolConfigurer
 	review  ReviewController
@@ -258,10 +259,12 @@ func (m *Manager) notifyChange(reason string) {
 // manager can be constructed before all subsystems exist; operations that
 // need a missing dependency return an error.
 func NewManager(cfg *config.Config, session SessionController, pool PoolConfigurer, review ReviewController, members MemberApplier, emitLog func(string, map[string]any)) *Manager {
-	return &Manager{
+	m := &Manager{
 		cfg: cfg, session: session, pool: pool, review: review,
 		members: members, emitLog: emitLog,
 	}
+	m.cfgPtr.Store(cfg)
+	return m
 }
 
 // Active returns the session-level active team name ("" = none).
@@ -280,13 +283,16 @@ func (m *Manager) OverlayTeam() string {
 
 // EffectiveTeam returns the team currently governing the session: the
 // goal overlay when present, else the session-level team (§5.2 precedence).
+// Lock-free (reads effDelegation, which already publishes the steady-state
+// effective team and the incoming/post-restore team during transitions):
+// session/prompt/tool-schema hooks re-enter TeamManager synchronously while
+// applyLocked/restoreLocked hold m.mu, so locking m.mu here self-deadlocks.
 func (m *Manager) EffectiveTeam() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.overlayTeam != "" {
-		return m.overlayTeam
+	st := m.effDelegation.Load()
+	if st == nil {
+		return ""
 	}
-	return m.active
+	return st.team
 }
 
 // Drifted reports whether the active team has been manually overridden
@@ -306,11 +312,42 @@ func (m *Manager) MarkDrift() {
 	}
 }
 
-// Resolve returns a defined team by name.
-func (m *Manager) Resolve(name string) (config.TeamDefinition, bool) {
+// UpdateConfig swaps the team's config pointer (teams.definitions etc.) under
+// the manager lock so subsequent Resolve/EffectiveDefinition calls read the
+// updated definitions without activating, switching, or persisting a team.
+func (m *Manager) UpdateConfig(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	m.mu.Lock()
+	m.cfg = cfg
+	m.cfgPtr.Store(cfg)
+	m.mu.Unlock()
+}
+
+// SetConfigProvider wires a live config getter into the session and member
+// adapters so team switches/member configs read the published live snapshot.
+func (m *Manager) SetConfigProvider(fn func() *config.Config) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.resolveLocked(name)
+	if p, ok := m.session.(interface{ SetConfigProvider(func() *config.Config) }); ok {
+		p.SetConfigProvider(fn)
+	}
+	if p, ok := m.members.(interface{ SetConfigProvider(func() *config.Config) }); ok {
+		p.SetConfigProvider(fn)
+	}
+}
+
+// Resolve returns a defined team by name. Lock-free: cfg is immutable after
+// publication (UpdateConfig swaps the pointer), so reading cfgPtr never races
+// with config swaps and never re-locks m.mu from apply/restore callbacks.
+func (m *Manager) Resolve(name string) (config.TeamDefinition, bool) {
+	cfg := m.cfgPtr.Load()
+	if cfg == nil {
+		return config.TeamDefinition{}, false
+	}
+	def, ok := cfg.Teams.Definitions[name]
+	return def, ok
 }
 
 func (m *Manager) resolveLocked(name string) (config.TeamDefinition, bool) {

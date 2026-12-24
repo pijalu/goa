@@ -71,6 +71,18 @@ func (c *ModelCommand) CompleteArgs(ctx core.Context, prefix string) []core.ArgC
 }
 
 func (c *ModelCommand) Run(ctx core.Context, args []string) error {
+	if ctx.Config != nil && ctx.PublishLiveConfigFunc != nil {
+		// Never mutate an immutable live snapshot in place: work on a private
+		// copy and publish the updated snapshot back to the host store.
+		work := ctx.Config.DeepCopy()
+		localCtx := ctx
+		localCtx.Config = work
+		err := runModelCommand(localCtx, localCtx.ProviderManager, work, localCtx.ConfigSaver, args)
+		if len(args) > 0 {
+			ctx.PublishLiveConfigFunc(work.DeepCopy())
+		}
+		return err
+	}
 	return runModelCommand(ctx, ctx.ProviderManager, ctx.Config, ctx.ConfigSaver, args)
 }
 
@@ -798,6 +810,15 @@ func applyCoupledSwitchPersisting(host core.UIHost, cfg *config.Config, saver co
 	// 4. Push into the live agent session and refresh the status bar.
 	if ctx, ok := host.(core.Context); ok {
 		propagateModelSwitch(ctx, cfg)
+		if ctx.PublishLiveConfigFunc != nil {
+			pub := cfg.DeepCopy()
+			ctx.PublishLiveConfigFunc(pub)
+			if ctx.AgentPool != nil {
+				ctx.AgentPool.SetGoaConfig(pub)
+			}
+		} else if ctx.AgentPool != nil {
+			ctx.AgentPool.SetGoaConfig(cfg)
+		}
 	}
 	host.FooterRefresh()
 	return nil

@@ -159,6 +159,9 @@ func (s *SessionStore) SetLogger(logger *agentic.Logger) {
 // SessionID returns the active session ID, or an empty string if no session is
 // currently running.
 func (s *SessionStore) SessionID() string {
+	if s == nil {
+		return ""
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.sessionID

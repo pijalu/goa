@@ -5,8 +5,6 @@ package commands
 import (
 	"errors"
 	"fmt"
-	"reflect"
-	"strconv"
 	"strings"
 
 	"github.com/pijalu/goa/config"
@@ -167,65 +165,20 @@ func removeModel(ctx core.Context, args []string) error {
 
 func handleConfigSet(ctx core.Context, args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("usage: /config:set <key> <value>")
+		return reportConfigCommandError(ctx, fmt.Errorf("usage: /config:set <key> <value>"))
 	}
 	key := args[0]
-	value := strings.Join(args[1:], " ")
-	return applyConfigSet(ctx, key, value)
-}
-
-// configSavePaths maps user-facing dotted keys to the canonical YAML path used
-// for persistence. Most keys map 1:1, but shortcuts like "thinking_level"
-// expand to nested config fields.
-var configSavePaths = map[string][]string{
-	"thinking_level": {"thinking_levels", "main_agent"},
-}
-
-// projectScopedConfigKeys lists config keys that must be persisted to the
-// project layer (.goa/config.yaml) instead of the home layer
-// (~/.goa/config.yaml). These are tool/execution toggles that are typically
-// project-specific and are expected to be committed alongside the repo.
-var projectScopedConfigKeys = map[string]bool{
-	"execution.auto_heal_tool_calls": true,
-}
-
-// projectScopedConfigPrefixes lists config SECTIONS that belong to the project
-// layer, so a whole section lands in one file.
-//
-// tools.image_generation is one: its enable switch is written to .goa/config.yaml
-// by the tool-toggle path (persistToolToggle → SaveProjectField), so its sibling
-// knobs must land there too. Splitting one section across two files makes "what
-// this project generates, with which models, into which directory" a question no
-// single file answers — and the project file is the layer a team commits.
-var projectScopedConfigPrefixes = []string{"tools.image_generation."}
-
-// isProjectScopedKey reports whether a key persists to the project layer.
-func isProjectScopedKey(key string) bool {
-	if projectScopedConfigKeys[key] {
-		return true
+	value := args[1]
+	if len(args) > 2 {
+		value = strings.Join(args[1:], " ")
 	}
-	for _, prefix := range projectScopedConfigPrefixes {
-		if strings.HasPrefix(key, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-// modeDefaultsPath returns the YAML path for persisting the autonomy level of
-// the current major mode. This makes /config:set execution.mode yolo survive a
-// restart even when the previous session had a non-yolo default.
-func modeDefaultsPath(cfg *config.Config) []string {
-	major := cfg.DefaultModeState().Major
-	if major == "" {
-		major = internal.MajorCoder
-	}
-	return []string{"mode", "defaults", string(major)}
+	return ApplyConfigSetStrict(ctx, key, value)
 }
 
 // errStallPairRefused is returned by previewConfigSet when an explicitly typed
 // activity_warn_after lead is not shorter than the event stall window.
-var errStallPairRefused = errors.New("the stall warning must be shorter than the auto-retry stall window")
+// Aliased to config.ErrStallPairRefused so typed and reflective paths share it.
+var errStallPairRefused = config.ErrStallPairRefused
 
 // configSetFieldError marks a setConfigField rejection from previewConfigSet
 // while keeping err.Error() equal to the bare setter reason.
@@ -239,11 +192,18 @@ func (e *configSetFieldError) Unwrap() error { return e.err }
 // means the candidate is valid and would commit; a non-nil error carries the
 // rejection reason for menu pickers/prompts to flash themselves.
 func previewConfigSet(cfg *config.Config, key, value string) (*config.Config, error) {
+	return PreviewConfigField(cfg, key, value)
+}
+
+// PreviewConfigField builds and validates a candidate config for setting key to
+// value on a DeepCopy of cfg without mutating cfg, persisting, printing, or
+// flashing. Typed setters run first and config.ValidateSetCandidate enforces
+// cross-field rules (teams.active existence, Config.Validate, stall pair
+// policy). Shared by /config:set, menu previews, and goa config CLI.
+func PreviewConfigField(cfg *config.Config, key, value string) (*config.Config, error) {
 	if cfg == nil {
 		return nil, errors.New("config is not initialized")
 	}
-	// Per-key setters only check their own range; cross-field invariants (e.g.
-	// compression thresholds soft ≤ trigger ≤ hard) need Config.Validate.
 	candidate := cfg.DeepCopy()
 	if err := setConfigField(candidate, strings.Split(key, "."), value); err != nil {
 		return nil, &configSetFieldError{err: err}
@@ -253,22 +213,37 @@ func previewConfigSet(cfg *config.Config, key, value string) (*config.Config, er
 	if key == "execution.mode" {
 		updateModeDefault(candidate, value)
 	}
-	if err := candidate.Validate(); err != nil {
+	if err := config.ValidateSetCandidate(candidate, key); err != nil {
 		return nil, err
-	}
-	// Stall-timing policy on the candidate only: an explicitly typed warn lead
-	// at or beyond the event stall window is refused, while a window change
-	// that strands the existing lead drops the stale lead on the candidate.
-	if _, bad := config.ActivityPairViolation(candidate.Execution); bad {
-		if key == "execution.activity_warn_after" {
-			return nil, errStallPairRefused
-		}
-		candidate.Execution.ActivityWarnAfter = ""
 	}
 	return candidate, nil
 }
 
 func applyConfigSet(ctx core.Context, key, value string) error {
+	if ctx.PublishLiveConfigFunc != nil && ctx.LiveConfigSnapshotFunc != nil {
+		if snap := ctx.LiveConfigSnapshotFunc(); snap != nil {
+			return applyConfigSetPublished(ctx, snap, key, value)
+		}
+	}
+	return applyConfigSetBody(ctx, key, value)
+}
+
+// applyConfigSetPublished runs the legacy menu setter on a private working copy
+// derived from the published snapshot so an already-published snapshot pointer
+// is never mutated. commitConfigSet publishes an immutable snapshot copy before
+// runtime sync (and restores the prior snapshot on sync failure); afterwards we
+// rebind consumers to the exact cfgStore pointer so pool.GoaConfig() matches.
+func applyConfigSetPublished(ctx core.Context, snap *config.Config, key, value string) error {
+	localCtx := ctx
+	localCtx.Config = snap.DeepCopy()
+	err := applyConfigSetBody(localCtx, key, value)
+	if cur := ctx.LiveConfigSnapshotFunc(); cur != nil {
+		ctx.PublishLiveConfigFunc(cur)
+	}
+	return err
+}
+
+func applyConfigSetBody(ctx core.Context, key, value string) error {
 	path := strings.Split(key, ".")
 	prevProvider := ctx.Config.ActiveProvider
 	candidate, err := previewConfigSet(ctx.Config, key, value)
@@ -354,11 +329,35 @@ func commitConfigSet(ctx core.Context, key, value string, path []string, warnDro
 	if warnDropped {
 		ctx.Config.Execution.ActivityWarnAfter = ""
 	}
+	prevSnap := publishManagedConfigForSync(ctx)
 	if err := syncRuntimeConfig(ctx, key, value); err != nil {
+		restoreManagedConfigAfterSyncError(ctx, prevSnap)
 		writeFmt(ctx, "%v\n", err)
 		return false
 	}
 	return true
+}
+
+// publishManagedConfigForSync publishes an immutable copy of ctx.Config into a
+// host snapshot store (only when one is already active) so liveConfig-reading
+// hooks during syncRuntimeConfig observe the new field. Returns prior snapshot.
+func publishManagedConfigForSync(ctx core.Context) *config.Config {
+	if ctx.LiveConfigSnapshotFunc == nil || ctx.PublishLiveConfigFunc == nil {
+		return nil
+	}
+	prev := ctx.LiveConfigSnapshotFunc()
+	if prev == nil {
+		return nil
+	}
+	ctx.PublishLiveConfigFunc(ctx.Config.DeepCopy())
+	return prev
+}
+
+func restoreManagedConfigAfterSyncError(ctx core.Context, prevSnap *config.Config) {
+	if prevSnap == nil || ctx.PublishLiveConfigFunc == nil {
+		return
+	}
+	ctx.PublishLiveConfigFunc(prevSnap)
 }
 
 // persistConfigSet writes the committed change through the config saver.
@@ -507,93 +506,87 @@ func syncRuntimeConfigWithoutAgent(ctx core.Context, key string) bool {
 	return false
 }
 
+// persistConfigValue persists the already-committed value at key through the
+// shared layer-aware persist planner. Scalar values use the typed field writer,
+// structured/whole-entry values use the value writer, nil pointers and clears
+// become key removals, and side effects (legacy threshold_percent cleanup,
+// execution.mode per-mode default) run after the primary write.
 func persistConfigValue(ctx core.Context, key string, path []string, value string) error {
-	savePath := path
-	if override, ok := configSavePaths[key]; ok {
-		savePath = override
+	if ctx.ConfigSaver == nil {
+		return fmt.Errorf("set %s = %s: config persistence unavailable", key, value)
 	}
-	if handled, err := persistPerModelClear(ctx, path, savePath, key, value); handled {
-		return err
+	if isPerModelClearRequest(path, value) {
+		return persistPerModelClearValue(ctx, key, path)
 	}
-	// Project-scoped keys (e.g. execution.auto_heal_tool_calls) must survive
-	// restarts even when the project config already pins the key: writing to
-	// the home layer would be shadowed by the project file on next load.
-	projectScoped := isProjectScopedKey(key)
-	committedValue, stated := configValueAtPathOK(ctx.Config, savePath)
-	if !stated {
-		// The key now holds "not stated in this layer" — a tri-state knob the user
-		// cleared (tools.image_generation.jail = inherit). Such a value has no
-		// scalar form: writing the raw word would store a string in a *bool and the
-		// next load would reject the file. Persist the clear as a KEY REMOVAL in the
-		// same layer the value would otherwise have been written to.
-		return clearConfigKey(ctx, key, savePath, projectScoped)
-	}
-	if err := saveConfigField(ctx, key, value, savePath, committedValue, projectScoped); err != nil {
-		return err
-	}
-	return persistConfigSideEffects(ctx, key, value)
-}
-
-// persistPerModelClear handles a cleared per-model compression override by
-// removing the key, so the entry stays clean (and disappears entirely once its
-// last field is cleared). handled reports that nothing more must be persisted.
-func persistPerModelClear(ctx core.Context, path, savePath []string, key, value string) (handled bool, err error) {
-	if _, _, isPerModel := parsePerModelCompressionKey(path); !isPerModel || value != "" {
-		return false, nil
-	}
-	if err := ctx.ConfigSaver.DeleteHomeField(savePath); err != nil {
-		return true, fmt.Errorf("cleared %s in memory, but failed to persist the clear: %v", key, err)
-	}
-	return true, nil
-}
-
-// saveConfigField writes the committed value to the layer the key belongs to.
-func saveConfigField(ctx core.Context, key, value string, savePath []string, committedValue any, projectScoped bool) error {
-	if projectScoped {
-		if err := ctx.ConfigSaver.SaveProjectField(savePath, committedValue); err != nil {
-			return fmt.Errorf("set %s = %s (in memory, but failed to persist to project config: %v)", key, value, err)
-		}
-		return nil
-	}
-	if err := ctx.ConfigSaver.SaveHomeField(savePath, committedValue); err != nil {
-		return fmt.Errorf("set %s = %s (in memory, but failed to persist: %v)", key, value, err)
-	}
-	return nil
-}
-
-// persistConfigSideEffects applies the extra writes a few keys need: the
-// deprecated legacy alias they replace, or a per-mode default derived from them.
-func persistConfigSideEffects(ctx core.Context, key, value string) error {
-	// Setting the tiered trigger_percent clears the deprecated legacy
-	// threshold_percent alias (see setTriggerPercentClearLegacy); remove the
-	// legacy key from the home config too so it cannot re-shadow the tiered
-	// value after a reload (Issue 2).
-	if key == "context_compression.thresholds.trigger_percent" {
-		if err := ctx.ConfigSaver.DeleteHomeField([]string{"context_compression", "threshold_percent"}); err != nil {
-			return fmt.Errorf("set %s = %s (in memory, but failed to clear legacy threshold_percent: %v)", key, value, err)
-		}
-	}
-	if key == "execution.mode" {
-		if err := persistModeDefault(ctx, value); err != nil {
-			return fmt.Errorf("set %s = %s (mode default not persisted: %v)", key, value, err)
-		}
-	}
-	return nil
-}
-
-// clearConfigKey persists "this key is not stated in this layer" as a key
-// removal, in the layer the value would otherwise have been written to.
-func clearConfigKey(ctx core.Context, key string, savePath []string, projectScoped bool) error {
-	var err error
-	if projectScoped {
-		err = ctx.ConfigSaver.DeleteProjectField(savePath)
-	} else {
-		err = ctx.ConfigSaver.DeleteHomeField(savePath)
-	}
+	plans, err := committedPersistPlans(ctx.Config, ctx.ConfigSaver, key)
 	if err != nil {
+		return err
+	}
+	for i, plan := range plans {
+		if err := config.ApplyPersistPlan(ctx.ConfigSaver, plan); err != nil {
+			return wrapCommittedPersistError(key, value, plan, i == 0, err)
+		}
+	}
+	return nil
+}
+
+func isPerModelClearRequest(path []string, value string) bool {
+	return len(path) >= 4 && path[0] == "context_compression" && path[1] == "per_model" && value == ""
+}
+
+func persistPerModelClearValue(ctx core.Context, key string, path []string) error {
+	segs, ok := config.ResolveConfigSegments(ctx.Config, key)
+	if !ok || len(segs) == 0 {
+		segs = path
+	}
+	plan := config.PersistPlan{Layer: config.PersistLayerHome, Path: segs, Remove: true}
+	if err := config.ApplyPersistPlan(ctx.ConfigSaver, plan); err != nil {
 		return fmt.Errorf("cleared %s in memory, but failed to persist the clear: %v", key, err)
 	}
 	return nil
+}
+
+// committedPersistPlans plans writes for an already-committed candidate value.
+// active_model/active_provider pairing from syncActiveProviderLive and
+// persistActiveModelProviderSwitch is not duplicated here.
+func committedPersistPlans(c *config.Config, saver config.ConfigSaver, key string) ([]config.PersistPlan, error) {
+	var (
+		plans []config.PersistPlan
+		err   error
+	)
+	if cl, ok := saver.(*config.CascadeLoader); ok {
+		plans, err = cl.PlanPersistTransaction(nil, c, key, false)
+	} else {
+		plans, err = config.BuildPersistPlans(nil, c, key, false)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return dropRedundantModelPairPlan(plans, key), nil
+}
+
+func dropRedundantModelPairPlan(plans []config.PersistPlan, key string) []config.PersistPlan {
+	if key != "active_provider" {
+		return plans
+	}
+	out := make([]config.PersistPlan, 0, len(plans))
+	for _, p := range plans {
+		if len(p.Path) == 1 && p.Path[0] == "active_model" {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func wrapCommittedPersistError(key, value string, plan config.PersistPlan, primary bool, err error) error {
+	if !primary {
+		return fmt.Errorf("set %s = %s (side-effect persist failed: %v)", key, value, err)
+	}
+	if plan.Layer == config.PersistLayerProject {
+		return fmt.Errorf("set %s = %s (in memory, but failed to persist to project config: %v)", key, value, err)
+	}
+	return fmt.Errorf("set %s = %s (in memory, but failed to persist: %v)", key, value, err)
 }
 
 func updateModeDefault(cfg *config.Config, value string) {
@@ -602,10 +595,6 @@ func updateModeDefault(cfg *config.Config, value string) {
 	}
 	major := cfg.DefaultModeState().Major
 	cfg.Mode.Defaults[major] = internal.AutonomyLevel(value)
-}
-
-func persistModeDefault(ctx core.Context, value string) error {
-	return ctx.ConfigSaver.SaveHomeField(modeDefaultsPath(ctx.Config), scalarValue(value))
 }
 
 // handleConfigTemp handles /config:temp subcommands for session-level
@@ -692,117 +681,6 @@ func tempKindToConfigInfix(kind string) string {
 	return "tool"
 }
 
-// configValueAtPathOK resolves the committed field's actual value so persistence
-// preserves its YAML type.
-//
-// stated is false when the path ends on a nil pointer: "not stated in this layer"
-// has no scalar form, and the caller must persist a removal rather than invent a
-// value (see persistConfigValue). A path the config does not own is also not
-// stated: it has no type to preserve.
-func configValueAtPathOK(cfg *config.Config, path []string) (value any, stated bool) {
-	if cfg == nil {
-		return nil, false
-	}
-	field := reflect.ValueOf(cfg)
-	for _, segment := range path {
-		child, ok := configPathChild(field, segment)
-		if !ok {
-			return nil, false
-		}
-		field = child
-	}
-	field, ok := indirectConfigValue(field)
-	if !ok || !field.IsValid() || !field.CanInterface() {
-		return nil, false
-	}
-	return field.Interface(), true
-}
-
-func configPathChild(value reflect.Value, segment string) (reflect.Value, bool) {
-	value, ok := indirectConfigValue(value)
-	if !ok {
-		return reflect.Value{}, false
-	}
-	switch value.Kind() {
-	case reflect.Struct:
-		return configStructField(value, segment)
-	case reflect.Map:
-		if value.Type().Key().Kind() != reflect.String {
-			return reflect.Value{}, false
-		}
-		key := reflect.ValueOf(segment).Convert(value.Type().Key())
-		child := value.MapIndex(key)
-		return child, child.IsValid()
-	case reflect.Slice, reflect.Array:
-		return configSliceElement(value, segment)
-	default:
-		return reflect.Value{}, false
-	}
-}
-
-func indirectConfigValue(value reflect.Value) (reflect.Value, bool) {
-	for value.IsValid() && (value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface) {
-		if value.IsNil() {
-			return reflect.Value{}, false
-		}
-		value = value.Elem()
-	}
-	return value, value.IsValid()
-}
-
-func configStructField(value reflect.Value, name string) (reflect.Value, bool) {
-	typeInfo := value.Type()
-	for i := 0; i < value.NumField(); i++ {
-		fieldInfo := typeInfo.Field(i)
-		yamlName := strings.Split(fieldInfo.Tag.Get("yaml"), ",")[0]
-		if yamlName == "" {
-			yamlName = strings.ToLower(fieldInfo.Name)
-		}
-		if yamlName == name {
-			return value.Field(i), true
-		}
-	}
-	return reflect.Value{}, false
-}
-
-func configSliceElement(value reflect.Value, id string) (reflect.Value, bool) {
-	for i := 0; i < value.Len(); i++ {
-		element := value.Index(i)
-		idField, ok := configStructField(element, "id")
-		if !ok {
-			continue
-		}
-		idField, ok = indirectConfigValue(idField)
-		if ok && idField.Kind() == reflect.String && idField.String() == id {
-			return element, true
-		}
-	}
-	return reflect.Value{}, false
-}
-
-// scalarValue converts common UI values to scalars suitable for YAML.
-func scalarValue(value string) any {
-	if v, err := strconv.ParseBool(value); err == nil {
-		return v
-	}
-	if v, err := strconv.Atoi(value); err == nil {
-		return v
-	}
-	return value
-}
-
 func handleConfigReload(ctx core.Context) error {
-	if ctx.ConfigSaver == nil {
-		writeStr(ctx, "Config saver not available. Cannot reload.\n")
-		return nil
-	}
-	fresh, err := ctx.ConfigSaver.Reload()
-	if err != nil {
-		writeFmt(ctx, "Error reloading config: %v\n", err)
-		return nil
-	}
-	*ctx.Config = *fresh
-	ansi.SetStripANSI(ctx.Config.Tools.StripANSIEnabled())
-	writeStr(ctx, "Config reloaded from all cascade layers.\n")
-	return nil
+	return ApplyConfigReloadStrict(ctx)
 }

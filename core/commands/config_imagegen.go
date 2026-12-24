@@ -629,13 +629,15 @@ func (m *configMenu) handleImageGenSetting(selected string) {
 // toggleImageGen flips the tool's ONE switch through the shared primitive, so the
 // live registry and the running agent's tool set follow the flag.
 func (m *configMenu) toggleImageGen() {
-	next := !getToolEnabled(m.ctx.Config, imageGenToolName)
-	outcome, err := ApplyToolToggle(m.ctx, imageGenToolName, next)
+	viewCtx := liveMenuViewContext(m.ctx)
+	next := !getToolEnabled(viewCtx.Config, imageGenToolName)
+	outcome, err := ApplyToolToggle(viewCtx, imageGenToolName, next)
 	m.reportToolToggle(imageGenToolName, next, outcome, err)
 	// Enabling can be blocked by the gate: say why instead of leaving the row
 	// reading "on" while the model has no tool.
-	if next && ToolGateReasonText(m.ctx, imageGenToolName) != "" {
-		m.ctx.UpdateSelectorItems(imageGenItems(m.ctx))
+	afterCtx := liveMenuViewContext(m.ctx)
+	if next && ToolGateReasonText(afterCtx, imageGenToolName) != "" {
+		m.ctx.UpdateSelectorItems(imageGenItems(afterCtx))
 	}
 }
 

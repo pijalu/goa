@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -723,7 +724,24 @@ func setConfigField(cfg *config.Config, path []string, value string) error {
 	if err, handled := setToolRoleBindingKey(cfg, path, value); handled {
 		return err
 	}
-	return fmt.Errorf("unknown config key: %s", key)
+	return setReflectiveConfigField(cfg, key, value)
+}
+
+// setReflectiveConfigField delegates remaining keys to the shared reflective
+// config engine. tools.enabled.* is deliberately excluded here because
+// setToolsEnabledKey above already handles every tool switch with its exact
+// canonical/inverted flag semantics (never double-apply inversion).
+func setReflectiveConfigField(cfg *config.Config, key, value string) error {
+	if strings.HasPrefix(key, "tools.enabled.") {
+		return fmt.Errorf("unknown config key: %s", key)
+	}
+	if err := config.SetConfigField(cfg, key, value); err != nil {
+		if errors.Is(err, config.ErrUnknownConfigKey) {
+			return fmt.Errorf("unknown config key: %s", key)
+		}
+		return err
+	}
+	return nil
 }
 
 // setToolsEnabledKey handles the enable key of every configurable tool —
@@ -854,9 +872,18 @@ func ensureRetryPolicy(p *config.ProviderConfig) {
 }
 
 func parsePerModelCompressionKey(path []string) (modelID, field string, ok bool) {
-	// path = [context_compression, per_model, <modelID>, <field...>]
+	// path = [context_compression, per_model, <modelID...>, <field...>] where
+	// modelID may itself contain dots (e.g. qwen2.5-coder). Prefer the split
+	// where the remaining suffix is a known per-model field so dotted model IDs
+	// are never truncated at their first dot.
 	if len(path) < 4 || path[0] != "context_compression" || path[1] != "per_model" {
 		return "", "", false
+	}
+	for i := 3; i < len(path); i++ {
+		f := strings.Join(path[i:], ".")
+		if isPerModelFieldName(f) && strings.Join(path[2:i], ".") != "" {
+			return strings.Join(path[2:i], "."), f, true
+		}
 	}
 	modelID = path[2]
 	if modelID == "" {
@@ -864,4 +891,19 @@ func parsePerModelCompressionKey(path []string) (modelID, field string, ok bool)
 	}
 	field = strings.Join(path[3:], ".")
 	return modelID, field, field != ""
+}
+
+func isPerModelFieldName(field string) bool {
+	switch field {
+	case "enabled", "strategy", "max_tokens", "cache_gate", "preserve_recent_turns":
+		return true
+	case "strategies.soft", "strategies.trigger", "strategies.hard":
+		return true
+	case "thresholds.soft_percent", "thresholds.trigger_percent", "thresholds.hard_percent":
+		return true
+	case "idle_summarize.trigger_percent", "idle_summarize.delay_seconds":
+		return true
+	default:
+		return false
+	}
 }

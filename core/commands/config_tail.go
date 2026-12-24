@@ -10,7 +10,10 @@ import (
 	"github.com/pijalu/goa/tui"
 )
 
-func (m *configMenu) applySet(k, v string) { _ = applyConfigSet(m.ctx, k, v) }
+func (m *configMenu) applySet(k, v string) {
+	_ = applyConfigSet(m.ctx, k, v)
+	m.ctx = liveMenuViewContext(m.ctx)
+}
 func (m *configMenu) saveConfig() {
 	if m.ctx.ConfigSaver != nil {
 		if e := m.ctx.ConfigSaver.Save(m.ctx.Config); e != nil {

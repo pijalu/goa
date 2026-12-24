@@ -169,6 +169,17 @@ func mergeExecutionLoopSettings(dst, src *ExecutionConfig) {
 	}
 }
 
+// mergeAutoHealToolCallsIfSet copies AutoHealToolCalls only when src states the
+// key (or a direct struct-literal caller set it true). Layers that omit the key
+// keep the lower layer's value and the embedded default true rather than
+// overwriting them with Go's false zero value.
+func mergeAutoHealToolCallsIfSet(dst, src *ExecutionConfig) {
+	if src.autoHealToolCallsSet || src.AutoHealToolCalls {
+		dst.AutoHealToolCalls = src.AutoHealToolCalls
+		dst.autoHealToolCallsSet = true
+	}
+}
+
 // mergeExecution merges fields from src into dst.
 func mergeExecution(dst, src *ExecutionConfig) {
 	if src.Mode != "" {
@@ -208,13 +219,7 @@ func mergeExecution(dst, src *ExecutionConfig) {
 	// silently disabling the per-project model pin (bugs.md).
 	mergeBoolPtrIfSet(&dst.AutoSaveModel, src.AutoSaveModel)
 	dst.DisableToolBudget = src.DisableToolBudget
-	// AutoHealToolCalls is the /config "Tool call fixing" toggle. Copied
-	// unconditionally like its sibling bools: it has no meaningful "unset"
-	// state, and skipping it here silently dropped every persisted change on
-	// the next load (bugs.md /config tool fixes not saved). Because any layer
-	// explicitly carrying the key wins, the /config toggle persists it to the
-	// project layer (.goa/config.yaml) so a project pin cannot shadow it.
-	dst.AutoHealToolCalls = src.AutoHealToolCalls
+	mergeAutoHealToolCallsIfSet(dst, src)
 	// LoopAutoResume is tri-state (*bool): a layer that states the key wins;
 	// a layer that omits it preserves the lower layer's value. An
 	// unconditional copy used to let a higher cascade layer whose file simply

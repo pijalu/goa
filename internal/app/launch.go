@@ -13,6 +13,9 @@ import (
 // Main is the top-level entry point used by cmd/goa. It parses CLI flags,
 // loads config, initializes subsystems, and runs the application loop.
 func Main() {
+	if handled, code := DispatchEarlyCLI(os.Args[1:], os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
 	log.SetOutput(io.Discard)
 	// Capture runtime fatal errors (which bypass recover()) and log output to
 	// .goa/crash.log. Deferred BEFORE handleShutdown so the shutdown handler

@@ -197,17 +197,26 @@ func (r *LoadReport) HealedSources() []string {
 // log-worthy line (the watcher, the bootstrap warning and the TUI banner use
 // it).
 func FallbackProblemSummary(rep *LoadReport) string {
+	if rep == nil {
+		return "cascade load returned no report"
+	}
 	if rep.UsedDefaults && rep.FallbackErr != nil {
 		return "falling back to defaults: " + rep.FallbackErr.Error()
 	}
 	if rep.UsedDefaults {
 		return "falling back to defaults"
 	}
-	parts := make([]string, 0, len(rep.Dropped))
-	for _, p := range rep.Dropped {
-		parts = append(parts, p.Error())
+	if len(rep.Dropped) > 0 {
+		parts := make([]string, 0, len(rep.Dropped))
+		for _, p := range rep.Dropped {
+			parts = append(parts, p.Error())
+		}
+		return "ignored: " + strings.Join(parts, "; ")
 	}
-	return "ignored: " + strings.Join(parts, "; ")
+	if rep.FallbackErr != nil {
+		return rep.FallbackErr.Error()
+	}
+	return "cascade load reported a fallback or dropped-layer problem"
 }
 
 // Load implements the full configuration cascade.

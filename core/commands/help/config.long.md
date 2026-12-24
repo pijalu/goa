@@ -4,32 +4,105 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Copyright (C) 2026 Pierre Poissinger
 -->
 
-Usage: /config[:set <key> <value> | :add <provider|model> ... | :remove <provider|model> <id> | :reload]
-
-Note: after the subcommand, keys and values are space-separated (the config
-command re-splits on whitespace), e.g. /config:set execution.mode confirm.
-
-Without arguments, opens an interactive settings menu.
-With 'set', updates a configuration key. Keys use dotted notation:
-  active_profile, active_provider, active_model
-  execution.mode, execution.max_tool_calls, execution.max_tool_repeat
-  tui.theme
-  tui.transparency.show_thinking, tui.transparency.thinking_collapsed
-  logging.level, logging.file
-
-With 'add', register a new provider or model:
+Usage:
+  /config                                  Open the interactive settings menu
+  /config:get [<key>]                      Read a key's live value and source layer, or summarize sections
+  /config:set <key> <value>                Set a key atomically (validated, persisted, live-synced)
+  /config:schema [<filter>]                List settable key patterns with example syntax
+  /config:remove <key>                     Remove a key or local override
+  /config:remove provider <id>             Remove a provider (and its models)
+  /config:remove model <id>                Remove a model
   /config:add provider <id> <endpoint> [api-key]
   /config:add model <id> <provider-id> <model-name>
+  /config:reload                           Reload config from all cascade layers
+  /config:temp <setting> <on|off>          Session-only loop-detector override (not persisted)
 
-With 'remove', remove a provider or model:
-  /config:remove provider <id>
-  /config:remove model <id>
+Subcommands accept either colon separators (/config:set:key:value) or a space
+between subcommand and key (/config:set key value). Values are taken verbatim
+from the raw command line after <key>:
+  - Only ONE separator space after the key is consumed for the space form
+    (/config:set prompt a  b keeps two spaces in "a  b"). Interior multiple
+    spaces and colons (URLs like http://localhost:8080/v1, JSON text) are
+    preserved verbatim; only trailing newlines are stripped.
+  - Colon form /config:set:<key>:<value> keeps everything after the second
+    colon verbatim.
+  - Strings may be unquoted or wrapped in one pair of double quotes.
 
-With 'reload', reloads config from all cascade layers (distinct from /reload,
-which only reloads skills and AGENTS.md context files).
+Persistence layers (cascade: home → project → local → env → CLI flags):
+  - teams.active writes to the LOCAL layer <project>/.goa/config.local.yaml.
+    Setting teams.active to "" or running /config:remove teams.active removes
+    the local override; if a lower layer still sets teams.active it remains
+    visible on reload and the confirmation reports
+    "local override removed; lower layer teams.active = <name> remains".
+  - Tool enable flags (tools.enabled.<name>, canonical flag paths such as
+    tools.enabled.clarify_disabled) write to the PROJECT layer
+    <project>/.goa/config.yaml at the tool's canonical flag path and stored
+    (un-inverted for flags like clarify_disabled) boolean, matching /tools
+    and /config → Tools. For example tools.enabled.ask_user_question false
+    stores tools.enabled.clarify_disabled: true on the project layer.
+  - Project-scoped keys execution.auto_heal_tool_calls and
+    tools.image_generation.* (including tools.image_generation.enabled) write
+    to the project layer <project>/.goa/config.yaml.
+  - All other keys write to the HOME layer ~/.goa/config.yaml (home dir from
+    GOA_HOME when set, else $HOME/.goa), except:
+      * Whole map entries (orchestrator.roles.<name>,
+        orchestrator.templates.<id>, teams.definitions.<name>,
+        tools.<agent|agent_swarm|delegate_to>.roles.<role>) are written as the
+        COMPLETE entry so editing one leaf never drops sibling fields on
+        reload. A whole entry updates at the highest-precedence layer
+        (local > project > home) that already defines it, else home.
+      * Sequence elements (providers.<id>.<field>, models.<id>.<field>, and
+        whole-element removes) update the complete element in the layer
+        sequence that contains that element id.
+  - active_provider and active_model stay paired in home config: switching
+    active_provider also persists the resolved active_model for that provider,
+    and switching active_model also persists its active_provider when the
+    provider changed.
 
-Orchestrator settings (not supported by 'config:set'; use the interactive menu
-/config → Orchestrator, which writes home config and updates the live session):
+Set keys and examples:
+  active_provider, active_model, thinking_level (alias for
+  thinking_levels.main_agent; values off, minimal, low, medium, high, xhigh),
+  thinking_levels.main_agent, execution.mode (yolo|solo|confirm|review),
+  execution.max_tool_calls, execution.max_tool_repeat (alias for
+  execution.max_tool_repeat_total), execution.activity_timeout,
+  execution.activity_warn_after, tui.theme,
+  tui.transparency.show_thinking, tui.transparency.thinking_collapsed,
+  logging.level, logging.file, orchestrator.roles.<role>.<field>,
+  orchestrator.templates.<id>, teams.definitions.<name>, teams.active,
+  tools.enabled.<tool>, tools.agent.model, tools.agent.roles.<role>.model,
+  context_compression.per_model.<model-id>.<field>.
+  Run /config:schema (or goa config schema) for the full machine-readable
+  catalog of patterns and examples.
+
+Atomic apply, live sync, and rollback:
+  /config:set validates the candidate on a copy first (typed setters, full
+  Config.Validate including team definitions and bindings, teams.active
+  existence, and stall window vs warning pair rules). It then persists to the
+  target layer, applies the runtime diff on the command loop without a second
+  persist, and publishes the new immutable live snapshot. If validation,
+  persistence, or live sync fails, disk (exact prior file bytes on cascade
+  files), live runtime state, and the live snapshot roll back and an error is
+  reported via Flash and a chat system message. Successes print
+  "Set <key> = <value>" and refresh the footer.
+
+With 'get', <key> prints '<key> = <formatted value> (layer: <layer>, file: <path>)'
+using the current live snapshot. Omitting <key> prints a non-interactive
+summary (settable pattern count and top-level sections) — it never opens a
+selector.
+With 'schema', lists settable key patterns as '<pattern> — <summary> (e.g. ...)',
+optionally filtered by a substring.
+With 'remove', '/config:remove <key>' removes a config key or override (such as
+orchestrator.roles.<name> or teams.active); 'provider <id>' and 'model <id>'
+keep their dedicated removal behavior.
+With 'reload', reloads config from all cascade layers and syncs live runtime
+sections and the live snapshot without mutating the old config struct in place
+(distinct from /reload, which only reloads skills and AGENTS.md context files).
+
+Orchestrator settings can be set directly with /config:set (for example
+orchestrator.roles.coder.model, orchestrator.roles.coder.prompt,
+orchestrator.templates.<id>, orchestrator.defaults.topology,
+orchestrator.default_template) or via the interactive menu
+/config → Orchestrator → Templates and sibling pages:
   Roles          Global role bindings (orchestrator.roles) on "Orchestrator roles:":
                  sorted role rows (description "binding · thinking [(N tools)]") are
                  Editable and deletable; "— add role —" is NonDeletable. Selector
@@ -180,28 +253,44 @@ Orchestrator settings (not supported by 'config:set'; use the interactive menu
   Pool           Max total agents (embedded default 8; pool treats 0 as unlimited,
                  though layer merge ignores 0) and Max agents per model rules (>=1).
   Defaults       Default topology picker: hub (embedded default), fanout, or pipeline.
-                 (idle_summarize_seconds is YAML-only — see below.)
+                 (idle_summarize_seconds is settable via /config:set — see below.)
   Retention      Enabled (default true) and Retention days (default 7): finished
                  runs last updated >Days ago are deleted at startup and hourly.
-                 Note: orchestrator.retention is not merged from YAML layers on
-                 load, so changes here apply to this session only and revert to
-                 embedded defaults on restart or /config:reload.
-  YAML-only orchestrator.defaults.idle_summarize_seconds (>= 0 integer, not in this
-  menu and not supported by config:set): idle seconds before an orchestration model
-  summarizes its context to avoid provider cache expiry. Unset uses an explicit
-  context_compression.idle_summarize.delay_seconds or default 300 (5 minutes); 0
-  explicitly disables orchestration idle summarize. Uses TriggerPercent: 0 (any
-  non-empty history, even on unknown context windows). Restart Goa or run
-  /config:reload after hand-editing YAML.
+                 Retention settings merge from YAML layers and persist to home.
+  orchestrator.defaults.idle_summarize_seconds (>= 0 integer, settable via
+  /config:set orchestrator.defaults.idle_summarize_seconds <seconds>, not on this
+  menu page): idle seconds before an orchestration model summarizes its context
+  to avoid provider cache expiry. Unset (null or "null") uses an explicit
+  context_compression.idle_summarize.delay_seconds or default 300 (5 minutes);
+  0 explicitly disables orchestration idle summarize. Uses TriggerPercent: 0 (any
+  non-empty history, even on unknown context windows). /config:set applies the
+  value to the live config snapshot; run /config:reload after hand-editing YAML.
   See /orchestrate?? for template selection syntax and selection/precedence rules.
 
 Examples:
   /config                    Open settings menu
+  /config:get                Summarize settable keys and top-level sections
+  /config:get teams.active   Show active team, its layer, and its file
+  /config:get:tools.enabled.agent
+  /config:schema             List all settable key patterns and examples
+  /config:schema orchestrator.roles
   /config:set execution.mode confirm
   /config:set tui.theme light
   /config:set tui.transparency.thinking_collapsed off
+  /config:set teams.active qa-pair            Writes <project>/.goa/config.local.yaml
+  /config:set teams.active ""                 Removes local teams.active override
+  /config:remove teams.active                 Removes local override (reveals lower layer)
+  /config:set tools.enabled.agent true        Writes project config via canonical flag path
+  /config:set tools.enabled.ask_user_question false
+  /config:set:tools.agent.model:qwen-local
+  /config:set providers.p-one.endpoint http://127.0.0.1:11434/v1
+  /config:set orchestrator.roles.coder.model qwen-local
+  /config:set orchestrator.roles.coder {"model":"qwen-local","thinking_level":"high","prompt":"Be concise: review first."}
+  /config:set orchestrator.roles.coder.prompt Use  two spaces and http://host:port verbatim
+  /config:set thinking_level high
   /config:add provider local http://localhost:1234/v1
   /config:add model qwen local qwen/qwen3.5-9b
   /config:remove provider lmstudio
   /config:remove model qwen
+  /config:remove orchestrator.roles.myrole
   /config:reload

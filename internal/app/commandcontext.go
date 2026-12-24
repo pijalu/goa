@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
+	"github.com/pijalu/goa/core/commands"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/ansi"
@@ -22,11 +24,20 @@ import (
 
 // coreContextForCommand builds the core.Context passed to slash commands.
 func coreContextForCommand(subs *subsystems, app *App) core.Context {
+	return coreContextForCommandWithMode(subs, app, false)
+}
+
+func coreContextForCommandWithMode(subs *subsystems, app *App, nonInteractive bool) core.Context {
+	liveCfg := subs.liveConfig()
+	if liveCfg == nil {
+		liveCfg = &config.Config{}
+	}
 	ctx := core.Context{
-		Config:                        subs.cfg,
+		Config:                        liveCfg,
+		NonInteractive:                nonInteractive,
 		ProjectDir:                    subs.projectDir,
-		InitialActiveProvider:         subs.cfg.ActiveProvider,
-		InitialActiveModel:            subs.cfg.ActiveModel,
+		InitialActiveProvider:         liveCfg.ActiveProvider,
+		InitialActiveModel:            liveCfg.ActiveModel,
 		AgentManager:                  subs.agentMgr,
 		ExecutionController:           subs.execCtrl,
 		ToolRegistry:                  toolRegistryFor(subs),
@@ -62,11 +73,66 @@ func coreContextForCommand(subs *subsystems, app *App) core.Context {
 		LoopDetector:                  loopDetectorFrom(subs),
 		Steering:                      steeringQueueFrom(subs),
 	}
+	wireLiveConfigCallbacks(&ctx, subs)
 
 	if app != nil {
 		wireInteractiveCallbacks(&ctx, subs, app)
 	}
 	return ctx
+}
+
+// goaToolCommandContext builds the per-Execute command context for the goa
+// tool. NonInteractive is set BEFORE wireLiveConfigCallbacks so the closures
+// capturing &ctx never emit duplicate Flash/WriteSystem messages to the chat
+// for model-driven tool calls. app is passed through when available (real App
+// post-App construction) and nil for pre-App assembly.
+func goaToolCommandContext(subs *subsystems, app *App) core.Context {
+	return coreContextForCommandWithMode(subs, app, true)
+}
+
+// wireGoaToolContext binds subs.goaTool's context provider. The closure is
+// invoked fresh on every Execute (GoaCommandTool guarantees this), so config
+// snapshots, engine availability, and command-loop callbacks are never cached.
+func wireGoaToolContext(subs *subsystems, app *App) {
+	if subs == nil || subs.goaTool == nil {
+		return
+	}
+	subs.goaTool.SetContextFn(func() core.Context {
+		return goaToolCommandContext(subs, app)
+	})
+}
+
+// wireLiveConfigCallbacks wires strict config get/set/reload callbacks and the
+// immutable live snapshot + command-loop barrier hooks onto ctx. Closures read
+// subs.liveConfig() fresh at call time so stale command contexts never act on a
+// boot-time struct. SetConfigKeyFunc/ApplyConfigSetFunc marshal onto the command
+// loop and take s.configApplyMu INSIDE that closure (lock order stays
+// s.configApplyMu -> strictConfigApplyMu, never inverted).
+func wireLiveConfigCallbacks(ctx *core.Context, subs *subsystems) {
+	setStrict := func(key, rawValue string) error {
+		return subs.runOnCommandLoop(func() error {
+			subs.configApplyMu.Lock()
+			defer subs.configApplyMu.Unlock()
+			runCtx := *ctx
+			runCtx.Config = subs.liveConfig()
+			return commands.ApplyConfigSetStrict(runCtx, key, rawValue)
+		})
+	}
+	ctx.SetConfigKeyFunc = setStrict
+	ctx.ApplyConfigSetFunc = setStrict
+	ctx.GetConfigKeyFunc = func(key string) (string, error) {
+		runCtx := *ctx
+		runCtx.Config = subs.liveConfig()
+		return commands.GetConfigValue(runCtx, key)
+	}
+	ctx.ListConfigKeysFunc = func() string {
+		return commands.FormatConfigSchema(commands.ConfigSchemaList(), "")
+	}
+	ctx.ReloadConfigFunc = subs.reloadConfigFromDisk
+	ctx.ApplyHostConfigFunc = subs.applyHostConfigOnly
+	ctx.RunOnCommandLoopFunc = subs.runOnCommandLoop
+	ctx.LiveConfigSnapshotFunc = subs.cfgStore.Load
+	ctx.PublishLiveConfigFunc = func(c *config.Config) { subs.publishConfigSnapshot(c) }
 }
 
 func wireInteractiveCallbacks(ctx *core.Context, subs *subsystems, app *App) {
@@ -363,7 +429,7 @@ func runtimeToolBuilders(subs *subsystems) map[string]func() (agentic.Tool, bool
 		"verify":            always(func() agentic.Tool { return makeVerifyTool(subs.projectDir) }),
 		"ask_user_question": always(func() agentic.Tool { return newAskUserQuestionTool(subs) }),
 		"run_code": always(func() agentic.Tool {
-			return makeRunCodeTool(subs.toolRegistry, subs.projectDir, subs.cfg)
+			return makeRunCodeTool(subs.toolRegistry, subs.projectDir, liveToolBuildConfig(subs))
 		}),
 		"agent": always(func() agentic.Tool {
 			return newAgentTool(subs.agentPool, subs.modeRegistry, subs.taskBus, subs.agentMgr)
@@ -416,8 +482,15 @@ func runtimeToolBuilders(subs *subsystems) map[string]func() (agentic.Tool, bool
 // makeWebFetchToolWithSummarizer builds webfetch for the runtime factory and
 // wires the sub-agent summarizer pool the startup path attaches separately
 // (the pool may not exist yet when the tool is first registered).
+func liveToolBuildConfig(subs *subsystems) *config.Config {
+	if c := subs.liveConfig(); c != nil {
+		return c
+	}
+	return &config.Config{}
+}
+
 func makeWebFetchToolWithSummarizer(subs *subsystems) (agentic.Tool, bool) {
-	tool, ok := makeWebFetchTool(subs.sessionStore, subs.cfg, subs.projectDir)
+	tool, ok := makeWebFetchTool(subs.sessionStore, liveToolBuildConfig(subs), subs.projectDir)
 	if !ok {
 		return nil, false
 	}
@@ -534,7 +607,7 @@ func makeToolTeardown(subs *subsystems) func(name string) {
 func makeLSPToolRuntime(subs *subsystems) (agentic.Tool, bool) {
 	mgr := subs.lspMgr
 	if mgr == nil {
-		mgr = newLSPManager(subs.projectDir, subs.cfg)
+		mgr = newLSPManager(subs.projectDir, liveToolBuildConfig(subs))
 		if mgr == nil {
 			return nil, false
 		}
@@ -595,8 +668,9 @@ func makeGoalToolRuntime(subs *subsystems) (agentic.Tool, bool) {
 	if subs.goalManager == nil {
 		return nil, false
 	}
-	return newGoalTool(subs.goalManager, goalCreateGate(subs.cfg, subs.opts), subs.cfg.Goals.AutoUnblockEnabled, subs.cfg.Goals.FreshContextEnabled,
-		func() time.Duration { return subs.cfg.Goals.VerifyTimeoutOr(defaultGoalVerifyTimeout) }, subs.goalConfirmFn), true
+	cfg := liveToolBuildConfig(subs)
+	return newGoalTool(subs.goalManager, goalCreateGate(cfg, subs.opts), cfg.Goals.AutoUnblockEnabled, cfg.Goals.FreshContextEnabled,
+		func() time.Duration { return liveToolBuildConfig(subs).Goals.VerifyTimeoutOr(defaultGoalVerifyTimeout) }, subs.goalConfirmFn), true
 }
 
 func makeBGExecTool(subs *subsystems) agentic.Tool {
@@ -607,23 +681,24 @@ func makeBGExecTool(subs *subsystems) agentic.Tool {
 }
 
 func makeMementoTool(subs *subsystems) agentic.Tool {
-	return &tools.MementoTool{ProjectDir: subs.projectDir, GlobalDir: subs.cfg.ConfigDir}
+	return &tools.MementoTool{ProjectDir: subs.projectDir, GlobalDir: liveToolBuildConfig(subs).ConfigDir}
 }
 
 // makeSSHBashTool rebuilds the tool around the app's session manager, so a
 // runtime toggle keeps the live SSH connections instead of dropping them.
 func makeSSHBashTool(subs *subsystems) agentic.Tool {
 	if subs.sshMgr != nil {
-		subs.sshMgr.SetSpecs(sshHostSpecs(subs.cfg))
+		subs.sshMgr.SetSpecs(sshHostSpecs(liveToolBuildConfig(subs)))
 	}
 	return &tools.SSHBashTool{Manager: subs.sshMgr}
 }
 
 func makePythonTool(subs *subsystems) agentic.Tool {
+	cfg := liveToolBuildConfig(subs)
 	return &tools.PythonTool{
-		TimeoutSeconds: subs.cfg.Tools.Python.TimeoutSeconds,
+		TimeoutSeconds: cfg.Tools.Python.TimeoutSeconds,
 		ProjectDir:     subs.projectDir,
-		Jail:           subs.cfg.Tools.Python.Jail || subs.cfg.DefaultModeState().Autonomy == internal.AutonomySolo,
+		Jail:           cfg.Tools.Python.Jail || cfg.DefaultModeState().Autonomy == internal.AutonomySolo,
 	}
 }
 
@@ -631,11 +706,12 @@ func makeTerminalsTool(subs *subsystems) (agentic.Tool, bool) {
 	if subs.ptyMgr == nil {
 		return nil, false
 	}
+	cfg := liveToolBuildConfig(subs)
 	return &tools.TerminalsTool{
 		Mgr:        subs.ptyMgr,
-		Blocked:    subs.cfg.Tools.Terminal.Sandbox.BlockedCommands,
-		Allowed:    subs.cfg.Tools.Terminal.Sandbox.AllowedCommands,
-		Bypass:     !subs.cfg.Tools.Terminal.Sandbox.Enabled,
+		Blocked:    cfg.Tools.Terminal.Sandbox.BlockedCommands,
+		Allowed:    cfg.Tools.Terminal.Sandbox.AllowedCommands,
+		Bypass:     !cfg.Tools.Terminal.Sandbox.Enabled,
 		ProjectDir: subs.projectDir,
 	}, true
 }

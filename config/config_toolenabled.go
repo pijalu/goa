@@ -34,7 +34,7 @@ type ToolEnabledConfig struct {
 	// AgentSwarm controls the `agent_swarm` tool. Opt-OUT: defaults to true
 	// (set in the embedded default config).
 	AgentSwarm bool `yaml:"agent_swarm"`
-	// Goa controls the `goa` slash-command tool. Opt-OUT: defaults to true
+	// Goa controls the `goa` slash-command tool. Opt-IN: defaults to false
 	// (set in the embedded default config).
 	Goa bool `yaml:"goa"`
 	// LSP controls the `lsp` code-navigation tool (gopls definition/references/

@@ -224,6 +224,7 @@ type inputRequest struct {
 // New creates an App from initialized subsystems.
 func New(subs *subsystems) *App {
 	a := &App{subs: subs}
+	wireGoaToolContext(subs, a)
 	subs.sessionUsageFn = a.sessionUsageSnapshot
 	wireSwarmTool(a)
 	if path := subs.cfg.Logging.CaptureStream; path != "" {

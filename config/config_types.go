@@ -7,7 +7,27 @@ package config
 import (
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/perms"
+	"gopkg.in/yaml.v3"
 )
+
+// UnmarshalYAML decodes ExecutionConfig and tracks whether auto_heal_tool_calls
+// was explicitly stated (same presence pattern as OrchestratorRetentionConfig).
+func (e *ExecutionConfig) UnmarshalYAML(value *yaml.Node) error {
+	type plainExecution ExecutionConfig
+	var decoded plainExecution
+	if err := value.Decode(&decoded); err != nil {
+		return err
+	}
+	var probe struct {
+		AutoHeal *bool `yaml:"auto_heal_tool_calls"`
+	}
+	if err := value.Decode(&probe); err != nil {
+		return err
+	}
+	*e = ExecutionConfig(decoded)
+	e.autoHealToolCallsSet = probe.AutoHeal != nil
+	return nil
+}
 
 type ModeConfig struct {
 	Default      internal.ModeState                            `yaml:"default" json:"default"`
@@ -116,8 +136,9 @@ type ExecutionConfig struct {
 	MaxStreamRounds          int   `yaml:"max_stream_rounds"`
 	MaxConsecutiveToolRounds int   `yaml:"max_consecutive_tool_rounds"`
 	AutoHealToolCalls        bool  `yaml:"auto_heal_tool_calls"`
-	ThinkingStallWarnSeconds int   `yaml:"thinking_stall_warn_seconds"`
-	ThinkingStallStopSeconds int   `yaml:"thinking_stall_stop_seconds"`
+	autoHealToolCallsSet     bool
+	ThinkingStallWarnSeconds int `yaml:"thinking_stall_warn_seconds"`
+	ThinkingStallStopSeconds int `yaml:"thinking_stall_stop_seconds"`
 	// DisableThinkingLoopDetection/DisableToolLoopDetection persistently
 	// disable the corresponding loop detector across sessions. Tri-state:
 	// nil (default) = detection on, true = off, false = explicitly on.

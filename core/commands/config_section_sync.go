@@ -15,24 +15,11 @@ import (
 	"github.com/pijalu/goa/tools"
 )
 
-// Register canonical save paths and project-layer scope for tools.enabled.*
-// without editing config_cli.go's var literals. Both the tools.enabled.<name>
-// alias and the tool's canonical FlagPath() (e.g. tools.enabled.clarify_disabled
-// for ask_user_question) map to the canonical ct.FlagPath() and persist to the
+// Tool-toggle persistence paths and project-layer scope are derived directly
+// from tools.ConfigurableTools() by config.PersistLayerForKey and
+// config.BuildPersistPlan (canonical ct.FlagPath() + raw stored bool on the
 // project layer via SaveProjectField — identical to ApplyToolToggle's
-// persistToolToggle layer and path. Other keys (orchestrator.*, teams.*) are left
-// to Micro-goal 6.
-func init() {
-	for _, ct := range tools.ConfigurableTools() {
-		fp := ct.FlagPath()
-		savePath := strings.Split(fp, ".")
-		if strings.HasPrefix(fp, "tools.enabled.") {
-			configSavePaths[fp] = savePath
-		}
-		configSavePaths["tools.enabled."+ct.Name] = savePath
-	}
-	projectScopedConfigPrefixes = append(projectScopedConfigPrefixes, "tools.enabled.")
-}
+// persistToolToggle layer and path, single source for /config:set and goa config).
 
 // syncRuntimeConfigLive is the runtime-sync body behind syncRuntimeConfig.
 // Pool config is always refreshed first so role resolution reads the committed
@@ -80,19 +67,27 @@ func syncToolsEnabledConfigLive(ctx core.Context, key string) (handled bool, err
 	if ct.Name == "smartsearch" {
 		return true, nil
 	}
+	return true, applyToolLiveToggleOutcome(ctx, ct, key)
+}
+
+// applyToolLiveToggleOutcome applies one tool's current ctx.Config enabled
+// flag to the live registry/agent without persisting, converting restart-only
+// outcomes into errors so strict transactions roll back. Shared by
+// syncToolsEnabledConfigLive and SyncRuntimeConfigDiff.
+func applyToolLiveToggleOutcome(ctx core.Context, ct tools.ConfigurableTool, keyLabel string) error {
 	enabled := getToolEnabled(ctx.Config, ct.Name)
 	outcome, err := ApplyToolToggleLive(ctx, ct.Name, enabled)
 	if err != nil {
-		return true, fmt.Errorf("set %s (in memory, but failed to sync tool live: %w)", key, err)
+		return fmt.Errorf("set %s (in memory, but failed to sync tool live: %w)", keyLabel, err)
 	}
 	if outcome != ToolToggleRestartRequired {
-		return true, nil
+		return nil
 	}
 	if ct.Name == "generate_image" && ToolGateReasonText(ctx, ct.Name) != "" {
 		// Image gate blocked by provider capability, not a failed build.
-		return true, nil
+		return nil
 	}
-	return true, errors.New(ToolRestartMessage(ct.Name))
+	return errors.New(ToolRestartMessage(ct.Name))
 }
 
 func configurableToolForEnabledKey(key string) (tools.ConfigurableTool, bool) {
@@ -116,6 +111,14 @@ func configurableToolForEnabledKey(key string) (tools.ConfigurableTool, bool) {
 // writes SaveHomeField(["active_provider"], providerID) once (2 non-overlapping
 // home-layer writes total; 1 write when the model did not change).
 func syncActiveProviderLive(ctx core.Context) error {
+	return switchActiveProviderCore(ctx, true)
+}
+
+// switchActiveProviderCore switches the live provider manager and session to
+// ctx.Config.ActiveProvider. When persistModelChange is true it preserves the
+// legacy MG3 SaveHomeField(["active_model"]) write; when false it is strictly
+// non-persisting for SyncRuntimeConfigDiff and reload.
+func switchActiveProviderCore(ctx core.Context, persistModelChange bool) error {
 	if ctx.Config == nil {
 		return errToolToggleNoConfig
 	}
@@ -144,7 +147,7 @@ func syncActiveProviderLive(ctx core.Context) error {
 	propagateModelSwitch(ctx, ctx.Config)
 	syncPoolForActiveProvider(ctx)
 
-	if ctx.ConfigSaver != nil && ctx.Config.ActiveModel != "" && ctx.Config.ActiveModel != prevModel {
+	if persistModelChange && ctx.ConfigSaver != nil && ctx.Config.ActiveModel != "" && ctx.Config.ActiveModel != prevModel {
 		if err := ctx.ConfigSaver.SaveHomeField([]string{"active_model"}, ctx.Config.ActiveModel); err != nil {
 			return fmt.Errorf("active_provider %s switched live, but failed to persist active_model %s: %v", providerID, ctx.Config.ActiveModel, err)
 		}

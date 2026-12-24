@@ -264,11 +264,18 @@ func (r *toolSyncFilmRig) assertPushedAndPrompt(w toolSyncSurfaceWant) {
 	}
 }
 
+func assertFilmstripLiveActivePair(t *testing.T, live *config.Config, w toolSyncSurfaceWant) {
+	t.Helper()
+	if live == nil || live.ActiveProvider != w.providerID || live.ActiveModel != w.modelID {
+		t.Errorf("live cfg active = %+v, want %s/%s", live, w.providerID, w.modelID)
+	}
+}
+
 func (r *toolSyncFilmRig) assertModelAndPool(w toolSyncSurfaceWant) {
 	r.t.Helper()
-	if r.cfg.ActiveProvider != w.providerID || r.cfg.ActiveModel != w.modelID {
-		r.t.Errorf("cfg active = %s/%s, want %s/%s", r.cfg.ActiveProvider, r.cfg.ActiveModel, w.providerID, w.modelID)
-	}
+	// MG6: authoritative live config is subs.liveConfig() (immutable cfgStore
+	// snapshots); the static boot r.cfg pointer is never swapped by transactions.
+	assertFilmstripLiveActivePair(r.t, r.subs.liveConfig(), w)
 	pCfg, _ := r.subs.providerMgr.Active()
 	if pCfg == nil || pCfg.ID != w.providerID {
 		r.t.Errorf("providerMgr active = %+v, want provider %s", pCfg, w.providerID)
@@ -412,10 +419,10 @@ func TestToolConfigSetAndModelSwitchKeepsLiveToolsAndPromptsInSync(t *testing.T)
 	r.step("20-turn-multi-agent-off", "/config:set multi_agent.enabled false", offAll)
 	r.assertToolsListRendered("21-final-tools-list-all-three-off")
 
-	if r.cfg.Tools.Enabled.Agent || r.cfg.Tools.Enabled.RequestReview || r.cfg.Tools.Enabled.DelegateTo {
-		t.Fatalf("final config flags should all be false, got %+v", r.cfg.Tools.Enabled)
+	if live := r.subs.liveConfig(); live == nil || live.Tools.Enabled.Agent || live.Tools.Enabled.RequestReview || live.Tools.Enabled.DelegateTo {
+		t.Fatalf("final live config flags should all be false, got %+v", live)
 	}
-	assertToolSyncReloadedFlags(t, r.projectDir, r.cfg)
+	assertToolSyncReloadedFlags(t, r.projectDir, r.subs.liveConfig())
 
 	last := r.film.Last()
 	if last == nil || last.Label != "21-final-tools-list-all-three-off" {

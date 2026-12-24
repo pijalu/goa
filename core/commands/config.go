@@ -41,74 +41,19 @@ func (c *ConfigCommand) CompleteArgs(ctx core.Context, prefix string) []core.Arg
 	if comps := configTempArgCompletions(ctx, prefix); comps != nil {
 		return comps
 	}
-
-	// The router keeps the raw text after the command name in prefix.
-	// We return the full argument string after "/config" so the completer can
-	// reconstruct "/config:set:key:value" correctly.
-	trimmed := strings.TrimSpace(prefix)
-	if trimmed == "" {
-		return configSubcommandCompletions("")
-	}
-
-	// Prefer colon separator; fall back to space for the legacy syntax.
-	sep := ":"
-	if strings.Contains(trimmed, " ") && !strings.Contains(trimmed, ":") {
-		sep = " "
-	}
-	parts := strings.SplitN(trimmed, sep, 3)
-	sub := parts[0]
-
-	if len(parts) == 1 {
-		comps := configSubcommandCompletions(sub)
-		if sub == "set" || strings.HasPrefix("set", sub) {
-			for _, k := range configKeyCompletions("") {
-				comps = append(comps, core.ArgCompletion{Value: "set:" + k.Value, Description: k.Description})
-			}
-		}
-		return comps
-	}
-
-	if sub != "set" {
-		return nil
-	}
-
-	key := parts[1]
-	if len(parts) == 2 {
-		return prefixKeys("set:", key)
-	}
-
-	// len == 3: completing the value for a known key.
-	valuePrefix := parts[2]
-	return prefixValues("set:", key, valuePrefix, ctx)
+	return configGeneralArgCompletions(ctx, prefix)
 }
 
 func (c *ConfigCommand) Run(ctx core.Context, args []string) error {
-	if len(args) == 0 {
+	parsed := parseConfigCommandArgs(ctx, args)
+	if parsed.sub == "" {
+		if ctx.NonInteractive {
+			emitConfigOutput(ctx, ConfigGetBareSummary())
+			return nil
+		}
 		return newConfigMenu(ctx).showRoot()
 	}
-	// The router splits only on colons, so the space-separated form
-	// /config:set key value arrives as a single arg. Expand it here so both
-	// /config:set key value and /config:set:key:value work.
-	if len(args) == 1 {
-		args = strings.Fields(args[0])
-	}
-	if len(args) == 0 {
-		return newConfigMenu(ctx).showRoot()
-	}
-	switch args[0] {
-	case "set":
-		return handleConfigSet(ctx, args[1:])
-	case "add":
-		return handleConfigAdd(ctx, args[1:])
-	case "remove":
-		return handleConfigRemove(ctx, args[1:])
-	case "reload":
-		return handleConfigReload(ctx)
-	case "temp":
-		return handleConfigTemp(ctx, args[1:])
-	default:
-		return fmt.Errorf("unknown config subcommand: %s (use 'set', 'add', 'remove', 'temp' or 'reload')", args[0])
-	}
+	return runConfigSubcommand(ctx, parsed)
 }
 
 // configMenu drives the stacked /config interactive menu.
@@ -191,6 +136,7 @@ func (m *configMenu) backOr(fallback func()) {
 
 // renderCurrent renders m.current once (if set).
 func (m *configMenu) renderCurrent() {
+	m.ctx = liveMenuViewContext(m.ctx)
 	if m.current != nil {
 		m.navSeq++
 		m.pageGen++

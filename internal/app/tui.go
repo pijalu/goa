@@ -434,6 +434,9 @@ func (a *App) finalizeTUI(engine *tui.TUI, chat *tui.ChatViewport, agentContent 
 	subs.chat = chat
 	subs.footer = footer
 	subs.tuiEngine = engine
+	subs.setCommandLoopRunner(func(fn func() error) error {
+		return applyLiveConfigOnTUIEngine(engine, fn)
+	})
 	subs.statusMsg = statusBar
 	subs.agentContent = agentContent
 	subs.agentTabBar = agentTabBar

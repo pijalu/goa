@@ -381,6 +381,25 @@ type Context struct {
 	// ReloadHandler provides ability to reload skills, context files, and plugins.
 	ReloadHandler ReloadHandler
 
+	// Config get/set/reload hooks (MG6). All optional; callers fall back to
+	// core/commands helpers on ctx.Config / ctx.ConfigSaver when nil. Host wiring
+	// routes SetConfigKeyFunc / ApplyConfigSetFunc through strict atomic
+	// ApplyConfigSetStrict under the subsystem apply mutex (acquired on the
+	// command loop: lock order s.configApplyMu -> strictConfigApplyMu, never
+	// reversed — ReloadConfigFunc never holds strictConfigApplyMu), and
+	// LiveConfigSnapshotFunc reads the published immutable snapshot store
+	// (nil before the first publish), and PublishLiveConfigFunc stores a new
+	// immutable snapshot so readers never race on a mutated Config.
+	SetConfigKeyFunc       func(key, rawValue string) error
+	ApplyConfigSetFunc     func(key, rawValue string) error
+	GetConfigKeyFunc       func(key string) (string, error)
+	ListConfigKeysFunc     func() string
+	ReloadConfigFunc       func() error
+	ApplyHostConfigFunc    func(oldCfg, newCfg *config.Config) error
+	RunOnCommandLoopFunc   func(fn func() error) error
+	LiveConfigSnapshotFunc func() *config.Config
+	PublishLiveConfigFunc  func(*config.Config)
+
 	// OutputBuffer is set by Router.Execute before calling Command.Run.
 	// Commands should write their response text here using Writef
 	// instead of fmt.Printf/Println (which go to stdout and are invisible
@@ -545,6 +564,15 @@ func (c Context) Writef(format string, args ...interface{}) {
 	} else {
 		fmt.Printf(format, args...)
 	}
+}
+
+// RunOnCommandLoop runs fn on the command loop when the host wired a loop
+// runner, otherwise runs fn inline. Errors from fn propagate to the caller.
+func (c Context) RunOnCommandLoop(fn func() error) error {
+	if c.RunOnCommandLoopFunc != nil {
+		return c.RunOnCommandLoopFunc(fn)
+	}
+	return fn()
 }
 
 // SelectOption shows an interactive picker and invokes onSelected with the result.

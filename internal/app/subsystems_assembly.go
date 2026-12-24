@@ -95,6 +95,11 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 		lspMgr:            base.lspMgr,
 		mcpManager:        base.mcpManager,
 	}
+	// cfgStore starts empty: liveConfig() falls back to providerMgr.Config()
+	// (the boot cfg pointer) until the first published transaction, so legacy
+	// in-place menu paths and pm.Config() share one pointer at boot. Published
+	// snapshots in cfgStore are immutable and never swap s.cfg.
+	s.wireLiveConfigProviders()
 	teamMgrRef = s.teamManager
 	wireTeamReviewRuntime(s)
 	wireTeamDelegationRuntime(s)
@@ -139,9 +144,7 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 	if ab.stickyProvider != nil {
 		ab.stickyProvider.subs = s
 	}
-	if sc.goaTool != nil {
-		sc.goaTool.SetContextFn(func() core.Context { return coreContextForCommand(s, nil) })
-	}
+	wireGoaToolContext(s, nil)
 
 	// Register the orchestrator slash command now that the adapter + active
 	// holder exist. RegisterAll already ran (in initSkillAndCommandLayer) and
@@ -171,6 +174,7 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 	if cmd, ok := s.registry.Resolve("plan"); ok {
 		if planCmd, ok := cmd.(*commands.PlanCommand); ok {
 			binder := NewPlanBinder(s.orchAdapter, cfg, projectDir, filepath.Join(projectDir, ".goa", "prompts"), s.events)
+			binder.SetConfigProvider(s.liveConfig)
 			binder.BindPlanCommand(planCmd)
 		}
 	}

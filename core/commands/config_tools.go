@@ -87,7 +87,7 @@ func (c *configMenu) settingTools() {
 	c.current = c.settingTools
 	// B56: sticky picker — Enter flips the highlighted tool and the handler
 	// refreshes the same overlay in place; Escape closes (onSelected "").
-	c.ctx.SelectOptionSticky("Toggle optional tools:", buildToolItems(c.ctx), "", c.toolToggleHandler)
+	c.ctx.SelectOptionSticky("Toggle optional tools:", buildToolItems(liveMenuViewContext(c.ctx)), "", c.toolToggleHandler)
 }
 
 func buildToolItems(ctx core.Context) []tui.SelectorItem {
@@ -123,12 +123,26 @@ func (c *configMenu) toolToggleHandler(s string, ok bool) {
 		c.back()
 		return
 	}
-	next := !getToolEnabled(c.ctx.Config, s)
-	outcome, err := ApplyToolToggle(c.ctx, s, next)
+	viewCtx := liveMenuViewContext(c.ctx)
+	next := !getToolEnabled(viewCtx.Config, s)
+	outcome, err := ApplyToolToggle(viewCtx, s, next)
 	c.reportToolToggle(s, next, outcome, err)
 	// B56: stay in the SAME picker — refresh the flipped row in place so the
 	// screen does not rebuild and the selection never jumps.
-	c.ctx.UpdateSelectorItems(buildToolItems(c.ctx))
+	afterCtx := liveMenuViewContext(c.ctx)
+	c.ctx.UpdateSelectorItems(buildToolItems(afterCtx))
+}
+
+// liveMenuViewContext returns ctx pointed at the current published snapshot
+// when the host manages immutable snapshots, so an open menu never renders or
+// toggles from a stale pre-transaction Config pointer.
+func liveMenuViewContext(ctx core.Context) core.Context {
+	if ctx.LiveConfigSnapshotFunc != nil {
+		if snap := ctx.LiveConfigSnapshotFunc(); snap != nil {
+			ctx.Config = snap
+		}
+	}
+	return ctx
 }
 
 // reportToolToggle renders ApplyToolToggle's outcome with the ONE wording every

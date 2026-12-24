@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/tools"
 )
@@ -112,22 +113,64 @@ func ApplyToolToggle(ctx core.Context, name string, enabled bool) (ToolToggleOut
 	if ctx.Config == nil {
 		return ToolToggleUnchanged, errToolToggleNoConfig
 	}
+	if ctx.PublishLiveConfigFunc != nil && ctx.LiveConfigSnapshotFunc != nil {
+		if snap := ctx.LiveConfigSnapshotFunc(); snap != nil {
+			return applyToolTogglePublished(ctx, snap, name, enabled)
+		}
+	}
+	return applyToolToggleBody(ctx, name, enabled)
+}
+
+// applyToolTogglePublished applies a toggle against a published immutable
+// snapshot without writing to that snapshot. Persistence runs before any live
+// or snapshot mutation so a failed save leaves runtime and cfgStore untouched.
+// Once persisted, the new immutable snapshot is published BEFORE ApplyToolToggleLive
+// so ToolFactory, ToolGateReason and ReconcileAgentDrivenToolsFunc (which read
+// liveConfig) observe the new flag; live sync runs on a separate working copy.
+// RestartRequired outcomes still keep the flag flipped and saved.
+func applyToolTogglePublished(ctx core.Context, snap *config.Config, name string, enabled bool) (ToolToggleOutcome, error) {
+	if getToolEnabled(snap, name) == enabled {
+		return applyToolToggleAlreadyAligned(ctx, name, enabled)
+	}
+	if err := persistToolToggle(ctx, name, enabled); err != nil {
+		return ToolToggleUnchanged, err
+	}
+	cand := snap.DeepCopy()
+	setToolEnabled(cand, name, enabled)
+	pub := cand.DeepCopy()
+	ctx.PublishLiveConfigFunc(pub)
+	workCtx := ctx
+	workCtx.Config = cand
+	out, err := ApplyToolToggleLive(workCtx, name, enabled)
+	if err != nil {
+		ctx.PublishLiveConfigFunc(snap)
+		return ToolToggleUnchanged, err
+	}
+	ctx.PublishLiveConfigFunc(pub)
+	return out, nil
+}
+
+func applyToolToggleBody(ctx core.Context, name string, enabled bool) (ToolToggleOutcome, error) {
 	if getToolEnabled(ctx.Config, name) == enabled {
-		if isAgentDrivenToggleName(name) && ctx.ReconcileAgentDrivenToolsFunc != nil {
-			return ApplyToolToggleLive(ctx, name, enabled)
-		}
-		if !enabled {
-			return ToolToggleUnchanged, nil
-		}
-		// Reconcile the enable direction only: "the config says on" must imply
-		// "the registry holds it", which is exactly the broken invariant.
-		return reconcileFamilyTools(ctx, name, true), nil
+		return applyToolToggleAlreadyAligned(ctx, name, enabled)
 	}
 	setToolEnabled(ctx.Config, name, enabled)
 	if err := persistToolToggle(ctx, name, enabled); err != nil {
 		return ToolToggleUnchanged, err
 	}
 	return ApplyToolToggleLive(ctx, name, enabled)
+}
+
+func applyToolToggleAlreadyAligned(ctx core.Context, name string, enabled bool) (ToolToggleOutcome, error) {
+	if isAgentDrivenToggleName(name) && ctx.ReconcileAgentDrivenToolsFunc != nil {
+		return ApplyToolToggleLive(ctx, name, enabled)
+	}
+	if !enabled {
+		return ToolToggleUnchanged, nil
+	}
+	// Reconcile the enable direction only: "the config says on" must imply
+	// "the registry holds it", which is exactly the broken invariant.
+	return reconcileFamilyTools(ctx, name, true), nil
 }
 
 // ApplyToolToggleLive applies a tool enable/disable to the live tool registry

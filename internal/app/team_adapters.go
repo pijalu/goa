@@ -50,6 +50,10 @@ type teamSessionController struct {
 	curModel    string
 }
 
+func (c *teamSessionController) SetConfigProvider(fn func() *config.Config) {
+	c.cfgFn = fn
+}
+
 func (c *teamSessionController) config() *config.Config {
 	if c.cfgFn != nil {
 		if cfg := c.cfgFn(); cfg != nil {
@@ -489,6 +493,10 @@ type teamMemberApplier struct {
 	cfgFn func() *config.Config
 }
 
+func (a *teamMemberApplier) SetConfigProvider(fn func() *config.Config) {
+	a.cfgFn = fn
+}
+
 func (a *teamMemberApplier) config() *config.Config {
 	if a.cfgFn != nil {
 		if cfg := a.cfgFn(); cfg != nil {
@@ -535,8 +543,8 @@ func (a *teamMemberApplier) MemberConfig(def config.TeamDefinition, rm config.Re
 // without the team (same as a missing team definition).
 func (s *subsystems) applyStartupTeam() {
 	name := ""
-	if s.cfg != nil {
-		name = s.cfg.Teams.Active
+	if s != nil && s.liveConfig() != nil {
+		name = s.liveConfig().Teams.Active
 	}
 	if name == "" || s.teamManager == nil {
 		return

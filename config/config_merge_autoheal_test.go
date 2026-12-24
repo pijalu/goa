@@ -52,3 +52,44 @@ func TestSaveHomeField_AutoHealToolCallsSurvivesReload(t *testing.T) {
 		t.Fatal("execution.auto_heal_tool_calls=false did not survive reload")
 	}
 }
+
+func mustAutoHealValue(t *testing.T, cl *CascadeLoader, label string) bool {
+	t.Helper()
+	cfg, rep, err := cl.LoadWithReport()
+	if err != nil {
+		t.Fatalf("%s: LoadWithReport err=%v", label, err)
+	}
+	if rep != nil && rep.FallbackErr != nil {
+		t.Fatalf("%s: fallback err=%v", label, rep.FallbackErr)
+	}
+	return cfg.Execution.AutoHealToolCalls
+}
+
+func TestAutoHealToolCallsOmittedHomePreservesEmbeddedDefault(t *testing.T) {
+	home := t.TempDir()
+	proj := t.TempDir()
+	cl := NewCascadeLoader(proj, "", nil)
+	cl.SetHomeDir(home)
+	writePersistLayerFixture(t, home+"/.goa/config.yaml", "thinking_levels:\n  coder: high\n")
+	if got := mustAutoHealValue(t, cl, "home omits auto_heal_tool_calls"); !got {
+		t.Errorf("embedded default auto_heal_tool_calls=true lost when home omits key: got %v, want true", got)
+	}
+}
+
+func TestAutoHealToolCallsLocalOmissionPreservesProjectPin(t *testing.T) {
+	home := t.TempDir()
+	proj := t.TempDir()
+	cl := NewCascadeLoader(proj, "", nil)
+	cl.SetHomeDir(home)
+	writePersistLayerFixture(t, home+"/.goa/config.yaml", "thinking_levels:\n  coder: high\n")
+	writePersistLayerFixture(t, proj+"/.goa/config.yaml", "execution:\n  auto_heal_tool_calls: true\n  activity_timeout: 3m\n")
+	writePersistLayerFixture(t, proj+"/.goa/config.local.yaml", "teams:\n  active: crew\n")
+	if got := mustAutoHealValue(t, cl, "local omits auto_heal_tool_calls over project true"); !got {
+		t.Errorf("project auto_heal_tool_calls=true clobbered by local config.local.yaml omission: got %v, want true", got)
+	}
+
+	writePersistLayerFixture(t, proj+"/.goa/config.yaml", "execution:\n  auto_heal_tool_calls: false\n")
+	if got := mustAutoHealValue(t, cl, "project explicit false under local omission"); got {
+		t.Errorf("project explicit auto_heal_tool_calls=false flipped by omissions: got %v, want false", got)
+	}
+}
