@@ -127,8 +127,15 @@ func TestStartupContextBreakdown(t *testing.T) {
 //   - tool:mcp 0 -> 2,008 bytes itemized, and tool:eager-total 11,276 -> 13,284
 //     (+2,008); totalBytes() sums itemized rows AND the eager-total summary row.
 //   - Measured totalBytes() total: 25,972 -> 29,897 bytes (~7,475 tokens).
+//
 // Ceiling raised 26,000 -> 31,500 (~5.4% headroom over the 29,897 measured
 // baseline, matching the ~4.5–5% policy). The hard ceiling stays enforced.
+//
+// 2026-12-25 (mcp CLI parity: compact list_tools + any-JSON call_tool args):
+// mcp schema grew 2,008 -> 2,292 bytes (+compact/offset fields, tighter cursor/
+// limit/tool descriptions); fresh measured totalBytes() = 30,465 bytes
+// (tool:mcp 2,292 itemized + eager-total 13,568, system:deferred-tools 435).
+// 31,500 ceiling still holds with ~3.3% headroom — NOT raised.
 func TestStartupContextBudget(t *testing.T) {
 	subs := newStartupContextSubsystems(t)
 	cs := StartupContextBreakdown(subs)

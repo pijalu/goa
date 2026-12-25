@@ -29,6 +29,17 @@ func wireToolNamesOf(t *testing.T, h *configMenuHarness) []string {
 	return out
 }
 
+func applyMCPToggle(t *testing.T, h *configMenuHarness, enabled bool) {
+	t.Helper()
+	outcome, err := commands.ApplyToolToggle(h.ctx, "mcp", enabled)
+	if err != nil {
+		t.Fatalf("ApplyToolToggle(mcp, %v): %v", enabled, err)
+	}
+	if outcome != commands.ToolToggleApplied {
+		t.Fatalf("ApplyToolToggle(mcp, %v) outcome = %v, want ToolToggleApplied", enabled, outcome)
+	}
+}
+
 // TestMCPOnByDefaultOnLiveWireSurfaceAndToggleOptOut boots a real default
 // cascade config on the real AgentManager + tool factory wiring and verifies:
 //  1. mcp is declared directly on the wire tool surface from the start.
@@ -65,13 +76,7 @@ func TestMCPOnByDefaultOnLiveWireSurfaceAndToggleOptOut(t *testing.T) {
 		t.Errorf("initial wire tools missing core tools: %v", wire)
 	}
 
-	outcome, err := commands.ApplyToolToggle(h.ctx, "mcp", false)
-	if err != nil {
-		t.Fatalf("ApplyToolToggle(mcp, false): %v", err)
-	}
-	if outcome != commands.ToolToggleApplied {
-		t.Fatalf("ApplyToolToggle(mcp, false) outcome = %v, want ToolToggleApplied", outcome)
-	}
+	applyMCPToggle(t, h, false)
 	if toolNamesContain(h.agentToolNames(), "mcp") {
 		t.Errorf("after mcp off, mcp still in agent tools: %v", h.agentToolNames())
 	}
@@ -79,13 +84,7 @@ func TestMCPOnByDefaultOnLiveWireSurfaceAndToggleOptOut(t *testing.T) {
 		t.Errorf("after mcp off, mcp still in wire tools: %v", wireToolNamesOf(t, h))
 	}
 
-	outcome, err = commands.ApplyToolToggle(h.ctx, "mcp", true)
-	if err != nil {
-		t.Fatalf("ApplyToolToggle(mcp, true): %v", err)
-	}
-	if outcome != commands.ToolToggleApplied {
-		t.Fatalf("ApplyToolToggle(mcp, true) outcome = %v, want ToolToggleApplied", outcome)
-	}
+	applyMCPToggle(t, h, true)
 	if !toolNamesContain(wireToolNamesOf(t, h), "mcp") {
 		t.Errorf("after mcp on, mcp not declared directly in wire tools: %v", wireToolNamesOf(t, h))
 	}

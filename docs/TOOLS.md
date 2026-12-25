@@ -998,10 +998,22 @@ works through the `tool` proxy `{"operation":"exec","name":"mcp","args":{...}}`)
    "argv":["-y","@modelcontextprotocol/server-docs"]}`. The result names the
    next step.
 2. **Discover** — `list_servers` answers from the config; `list_tools` with
-   `server` lists what the server offers (paginated via `cursor`; `search`
-   filters by name/description).
-3. **Use** — `call_tool` (`server`, `tool`, `args` object) invokes a tool;
-   `read_resource` (`server`, `uri`) reads a resource; `get_prompt`
+   `server` lists what the server offers **compactly by default** (`name`,
+   `title`, one-line `description` — no `inputSchema` bodies; default `limit`
+   20 when omitted, `0` = all, `search` filters by name/description/title).
+   Fetch full schemas only for what you need: `{"action":"list_tools","server":"S","tool":"<exact name>"}`
+   (returns that tool's `inputSchema`) or `compact: false` with a small
+   `limit`/`search`. Results report `total`, `count` and, when more remain,
+   `next_cursor` + `next_offset` — page by passing `cursor: <next_cursor>` or
+   `offset: <next_offset>` so items beyond local `limit` are never dropped
+   and pages never exceed the tool-result size cap (`raw: true` returns the
+   raw MCP payload).
+3. **Use** — `call_tool` (`server`, `tool`, `args`) invokes a tool: `args`
+   accepts any JSON value passed straight to the tool — an object
+   (`{"query":"..."}`) in normal cases, or a JSON array/string/number/bool
+   (`[1,2]`, `"text"`) when the server expects non-object top-level arguments
+   (`get_prompt` `args` remains a string-to-string map); `read_resource`
+   (`server`, `uri`) reads a resource; `get_prompt`
    (`server`, `prompt`, `args`) renders a prompt template.
 
 The first daemon-backed call auto-starts the daemon; it picks up new config
