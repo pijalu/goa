@@ -223,8 +223,7 @@ func forkAtTurn(
 	cutEvents := events[:cut]
 	forkID := deriveForkID(src)
 
-	replayer, ok := es.(core.AgentEventReplayer)
-	if !ok {
+	if !supportsTranscriptReplay(es) {
 		// Environments without replay support (tests, headless) fall back to
 		// a summary flash for each event, same as session restore.
 		for _, ev := range cutEvents {
@@ -233,43 +232,18 @@ func forkAtTurn(
 		return nil
 	}
 
-	// A fork is a new standalone-Todo scope. Todo changes are footer events,
-	// not persisted agent events, so replay cannot restore the source list.
-	resetSessionTodosForReplay(es)
+	// Rebuild history and input history off commandLoop, then apply agent/store
+	// identity state synchronously on commandLoop.
+	cutHistory := restoreAgentHistory(cutEvents, agentMgr)
+	combined := restoreCombinedHistory(store, src, maxHistory)
+	runOnCommandLoopIfAvailable(es, func() {
+		resetSessionTodosForReplay(es)
+		applyRestoredAgentState(store, agentMgr, cutHistory, combined, forkID)
+	})
 
-	if agentMgr != nil {
-		if agent := agentMgr.CurrentAgent(); agent != nil {
-			// Rebuild conversation history from the truncated events.
-			agent.SetHistory(agentic.EventsToHistory(cutEvents))
-
-			// Adopt the fresh fork identity: continuing the conversation
-			// persists to a new file, never back into the source session.
-			opts := agent.StreamOptions()
-			opts.SessionID = forkID
-			agent.SetStreamOptions(opts)
-
-			// Switch the session store writer to the fork session ID.
-			store.StartSessionWithID(forkID)
-		}
-
-		// Load input history for the source session: the selected message is
-		// an Up-arrow away for edit + resend.
-		if ss, ok := store.(*core.SessionStore); ok && maxHistory > 0 {
-			agentMgr.SetPendingInputHistory(buildCombinedInputHistory(ss, src, maxHistory))
-		}
-	}
-
-	es.ClearChat()
-	es.Flash(fmt.Sprintf("Forked '%s' at turn %d of %d → new session '%s'", src, turn, total, forkID))
-
-	// Replay events off the command goroutine so the UI event loop can drain
-	// the agent bus (same deadlock-avoidance as session restore).
-	go func() {
-		for _, ev := range cutEvents {
-			replayer.ReplayAgentEvent(ev)
-		}
-		es.Flash(fmt.Sprintf("Forked session: %s (%d events)", forkID, len(cutEvents)))
-	}()
+	beforeMsg := fmt.Sprintf("Forked '%s' at turn %d of %d → new session '%s'", src, turn, total, forkID)
+	doneMsg := fmt.Sprintf("Forked session: %s (%d events)", forkID, len(cutEvents))
+	replayTranscriptToSink(es, cutEvents, beforeMsg, doneMsg)
 	return nil
 }
 

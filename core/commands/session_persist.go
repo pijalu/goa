@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/core/commands/help"
 	"github.com/pijalu/goa/internal/agentic"
@@ -106,6 +107,24 @@ func namedArg(args []string) (string, bool) {
 	return "", false
 }
 
+// AsyncHint marks only named restores as async so LoadSession, EventsToHistory,
+// and input-history rebuild run off commandLoop. Bare picker restore and all
+// other subcommands stay synchronous.
+func (c *SessionCommand) AsyncHint(args []string) string {
+	if !namedRestoreRequested(args) {
+		return ""
+	}
+	return "Restoring session..."
+}
+
+func namedRestoreRequested(args []string) bool {
+	if len(args) == 0 || args[0] != "restore" {
+		return false
+	}
+	_, ok := namedArg(args)
+	return ok
+}
+
 // saveCurrentSession saves the current session under the given (or timestamp)
 // name. Depends on OutputWriter + SessionStoreAPI.
 func saveCurrentSession(w core.OutputWriter, store core.SessionStoreAPI, args []string) error {
@@ -170,8 +189,7 @@ func restoreSession(
 	}
 	writeFmt(w, "Restored session '%s' — %d events\n", name, len(events))
 
-	replayer, ok := es.(core.AgentEventReplayer)
-	if !ok {
+	if !supportsTranscriptReplay(es) {
 		// Environments without replay support (tests, headless) fall back to
 		// a summary flash for each event.
 		for _, ev := range events {
@@ -180,64 +198,111 @@ func restoreSession(
 		return nil
 	}
 
-	// Standalone Todo changes are not part of the persisted agent event stream.
-	// Clear the previous session's list before replay instead of leaving its
-	// footer count attached to the restored conversation.
-	resetSessionTodosForReplay(es)
+	// Heavy reconstruction runs off commandLoop (caller is typically a
+	// background async-command goroutine); the state mutations themselves run
+	// atomically on commandLoop via runOnCommandLoopIfAvailable.
+	history := restoreAgentHistory(events, agentMgr)
+	combined := restoreCombinedHistory(store, name, maxHistory)
+	var adoptedModel string
+	runOnCommandLoopIfAvailable(es, func() {
+		resetSessionTodosForReplay(es)
+		applyRestoredAgentState(store, agentMgr, history, combined, name)
+		adoptedModel = adoptRestoredSessionModel(es, events)
+	})
 
-	// If an agent session is active, inject the rebuilt history so the next
-	// user turn sees the restored conversation context.
-	if agentMgr != nil {
-		if agent := agentMgr.CurrentAgent(); agent != nil {
-			// Rebuild conversation history from the saved events.
-			history := agentic.EventsToHistory(events)
-
-			// Set the agent's conversation history to the restored one.
-			agent.SetHistory(history)
-
-			// Adopt the original session ID so prompt cache keys stay stable
-			// and session persistence continues under the restored identity.
-			opts := agent.StreamOptions()
-			opts.SessionID = name
-			agent.SetStreamOptions(opts)
-
-			// Switch the session store writer to the restored session ID so
-			// new events are appended to the original session file.
-			store.StartSessionWithID(name)
-		}
-
-		// Load input history for the restored session: session entries as
-		// newest (last in editor's array), global entries fill older slots.
-		if ss, ok := store.(*core.SessionStore); ok && maxHistory > 0 {
-			combined := buildCombinedInputHistory(ss, name, maxHistory)
-			agentMgr.SetPendingInputHistory(combined)
-		}
-	}
-
-	// Re-bind the session's own provider/model (bugs.md 2026-08-26): the
-	// recorded pair — not the ~/.goa-latest selection — must drive the next
-	// turn and the status bar. Runs after StartSessionWithID so any fresh
-	// switch marker lands in the restored file. Memory-only: nothing is
-	// written back to the shared config cascade.
-	adoptedModel := adoptRestoredSessionModel(es, events)
-
-	es.ClearChat()
 	restoredMsg := fmt.Sprintf("Restored session '%s' — %d events", name, len(events))
 	if adoptedModel != "" {
 		restoredMsg += " · model " + adoptedModel
 	}
-	es.Flash(restoredMsg)
+	replayTranscriptToSink(es, events, restoredMsg, fmt.Sprintf("Loaded session: %s (%d events)", name, len(events)))
+	return nil
+}
 
-	// Replay events off the command goroutine so the UI event loop can drain
-	// the agent bus. Synchronous sends would deadlock when the command loop is
-	// also the only consumer of bus.Agent.
+// supportsTranscriptReplay reports whether es can replay events either as one
+// coalesced transcript batch or as individual replayed agent events.
+func supportsTranscriptReplay(es core.EventSink) bool {
+	if _, ok := es.(core.SessionTranscriptReplayer); ok {
+		return true
+	}
+	_, ok := es.(core.AgentEventReplayer)
+	return ok
+}
+
+// replayTranscriptToSink applies a restored transcript via the host's atomic
+// batch replayer when accepted, falling back to legacy ClearChat + per-event
+// ReplayAgentEvent delivery (off the command goroutine) otherwise. doneMsg is
+// flashed strictly after the transcript has been applied in both paths.
+func replayTranscriptToSink(es core.EventSink, events []agentic.OutputEvent, beforeMsg, doneMsg string) {
+	if batchReplayAccepted(es, events, doneMsg) {
+		return
+	}
+	es.ClearChat()
+	if beforeMsg != "" {
+		es.Flash(beforeMsg)
+	}
+	replayer, ok := es.(core.AgentEventReplayer)
+	if !ok {
+		return
+	}
 	go func() {
 		for _, ev := range events {
 			replayer.ReplayAgentEvent(ev)
 		}
-		es.Flash(fmt.Sprintf("Loaded session: %s (%d events)", name, len(events)))
+		es.Flash(doneMsg)
 	}()
-	return nil
+}
+
+func batchReplayAccepted(es core.EventSink, events []agentic.OutputEvent, doneMsg string) bool {
+	br, ok := es.(core.SessionTranscriptReplayer)
+	if !ok {
+		return false
+	}
+	return br.ReplaySessionTranscript(events, func() { es.Flash(doneMsg) })
+}
+
+func runOnCommandLoopIfAvailable(es core.EventSink, fn func()) {
+	runner, ok := es.(interface{ RunOnCommandLoop(func() error) error })
+	if !ok {
+		fn()
+		return
+	}
+	_ = runner.RunOnCommandLoop(func() error {
+		fn()
+		return nil
+	})
+}
+
+func restoreAgentHistory(events []agentic.OutputEvent, agentMgr *core.AgentManager) []agentic.Message {
+	if agentMgr == nil || agentMgr.CurrentAgent() == nil {
+		return nil
+	}
+	return agentic.EventsToHistory(events)
+}
+
+func restoreCombinedHistory(store core.SessionStoreAPI, name string, maxHistory int) []string {
+	ss, ok := store.(*core.SessionStore)
+	if !ok || maxHistory <= 0 {
+		return nil
+	}
+	return buildCombinedInputHistory(ss, name, maxHistory)
+}
+
+func applyRestoredAgentState(store core.SessionStoreAPI, agentMgr *core.AgentManager, history []agentic.Message, combined []string, sessionID string) {
+	if agentMgr == nil {
+		return
+	}
+	if agent := agentMgr.CurrentAgent(); agent != nil {
+		if history != nil {
+			agent.SetHistory(history)
+		}
+		opts := agent.StreamOptions()
+		opts.SessionID = sessionID
+		agent.SetStreamOptions(opts)
+		store.StartSessionWithID(sessionID)
+	}
+	if combined != nil {
+		agentMgr.SetPendingInputHistory(combined)
+	}
 }
 
 // resetSessionTodosForReplay uses the optional host lifecycle hook without
@@ -264,17 +329,29 @@ func adoptRestoredSessionModel(es core.EventSink, events []agentic.OutputEvent) 
 	if !ok || ctx.Config == nil || ctx.ProviderManager == nil || ctx.AgentManager == nil {
 		return ""
 	}
+	cfg := restoreSwitchConfig(ctx)
 	// persist=false: switch PM selection + live config copy + agent + footer
 	// as ONE unit, skipping the home/project config write (RC-5 machinery).
 	// saver nil is safe because persist=false never touches it.
-	if err := applyCoupledSwitchPersisting(ctx, ctx.Config, nil, providerID, modelID, false); err != nil {
+	if err := applyCoupledSwitchPersisting(ctx, cfg, nil, providerID, modelID, false); err != nil {
 		ctx.Flash(fmt.Sprintf("Recorded model %q (%s) could not be restored: %v — keeping the current selection", modelID, providerID, err))
 		return ""
 	}
 	if providerID == "" {
-		providerID = ctx.Config.ActiveProvider
+		providerID = cfg.ActiveProvider
 	}
 	return fmt.Sprintf("%s @ %s", modelID, providerID)
+}
+
+// restoreSwitchConfig returns a mutable config copy for the session switch so
+// an immutable published cfgStore snapshot is never mutated in place.
+func restoreSwitchConfig(ctx core.Context) *config.Config {
+	if ctx.LiveConfigSnapshotFunc != nil {
+		if snap := ctx.LiveConfigSnapshotFunc(); snap != nil {
+			return snap.DeepCopy()
+		}
+	}
+	return ctx.Config
 }
 
 // buildCombinedInputHistory combines session-specific input history with

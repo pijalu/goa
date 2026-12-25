@@ -77,6 +77,9 @@ func coreContextForCommandWithMode(subs *subsystems, app *App, nonInteractive bo
 
 	if app != nil {
 		wireInteractiveCallbacks(&ctx, subs, app)
+		if subs.tuiEngine != nil {
+			ctx.ReplayTranscriptFunc = app.replaySessionTranscript
+		}
 	}
 	return ctx
 }

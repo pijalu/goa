@@ -185,6 +185,9 @@ type App struct {
 	// (also on the loop) — so no mutex is required.
 	commandBusy bool
 
+	// replayBatch is true while commandLoop applies a batch transcript restore. Command-loop only.
+	replayBatch bool
+
 	// commandCancel cancels the active async command's invocation context.
 	// Like commandBusy, it is accessed only on the TUI commandLoop.
 	commandCancel context.CancelFunc
@@ -242,15 +245,20 @@ func New(subs *subsystems) *App {
 // sessionUsageSnapshot returns cumulative session token stats for the plugin
 // goa.sessionUsage bridge. Values are read under statsMu.
 func (a *App) sessionUsageSnapshot() map[string]any {
+	providerID, modelID := sessionModelSelection(a.subs)
+	display := activeModelDisplay(a.subs)
 	a.statsMu.Lock()
 	defer a.statsMu.Unlock()
 	return map[string]any{
-		"input":      a.tokenPromptTotal,
-		"output":     a.tokenPredictedTotal,
-		"cacheRead":  a.tokenCacheReadTotal,
-		"cacheWrite": a.tokenCacheWriteTotal,
-		"turns":      a.turnCount,
-		"toolCalls":  a.toolCallsTotal,
+		"input":        a.tokenPromptTotal,
+		"output":       a.tokenPredictedTotal,
+		"cacheRead":    a.tokenCacheReadTotal,
+		"cacheWrite":   a.tokenCacheWriteTotal,
+		"turns":        a.turnCount,
+		"toolCalls":    a.toolCallsTotal,
+		"provider":     providerID,
+		"model":        modelID,
+		"modelDisplay": display,
 	}
 }
 

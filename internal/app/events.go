@@ -98,23 +98,74 @@ func (a *App) runAgentEventReader(done chan struct{}, ch <-chan event.AgentEvent
 				debug.Stack())
 		},
 		func() {
-			for {
-				select {
-				case <-done:
-					return
-				case ev, ok := <-ch:
-					if !ok {
-						return
-					}
-					a.apply(func() {
-						a.handleAgentOutputEvent(&ev.Event)
-						if ev.GoalUpdate != nil {
-							a.handleGoalUpdate(ev.GoalUpdate)
-						}
-					})
-				}
+			a.runAgentEventBatchLoop(done, ch)
+		})
+}
+
+// maxAgentEventBatch caps how many queued agent events one commandLoop closure
+// applies before yielding. Bounding the batch lets queued keystrokes (priority
+// inbox) and renders interleave with heavy streaming bursts.
+const maxAgentEventBatch = 16
+
+func (a *App) runAgentEventBatchLoop(done chan struct{}, ch <-chan event.AgentEvent) {
+	for {
+		batch, ok := readAgentEventBatch(done, ch)
+		if !ok {
+			return
+		}
+		items := append([]event.AgentEvent(nil), batch...)
+		a.apply(func() {
+			for i := range items {
+				a.applyAgentEventSafe(&items[i])
 			}
 		})
+	}
+}
+
+// readAgentEventBatch blocks for the first event (or done), then non-blockingly
+// drains up to maxAgentEventBatch-1 already-queued events. A closed channel
+// returns any accumulated events first so none are dropped on shutdown.
+func readAgentEventBatch(done chan struct{}, ch <-chan event.AgentEvent) ([]event.AgentEvent, bool) {
+	select {
+	case <-done:
+		return nil, false
+	case ev, ok := <-ch:
+		if !ok {
+			return nil, false
+		}
+		return drainReadyAgentEvents(ev, ch), true
+	}
+}
+
+func drainReadyAgentEvents(first event.AgentEvent, ch <-chan event.AgentEvent) []event.AgentEvent {
+	batch := []event.AgentEvent{first}
+	for len(batch) < maxAgentEventBatch {
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				return batch
+			}
+			batch = append(batch, ev)
+		default:
+			return batch
+		}
+	}
+	return batch
+}
+
+// applyAgentEventSafe applies one agent event and any attached goal update on
+// the commandLoop, recovering from a single event's panic so one malformed
+// payload cannot kill delivery of the remaining stream.
+func (a *App) applyAgentEventSafe(ae *event.AgentEvent) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[events] agent event handler panicked: %v\n%s", r, debug.Stack())
+		}
+	}()
+	a.handleAgentOutputEvent(&ae.Event)
+	if ae.GoalUpdate != nil {
+		a.handleGoalUpdate(ae.GoalUpdate)
+	}
 }
 
 func (a *App) runControlEventReader(done chan struct{}, ch <-chan event.ControlEvent) {

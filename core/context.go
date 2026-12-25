@@ -170,6 +170,11 @@ type Context struct {
 	// EventBus is the typed event bus used by commands to emit TUI events.
 	EventBus *event.Bus
 
+	// ReplayTranscriptFunc, when wired by a TUI host, replays a full transcript
+	// as one coalesced batch on the command loop and invokes onDone after the
+	// transcript is rendered and status is idle. Optional.
+	ReplayTranscriptFunc func(events []agentic.OutputEvent, onDone func())
+
 	// SelectOptionFunc is an optional callback for interactive selection.
 	// Commands that need the user to pick from options call this.
 	// The onSelected callback is invoked with the result when the user
@@ -500,6 +505,14 @@ type AgentEventReplayer interface {
 	ReplayAgentEvent(ev agentic.OutputEvent)
 }
 
+// SessionTranscriptReplayer renders a stored transcript in one coalesced
+// command-loop batch (clearing previous chat atomically inside the batch)
+// instead of per-event bus round-trips. Returns false when the host declines
+// batch replay so the caller falls back to legacy per-event replay.
+type SessionTranscriptReplayer interface {
+	ReplaySessionTranscript(events []agentic.OutputEvent, onDone func()) bool
+}
+
 // EventSink sends UI events to the application event bus.
 // Commands use this to flash messages, refresh the footer, request control
 // actions, or update the chat viewport.
@@ -737,6 +750,16 @@ func (c Context) ReplayAgentEvent(ev agentic.OutputEvent) {
 	}
 	ev.Metadata["replay"] = "true"
 	c.EventBus.Agent <- event.AgentEvent{Event: ev}
+}
+
+// ReplaySessionTranscript delegates to ReplayTranscriptFunc when wired by the
+// host. Reports false when no batch replayer is configured.
+func (c Context) ReplaySessionTranscript(events []agentic.OutputEvent, onDone func()) bool {
+	if c.ReplayTranscriptFunc == nil {
+		return false
+	}
+	c.ReplayTranscriptFunc(events, onDone)
+	return true
 }
 
 // FooterRefresh requests a full footer rebuild from the current config.

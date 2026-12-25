@@ -81,6 +81,11 @@ type TUI struct {
 	// switch Apply, read by the render loop.
 	replaySuppressed atomic.Bool
 
+	// batchFrameMode selects how the render loop paints during a session
+	// restore/fork batch: normal frames, non-scrolling preview frames while
+	// chunks apply, or bounded scrollback drain slices once the batch lands.
+	batchFrameMode atomic.Int32
+
 	focus *FocusStack
 	// overlayMu guards overlayStack: mutation happens on the commandLoop
 	// (or inline via Apply pre-RunLoops), while buildOverlayLayers reads it
@@ -103,6 +108,13 @@ type TUI struct {
 	snapReq       chan chan<- *Scene // renderLoop requests a snapshot from commandLoop
 	loopsRunning  atomic.Bool
 	loopGoroutine atomic.Uint64 // commandLoop's goroutine ID; lets ApplySync detect re-entrancy
+
+	// Priority input inbox: terminal input callbacks enqueue here instead of
+	// the bounded command FIFO so a full t.cmds never blocks the terminal
+	// reader, and commandLoop drains queued keys before non-input commands.
+	inputMu    sync.Mutex
+	inputQueue []func()
+	inputWake  chan struct{}
 
 	// renderDirty is set by mutations and consumed by the fixed frame ticker.
 	// Keeping this as a flag (rather than rendering directly from each delta)
@@ -520,7 +532,7 @@ func (t *TUI) Start() error {
 	t.done = make(chan struct{})
 	t.started.Store(true)
 
-	t.terminal.Start(func(data string) { t.Apply(func() { t.handleKey(data) }) }, func() { t.RequestRender() })
+	t.terminal.Start(func(data string) { t.enqueueInput(func() { t.handleKey(data) }) }, func() { t.RequestRender() })
 	t.terminal.HideCursor()
 
 	w, h := t.terminal.Size()
@@ -558,6 +570,11 @@ func (t *TUI) RunLoops() {
 	}
 	t.cmds = make(chan func(), 256)
 	t.snapReq = make(chan chan<- *Scene)
+	t.inputMu.Lock()
+	if t.inputWake == nil {
+		t.inputWake = make(chan struct{}, 1)
+	}
+	t.inputMu.Unlock()
 
 	if !t.loopsRunning.CompareAndSwap(false, true) {
 		return // another caller won the race
@@ -579,7 +596,12 @@ func (t *TUI) LoopsRunning() bool { return t.loopsRunning.Load() }
 func (t *TUI) commandLoop() {
 	t.loopGoroutine.Store(goroutineID())
 	for {
+		if t.runPriorityInputs() {
+			continue
+		}
 		select {
+		case <-t.inputWakeCh():
+			continue
 		case cmd := <-t.cmds:
 			t.applyCommand(cmd)
 		case reply := <-t.snapReq:
@@ -591,6 +613,53 @@ func (t *TUI) commandLoop() {
 			return
 		}
 	}
+}
+
+// enqueueInput delivers terminal key input to commandLoop without blocking on
+// the bounded t.cmds channel. Input queued here preempts non-input commands
+// already waiting in t.cmds while preserving FIFO order among keys.
+func (t *TUI) enqueueInput(cmd func()) {
+	if !t.loopsRunning.Load() || t.loopGoroutine.Load() == goroutineID() {
+		t.applyCommand(cmd)
+		return
+	}
+	t.inputMu.Lock()
+	if t.inputWake == nil {
+		t.inputWake = make(chan struct{}, 1)
+	}
+	wake := t.inputWake
+	t.inputQueue = append(t.inputQueue, cmd)
+	t.inputMu.Unlock()
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+func (t *TUI) inputWakeCh() chan struct{} {
+	t.inputMu.Lock()
+	defer t.inputMu.Unlock()
+	if t.inputWake == nil {
+		t.inputWake = make(chan struct{}, 1)
+	}
+	return t.inputWake
+}
+
+// runPriorityInputs runs one batch of pending terminal input on commandLoop.
+// Reports whether any input ran (caller re-checks input before t.cmds).
+func (t *TUI) runPriorityInputs() bool {
+	t.inputMu.Lock()
+	if len(t.inputQueue) == 0 {
+		t.inputMu.Unlock()
+		return false
+	}
+	batch := t.inputQueue
+	t.inputQueue = nil
+	t.inputMu.Unlock()
+	for _, cmd := range batch {
+		t.applyCommand(cmd)
+	}
+	return true
 }
 
 // applyCommand runs one command on the commandLoop. It takes NO lock: the
@@ -687,18 +756,18 @@ func (t *TUI) renderOneFrame() {
 	if t.replaySuppressed.Load() {
 		return // ReplayRunner owns the terminal; frames resume on replay end (T3)
 	}
+	switch t.batchFrameMode.Load() {
+	case batchModeDrain:
+		t.renderBatchDrainLoop()
+		return
+	case batchModePreview:
+		t.renderBatchPreviewFrame()
+		return
+	}
 	reply := make(chan *Scene, 1)
 	t.snapReq <- reply
 	scene := <-reply
-	// The block-plane consumer reads the Scene before the compositor mutates
-	// it (WidthChanged is compositor-written). A panic in an observer must not
-	// take the render loop down.
-	if obs, ok := t.terminal.(SceneObserver); ok {
-		func() {
-			defer recoverToLog("observe")
-			obs.ObserveScene(scene)
-		}()
-	}
+	t.observeScene(scene)
 	func() {
 		defer recoverToLog("render")
 		t.compositor.Render(scene)
@@ -838,8 +907,455 @@ func (t *TUI) RequestRender() {
 // transient mid-stream collapses are handled internally by the watermark clamp
 // and must NOT call this.
 func (t *TUI) ClearTranscript() {
+	t.batchFrameMode.Store(batchModeNormal)
 	t.compositor.Clear()
+	if cv := t.findChatViewport(); cv != nil {
+		cv.SetScrollWatermark(0)
+	}
+	t.Apply(func() { t.resetClearedViewportState() })
 	t.RequestRender()
+}
+
+// resetClearedViewportState clears ChatViewport bookkeeping that Clear()
+// leaves behind. It runs on the command loop via Apply so plain fields like
+// transcriptOrigin never race the layout/trim readers on that loop.
+func (t *TUI) resetClearedViewportState() {
+	cv := t.findChatViewport()
+	if cv == nil {
+		return
+	}
+	cv.SetScrollWatermark(0)
+	cv.setTranscriptOrigin(0)
+	cv.offscreenResynced.Clear()
+}
+
+// observeScene hands a scene to a block-plane observer (WebUI) before the
+// compositor mutates it or writes frame bytes. A panicking observer must not
+// take the render loop down.
+func (t *TUI) observeScene(scene *Scene) {
+	if obs, ok := t.terminal.(SceneObserver); ok {
+		func() {
+			defer recoverToLog("observe")
+			obs.ObserveScene(scene)
+		}()
+	}
+}
+
+const (
+	batchModeNormal int32 = iota
+	batchModePreview
+	batchModeDrain
+)
+
+const (
+	batchDrainMaxBytes = 48 * 1024
+	batchDrainMaxRows  = 200
+	batchDrainPause    = 2 * time.Millisecond
+)
+
+// SetBatchPreviewMode enables or disables non-scrolling preview frames while a
+// chunked transcript batch is being applied. Preview frames repaint only the
+// visible window and chrome (no wipe, no scrollback push), so live input echoes
+// throughout replay while clearRequested stays pending for the drain phase.
+func (t *TUI) SetBatchPreviewMode(on bool) {
+	if on {
+		t.batchFrameMode.Store(batchModePreview)
+		t.RequestRender()
+		return
+	}
+	if t.batchFrameMode.Load() == batchModePreview {
+		t.batchFrameMode.Store(batchModeNormal)
+		t.RequestRender()
+	}
+}
+
+// StartBatchDrain enables chunked scrollback emission after a transcript
+// batch has been applied. Each slice pushes a bounded run of canvas rows into
+// terminal scrollback and repaints the live bottom window and chrome from a
+// fresh snapshot, so keystrokes echo promptly and no single terminal write
+// stalls on multi-megabyte replay output.
+func (t *TUI) StartBatchDrain() {
+	t.batchFrameMode.Store(batchModeDrain)
+	t.RequestRender()
+}
+
+// renderBatchPreviewFrame paints one non-scrolling preview frame from a fresh
+// snapshot. Runs on the render loop; does not set renderDirty itself so frames
+// stay driven by batch slices and live input mutations.
+func (t *TUI) renderBatchPreviewFrame() {
+	scene := t.requestDrainScene()
+	if scene == nil {
+		return
+	}
+	t.observeScene(scene)
+	func() {
+		defer recoverToLog("render")
+		t.compositor.renderBatchPreview(scene)
+		t.publishScrollWatermark()
+	}()
+}
+
+// renderBatchDrainLoop runs on the render loop. It interleaves fresh snapshots
+// from the command loop between bounded scrollback push slices and exits as
+// soon as the backlog reaches the natural window top (or a clear/new replay
+// supersedes it). Once done it leaves normal incremental frames enabled.
+func (t *TUI) renderBatchDrainLoop() {
+	defer func() {
+		if t.batchFrameMode.Load() == batchModeDrain {
+			t.batchFrameMode.Store(batchModeNormal)
+		}
+		t.RequestRender()
+	}()
+	for t.canBatchDrain() {
+		scene := t.requestDrainScene()
+		if scene == nil {
+			return
+		}
+		t.observeScene(scene)
+		more, wrote := t.compositor.renderBatchDrainFrame(scene, batchDrainMaxBytes, batchDrainMaxRows)
+		if wrote {
+			t.publishScrollWatermark()
+		}
+		if !more || !t.drainPause() {
+			return
+		}
+	}
+}
+
+func (t *TUI) canBatchDrain() bool {
+	return t.batchFrameMode.Load() == batchModeDrain && !t.replaySuppressed.Load() && !t.stopped.Load()
+}
+
+// WarmTranscriptRange renders and caches chat entries [start, next) into the
+// viewport's frame cache within budget, returning the next entry index. Must be
+// called on the command loop (via ApplySync). Partial slices publish a valid
+// prefix frame cache so concurrent preview snapshots hit the O(1) fast path of
+// sceneLines instead of triggering a multi-hundred-ms cold fullRebuild.
+func (t *TUI) WarmTranscriptRange(start int, budget time.Duration) (int, bool) {
+	cv := t.findChatViewport()
+	if cv == nil {
+		return 0, true
+	}
+	width, _ := t.terminal.Size()
+	n := len(cv.entries)
+	if cv.suppressed || width <= 0 {
+		return n, true
+	}
+	start = max(0, min(start, n))
+	if start == 0 {
+		beginTranscriptWarm(cv, width)
+	}
+	next := warmTranscriptEntries(cv, start, n, width, budget)
+	cv.lastRenderGen = cv.generation
+	cv.sceneSnap = nil
+	return next, next >= n
+}
+
+func beginTranscriptWarm(cv *ChatViewport, width int) {
+	cv.lastRenderWidth = width
+	cv.renderCache.width = width
+	cv.renderCache.lines = make([]string, 0, len(cv.entries))
+	cv.sceneSnap = nil
+	cv.lastRenderFilter = cv.agentFilter
+}
+
+func warmTranscriptEntries(cv *ChatViewport, start, n, width int, budget time.Duration) int {
+	t0 := time.Now()
+	offset := len(cv.renderCache.lines)
+	for i := start; i < n; i++ {
+		if i > start && time.Since(t0) >= budget {
+			return i
+		}
+		offset += cv.appendEntry(&cv.entries[i], width, offset)
+	}
+	return n
+}
+
+// renderBatchPreview paints only the visible window and chrome rows without
+// emitting 3J/2J wipes or pushing rows into scrollback. It leaves clearRequested
+// and scrollTop untouched so the subsequent drain phase performs the single
+// canonical clear and scrollback commit.
+func (c *Compositor) renderBatchPreview(scene *Scene) {
+	width, height := scene.TerminalW, scene.TerminalH
+	if width < 1 {
+		width = 80
+	}
+	if height < 1 {
+		height = 24
+	}
+	scene.TerminalW = width
+	scene.TerminalH = height
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if scene.ClearGen != c.clearGen {
+		return
+	}
+	c.classifyFrame(scene, width, height)
+	scene.ScrollTop = c.scrollTop
+	canvasLen := max(1, baseCanvasHeight(scene.Layers))
+	m := newWindowMapping(canvasLen, height, c.chromeH, c.scrollTop)
+	canvas := fillPreviewCanvas(scene, m, canvasLen, width)
+	c.beginTrace(scene, canvas, width, height)
+	defer c.emitTrace()
+	c.writeBatchPreview(canvas, scene.Cursor, m, width, height)
+	c.finishDrainBaseline(canvas, scene.MutationGen, c.scrollTop, m.top, width, height)
+}
+
+func fillPreviewCanvas(scene *Scene, m windowMapping, canvasLen, width int) []string {
+	canvas := make([]string, canvasLen)
+	for _, l := range scene.Layers {
+		if l.Kind == LayerBase {
+			placeLayer(canvas, l, width, m.top, canvasLen)
+		}
+	}
+	if overlays := overlaysOf(scene.Layers); len(overlays) > 0 {
+		canvas = placeOverlays(canvas, overlays, m, width)
+	}
+	applyLineResets(canvas, m.top, canvasLen)
+	return canvas
+}
+
+func (c *Compositor) writeBatchPreview(canvas []string, cursor *CursorPos, m windowMapping, width, height int) {
+	c.setTracePath("batch-preview")
+	var buf strings.Builder
+	buf.WriteString("\x1b[?2026h")
+	c.resetScrollRegion(&buf)
+	for screenRow := 1; screenRow <= height; screenRow++ {
+		buf.WriteString(fmt.Sprintf("\x1b[%d;1H\x1b[2K", screenRow))
+		if ci, ok := m.canvasRow(screenRow - 1); ok {
+			writeRowText(&buf, canvas[ci], width)
+		}
+		c.traceWroteRow(screenRow)
+	}
+	c.appendCursorSeq(&buf, cursor, len(canvas), width, m.top, height)
+	buf.WriteString("\x1b[?2026l")
+	c.writeFrame(&buf)
+}
+
+// requestDrainScene fetches one fresh snapshot from the command loop, aborting
+// if the TUI shuts down while waiting.
+func (t *TUI) requestDrainScene() *Scene {
+	reply := make(chan *Scene, 1)
+	select {
+	case t.snapReq <- reply:
+	case <-t.done:
+		return nil
+	}
+	select {
+	case scene := <-reply:
+		return scene
+	case <-t.done:
+		return nil
+	}
+}
+
+func (t *TUI) drainPause() bool {
+	timer := time.NewTimer(batchDrainPause)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-t.done:
+		return false
+	}
+}
+
+type drainSlicePlan struct {
+	from, to, target int
+	canvasLen        int
+	windowH          int
+	contentEnd       int
+	m                windowMapping
+}
+
+// renderBatchDrainFrame commits ONE bounded slice of off-screen backlog into
+// terminal scrollback and repaints the full window + chrome from the same
+// canvas geometry normal frames use. Returns (more, wrote): more=false means
+// the backlog reached the natural window top and normal rendering can resume.
+func (c *Compositor) renderBatchDrainFrame(scene *Scene, maxBytes, maxRows int) (bool, bool) {
+	width, height := scene.TerminalW, scene.TerminalH
+	if width < 1 {
+		width = 80
+	}
+	if height < 1 {
+		height = 24
+	}
+	scene.TerminalW = width
+	scene.TerminalH = height
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if scene.ClearGen != c.clearGen {
+		return true, false
+	}
+	c.classifyFrame(scene, width, height)
+	scene.ScrollTop = c.scrollTop
+	plan, ok := c.planBatchDrainSlice(scene, height, maxBytes, maxRows)
+	if !ok {
+		return false, false
+	}
+	canvas := fillDrainCanvas(scene, plan, width)
+	c.beginTrace(scene, canvas, width, height)
+	defer c.emitTrace()
+	clearPending := c.clearRequested
+	c.clearRequested = false
+	c.writeDrainSlice(canvas, scene.Cursor, plan, width, height, clearPending)
+	c.finishDrainBaseline(canvas, scene.MutationGen, plan.to, plan.m.top, width, height)
+	return plan.to < plan.target, true
+}
+
+// planBatchDrainSlice computes the slice's scroll push range [from, to). Does
+// not consume clearRequested — a frame that does not write must leave the
+// pending wipe for the next real render.
+func (c *Compositor) planBatchDrainSlice(scene *Scene, height, maxBytes, maxRows int) (drainSlicePlan, bool) {
+	canvasLen := max(1, baseCanvasHeight(scene.Layers))
+	m0 := newWindowMapping(canvasLen, height, c.chromeH, 0)
+	from := max(0, c.scrollTop)
+	if from >= m0.top || maxRows <= 0 {
+		return drainSlicePlan{}, false
+	}
+	to := planDrainSliceEnd(scene, from, m0.top, maxBytes, maxRows)
+	plan := drainSlicePlan{
+		from:       from,
+		to:         to,
+		target:     m0.top,
+		canvasLen:  canvasLen,
+		windowH:    m0.windowH,
+		contentEnd: max(0, canvasLen-c.chromeH),
+		m:          newWindowMapping(canvasLen, height, c.chromeH, to),
+	}
+	return plan, true
+}
+
+func planDrainSliceEnd(scene *Scene, from, target, maxBytes, maxRows int) int {
+	to, spent := from, 0
+	for to < target && to-from < maxRows {
+		cost := drainRowByteCost(scene, to) + 16
+		if to > from && spent+cost > maxBytes {
+			break
+		}
+		spent += cost
+		to++
+	}
+	return to
+}
+
+func drainRowByteCost(scene *Scene, row int) int {
+	cost := 0
+	for _, l := range scene.Layers {
+		if l.Kind != LayerBase {
+			continue
+		}
+		if idx := row - l.Rect.Y; idx >= 0 && idx < len(l.Content) {
+			cost += len(l.Content[idx])
+		}
+	}
+	return cost
+}
+
+// fillDrainCanvas materializes ONLY the slice's push rows and the visible
+// window+chrome rows into a canvas-indexed slice (so prevLines indexing matches
+// normal Render) without scanning or reset-appending all 60k+ transcript rows.
+func fillDrainCanvas(scene *Scene, plan drainSlicePlan, width int) []string {
+	canvas := make([]string, plan.canvasLen)
+	writeEnd := min(plan.to+plan.windowH, plan.contentEnd)
+	ranges := mergedDrainRanges(plan.from, writeEnd, plan.m.top, plan.canvasLen)
+	for _, r := range ranges {
+		for _, l := range scene.Layers {
+			if l.Kind == LayerBase {
+				placeLayer(canvas, l, width, r[0], r[1])
+			}
+		}
+	}
+	if overlays := overlaysOf(scene.Layers); len(overlays) > 0 {
+		canvas = placeOverlays(canvas, overlays, plan.m, width)
+	}
+	for _, r := range ranges {
+		applyLineResets(canvas, r[0], r[1])
+	}
+	return canvas
+}
+
+// mergedDrainRanges merges two half-open intervals into 1 or 2 disjoint ranges.
+func mergedDrainRanges(lo1, hi1, lo2, hi2 int) [][2]int {
+	lo1, hi1 = max(0, lo1), max(0, hi1)
+	lo2, hi2 = max(0, lo2), max(0, hi2)
+	if lo1 > hi1 {
+		lo1, hi1 = hi1, lo1
+	}
+	if lo2 > hi2 {
+		lo2, hi2 = hi2, lo2
+	}
+	if hi1 < lo2 {
+		return [][2]int{{lo1, hi1}, {lo2, hi2}}
+	}
+	if hi2 < lo1 {
+		return [][2]int{{lo2, hi2}, {lo1, hi1}}
+	}
+	return [][2]int{{min(lo1, lo2), max(hi1, hi2)}}
+}
+
+// writeDrainSlice pushes [from, to) into terminal scrollback through a
+// DECSTBM scroll region, then repaints every screen row via absolute CUP so
+// the window and chrome match windowMapping exactly.
+func (c *Compositor) writeDrainSlice(canvas []string, cursor *CursorPos, plan drainSlicePlan, width, height int, clearPending bool) {
+	c.setTracePath("batch-drain")
+	var buf strings.Builder
+	buf.WriteString("\x1b[?2026h")
+	if clearPending {
+		buf.WriteString("\x1b[2J\x1b[H\x1b[3J")
+	}
+	c.appendDrainPush(&buf, canvas, plan, width)
+	for screenRow := 1; screenRow <= height; screenRow++ {
+		buf.WriteString(fmt.Sprintf("\x1b[%d;1H\x1b[2K", screenRow))
+		if ci, ok := plan.m.canvasRow(screenRow - 1); ok {
+			writeRowText(&buf, canvas[ci], width)
+		}
+		c.traceWroteRow(screenRow)
+	}
+	c.appendCursorSeq(&buf, cursor, len(canvas), width, plan.m.top, height)
+	buf.WriteString("\x1b[?2026l")
+	c.writeFrame(&buf)
+}
+
+// appendDrainPush emits rows [from, writeEnd) from the top of the scroll
+// region. Because to <= naturalTop <= contentEnd-windowH, exactly windowH
+// extra trailing lines fill the region and the first (to-from) rows scroll
+// into terminal scrollback once, in order, with no duplicates or gaps.
+func (c *Compositor) appendDrainPush(buf *strings.Builder, canvas []string, plan drainSlicePlan, width int) {
+	if plan.to <= plan.from {
+		return
+	}
+	writeEnd := min(plan.to+plan.windowH, plan.contentEnd)
+	c.setScrollRegion(buf, plan.windowH)
+	buf.WriteString("\x1b[1;1H")
+	for i := plan.from; i < writeEnd; i++ {
+		if i > plan.from {
+			buf.WriteString("\n")
+		}
+		buf.WriteString("\r\x1b[2K")
+		writeRowText(buf, canvas[i], width)
+	}
+	c.resetScrollRegion(buf)
+}
+
+// finishDrainBaseline updates the compositor diff baseline to the state
+// physically committed by writeDrainSlice, mirroring Render/drawWindow.
+func (c *Compositor) finishDrainBaseline(canvas []string, mutationGen uint64, to, vt, width, height int) {
+	c.scrollTop = to
+	c.vt = vt
+	c.cursorRow = max(0, len(canvas)-1)
+	c.hardwareCursorRow = max(0, len(canvas)-1)
+	c.prevLines = copySlice(canvas)
+	c.prevW = width
+	c.prevH = height
+	c.prevMutationGen = mutationGen
+	c.scrollbackDirty = false
+	c.blackoutArmed = false
+	c.blackoutPending = nil
+	c.recoveryPending = false
+	c.lastScrollCount = 0
 }
 
 // ExportFrame captures the compositor's live per-view baseline (previous
