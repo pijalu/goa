@@ -62,5 +62,5 @@ func syncStreamOptions(ctx core.Context) {
 	if ctx.AgentManager == nil || ctx.ProviderManager == nil {
 		return
 	}
-	ctx.AgentManager.SetStreamOptions(ctx.ProviderManager.BuildStreamOptions())
+	ctx.AgentManager.SetStreamOptionsPreservingThinking(ctx.ProviderManager.BuildStreamOptions())
 }

@@ -791,16 +791,32 @@ func (am *AgentManager) cfgActiveModel() string {
 	return am.cfg.ActiveModel
 }
 
+// SetConfig updates the manager's config snapshot (copied so the manager never
+// aliases or mutates a shared live snapshot). Called on live config publishes so
+// config-derived helpers (RefreshAutoHeal, RefreshContextCompression, model
+// thinking sync) read the current snapshot rather than stale boot fields.
+func (am *AgentManager) SetConfig(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	am.cfg = cfg.DeepCopy()
+}
+
 // syncThinkingLevelForActiveModel re-resolves the thinking level for the
 // config's active model and applies it to the session (mode state, queued
 // agent change, persisted snapshot, footer event). Unlike SetThinkingLevel
 // it does not write the model config entry — the value comes FROM the
 // config, so saving it back would be a no-op write.
 func (am *AgentManager) syncThinkingLevelForActiveModel() {
+	am.mu.Lock()
 	if am.cfg == nil {
+		am.mu.Unlock()
 		return
 	}
 	level := string(am.cfg.GetThinkingLevel("main_agent"))
+	am.mu.Unlock()
 	if err := am.applySessionThinkingLevel(level); err != nil && am.logger != nil {
 		am.logger.Log(agentic.Warn, "failed to persist thinking level after model switch: %v", err)
 	}
@@ -846,14 +862,35 @@ func (am *AgentManager) RefreshAutoHeal() {
 // config) is a deliberate override and wins. Rotation stays with
 // ResetConversationID, which writes the agent's options directly.
 func (am *AgentManager) SetStreamOptions(opts agenticprovider.StreamOptions) {
+	am.applyStreamOptions(opts, false)
+}
+
+// SetStreamOptionsPreservingThinking refreshes stream options (timeouts, retry
+// knobs, credentials, headers) on a live config reload WITHOUT resetting the
+// session's thinking level back to the model's config thinking_level. Explicit
+// model switches keep SetStreamOptions + SetModel; reloads that only change
+// timing or provider profiles use this so /thinking and team member levels hold.
+func (am *AgentManager) SetStreamOptionsPreservingThinking(opts agenticprovider.StreamOptions) {
+	am.applyStreamOptions(opts, true)
+}
+
+func (am *AgentManager) applyStreamOptions(opts agenticprovider.StreamOptions, preserveThinking bool) {
+	var sessionLevel string
+	if preserveThinking {
+		sessionLevel = am.modeMgr.GetThinkingLevel()
+	}
 	am.mu.Lock()
 	defer am.mu.Unlock()
-	if am.activeAgent != nil {
-		if opts.SessionID == "" {
-			opts.SessionID = am.activeAgent.StreamOptions().SessionID
-		}
-		am.activeAgent.SetStreamOptions(opts)
+	if am.activeAgent == nil {
+		return
 	}
+	if sessionLevel != "" {
+		opts.Reasoning = agenticprovider.ThinkingLevel(sessionLevel)
+	}
+	if opts.SessionID == "" {
+		opts.SessionID = am.activeAgent.StreamOptions().SessionID
+	}
+	am.activeAgent.SetStreamOptions(opts)
 }
 
 // ResetConversationID mints a fresh conversation/session id and applies it to

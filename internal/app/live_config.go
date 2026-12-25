@@ -178,6 +178,8 @@ func (s *subsystems) applyLiveConfigSnapshotLocked(newCfg *config.Config, o live
 	pub := newCfg.DeepCopy()
 	if o.keepSessionSelection && s.providerMgr != nil {
 		s.alignSnapshotToSessionSelection(pub)
+		selProvider, selModel := s.providerMgr.SessionSelection()
+		alignBaselineToSessionSelection(baseOld, selProvider, selModel)
 	}
 	// Publish first so liveConfig()/cfgFn getters observe the new snapshot during
 	// section sync hooks. pub itself is never passed to diff sync as ctx.Config.
@@ -191,6 +193,22 @@ func (s *subsystems) applyLiveConfigSnapshotLocked(newCfg *config.Config, o live
 	s.bindSnapshotConsumers(pub)
 	rbErr := s.rollbackLiveSnapshotOnLoop(oldLive, pub)
 	return errors.Join(err, rbErr)
+}
+
+// alignBaselineToSessionSelection aligns baseOld's pair with the same session
+// selection overrides applied to pub so session overrides (including an active
+// team's model) do not show up as a phantom pair change on every disk reload.
+// Genuine external active_model edits on a session without overrides still differ.
+func alignBaselineToSessionSelection(baseOld *config.Config, selProvider, selModel string) {
+	if baseOld == nil {
+		return
+	}
+	if selProvider != "" {
+		baseOld.ActiveProvider = selProvider
+	}
+	if selModel != "" {
+		baseOld.ActiveModel = selModel
+	}
 }
 
 func (s *subsystems) alignSnapshotToSessionSelection(pub *config.Config) {
@@ -254,8 +272,11 @@ func (s *subsystems) applyHostConfigOnly(oldCfg, newCfg *config.Config) error {
 	}
 	if s.providerMgr != nil {
 		s.providerMgr.SetConfig(newCfg.DeepCopy())
-		if s.agentMgr != nil && liveProviderOrModelChanged(oldCfg, newCfg) {
-			s.agentMgr.SetStreamOptions(s.providerMgr.BuildStreamOptions())
+		if s.agentMgr != nil {
+			s.agentMgr.SetConfig(s.providerMgr.Config())
+			if liveProviderOrModelChanged(oldCfg, newCfg) {
+				s.agentMgr.SetStreamOptionsPreservingThinking(s.providerMgr.BuildStreamOptions())
+			}
 		}
 	}
 	applyANSIOutputConfig(newCfg)

@@ -1263,6 +1263,20 @@ func persistActiveTeam(ctx core.Context, name string) {
 	if ctx.Config == nil || ctx.ConfigSaver == nil {
 		return
 	}
+	if ctx.PublishLiveConfigFunc != nil {
+		// Live snapshots are immutable: publish a private copy with the new
+		// teams.active rather than mutating ctx.Config in place, which both
+		// corrupted liveConfig() and hid the change from diffSyncTeams.
+		work := ctx.Config.DeepCopy()
+		work.Teams.Active = name
+		if err := ctx.ConfigSaver.SaveLocalFieldValue([]string{"teams", "active"}, name); err != nil {
+			ctx.Flash("Failed to persist teams.active: " + err.Error())
+			return
+		}
+		ctx.PublishLiveConfigFunc(work)
+		ctx.Config = work
+		return
+	}
 	ctx.Config.Teams.Active = name
 	if err := ctx.ConfigSaver.SaveLocalFieldValue([]string{"teams", "active"}, name); err != nil {
 		ctx.Flash("Failed to persist teams.active: " + err.Error())

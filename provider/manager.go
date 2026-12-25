@@ -190,6 +190,18 @@ func (pm *ProviderManager) SetActive(providerID, model string) error {
 	return nil
 }
 
+// SessionSelection returns the explicit session provider/model pick (empty
+// halves mean "no explicit session pick for that half"). Read-only and safe to
+// call from live-config alignment without mutating or publishing config.
+func (pm *ProviderManager) SessionSelection() (providerID, modelID string) {
+	if pm == nil {
+		return "", ""
+	}
+	pm.selMu.Lock()
+	defer pm.selMu.Unlock()
+	return pm.sessionSel.providerID, pm.sessionSel.modelID
+}
+
 // modelsEndpoint derives the /v1/models URL from a provider endpoint.
 // Accepts both full chat-completions URLs and base API URLs.
 func modelsEndpoint(endpoint string) string {

@@ -4,6 +4,7 @@ package core
 import (
 	"fmt"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
 
@@ -192,35 +193,40 @@ func (am *AgentManager) applyThinkingLevel(level string, persist bool) error {
 }
 func (am *AgentManager) saveModelThinkingLevel(level string) error {
 	am.mu.Lock()
-	cfg := am.cfg
 	saver := am.configSaver
 	suppressed := am.modelPersistenceSuppressed
-	am.mu.Unlock()
 	if suppressed {
+		am.mu.Unlock()
 		// A team (session-level or goal overlay) currently governs the session
 		// model: persisting now would write the TEAM's model as the user's
-		// saved choice (RC-5 — observed: project config ended up with the
-		// companion's model). The session-level change still applies.
+		// saved choice (RC-5). The session-level change still applies.
 		return nil
 	}
-	if cfg == nil || cfg.ActiveModel == "" {
+	if am.cfg == nil || am.cfg.ActiveModel == "" {
+		am.mu.Unlock()
 		return nil
 	}
-	mdl := cfg.GetModelByID(cfg.ActiveModel)
+	mdl := am.cfg.GetModelByID(am.cfg.ActiveModel)
 	if mdl == nil {
+		am.mu.Unlock()
 		return nil
 	}
 	mdl.ThinkingLevel = level
-	if saver == nil {
+	var saveCfg *config.Config
+	if saver != nil {
+		saveCfg = am.cfg.DeepCopy()
+	}
+	am.mu.Unlock()
+	if saveCfg == nil {
 		return nil
 	}
-	if err := saver.SaveHomeProvidersAndModels(cfg); err != nil {
+	if err := saver.SaveHomeProvidersAndModels(saveCfg); err != nil {
 		return fmt.Errorf("failed to save model thinking level: %w", err)
 	}
-	if cfg.Execution.AutoSaveModelEnabled() {
+	if saveCfg.Execution.AutoSaveModelEnabled() {
 		// Thinking levels live in the global model catalog. The project layer
 		// may pin the selection, but must never receive a copy of that catalog.
-		if err := saver.SaveProjectActiveModel(cfg); err != nil {
+		if err := saver.SaveProjectActiveModel(saveCfg); err != nil {
 			return fmt.Errorf("failed to save active model to project: %w", err)
 		}
 	}

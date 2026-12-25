@@ -105,7 +105,7 @@ func diffSyncProviderAndModel(ctx core.Context, oldCfg, newCfg *config.Config, e
 	if explicitKey != "" && pairChanged {
 		return setExplicitPairOnProviderManager(ctx, newCfg)
 	}
-	return syncActivePairFromSnapshot(ctx, newCfg)
+	return syncActivePairFromSnapshot(ctx, newCfg, pairChanged)
 }
 
 // setExplicitPairOnProviderManager applies an explicit /config:set pair via
@@ -135,13 +135,13 @@ type configOnlyProviderManager interface {
 // pre-existing sessionSel and otherwise adopts the snapshot pair, and works for
 // both providers[]-backed profiles and minimal configs whose active_provider has
 // no providers[] entry (validateActiveProvider skips empty providers).
-func syncActivePairFromSnapshot(ctx core.Context, cfg *config.Config) error {
+func syncActivePairFromSnapshot(ctx core.Context, cfg *config.Config, pairChanged bool) error {
 	if ctx.ProviderManager == nil {
 		syncPoolForActiveProvider(ctx)
 		return nil
 	}
 	if pm, ok := ctx.ProviderManager.(configOnlyProviderManager); ok {
-		applyPairViaSetConfig(ctx, pm, cfg)
+		applyPairViaSetConfig(ctx, pm, cfg, pairChanged)
 	} else if cfg.ActiveProvider == "" || cfg.GetProviderByID(cfg.ActiveProvider) != nil {
 		if err := ctx.ProviderManager.SetActive(cfg.ActiveProvider, cfg.ActiveModel); err != nil {
 			return fmt.Errorf("switch active model to %s: %w", cfg.ActiveModel, err)
@@ -152,18 +152,30 @@ func syncActivePairFromSnapshot(ctx core.Context, cfg *config.Config) error {
 	return nil
 }
 
-func applyPairViaSetConfig(ctx core.Context, pm configOnlyProviderManager, cfg *config.Config) {
+func applyPairViaSetConfig(ctx core.Context, pm configOnlyProviderManager, cfg *config.Config, pairChanged bool) {
 	pmCfg := cfg.DeepCopy()
 	pm.SetConfig(pmCfg)
 	if ctx.Config != nil {
 		ctx.Config.ActiveProvider = pmCfg.ActiveProvider
 		ctx.Config.ActiveModel = pmCfg.ActiveModel
 	}
-	if ctx.AgentManager != nil {
-		if mdl, err := ctx.ProviderManager.ResolveActiveModel(); err == nil {
+	if ctx.AgentManager == nil {
+		return
+	}
+	// Keep am.cfg aligned with the effective pair before SetModel resolves the
+	// config thinking level for a genuinely changed pair.
+	ctx.AgentManager.SetConfig(pmCfg)
+	if mdl, err := ctx.ProviderManager.ResolveActiveModel(); err == nil {
+		if pairChanged {
 			ctx.AgentManager.SetModel(mdl)
+		} else {
+			ctx.AgentManager.SetSessionModel(mdl)
 		}
+	}
+	if pairChanged {
 		ctx.AgentManager.SetStreamOptions(ctx.ProviderManager.BuildStreamOptions())
+	} else {
+		ctx.AgentManager.SetStreamOptionsPreservingThinking(ctx.ProviderManager.BuildStreamOptions())
 	}
 }
 
