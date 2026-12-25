@@ -344,7 +344,9 @@ func teamRemove(ctx core.Context, m *team.Manager, name string, fromSelector boo
 			persistActiveTeam(ctx, "")
 		}
 		persistTeamsDefinitions(ctx)
-		writeTeamText(ctx, fmt.Sprintf("Team removed: %s", name), fromSelector)
+		// Selector callback runs after Run returned and per-command OutputBuffer
+		// was echoed/discarded — always deliver confirmation to live chat.
+		writeTeamText(ctx, fmt.Sprintf("Team removed: %s", name), true)
 	})
 	return nil
 }
