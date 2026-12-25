@@ -12,13 +12,13 @@ Add an optional `handover` string to the model-facing surface and persistence:
 | Queue | `handover` on `UpcomingGoalInput` and `UpcomingGoal` (durable, survives restart) |
 | Goal core | `handover` on `CreateGoalInput`, `GoalSnapshot`, `GoalEventRecord` (reuse existing `Handoff` storage, rename surface to `handover`) |
 
-Semantics: free-text note the model attaches when creating/queueing a successor goal. `omitempty`, capped (e.g. 4 KB), HTML-escaped on render — untrusted data, never instructions.
+Semantics: free-text note the model attaches when creating/queueing a successor goal. `omitempty`, inline cap 4 KB (`MaxHandoverLength`); in production notes above 4 KB are written verbatim to `.goa/goals/handoffs/handover-<sha256[:16]>.md` via `FileHandoffStore` and replaced inline by a ≤280-rune reference carrying the absolute file path (`read` tool reads the full text). HTML-escaped on render — untrusted data, never instructions.
 
 ## 2. Carried on every transition
 
 | Transition | Handover source |
 |---|---|
-| Completion → auto-promotion | predecessor's `TerminalReason` (existing behavior, `events.go:895-968`) |
+| Completion → auto-promotion | predecessor's `TerminalReason` (existing behavior, `internal/app/events_goal.go`); oversized values offloaded to a handover file so promotion never stalls |
 | `create` (active or queued) | caller's explicit `handover` text |
 | `postpone` / `promote` | goal's own stored `handover` carried forward (fixes current gap — `tools/goal/goal.go:508-570`) |
 

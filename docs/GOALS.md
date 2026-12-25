@@ -147,7 +147,7 @@ next, right after the active goal completes (equivalent to the goal tool's
 The "Queue it for later" choice offered by `/goal:new` when a goal is
 active always appends to the end.
 
-**Promotion contract:** when the active goal completes, the queue head promotes automatically and preserves its **objective, completion criterion, verify command, fresh-context flag, and friendly alias** (traceability). The promoted goal also inherits the predecessor's completion evidence as a **handoff** note, rendered as an untrusted block in the per-turn goal reminder (rebuilt every turn, so it survives fresh-context resets). On promote failure the item is restored to the front of the queue. The model's batched `create` applies the call's `completionCriterion` to every objective, including queued ones.
+**Promotion contract:** when the active goal completes, the queue head promotes automatically and preserves its **objective, completion criterion, verify command, fresh-context flag, and friendly alias** (traceability). The promoted goal also inherits the predecessor's completion evidence as a **handoff** note, rendered as an untrusted block in the per-turn goal reminder (rebuilt every turn, so it survives fresh-context resets). Completion evidence longer than 4096 bytes is offloaded to a handover file (see below) instead of blocking promotion. On promote failure the item is restored to the front of the queue **and** the failure (plus the underlying error, and any rollback error) is logged and surfaced as a `[goal]` chat system message — queue read/remove failures are likewise reported, never silently stalled. The model's batched `create` applies the call's `completionCriterion` to every objective, including queued ones.
 
 **Model scheduling (goal tool):** beyond the FIFO default, the model schedules goals itself:
 
@@ -156,6 +156,20 @@ active always appends to the end.
 - `promote` — activate a queued goal **now** (`goalId`): the current goal is demoted to the **front** of the queue (resumes right after) and the chosen goal becomes active atomically.
 
 With `create` (append/front), `postpone`, `promote`, `reorder`, and `cancel` the model has full todo-list-style control over what runs when (`cancel` needs user authorization — see *Autonomy and starting goals*). `create` never fails because a goal already exists: behind an active, paused, or blocked goal it appends to the queue; and when the `action` field is omitted it is inferred from the fields present (e.g. `status` → `update`, `objective` → `create`).
+
+### Handover files and size limits
+
+Inline handovers (`Handoff` on snapshots and queued entries) are capped at `MaxHandoverLength = 4096` bytes. In production (`core.NewGoalManager` and `NewGoalQueueStore` with a directory-backed path), a shared `FileHandoffStore` rooted at `<project>/.goa/goals/handoffs/` (already covered by `.gitignore`'s `.goa/` rule) offloads every oversized handover instead of rejecting or truncating it:
+
+- **Full text, byte-for-byte:** the complete handover bytes (no trimming or truncation) are written verbatim to `handover-<sha256[:16]>.md` via an atomic temp-file + rename. Content-addressed naming deduplicates identical handovers and makes retries idempotent.
+- **Every write path covered:** `GoalMode.CreateGoal` (`goal` `create` `handover`, promotion inheriting predecessor `TerminalReason`, `promote`, `/goal:resume` queue-head promotion), `GoalQueueStore` `AppendGoal`/`PrependGoal`/`SetHandover` (unblock requeue and investigation findings handoff), and `postpone` (carries the compact reference inline unchanged — never re-offloaded).
+- **Compact inline reference:** `Handoff` stores a reference that fits within `ExcerptFieldLen` (280 runes) whenever the path fits: an explicit instruction line, the absolute `.md` path alone on line 2, and a bounded excerpt. Because per-turn reminders render `Excerpt(handoff, 280)`, the full file path and `read` instruction always appear intact inside `<untrusted_handover>`, and the static reminder explicitly tells the model to read a referenced handover file with the `read` tool. `goal get` returns the reference; `goal-events.jsonl` and `upcoming-goals.json` persist only the small reference, so event replay and restarts restore it without re-writing files.
+- **Unwired fallback:** a bare `NewGoalMode` without `SetHandoffStore` (or with an explicit nil store) keeps the legacy inline 4096-byte rejection so embedders with no durable disk store never silently lose text. File write failures propagate as explicit errors — a handover is never silently dropped.
+
+**Storage research rationale (virtual `goa://` file vs goal queue vs handover files):**
+
+- **Virtual `goa://` file — not chosen.** `read` and `webfetch` resolve `goa://` exclusively through `docs.Get` (embedded documentation) via `docs.ParseGoaURL`; no general virtual-file registry exists. Serving dynamic goal handovers under `goa://` would couple `docs`, `read`, `webfetch`, and every tool-registry construction to goal storage. A real absolute filesystem path works out of the box with `read` (including `start_line`/`end_line` paging), survives host restarts, and can also be inspected externally.
+- **Full text inside `upcoming-goals.json` — not chosen.** Queue entries are removed from the queue at promotion (`Queue.Remove` before `CreateGoal`), so queue-only storage disappears exactly when the goal becomes active. And because reminders only inject 280 runes of inline `Handoff`, multi-kilobyte inline strings would bloat snapshots, event records, and prompt-cache payloads without delivering their full content to the model. Durable handover files plus a ≤280-rune pointer solve both problems.
 
 ### Auto-unblock (goals.auto_unblock)
 

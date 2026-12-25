@@ -30,8 +30,12 @@ import (
 // restart it. There must never be a stored goal that is "too big" to run.
 const MaxObjectiveLength = 4000
 
-// MaxHandoverLength caps the handover continuity note (free text, untrusted
-// data). Inputs longer than this are rejected at create/enqueue time.
+// MaxHandoverLength caps the inline handover continuity note (free text,
+// untrusted data) stored directly in goal state and queue JSON. When a
+// HandoffStore is wired (production default), notes longer than this are
+// written verbatim to a handover Markdown file and replaced inline by a
+// compact file-path reference; without a store, they are rejected at create
+// or enqueue time so inline handover text never silently truncates.
 const MaxHandoverLength = 4096
 
 // ValidateObjective rejects an over-long objective at creation time. The
@@ -71,7 +75,10 @@ type GoalMode struct {
 	publisher  EventPublisher
 	reminderFn ReminderFunc
 	namePool   NamePool
-	doneGate   DoneGateMode
+	// handoffStore, when non-nil, persists oversized handover notes to files
+	// so CreateGoal never rejects them for exceeding MaxHandoverLength.
+	handoffStore HandoffStore
+	doneGate     DoneGateMode
 	// verifier runs recorded verify commands at completion time (nil =
 	// command verification unavailable). verifyCommandsEnabled gates it.
 	verifier              CommandVerifier
@@ -118,6 +125,15 @@ func NewGoalMode(store EventStore, publisher EventPublisher, telemetry Telemetry
 // SetNamePool wires a source of already-used friendly names (typically the
 // goal queue) so CreateGoal can generate a collision-free alias.
 func (m *GoalMode) SetNamePool(pool NamePool) { m.namePool = pool }
+
+// SetHandoffStore wires durable offloading for oversized handover notes
+// (typically <project>/.goa/goals/handoffs via FileHandoffStore). Set nil to
+// restore strict inline-only cap validation.
+func (m *GoalMode) SetHandoffStore(store HandoffStore) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.handoffStore = store
+}
 
 // SetDoneGate configures how strictly model-initiated completion is checked
 // before the goal may close (see DoneGateMode). It only affects future
@@ -191,7 +207,7 @@ func (m *GoalMode) CreateGoal(input CreateGoalInput, actor GoalActor) (GoalSnaps
 
 	completionCriterion := normalizeCompletionCriterion(input.CompletionCriterion)
 	verifyCommand := NormalizeOptionalText(input.VerifyCommand)
-	handoff, err := NormalizeHandover(input.Handoff)
+	handoff, err := NormalizeHandoffWithStore(input.Handoff, m.handoffStore)
 	if err != nil {
 		return GoalSnapshot{}, err
 	}

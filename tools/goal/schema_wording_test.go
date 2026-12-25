@@ -26,6 +26,8 @@ func TestSchemaWordingMirrorsTheGate(t *testing.T) {
 		"replace": "needs user approval",
 		// Cancelling deletes goals; the model must see it is not its own call.
 		"goalId": "user-only",
+		// Oversized handovers are offloaded to files, never silently dropped.
+		"handover": "saved to a file",
 	} {
 		spec, ok := props[param].(map[string]any)
 		if !ok {

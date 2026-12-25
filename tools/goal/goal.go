@@ -128,6 +128,8 @@ type goalArgs struct {
 	// Handover is an optional continuity note for the successor goal (free
 	// text, untrusted data). On `create` it becomes the new goal's handover;
 	// the next goal's reminder shows it inside an <untrusted_handover> block.
+	// Notes over goal.MaxHandoverLength bytes are offloaded to a handover file
+	// by the store and referenced inline by file path.
 	Handover string `json:"handover,omitempty"`
 	// Team binds the created goal to a named agent team (TEAMS.md §5.1): while
 	// the goal is active, the team's overlay is applied. Empty = inherit the
@@ -217,7 +219,7 @@ func (t *GoalTool) Schema() agentic.ToolSchema {
 				},
 				"handover": map[string]any{
 					"type":        "string",
-					"description": "create: untrusted note — what makes clean context sufficient",
+					"description": "create: untrusted note: clean context sufficient; >4096B saved to a file (read tool)",
 				},
 				"team": map[string]any{
 					"type":        "string",
