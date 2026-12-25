@@ -386,6 +386,15 @@ func installAgentDrivenReconciler(subs *subsystems, rec *agentDrivenToolReconcil
 
 	rec.mu.Lock()
 	rec.registry = subs.toolRegistry
+	rec.cfg = func() *config.Config {
+		if c := subs.liveConfig(); c != nil {
+			return c
+		}
+		return subs.cfg
+	}
+	rec.sessionOn = func() bool {
+		return subs.agentMgr != nil && subs.agentMgr.AgentDrivenEnabled()
+	}
 	rec.refresh = func() { refreshAgentDrivenToolSurfaces(subs) }
 	rec.mu.Unlock()
 }
