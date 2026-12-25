@@ -8,11 +8,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pijalu/goa/config"
+	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/internal/event"
 	"github.com/pijalu/goa/tui"
 )
 
-func TestTeamRemoveConfirmDeliversConfirmationToLiveChatAfterCommandReturns(t *testing.T) {
+type teamRemoveSelectorCapture struct {
+	ctx           core.Context
+	buf           *strings.Builder
+	onSelected    func(string, bool)
+	defaultChoice string
+}
+
+func setupTeamRemoveSelectorCapture(t *testing.T) (*teamRemoveSelectorCapture, *event.Bus, map[string]config.TeamDefinition) {
+	t.Helper()
 	cfg := teamCmdConfig()
 	ctx := teamCmdContext(t, cfg)
 	bus := event.MakeBus(10, 10, 10, 10)
@@ -20,85 +30,69 @@ func TestTeamRemoveConfirmDeliversConfirmationToLiveChatAfterCommandReturns(t *t
 	buf := &strings.Builder{}
 	ctx.OutputBuffer = buf
 
-	var onSelected func(string, bool)
-	var defaultChoice string
+	c := &teamRemoveSelectorCapture{ctx: ctx, buf: buf}
 	ctx.SelectOptionFunc = func(title string, options []tui.SelectorItem, current string, cb func(string, bool)) {
-		defaultChoice = current
-		onSelected = cb
+		c.defaultChoice = current
+		c.onSelected = cb
 	}
 
 	if err := teamRemove(ctx, teamManager(ctx), "alpha", false); err != nil {
 		t.Fatalf("teamRemove returned error: %v", err)
 	}
-	if onSelected == nil {
+	return c, bus, cfg.Teams.Definitions
+}
+
+func drainChatBusText(bus *event.Bus) string {
+	var b strings.Builder
+	for {
+		select {
+		case ev := <-bus.Chat:
+			if ev.InterAgent != nil {
+				b.WriteString(ev.InterAgent.Content)
+			}
+			if ev.SystemMessage != nil {
+				b.WriteString(ev.SystemMessage.Text)
+			}
+		default:
+			return b.String()
+		}
+	}
+}
+
+func TestTeamRemoveConfirmDeliversConfirmationToLiveChatAfterCommandReturns(t *testing.T) {
+	c, bus, defs := setupTeamRemoveSelectorCapture(t)
+	if c.onSelected == nil {
 		t.Fatal("expected confirmation selector to be registered")
 	}
-	if defaultChoice != "no" {
-		t.Errorf("default confirmation choice = %q, want no", defaultChoice)
+	if c.defaultChoice != "no" {
+		t.Errorf("default confirmation choice = %q, want no", c.defaultChoice)
 	}
 
 	// Simulate the slash command returning: per-command OutputBuffer is echoed
 	// once and then discarded before the user confirms in the selector.
-	buf.Reset()
-	onSelected("yes", true)
+	c.buf.Reset()
+	c.onSelected("yes", true)
 
-	if _, ok := cfg.Teams.Definitions["alpha"]; ok {
+	if _, ok := defs["alpha"]; ok {
 		t.Fatal("expected alpha team to be deleted after confirming removal")
 	}
-	if buf.Len() != 0 {
-		t.Errorf("callback wrote %q to discarded per-command OutputBuffer", buf.String())
+	if c.buf.Len() != 0 {
+		t.Errorf("callback wrote %q to discarded per-command OutputBuffer", c.buf.String())
 	}
-
-	foundLive := false
-	for {
-		select {
-		case ev := <-bus.Chat:
-			if ev.InterAgent != nil && strings.Contains(ev.InterAgent.Content, "Team removed: alpha") {
-				foundLive = true
-			}
-			if ev.SystemMessage != nil && strings.Contains(ev.SystemMessage.Text, "Team removed: alpha") {
-				foundLive = true
-			}
-		default:
-			goto drained
-		}
-	}
-drained:
-	if !foundLive {
-		t.Error("expected 'Team removed: alpha' on live chat bus after confirm callback, got no matching chat event")
+	if got := drainChatBusText(bus); !strings.Contains(got, "Team removed: alpha") {
+		t.Errorf("expected 'Team removed: alpha' on live chat bus after confirm callback, got %q", got)
 	}
 }
 
 func TestTeamRemoveCancelKeepsTeamWithoutConfirmationMessage(t *testing.T) {
-	cfg := teamCmdConfig()
-	ctx := teamCmdContext(t, cfg)
-	bus := event.MakeBus(10, 10, 10, 10)
-	ctx.EventBus = bus
-	buf := &strings.Builder{}
-	ctx.OutputBuffer = buf
+	c, bus, defs := setupTeamRemoveSelectorCapture(t)
+	c.buf.Reset()
+	c.onSelected("no", true)
 
-	var onSelected func(string, bool)
-	ctx.SelectOptionFunc = func(title string, options []tui.SelectorItem, current string, cb func(string, bool)) {
-		onSelected = cb
-	}
-
-	if err := teamRemove(ctx, teamManager(ctx), "alpha", false); err != nil {
-		t.Fatalf("teamRemove returned error: %v", err)
-	}
-	buf.Reset()
-	onSelected("no", true)
-
-	if _, ok := cfg.Teams.Definitions["alpha"]; !ok {
+	if _, ok := defs["alpha"]; !ok {
 		t.Fatal("alpha team must remain defined when removal is cancelled")
 	}
-	for {
-		select {
-		case ev := <-bus.Chat:
-			if ev.InterAgent != nil && strings.Contains(ev.InterAgent.Content, "Team removed:") {
-				t.Errorf("unexpected removal confirmation on cancel: %q", ev.InterAgent.Content)
-			}
-		default:
-			return
-		}
+	if got := drainChatBusText(bus); strings.Contains(got, "Team removed:") {
+		t.Errorf("unexpected removal confirmation on cancel: %q", got)
 	}
 }
