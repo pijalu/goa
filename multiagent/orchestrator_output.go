@@ -5,11 +5,13 @@ package multiagent
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/pijalu/goa/internal/agentic"
 )
 
 type agentOutputState struct {
+	mu             sync.Mutex
 	agentBuf       string
 	thinkingBuf    string
 	streamActive   bool
@@ -59,42 +61,93 @@ func handleAgentContentEvent(o *ForegroundOrchestrator, role string, state *agen
 		return
 	}
 	if ev.State == agentic.StateThinking {
-		if !state.thinkingActive {
+		state.mu.Lock()
+		first := !state.thinkingActive
+		if first {
 			state.thinkingActive = true
 			state.thinkingBuf = ""
-			o.emitKind(role, "stream_start", "", "thinking_start")
 		}
 		state.thinkingBuf += ev.Text
+		state.mu.Unlock()
+		if first {
+			o.emitKind(role, "stream_start", "", "thinking_start")
+		}
 		o.emitKind(role, "stream_chunk", ev.Text, "thinking_chunk")
 		return
 	}
-	if state.thinkingActive {
-		state.finishThinking(o, role)
-	}
-	if !state.streamActive {
+
+	state.mu.Lock()
+	finishThink := state.thinkingActive
+	thinkingFull := state.thinkingBuf
+	state.thinkingActive = false
+	state.thinkingBuf = ""
+	openContent := !state.streamActive
+	if openContent {
 		state.streamActive = true
+	}
+	state.agentBuf += ev.Text
+	state.mu.Unlock()
+
+	if finishThink {
+		o.emitKind(role, "thinking_end", thinkingFull, "thinking_end")
+	}
+	if openContent {
 		o.emitKind(role, "stream_start", "", "content")
 	}
 	o.emitKind(role, "stream_chunk", ev.Text, "content")
-	state.agentBuf += ev.Text
 }
 
 func handleAgentEndEvent(o *ForegroundOrchestrator, role string, state *agentOutputState) {
-	if state.thinkingActive {
-		state.finishThinking(o, role)
-	}
+	state.mu.Lock()
+	finishThink := state.thinkingActive
+	thinkingFull := state.thinkingBuf
 	full := state.agentBuf
 	state.agentBuf = ""
+	state.thinkingBuf = ""
 	state.streamActive = false
+	state.thinkingActive = false
+	state.mu.Unlock()
 
+	if finishThink {
+		o.emitKind(role, "thinking_end", thinkingFull, "thinking_end")
+	}
 	o.RecordOutput(role, full)
 	o.emitKind(role, "stream_end", full, "content")
 }
 
-func (s *agentOutputState) finishThinking(o *ForegroundOrchestrator, role string) {
-	s.thinkingActive = false
-	o.emitKind(role, "thinking_end", s.thinkingBuf, "thinking_end")
+// resetAgentOutput drops partial stream/thinking buffers accumulated for a
+// pool agent (e.g. from a cancelled or failed turn that aborted before
+// EventEnd), closes any still-open UI stream/thinking blocks, and clears
+// lastOutputs for role so subsequent stages/reviews never inherit stale text
+// or stale results. Emits outside state.mu so a slow consumer on o.events
+// never wedges other producers of this agent's buffers.
+func (o *ForegroundOrchestrator) resetAgentOutput(role string, agent *agentic.Agent) {
+	o.RecordOutput(role, "")
+	if agent == nil {
+		return
+	}
+	o.mu.RLock()
+	state := o.agentStates[agent]
+	o.mu.RUnlock()
+	if state != nil {
+		state.resetBuffers(o, role)
+	}
+}
+
+func (s *agentOutputState) resetBuffers(o *ForegroundOrchestrator, role string) {
+	s.mu.Lock()
+	finishThink := s.thinkingActive
+	thinkingFull := s.thinkingBuf
+	s.agentBuf = ""
 	s.thinkingBuf = ""
+	s.streamActive = false
+	s.thinkingActive = false
+	s.mu.Unlock()
+
+	if finishThink {
+		o.emitKind(role, "thinking_end", thinkingFull, "thinking_end")
+	}
+	o.emitKind(role, "stream_end", "", "content")
 }
 
 func (o *ForegroundOrchestrator) emitGateApproval(stageID, stageName, prompt string) {

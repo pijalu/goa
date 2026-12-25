@@ -102,6 +102,9 @@ type ForegroundOrchestrator struct {
 	// Sub-agent output tracking (S4)
 	lastOutputs map[string]string // agent name → last text output
 	outputMu    sync.Mutex
+	// agentStates maps a pool agent instance to its observer's output buffer
+	// state so run boundaries can reset partial buffers left by aborted runs.
+	agentStates map[*agentic.Agent]*agentOutputState
 	outputHndlr OutputHandler // called when sub-agents produce text output
 
 	// Gate approval
@@ -236,6 +239,7 @@ func NewForegroundOrchestrator(pool *AgentPool) *ForegroundOrchestrator {
 		gateCh:      make(chan GateDecision, 1),
 		events:      make(chan OrchestratorMessage, 1000),
 		lastOutputs: make(map[string]string),
+		agentStates: make(map[*agentic.Agent]*agentOutputState),
 	}
 
 	// Wire OnAgentCreated so every newly created sub-agent automatically
@@ -302,6 +306,12 @@ func (o *ForegroundOrchestrator) Running() bool {
 func (o *ForegroundOrchestrator) makeAgentCreatedHook() func(string, *agentic.Agent) {
 	return func(role string, agent *agentic.Agent) {
 		state := &agentOutputState{}
+		o.mu.Lock()
+		if o.agentStates == nil {
+			o.agentStates = make(map[*agentic.Agent]*agentOutputState)
+		}
+		o.agentStates[agent] = state
+		o.mu.Unlock()
 		agent.AddObserver(agentic.OutputObserverFunc(func(ev agentic.OutputEvent) {
 			handleAgentOutputEvent(o, role, state, ev)
 			o.forwardCacheStats(role, ev)
@@ -400,17 +410,17 @@ func (o *ForegroundOrchestrator) AfterMainTurn(ctx context.Context, mainOutput s
 	}
 
 	prompt := o.renderCompanionPrompt(mainOutput)
+	o.resetAgentOutput(gorole.Companion, companion)
 	if err := companion.Run(ctx, prompt); err != nil {
 		// The companion stream set the UI busy (stream_start/thinking_start)
 		// but a failure — e.g. a slow-LLM context deadline — aborts before
 		// EventEnd, so no stream_end ever fires. Without this cleanup the
 		// footer stays stuck on "reviewing"/busy and the transcript section
 		// never collapses (bugs.md: team slow-LLM stuck screen + incorrect
-		// statusbar). Emit the companion stream_end so the UI always returns
-		// to idle; the error is still surfaced to the caller for the flash.
-		// From=companion + To=stream_end + Kind=content routes through the same
-		// cleanup path as a normal completion (clear busy, close the section).
-		o.emitKind(gorole.Companion, "stream_end", "", "content")
+		// statusbar), and partial agentBuf bytes leak into the next review.
+		// resetAgentOutput closes the stream blocks and drops partial buffers;
+		// the error is still surfaced to the caller for the flash.
+		o.resetAgentOutput(gorole.Companion, companion)
 		return fmt.Errorf("companion run: %w", err)
 	}
 
@@ -691,7 +701,9 @@ func (o *ForegroundOrchestrator) runStage(ctx context.Context, run *PipelineRun,
 	// is also stored on the orchestrator, so go vet -lostcancel cannot see it).
 	defer stageCancel()
 
+	o.resetAgentOutput(stage.Agent, agent)
 	if err := agent.Run(stageCtx, prompt); err != nil {
+		o.resetAgentOutput(stage.Agent, agent)
 		return o.handleStageRunError(ctx, run, stage, err)
 	}
 
@@ -823,7 +835,9 @@ func (o *ForegroundOrchestrator) RunPair(ctx context.Context, userInput string) 
 	}
 
 	o.emit("system", gorole.Planner, "Running planner...")
+	o.resetAgentOutput(gorole.Planner, planner)
 	if err := planner.Run(ctx, planPrompt); err != nil {
+		o.resetAgentOutput(gorole.Planner, planner)
 		o.emit("system", gorole.Planner, fmt.Sprintf("Planner error: %v", err))
 		return err
 	}
@@ -843,7 +857,9 @@ func (o *ForegroundOrchestrator) RunPair(ctx context.Context, userInput string) 
 	}
 
 	o.emit("system", gorole.Coder, "Running coder...")
+	o.resetAgentOutput(gorole.Coder, coder)
 	if err := coder.Run(ctx, codePrompt); err != nil {
+		o.resetAgentOutput(gorole.Coder, coder)
 		o.emit("system", gorole.Coder, fmt.Sprintf("Coder error: %v", err))
 		return err
 	}
@@ -872,7 +888,9 @@ func (o *ForegroundOrchestrator) RunReview(ctx context.Context, content string) 
 		}
 	}
 
+	o.resetAgentOutput(gorole.Companion, companion)
 	if err := companion.Run(ctx, prompt); err != nil {
+		o.resetAgentOutput(gorole.Companion, companion)
 		o.emit("system", gorole.Companion, fmt.Sprintf("Companion error: %v", err))
 		return err
 	}
