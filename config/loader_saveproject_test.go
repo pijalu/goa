@@ -5,8 +5,12 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // TestSaveProjectConfig_PreservesOnDiskToolFlags is the regression test for
@@ -147,5 +151,155 @@ func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// TestSaveProjectConfig_SparseProjectFileDoesNotBakeAbsentSections is the
+// regression test for live tool loss on /mode and /autonomy when a project
+// already has a partial .goa/config.yaml (for example active_model + execution)
+// without a tools: section, while home config enables tools (goal, agent,
+// agent_swarm, delegate_to, webfetch). Saving only mode must not serialize
+// zero-valued tools/tools.enabled/execution structs into the project layer,
+// because those explicit false/0 values shadow home config and ConfigWatcher
+// immediately disables the tools in the running session.
+func TestSaveProjectConfig_SparseProjectFileDoesNotBakeAbsentSections(t *testing.T) {
+	proj := t.TempDir()
+	home := t.TempDir()
+	mustMkdir(t, filepath.Join(proj, ".goa"))
+	mustMkdir(t, filepath.Join(home, ".goa"))
+
+	writeFile(t, filepath.Join(home, ".goa", "config.yaml"), `tools:
+  enabled:
+    goal: true
+    agent: true
+    agent_swarm: true
+    delegate_to: true
+    webfetch: true
+execution:
+  token_warning: 80
+`)
+	writeFile(t, filepath.Join(proj, ".goa", "config.yaml"), `# project header comment
+active_model: pro-model
+execution:
+  mode: confirm
+`)
+
+	cl := NewCascadeLoader(proj, "", map[string]string{})
+	cl.homeDir = home
+
+	before, err := cl.Load()
+	if err != nil {
+		t.Fatalf("initial load: %v", err)
+	}
+	if !before.Tools.Enabled.Goal || !before.Tools.Enabled.Agent {
+		t.Fatalf("precondition: home tools.goal/agent should load true")
+	}
+
+	cfg := before.DeepCopy()
+	cfg.Mode.Default.Major = "planner"
+	// Stale/unrelated in-memory values that must NOT be persisted by a mode save.
+	cfg.Tools.Enabled.SetEnabled("goal", false)
+	cfg.Tools.Enabled.SetEnabled("agent", false)
+	cfg.Tools.Enabled.SetEnabled("agent_swarm", false)
+	cfg.Tools.Enabled.SetEnabled("delegate_to", false)
+	cfg.Execution.TokenWarning = 33
+
+	if err := cl.SaveProjectConfig(cfg); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+
+	assertProjectTopLevelKeys(t, filepath.Join(proj, ".goa", "config.yaml"), []string{"active_model", "execution", "mode"})
+	assertReloadedProjectSectionsPreserved(t, cl, before, "planner")
+}
+
+// TestSaveProjectConfig_LiveReloadSeesZeroToolDiffAcrossModeSwitch proves that
+// a cascade reload after SaveProjectConfig produces zero tool/execution
+// section changes across repeated mode switches (the exact input ConfigWatcher
+// feeds SyncRuntimeConfigDiff).
+func TestSaveProjectConfig_LiveReloadSeesZeroToolDiffAcrossModeSwitch(t *testing.T) {
+	proj := t.TempDir()
+	home := t.TempDir()
+	mustMkdir(t, filepath.Join(proj, ".goa"))
+	mustMkdir(t, filepath.Join(home, ".goa"))
+
+	writeFile(t, filepath.Join(home, ".goa", "config.yaml"), `tools:
+  enabled:
+    goal: true
+    agent: true
+    agent_swarm: true
+    delegate_to: true
+    lsp: true
+`)
+	writeFile(t, filepath.Join(proj, ".goa", "config.yaml"), `active_provider: local
+active_model: main-model
+tui:
+  max_scrollback_lines: 5000
+`)
+
+	cl := NewCascadeLoader(proj, "", map[string]string{})
+	cl.homeDir = home
+	before, err := cl.Load()
+	if err != nil {
+		t.Fatalf("initial load: %v", err)
+	}
+	cfg := before.DeepCopy()
+	cfg.Mode.Default.Major = "planner"
+	if err := cl.SaveProjectConfig(cfg); err != nil {
+		t.Fatalf("SaveProjectConfig planner: %v", err)
+	}
+	afterPlanner, err := cl.Load()
+	if err != nil {
+		t.Fatalf("reload after planner: %v", err)
+	}
+	assertReloadedProjectSectionsPreserved(t, cl, before, "planner")
+
+	cfg2 := afterPlanner.DeepCopy()
+	cfg2.Mode.Default.Major = "coder"
+	if err := cl.SaveProjectConfig(cfg2); err != nil {
+		t.Fatalf("SaveProjectConfig coder: %v", err)
+	}
+	assertReloadedProjectSectionsPreserved(t, cl, before, "coder")
+}
+
+func assertProjectTopLevelKeys(t *testing.T, path string, want []string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read project config: %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal project yaml: %v\n%s", err, raw)
+	}
+	got := make([]string, 0, len(doc))
+	for k := range doc {
+		got = append(got, k)
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("project config top-level keys = %v, want %v; file:\n%s", got, want, raw)
+	}
+	if !strings.Contains(string(raw), "# project header comment") {
+		t.Errorf("project config lost on-disk comment after mode-only save:\n%s", raw)
+	}
+}
+
+func assertReloadedProjectSectionsPreserved(t *testing.T, cl *CascadeLoader, before *Config, wantMajor string) {
+	t.Helper()
+	after, err := cl.Load()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !reflect.DeepEqual(before.Tools, after.Tools) {
+		t.Errorf("Tools section changed after mode-only save: before goal/agent=%v/%v, after goal/agent=%v/%v",
+			before.Tools.Enabled.Goal, before.Tools.Enabled.Agent, after.Tools.Enabled.Goal, after.Tools.Enabled.Agent)
+	}
+	if !reflect.DeepEqual(before.Execution, after.Execution) {
+		t.Errorf("Execution section changed after mode-only save: before token_warning=%d after token_warning=%d",
+			before.Execution.TokenWarning, after.Execution.TokenWarning)
+	}
+	if string(after.Mode.Default.Major) != wantMajor {
+		t.Errorf("Mode.Default.Major = %q, want %q", after.Mode.Default.Major, wantMajor)
 	}
 }

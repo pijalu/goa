@@ -9,48 +9,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// SaveProjectConfig persists only the mode section to the project
+// .goa/config.yaml, preserving every other on-disk key and comment verbatim
+// and never baking zero-valued or merged non-mode sections (tools.enabled,
+// execution, ...) into the project layer.
 func (cl *CascadeLoader) SaveProjectConfig(cfg *Config) error {
-	cl.writeMu.Lock()
-	defer cl.writeMu.Unlock()
-	dir := filepath.Join(cl.projectDir, ".goa")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("create project config dir: %w", err)
+	if cfg == nil {
+		return fmt.Errorf("save project config: nil config")
 	}
-	path := filepath.Join(dir, "config.yaml")
-	data, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("read project config: %w", err)
-	}
-	if os.IsNotExist(err) {
-		return writeModeOnlyProjectConfig(path, cfg.Mode)
-	}
-	onDisk := &Config{}
-	if yaml.Unmarshal(data, onDisk) != nil {
-		return writeModeOnlyProjectConfig(path, cfg.Mode)
-	}
-	onDisk.Mode = cfg.Mode
-	save := onDisk.DeepCopy()
-	save.FirstRun = false
-	save.ConfigDir = ""
-	save.Models = persistableModels(save.Models)
-	out, err := yaml.Marshal(save)
-	if err != nil {
-		return fmt.Errorf("marshal config: %w", err)
-	}
-	if err = os.WriteFile(path, out, 0644); err != nil {
-		return fmt.Errorf("write project config: %w", err)
-	}
-	return nil
-}
-func writeModeOnlyProjectConfig(path string, mode ModeConfig) error {
-	out, err := yaml.Marshal(map[string]ModeConfig{"mode": mode})
-	if err != nil {
-		return fmt.Errorf("marshal mode config: %w", err)
-	}
-	if err = os.WriteFile(path, out, 0644); err != nil {
-		return fmt.Errorf("write mode config: %w", err)
-	}
-	return nil
+	return cl.SaveProjectFieldValue([]string{"mode"}, cfg.Mode)
 }
 func persistableModels(models []ModelConfig) []ModelConfig {
 	out := make([]ModelConfig, 0, len(models))
