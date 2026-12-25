@@ -18,20 +18,47 @@ import (
 //
 // It runs on the commandLoop during buildScene — the same single-owner
 // discipline as every other component read — so it needs no lock, and its
-// cost is one pass over the entries building small structs whose strings are
-// shared with the model (nothing is copied except headers).
+// cost on an unchanged generation is O(1): the previously exported slice is
+// returned untouched. A fresh slice is built only after a model/view mutation,
+// width change, warm pass or live tool-widget tick, and never mutated after
+// publication (callers must treat the returned slice and its maps as read-only).
 func (cv *ChatViewport) ExportBlocks() []SceneBlock {
+	if cv.exportedBlocksFresh() {
+		return cv.blocksSnap
+	}
 	out := make([]SceneBlock, 0, cv.Len())
 	cv.ForEach(func(e MessageEntry) {
-		out = append(out, sceneBlockForEntry(e))
+		out = append(out, sceneBlockForEntry(e, cv.lastRenderWidth))
 	})
+	if cv.blocksExportCacheable() {
+		cv.blocksSnap = out
+		cv.blocksSnapGen = cv.generation
+		cv.blocksSnapWidth = cv.lastRenderWidth
+		cv.blocksSnapValid = true
+	} else {
+		cv.blocksSnapValid = false
+	}
 	return out
+}
+
+// exportedBlocksFresh reports whether cv.blocksSnap reflects current entry
+// model/view state. Live running tool widgets (animation duration ticks) and
+// in-progress warm passes update fields without bumping generation, so they
+// bypass the cache and invalidate it until a cacheable export runs again.
+func (cv *ChatViewport) exportedBlocksFresh() bool {
+	return cv.blocksExportCacheable() && cv.blocksSnapValid &&
+		cv.blocksSnapGen == cv.generation && cv.blocksSnapWidth == cv.lastRenderWidth
+}
+
+func (cv *ChatViewport) blocksExportCacheable() bool {
+	return !cv.toolWidgetsDirty.Load() && cv.runningToolCount.Load() == 0
 }
 
 // sceneBlockForEntry converts one conversation entry into its block. The
 // view contributes kind-specific metadata; the model contributes identity
-// and text.
-func sceneBlockForEntry(e MessageEntry) SceneBlock {
+// and text. Raw components render on demand when their per-entry line cache
+// has not been warmed yet, so block text never depends on warm progress.
+func sceneBlockForEntry(e MessageEntry, width int) SceneBlock {
 	b := SceneBlock{
 		ID:   e.Data.ID,
 		Kind: blockKindFor(e.Data.Type),
@@ -40,7 +67,15 @@ func sceneBlockForEntry(e MessageEntry) SceneBlock {
 	if e.Data.Type < 0 {
 		// Raw components (clarify cards, goal markers) carry no Model
 		// text: describe them by their rendered lines, stripped of SGR.
-		b.Text = strings.TrimRight(ansi.Strip(strings.Join(e.renderedLines, "\n")), " \n")
+		lines := e.renderedLines
+		if len(lines) == 0 && e.View != nil {
+			w := width
+			if w <= 0 {
+				w = 80
+			}
+			lines = e.View.Render(w)
+		}
+		b.Text = strings.TrimRight(ansi.Strip(strings.Join(lines, "\n")), " \n")
 	}
 	applyViewMeta(&b, e.View)
 	mergeModelMeta(&b, e.Data.Meta)

@@ -4,6 +4,8 @@
 
 package agentic
 
+import "strings"
+
 // EventsToHistory converts a sequence of OutputEvents (as persisted in session
 // JSONL files) into a conversation history suitable for SetHistory. Streaming
 // deltas are collapsed into complete messages; system events, progress events,
@@ -42,8 +44,8 @@ type historyBuilder struct {
 
 // messageAccum holds a partially built assistant message.
 type messageAccum struct {
-	content   string
-	thinking  string
+	content   strings.Builder
+	thinking  strings.Builder
 	toolCalls []ToolCallInfo
 }
 
@@ -125,9 +127,9 @@ func (b *historyBuilder) handleContent(ev OutputEvent) {
 	case Assistant:
 		b.ensureAccum()
 		if ev.State == StateThinking {
-			b.cur.thinking += ev.Text
+			b.cur.thinking.WriteString(ev.Text)
 		} else {
-			b.cur.content += ev.Text
+			b.cur.content.WriteString(ev.Text)
 		}
 	case System:
 		// System messages from event replay are skipped; the agent
@@ -174,8 +176,8 @@ func (b *historyBuilder) flush() {
 	msg := Message{
 		Type:      Content,
 		Role:      Assistant,
-		Content:   b.cur.content,
-		Thinking:  b.cur.thinking,
+		Content:   b.cur.content.String(),
+		Thinking:  b.cur.thinking.String(),
 		ToolCalls: b.cur.toolCalls,
 	}
 	if msg.Content != "" || msg.Thinking != "" || len(msg.ToolCalls) > 0 {

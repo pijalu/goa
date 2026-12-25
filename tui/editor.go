@@ -56,6 +56,15 @@ type Editor struct {
 	scroll    int // vertical scroll offset in visual lines
 	lastWidth int // width used for last render (for visual line calc)
 
+	// wrapCache memoizes wrapChunks for unchanged (prompt, buf, width) so
+	// per-frame layout computation avoids re-segmenting unchanged input.
+	wrapCachePrompt string
+	wrapCacheBuf    string
+	wrapCacheFull   string
+	wrapCacheWidth  int
+	wrapCacheChunks []wrapChunk
+	wrapCacheValid  bool
+
 	// stableMaxLines tracks the largest maxLines value seen since the last
 	// terminal resize. The editor never renders below this height so that the
 	// input line and the footer below it do not jump up when the buffer shrinks.

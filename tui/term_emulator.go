@@ -5,7 +5,7 @@
 package tui
 
 import (
-	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/pijalu/goa/internal/ansi"
@@ -43,9 +43,20 @@ type TermEmulator struct {
 	screenFlags [][]AttrFlags // [row][col] per-cell text attributes (term_cells.go)
 	screenLink  [][]string    // [row][col] OSC-8 hyperlink target ("" = none)
 	scrollback  []string
+	// scrollbackOff disables retaining scrolled rows in scrollback/scrollbackAttrs
+	// while leaving screen, cursor and dirty tracking intact (see
+	// SetScrollbackStorage). Rows scrolled while off advance scrollbackBase.
+	scrollbackOff bool
 	// scrollbackAttrs mirrors scrollback with per-cell attributes so a scrolled
 	// row keeps its styling (phase 0 of the web UI cell pipeline).
 	scrollbackAttrs [][]CellAttrs
+	// sbAttrPool reuses backing slices of scrollback rows already evicted from
+	// scrollbackAttrs (never retained, never shared with a live row). Bounded by
+	// scrollbackTrimBatch so steady-state lineFeed allocations drop to zero.
+	sbAttrPool [][]CellAttrs
+	// lineBuf is a reusable scratch buffer for assembling scrolled-off row text
+	// before storing its string into scrollback.
+	lineBuf []byte
 	// scrollbackBase is the ABSOLUTE index of scrollback[0]: how many rows have
 	// been dropped off the front of the bounded transcript. Consumers that ship
 	// each row exactly once (the web UI) count in absolute indices, so they can
@@ -58,12 +69,12 @@ type TermEmulator struct {
 	// the compositor wipes the scrollback and re-emits the whole transcript at a
 	// new width, and a terminal that kept the old rows would show them twice.
 	scrollbackGen int
-	curFlags       AttrFlags // current SGR text attributes
-	curLink        string    // current OSC-8 hyperlink target ("" = none)
-	row, col       int
-	curBg          string // current SGR background params (e.g. "48;2;42;50;41")
-	curFg          string // current SGR foreground params (e.g. "38;2;139;148;158")
-	pendingWrap    bool   // DEC deferred wrap: last cell filled, next char wraps
+	curFlags      AttrFlags // current SGR text attributes
+	curLink       string    // current OSC-8 hyperlink target ("" = none)
+	row, col      int
+	curBg         string // current SGR background params (e.g. "48;2;42;50;41")
+	curFg         string // current SGR foreground params (e.g. "38;2;139;148;158")
+	pendingWrap   bool   // DEC deferred wrap: last cell filled, next char wraps
 	// escBuf holds a complete unprocessed escape tail (starting with ESC) that
 	// had no final byte or string terminator yet in this write. Holding the whole
 	// tail (including ESC) lets the next Process call resume without leaking
@@ -108,6 +119,35 @@ func NewTermEmulator(h, w int) *TermEmulator {
 	return e
 }
 
+// SetScrollbackStorage toggles retention of scrolled-off rows in the emulator's
+// scrollback buffers (enabled=true retains, enabled=false skips). Screen rows,
+// cursor movement, scroll regions and dirty tracking are unaffected; when off,
+// scrolled rows are counted as evicted via scrollbackBase so absolute-index
+// consumers (CellGrid.TakeScrollback) stay consistent and simply start from rows
+// retained after re-enabling. The WebUI grid disables scrollback storage while
+// only blocks-plane clients are attached (the blocks plane never reads cell
+// scrollback).
+func (e *TermEmulator) SetScrollbackStorage(enabled bool) {
+	off := !enabled
+	if off == e.scrollbackOff {
+		return
+	}
+	e.scrollbackOff = off
+	if off {
+		e.recycleAndClearScrollback()
+	}
+}
+
+func (e *TermEmulator) recycleAndClearScrollback() {
+	room := max(0, scrollbackTrimBatch-len(e.sbAttrPool))
+	n := min(len(e.scrollbackAttrs), room)
+	e.sbAttrPool = append(e.sbAttrPool, e.scrollbackAttrs[:n]...)
+	clear(e.scrollback)
+	clear(e.scrollbackAttrs)
+	e.scrollback = e.scrollback[:0]
+	e.scrollbackAttrs = e.scrollbackAttrs[:0]
+}
+
 // Process replays a byte stream of compositor output.
 func (e *TermEmulator) Process(s string) {
 	if e.dropCtrlStr {
@@ -140,14 +180,24 @@ func (e *TermEmulator) Process(s string) {
 			e.bufferIncompleteEscape(s[i:])
 			return
 		default:
-			if c >= 0x20 {
-				// Consume one grapheme cluster starting here (best-effort: by rune).
-				i = e.writePrintable(s, i)
-				continue
-			}
-			i++
+			i = e.writeByte(s, i)
 		}
 	}
+}
+
+// writeByte dispatches one non-CR/LF/ESC byte at s[i]: printable ASCII runs go
+// through the batch ASCII writer, other printable bytes through grapheme
+// parsing, and non-printable control bytes are skipped.
+func (e *TermEmulator) writeByte(s string, i int) int {
+	c := s[i]
+	if c >= 0x20 && c < 0x7f {
+		return e.writeASCII(s, i)
+	}
+	if c >= 0x20 {
+		// Consume one grapheme cluster starting here (best-effort: by rune).
+		return e.writePrintable(s, i)
+	}
+	return i + 1
 }
 
 func isControlStringIntro(b byte) bool {
@@ -184,6 +234,76 @@ func (e *TermEmulator) skipDroppedControlString(s *string) bool {
 	*s = (*s)[end:]
 	e.dropCtrlStr = false
 	return true
+}
+
+// asciiCellStrings prebuilds the 1-byte strings for printable ASCII so writing
+// a cell stores a preallocated string header without allocating.
+var asciiCellStrings = func() [256]string {
+	var tbl [256]string
+	for i := range tbl {
+		tbl[i] = string([]byte{byte(i)})
+	}
+	return tbl
+}()
+
+// writeASCII writes a run of printable ASCII bytes (width 1, one byte per
+// grapheme) without per-char uniseg/Strip/Width work. It stops before any ASCII
+// byte whose immediate successor is non-ASCII: that byte may start a combining
+// grapheme cluster (such as "e\u0301") and is handed to writePrintable so cell
+// text stays byte-identical to grapheme-cluster parsing. Returns bytes consumed.
+func (e *TermEmulator) writeASCII(s string, i int) int {
+	if e.w < 1 || e.row < 0 || e.row >= e.h || e.col >= e.w || (i+1 < len(s) && s[i+1] >= 0x80) {
+		return e.writePrintable(s, i)
+	}
+	flags := e.cellFlags()
+	for i < len(s) {
+		if !asciiByteSafeHere(s, i) {
+			break
+		}
+		if e.pendingWrap {
+			e.lineFeed()
+			e.col = 0
+			e.pendingWrap = false
+		}
+		i = e.writeASCIIRow(s, i, flags)
+	}
+	return i
+}
+
+func asciiByteSafeHere(s string, i int) bool {
+	b := s[i]
+	return b >= 0x20 && b < 0x7f && (i+1 == len(s) || s[i+1] < 0x80)
+}
+
+func (e *TermEmulator) writeASCIIRow(s string, i int, flags AttrFlags) int {
+	row := e.row
+	col := e.col
+	rowText := e.screen[row]
+	rowBg := e.screenBg[row]
+	rowFg := e.screenFg[row]
+	rowFlags := e.screenFlags[row]
+	rowLink := e.screenLink[row]
+	w := e.w
+	limit := w - col
+	for n := 0; n < limit && i < len(s); n++ {
+		if !asciiByteSafeHere(s, i) {
+			break
+		}
+		rowText[col] = asciiCellStrings[s[i]]
+		rowBg[col] = e.curBg
+		rowFg[col] = e.curFg
+		rowFlags[col] = flags
+		rowLink[col] = e.curLink
+		col++
+		i++
+	}
+	e.col = col
+	e.markDirty(row)
+	if e.col >= w {
+		e.col = w - 1
+		e.pendingWrap = true
+	}
+	return i
 }
 
 // writePrintable writes one grapheme cluster (cluster-aware width) and advances
@@ -239,13 +359,13 @@ func (e *TermEmulator) lineFeed() {
 		// Scroll within the region: the region's top row goes to scrollback,
 		// rows shift up inside [scrollTop, scrollBot], and a blank row opens at
 		// the region bottom. Rows outside the region are untouched.
-		var top strings.Builder
-		for _, cell := range e.screen[e.scrollTop] {
-			top.WriteString(cell)
+		rowScreen, rowBg, rowFg := e.screen[e.scrollTop], e.screenBg[e.scrollTop], e.screenFg[e.scrollTop]
+		rowFlags, rowLink := e.screenFlags[e.scrollTop], e.screenLink[e.scrollTop]
+		if e.scrollbackOff {
+			e.scrollbackBase++
+		} else {
+			e.retainScrolledRow(rowScreen)
 		}
-		e.scrollback = append(e.scrollback, top.String())
-		e.scrollbackAttrs = append(e.scrollbackAttrs, e.Cells(e.scrollTop))
-		e.trimScrollback()
 		copy(e.screen[e.scrollTop:e.scrollBot], e.screen[e.scrollTop+1:e.scrollBot+1])
 		copy(e.screenBg[e.scrollTop:e.scrollBot], e.screenBg[e.scrollTop+1:e.scrollBot+1])
 		// The foreground (and flags) must move with the row: leaving them
@@ -253,11 +373,15 @@ func (e *TermEmulator) lineFeed() {
 		copy(e.screenFg[e.scrollTop:e.scrollBot], e.screenFg[e.scrollTop+1:e.scrollBot+1])
 		copy(e.screenFlags[e.scrollTop:e.scrollBot], e.screenFlags[e.scrollTop+1:e.scrollBot+1])
 		copy(e.screenLink[e.scrollTop:e.scrollBot], e.screenLink[e.scrollTop+1:e.scrollBot+1])
-		e.screen[e.scrollBot] = make([]string, e.w)
-		e.screenBg[e.scrollBot] = make([]string, e.w)
-		e.screenFg[e.scrollBot] = make([]string, e.w)
-		e.screenFlags[e.scrollBot] = make([]AttrFlags, e.w)
-		e.screenLink[e.scrollBot] = make([]string, e.w)
+		// Reuse the evicted top row's own slices for the new bottom row. Each
+		// screen row owns a distinct backing slice, so once copy shifted rows
+		// [scrollTop+1..scrollBot] down, none of these five slices is referenced
+		// by any other row; clearing them yields exact zeroed rows with no alloc.
+		e.screen[e.scrollBot] = clearRowSlice(rowScreen, e.w)
+		e.screenBg[e.scrollBot] = clearRowSlice(rowBg, e.w)
+		e.screenFg[e.scrollBot] = clearRowSlice(rowFg, e.w)
+		e.screenFlags[e.scrollBot] = clearRowSlice(rowFlags, e.w)
+		e.screenLink[e.scrollBot] = clearRowSlice(rowLink, e.w)
 		for r := e.scrollTop; r <= e.scrollBot; r++ {
 			e.markDirty(r)
 		}
@@ -267,6 +391,16 @@ func (e *TermEmulator) lineFeed() {
 	if e.row < e.h-1 {
 		e.row++
 	}
+}
+
+func (e *TermEmulator) retainScrolledRow(rowScreen []string) {
+	e.lineBuf = e.lineBuf[:0]
+	for _, cell := range rowScreen {
+		e.lineBuf = append(e.lineBuf, cell...)
+	}
+	e.scrollback = append(e.scrollback, string(e.lineBuf))
+	e.scrollbackAttrs = append(e.scrollbackAttrs, e.recycledRowCells(e.scrollTop))
+	e.trimScrollback()
 }
 
 func (e *TermEmulator) parseEscape(s string) int {
@@ -394,7 +528,8 @@ func (e *TermEmulator) applyScrollRegion(params string) {
 // background is modeled (0/49 reset, 48;2;r;g;b truecolor, 48;5;n palette);
 // all other attributes are ignored.
 func (e *TermEmulator) applySGR(params string) {
-	codes := strings.Split(params, ";")
+	var stackBuf [64]string
+	codes := splitSGRTokens(params, stackBuf[:])
 	for i := 0; i < len(codes); i++ {
 		e.trackSGRFlag(codes, i)
 		switch codes[i] {
@@ -407,12 +542,12 @@ func (e *TermEmulator) applySGR(params string) {
 			e.curFg = "" // default foreground
 		case "48":
 			if n := extendedColorLen(codes, i); n > 0 {
-				e.curBg = strings.Join(codes[i:i+n], ";")
+				e.curBg = extendedColorString(codes[i:i+n], paletteBGColors[:])
 				i += n - 1
 			}
 		case "38":
 			if n := extendedColorLen(codes, i); n > 0 {
-				e.curFg = strings.Join(codes[i:i+n], ";")
+				e.curFg = extendedColorString(codes[i:i+n], paletteFGColors[:])
 				i += n - 1
 			}
 		case "58":
@@ -425,6 +560,65 @@ func (e *TermEmulator) applySGR(params string) {
 			}
 		}
 	}
+}
+
+// splitSGRTokens splits params on ';' with strings.Split semantics, filling buf
+// in place when the token count fits (avoiding heap []string slices per SGR).
+func splitSGRTokens(params string, buf []string) []string {
+	n := strings.Count(params, ";") + 1
+	if n > len(buf) {
+		return strings.Split(params, ";")
+	}
+	out := buf[:n]
+	start, idx := 0, 0
+	for i := 0; i < len(params); i++ {
+		if params[i] == ';' {
+			out[idx] = params[start:i]
+			idx++
+			start = i + 1
+		}
+	}
+	out[idx] = params[start:]
+	return out
+}
+
+var (
+	paletteFGColors = buildPaletteColors("38")
+	paletteBGColors = buildPaletteColors("48")
+)
+
+func buildPaletteColors(prefix string) [256]string {
+	var out [256]string
+	for i := 0; i < 256; i++ {
+		out[i] = prefix + ";5;" + strconv.Itoa(i)
+	}
+	return out
+}
+
+// extendedColorString formats an extended color token group, returning the
+// shared immutable string for canonical 38;5;n / 48;5;n palette specs so color
+// changes do not allocate a new string on every SGR.
+func extendedColorString(parts []string, tbl []string) string {
+	if len(parts) == 3 {
+		if n, ok := canonicalPaletteIndex(parts[2]); ok {
+			return tbl[n]
+		}
+	}
+	return strings.Join(parts, ";")
+}
+
+func canonicalPaletteIndex(tok string) (int, bool) {
+	if len(tok) == 0 || len(tok) > 3 || (len(tok) > 1 && tok[0] == '0') {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(tok); i++ {
+		if tok[i] < '0' || tok[i] > '9' {
+			return 0, false
+		}
+		n = n*10 + int(tok[i]-'0')
+	}
+	return n, n < 256
 }
 
 // extendedColorLen reports the token count of an extended color spec starting
@@ -625,9 +819,66 @@ func (e *TermEmulator) trimScrollback() {
 		keep = 0
 	}
 	drop := len(e.scrollback) - keep
+	// Recycle evicted cell-row slices before dropFront shifts/drops them. All
+	// harvested indices [0, n) lie inside the drop count removed below, so no
+	// slice stays in both sbAttrPool and scrollbackAttrs.
+	if room := scrollbackTrimBatch - len(e.sbAttrPool); room > 0 {
+		n := min(drop, min(room, len(e.scrollbackAttrs)))
+		e.sbAttrPool = append(e.sbAttrPool, e.scrollbackAttrs[:n]...)
+	}
 	e.scrollback = dropFront(e.scrollback, drop)
 	e.scrollbackAttrs = dropFront(e.scrollbackAttrs, drop)
 	e.scrollbackBase += drop
+}
+
+// clearRowSlice returns a zeroed slice of length w backed by s when capacity
+// permits, matching make([]T, w) without heap allocation.
+func clearRowSlice[T any](s []T, w int) []T {
+	if cap(s) < w {
+		return make([]T, w)
+	}
+	s = s[:w:w]
+	clear(s)
+	return s
+}
+
+// recycledRowCells captures row's cell attributes into a pooled (or fresh)
+// slice of length e.w, overwriting every entry just like Cells.
+func (e *TermEmulator) recycledRowCells(row int) []CellAttrs {
+	var out []CellAttrs
+	if n := len(e.sbAttrPool); n > 0 {
+		out = e.sbAttrPool[n-1]
+		e.sbAttrPool[n-1] = nil
+		e.sbAttrPool = e.sbAttrPool[:n-1]
+	}
+	if cap(out) < e.w {
+		out = make([]CellAttrs, e.w)
+	} else {
+		out = out[:e.w:e.w]
+	}
+	// Stage chunks on the stack so CellAttrs stores need no heap GC write
+	// barriers, and transfer each chunk with one bulk slice copy (one barrier
+	// check per chunk instead of four pointer barriers per cell on wide screens).
+	var stage [64]CellAttrs
+	for off := 0; off < len(out); off += len(stage) {
+		n := min(len(stage), len(out)-off)
+		fillRowCells(stage[:n], e, row, off)
+		copy(out[off:off+n], stage[:n])
+	}
+	return out
+}
+
+func fillRowCells(dst []CellAttrs, e *TermEmulator, row, startCol int) {
+	for i := range dst {
+		c := startCol + i
+		dst[i] = CellAttrs{
+			Text:  e.screen[row][c],
+			Flags: e.screenFlags[row][c],
+			FG:    e.screenFg[row][c],
+			BG:    e.screenBg[row][c],
+			Link:  e.screenLink[row][c],
+		}
+	}
 }
 
 // dropFront removes the first n elements of s in place, clearing the vacated
@@ -659,22 +910,48 @@ func clampInt(v, lo, hi int) int {
 }
 
 func paramInt(params string, defaultVal int) int {
-	if params == "" {
+	tok := firstParamToken(params)
+	end := decimalPrefixLen(tok)
+	if end == 0 {
 		return defaultVal
 	}
-	// Use only the first parameter if multiple are present (e.g. "0;1").
-	p := params
-	if idx := strings.Index(p, ";"); idx >= 0 {
-		p = p[:idx]
-	}
-	if idx := strings.Index(p, ":"); idx >= 0 {
-		p = p[:idx]
-	}
-	var n int
-	if _, err := fmt.Sscanf(p, "%d", &n); err != nil {
+	n, err := strconv.Atoi(tok[:end])
+	if err != nil {
 		return defaultVal
 	}
 	return n
+}
+
+// firstParamToken returns the trimmed first parameter of a CSI parameter list
+// (cut at ";" or ":" like fmt.Sscanf("%d") saw before, leading blanks skipped).
+func firstParamToken(params string) string {
+	p := params
+	if idx := strings.IndexByte(p, ';'); idx >= 0 {
+		p = p[:idx]
+	}
+	if idx := strings.IndexByte(p, ':'); idx >= 0 {
+		p = p[:idx]
+	}
+	start := 0
+	for start < len(p) && (p[start] == ' ' || p[start] == '\t') {
+		start++
+	}
+	return p[start:]
+}
+
+func decimalPrefixLen(s string) int {
+	i := 0
+	if i < len(s) && (s[i] == '-' || s[i] == '+') {
+		i++
+	}
+	digitsStart := i
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == digitsStart {
+		return 0
+	}
+	return i
 }
 
 func fmtSscan(params string, row, col *int) {

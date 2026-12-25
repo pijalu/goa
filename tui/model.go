@@ -53,6 +53,18 @@ type Conversation struct {
 // NewConversation creates an empty Conversation.
 func NewConversation() *Conversation { return &Conversation{} }
 
+// ReserveEntries preallocates backing capacity for at least n entries without
+// changing length, entry IDs, or an already-larger backing array, so bulk replay
+// appends avoid repeated growslice doublings and large array copies.
+func (c *Conversation) ReserveEntries(n int) {
+	if c == nil || n <= cap(c.entries) {
+		return
+	}
+	grown := make([]MessageEntry, len(c.entries), n)
+	copy(grown, c.entries)
+	c.entries = grown
+}
+
 // Append adds an entry, assigning it a stable ID. Returns the ID.
 func (c *Conversation) Append(e MessageEntry) int {
 	c.nextID++

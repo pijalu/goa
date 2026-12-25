@@ -407,13 +407,23 @@
     var kids = blocksEl.children;
     if (kids.length <= BLOCKS_MAX + BLOCKS_TRIM_BATCH) return;
     var drop = kids.length - BLOCKS_MAX;
+    // Measure and resolve all removed heights BEFORE removing any element:
+    // interleaving offsetHeight reads with removeChild forces one synchronous
+    // layout reflow per removed block (O(drop^2) reflow stall on big restores).
+    var doomed = [];
     var height = 0;
     for (var i = 0; i < drop; i++) {
-      var el = kids[0];
+      var el = kids[i];
       if (!el) break;
+      doomed.push(el);
       height += el.offsetHeight;
-      delete blocks[Number(el.getAttribute("data-bid"))];
-      blocksEl.removeChild(el);
+    }
+    for (var j = 0; j < doomed.length; j++) {
+      var goneEl = doomed[j];
+      if (typeof goneEl.getAttribute === "function") {
+        delete blocks[Number(goneEl.getAttribute("data-bid"))];
+      }
+      blocksEl.removeChild(goneEl);
     }
     if (!following && screenEl.scrollTop > 0) {
       screenEl.scrollTop = Math.max(0, screenEl.scrollTop - height);

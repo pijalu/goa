@@ -24,7 +24,7 @@ func (tc *ToolExecutionComponent) SetOnInvalidate(fn func()) {
 func (tc *ToolExecutionComponent) SetToolViewPolicy(p ToolViewPolicy) {
 	tc.viewPolicy = p
 	tc.invalidateBody()
-	tc.updateBox()
+	tc.markBoxDirty()
 	tc.Invalidate()
 	if tc.onInvalidate != nil {
 		tc.onInvalidate()
@@ -33,8 +33,11 @@ func (tc *ToolExecutionComponent) SetToolViewPolicy(p ToolViewPolicy) {
 
 // SetAgentLabel sets the display label prefix for the tool widget.
 func (tc *ToolExecutionComponent) SetAgentLabel(label string) {
+	if tc.agentLabel == label {
+		return
+	}
 	tc.agentLabel = label
-	tc.updateBox()
+	tc.markBoxDirty()
 	tc.Invalidate()
 	if tc.onInvalidate != nil {
 		tc.onInvalidate()
@@ -43,14 +46,19 @@ func (tc *ToolExecutionComponent) SetAgentLabel(label string) {
 
 // SetOutput sets the tool's output text.
 func (tc *ToolExecutionComponent) SetOutput(output string) {
-	tc.output = output
-	tc.outputBytes = len(output)
-	tc.outputLines = strings.Count(output, "\n")
+	nbytes := len(output)
+	nlines := strings.Count(output, "\n")
 	if output != "" && !strings.HasSuffix(output, "\n") {
-		tc.outputLines++ // final partial line
+		nlines++ // final partial line
 	}
+	if tc.output == output && tc.outputBytes == nbytes && tc.outputLines == nlines {
+		return
+	}
+	tc.output = output
+	tc.outputBytes = nbytes
+	tc.outputLines = nlines
 	tc.invalidateBody()
-	tc.updateBox()
+	tc.markBoxDirty()
 	tc.Invalidate()
 	if tc.onInvalidate != nil {
 		tc.onInvalidate()
@@ -81,7 +89,7 @@ func (tc *ToolExecutionComponent) IsPartial() bool {
 
 // SetStatus changes the execution status.
 func (tc *ToolExecutionComponent) SetStatus(status ToolStatus) {
-	old := tc.status
+	old, oldPartial := tc.status, tc.isPartial
 	tc.status = status
 	if status == ToolSuccess || status == ToolError {
 		tc.isPartial = false
@@ -93,8 +101,11 @@ func (tc *ToolExecutionComponent) SetStatus(status ToolStatus) {
 	if status == ToolRunning && old != ToolRunning {
 		tc.startTime = time.Now()
 	}
+	if old == status && oldPartial == tc.isPartial {
+		return
+	}
 	tc.invalidateBody()
-	tc.updateBox()
+	tc.markBoxDirty()
 	tc.Invalidate()
 	if tc.onInvalidate != nil {
 		tc.onInvalidate()
@@ -106,9 +117,12 @@ func (tc *ToolExecutionComponent) SetStatus(status ToolStatus) {
 
 // SetPartial marks the component as still streaming/running.
 func (tc *ToolExecutionComponent) SetPartial(partial bool) {
+	if tc.isPartial == partial {
+		return
+	}
 	tc.isPartial = partial
 	tc.invalidateBody()
-	tc.updateBox()
+	tc.markBoxDirty()
 	tc.Invalidate()
 	if tc.onInvalidate != nil {
 		tc.onInvalidate()
@@ -117,8 +131,11 @@ func (tc *ToolExecutionComponent) SetPartial(partial bool) {
 
 // SetDuration sets the execution duration string (e.g., "0.04s").
 func (tc *ToolExecutionComponent) SetDuration(d string) {
+	if tc.duration == d {
+		return
+	}
 	tc.duration = d
-	tc.updateBox()
+	tc.markBoxDirty()
 	tc.Invalidate()
 	if tc.onInvalidate != nil {
 		tc.onInvalidate()
@@ -135,6 +152,7 @@ func (tc *ToolExecutionComponent) Invalidate() {
 // Render renders the tool execution widget. While the tool is running, the
 // elapsed duration is recomputed on every frame so the user sees live timing.
 func (tc *ToolExecutionComponent) Render(width int) []string {
+	tc.ensureBox()
 	if tc.status == ToolPending || tc.status == ToolRunning {
 		if !tc.startTime.IsZero() {
 			elapsed := fmt.Sprintf("elapsed %s", formatDuration(time.Since(tc.startTime)))
@@ -242,45 +260,68 @@ func (tc *ToolExecutionComponent) HandleInput(data string) {
 
 // FormatToolArgs formats tool arguments for display.
 func FormatToolArgs(name string, argsJSON string) string {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(argsJSON), &m); err != nil {
+		return ""
+	}
+	return formatToolArgsFromMap(name, m)
+}
+
+// formatToolArgsFromMap formats already-decoded JSON tool arguments. Callers
+// that also store args in structured form (SetArgsJSON, AddToolExecution) pass
+// their decoded map here so args are unmarshalled once per call, not per field.
+func formatToolArgsFromMap(name string, m map[string]any) string {
 	switch name {
 	case "read":
-		return formatReadFileArgs(argsJSON)
+		return formatReadFileArgsMap(m)
 	case "write":
-		return extractJSONField(argsJSON, "path")
+		return jsonStringField(m, "path")
 	case "edit":
-		path := extractJSONField(argsJSON, "path")
-		op := extractJSONField(argsJSON, "operation")
-		if op != "" {
-			return fmt.Sprintf("%s (%s)", path, op)
-		}
-		return path
+		return formatEditArgsMap(m)
 	case "search":
-		pattern := extractJSONField(argsJSON, "pattern")
-		path := extractJSONField(argsJSON, "path")
-		if path != "" {
-			return fmt.Sprintf("%s in %s", pattern, path)
-		}
-		return pattern
+		return formatSearchArgsMap(m)
 	case "bash":
-		cmd := extractJSONField(argsJSON, "command")
+		cmd := jsonStringField(m, "command")
 		if len(cmd) > 60 {
 			cmd = cmd[:57] + "..."
 		}
 		return cmd
 	case "lsp":
-		return formatLSPArgs(argsJSON)
+		return formatLSPArgsMap(m)
 	default:
-		fields := []string{"path", "command", "name", "pattern", "id"}
-		for _, f := range fields {
-			if v := extractJSONField(argsJSON, f); v != "" {
-				return v
-			}
-		}
-		return ""
+		return formatDefaultToolArgsMap(m)
 	}
 }
 
-// formatLSPArgs formats lsp arguments so the operation and its target are
+func formatEditArgsMap(m map[string]any) string {
+	path := jsonStringField(m, "path")
+	op := jsonStringField(m, "operation")
+	if op != "" {
+		return fmt.Sprintf("%s (%s)", path, op)
+	}
+	return path
+}
+
+func formatSearchArgsMap(m map[string]any) string {
+	pattern := jsonStringField(m, "pattern")
+	path := jsonStringField(m, "path")
+	if path != "" {
+		return fmt.Sprintf("%s in %s", pattern, path)
+	}
+	return pattern
+}
+
+func formatDefaultToolArgsMap(m map[string]any) string {
+	fields := [...]string{"path", "command", "name", "pattern", "id"}
+	for _, f := range fields {
+		if v := jsonStringField(m, f); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// formatLSPArgsMap formats lsp arguments so the operation and its target are
 // visible in the call header (the default field probe would show only the
 // path, hiding the op and, for workspaceSymbol, the queried term):
 //
@@ -290,16 +331,16 @@ func FormatToolArgs(name string, argsJSON string) string {
 //	workspaceSymbol    → `workspaceSymbol "Foo"` (path is only a routing
 //	                     anchor for this op and would mislead)
 //	rename             → `rename main.go:12:4 → Bar`
-func formatLSPArgs(argsJSON string) string {
-	op := extractJSONField(argsJSON, "op")
-	path := extractJSONField(argsJSON, "path")
-	query := extractJSONField(argsJSON, "query")
-	newName := extractJSONField(argsJSON, "newName")
+func formatLSPArgsMap(m map[string]any) string {
+	op := jsonStringField(m, "op")
+	path := jsonStringField(m, "path")
+	query := jsonStringField(m, "query")
+	newName := jsonStringField(m, "newName")
 	if op == "workspaceSymbol" && query != "" {
 		return fmt.Sprintf("%s %q", op, query)
 	}
 	target := path
-	if line, char := extractJSONIntField(argsJSON, "line"), extractJSONIntField(argsJSON, "character"); line != "" && char != "" {
+	if line, char := jsonIntField(m, "line"), jsonIntField(m, "character"); line != "" && char != "" {
 		target = fmt.Sprintf("%s:%s:%s", path, bumpIndex(line), bumpIndex(char))
 	}
 	if newName != "" {
@@ -318,24 +359,21 @@ func bumpIndex(s string) string {
 	return s
 }
 
-// extractJSONField extracts a string field from a JSON string using proper JSON parsing.
-func extractJSONField(raw, field string) string {
-	var m map[string]any
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return ""
-	}
+// jsonStringField returns the string value of field in an already-decoded JSON
+// object, or "" when m is nil or the field is absent/not a string.
+func jsonStringField(m map[string]any, field string) string {
 	if v, ok := m[field].(string); ok {
 		return v
 	}
 	return ""
 }
 
-// formatReadFileArgs formats read arguments as path[:start][:end|+max].
-func formatReadFileArgs(argsJSON string) string {
-	path := extractJSONField(argsJSON, "path")
-	start := extractJSONIntField(argsJSON, "start_line")
-	end := extractJSONIntField(argsJSON, "end_line")
-	maxLines := extractJSONIntField(argsJSON, "max_lines")
+// formatReadFileArgsMap formats read arguments as path[:start][:end|+max].
+func formatReadFileArgsMap(m map[string]any) string {
+	path := jsonStringField(m, "path")
+	start := jsonIntField(m, "start_line")
+	end := jsonIntField(m, "end_line")
+	maxLines := jsonIntField(m, "max_lines")
 	if start == "" && end == "" && maxLines == "" {
 		return path
 	}
@@ -353,12 +391,9 @@ func formatReadFileArgs(argsJSON string) string {
 	return strings.Join(parts, ":")
 }
 
-// extractJSONIntField extracts an integer field from a JSON string.
-func extractJSONIntField(raw, field string) string {
-	var m map[string]any
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return ""
-	}
+// jsonIntField returns the formatted number/string value of an integer field
+// from an already-decoded JSON object, or "" when absent or non-numeric.
+func jsonIntField(m map[string]any, field string) string {
 	switch v := m[field].(type) {
 	case float64:
 		if v == float64(int(v)) {

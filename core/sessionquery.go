@@ -6,11 +6,14 @@ package core
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pijalu/goa/internal/agentic"
@@ -83,6 +86,114 @@ func (s *SessionStore) sessionFilePath(sessionID string) string {
 	return filepath.Join(s.dir, "sessions", sessionID+".jsonl")
 }
 
+const (
+	maxSessionLineBytes        = 64 * 1024 * 1024
+	sessionLineReadBufferBytes = 4 * 1024 * 1024
+)
+
+// sessionLineReaderPool reuses the 4 MiB line-scan buffers across LoadSession
+// and session scans so a 39 MB session restore does not allocate and page in a
+// fresh 4 MiB array on every scan. Readers are Reset(nil) before returning so
+// neither the underlying file nor unread buffered lines are retained.
+var sessionLineReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(nil, sessionLineReadBufferBytes)
+	},
+}
+
+func getSessionLineReader(r io.Reader) *bufio.Reader {
+	br, _ := sessionLineReaderPool.Get().(*bufio.Reader)
+	if br == nil {
+		return bufio.NewReaderSize(r, sessionLineReadBufferBytes)
+	}
+	br.Reset(r)
+	return br
+}
+
+func putSessionLineReader(br *bufio.Reader) {
+	if br == nil {
+		return
+	}
+	br.Reset(nil)
+	sessionLineReaderPool.Put(br)
+}
+
+// sessionLineReader reads JSONL lines in multi-megabyte chunks (bufio.Reader
+// ReadSlice) instead of bufio.Scanner's shifting 512KB buffer, eliminating the
+// hundreds of small tail-refill read syscalls large session files cause.
+type sessionLineReader struct {
+	reader *bufio.Reader
+}
+
+// scanSessionJSONLLines iterates non-empty JSONL lines from r with 1-based
+// sequence numbers and invokes yield. Empty/whitespace-only lines are skipped
+// without consuming a sequence number. It stops early when yield returns false
+// and enforces the session line size cap (64 MiB). line is only valid for the
+// duration of the yield call.
+func scanSessionJSONLLines(r io.Reader, yield func(seq int, line []byte) bool) (int, error) {
+	br := getSessionLineReader(r)
+	defer putSessionLineReader(br)
+	lr := &sessionLineReader{reader: br}
+	seq := 0
+	for {
+		line, err := lr.next()
+		if len(line) > 0 {
+			seq++
+			if !yield(seq, line) {
+				return seq, nil
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				return seq, nil
+			}
+			return seq, err
+		}
+	}
+}
+
+// next returns the next non-blank trimmed line. The final unterminated line is
+// returned together with io.EOF so the caller yields it exactly once and then
+// finishes; subsequent calls return io.EOF with a nil line.
+func (lr *sessionLineReader) next() ([]byte, error) {
+	for {
+		raw, err := lr.readLineChunk()
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
+			return trimmed, err
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (lr *sessionLineReader) readLineChunk() ([]byte, error) {
+	frag, err := lr.reader.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		if len(frag) > maxSessionLineBytes {
+			return nil, bufio.ErrTooLong
+		}
+		return frag, err
+	}
+	return lr.readLongLine(frag)
+}
+
+// readLongLine assembles a line exceeding the 4 MiB read buffer without
+// retaining a reference to the bufio internal buffer across yields.
+func (lr *sessionLineReader) readLongLine(first []byte) ([]byte, error) {
+	carry := append([]byte(nil), first...)
+	for {
+		frag, err := lr.reader.ReadSlice('\n')
+		if len(carry)+len(frag) > maxSessionLineBytes {
+			return nil, bufio.ErrTooLong
+		}
+		carry = append(carry, frag...)
+		if err != bufio.ErrBufferFull {
+			return carry, err
+		}
+	}
+}
+
 // ScanSessionEvents streams the events of a persisted session file in order.
 // visit is called with the 1-based event sequence number (line number) and
 // the parsed event. The scan stops early when visit returns false. Lines that
@@ -100,24 +211,15 @@ func (s *SessionStore) ScanSessionEvents(sessionID string, visit func(seq int, e
 	}
 	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
-	// Session lines can be large (big tool results); allow long lines.
-	scanner.Buffer(make([]byte, 64*1024), 64*1024*1024)
-
-	seq := 0
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+	var ev agentic.OutputEvent
+	return scanSessionJSONLLines(f, func(seq int, line []byte) bool {
+		// Reuse one struct across lines (cleared each iteration so maps/slices
+		// never alias the previous event); decode from the read buffer without
+		// per-line string/byte copies.
+		ev = agentic.OutputEvent{}
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return true
 		}
-		seq++
-		var ev agentic.OutputEvent
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			continue
-		}
-		if !visit(seq, ev) {
-			break
-		}
-	}
-	return seq, scanner.Err()
+		return visit(seq, ev)
+	})
 }

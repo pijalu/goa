@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/core/commands/help"
@@ -181,14 +182,13 @@ type loginProvider struct {
 	Curated bool
 }
 
-// loginProviderList derives the sign-on surface from the provider catalog: the
-// curated entries first (they keep their richer auth kinds), then every
-// remaining catalog provider as an API-key entry. Deriving it — instead of a
-// hardcoded list — is what makes vercel and any future catalog provider
-// addressable with /login:<provider>:apikey.
-func loginProviderList() []loginProvider {
-	seen := make(map[string]bool, len(curatedLoginProviders)+len(models.CatalogProviders()))
-	out := make([]loginProvider, 0, len(curatedLoginProviders)+len(models.CatalogProviders()))
+// cachedLoginProviders memoizes the immutable sign-on surface derived from the
+// embedded catalog. Argument completion can query /login hundreds of times for
+// one keystroke; deriving it once keeps those queries allocation-free.
+var cachedLoginProviders = sync.OnceValue(func() []loginProvider {
+	catalog := models.CatalogProviders()
+	seen := make(map[string]bool, len(curatedLoginProviders)+len(catalog))
+	out := make([]loginProvider, 0, len(curatedLoginProviders)+len(catalog))
 	for _, id := range curatedLoginProviders {
 		if seen[id] {
 			continue
@@ -202,7 +202,7 @@ func loginProviderList() []loginProvider {
 			Curated: true,
 		})
 	}
-	for _, cp := range models.CatalogProviders() {
+	for _, cp := range catalog {
 		if seen[cp.ID] {
 			continue
 		}
@@ -215,6 +215,14 @@ func loginProviderList() []loginProvider {
 		})
 	}
 	return out
+})
+
+// loginProviderList returns the shared, read-only sign-on entries derived from
+// the provider catalog: the curated entries first (they keep their richer auth
+// kinds), then every remaining catalog provider as an API-key entry. Callers
+// must not mutate the slice or its elements.
+func loginProviderList() []loginProvider {
+	return cachedLoginProviders()
 }
 
 // curatedLoginName returns the display name of a curated entry, falling back to

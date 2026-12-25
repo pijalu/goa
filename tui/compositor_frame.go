@@ -147,13 +147,12 @@ func (c *Compositor) deferScrollbackSync(canvas []string, cursor *CursorPos, wid
 //     large bottom-append with displaced chrome rows): the window must be
 //     rebuilt and the scrollback re-emitted for the new layout — the full reset
 //     is correct and necessary here.
-//   - While scrollbackDirty: if the conversation settled (Scene.MutationGen
-//     unchanged — the stream stopped mutating) OR the visible window changed
-//     (a new block started after the appended content), ONE full reset
-//     re-syncs the stale scrollback before any further incremental scroll
-//     emission. A buried in-place edit (no height growth, window unchanged)
-//     falls through: the normal diff path no-ops the unchanged window and does
-//     not emit scrollback, so the stale state is preserved for the later sync.
+//   - While scrollbackDirty and the conversation is still mutating
+//     (Scene.MutationGen changed): defer the reset to a later settled frame
+//     via deferScrollbackSync — a mid-stream wipe per chunk is O(transcript)
+//     CPU and a visible scrollback yank. Only when the conversation settles
+//     (Scene.MutationGen unchanged since the previous frame) does ONE full
+//     reset re-sync the stale scrollback before incremental scroll emission.
 //
 // Returns true when the frame was fully handled (the caller must return).
 func (c *Compositor) handleMidTranscriptEdit(scene *Scene, canvas []string, width, height int, kind frameKind, clearPending bool) bool {
@@ -201,12 +200,22 @@ func (c *Compositor) handleMidTranscriptEdit(scene *Scene, canvas []string, widt
 		c.prevH = height
 		return true
 	}
-	if c.scrollbackDirty && (scene.MutationGen == c.prevMutationGen || !c.windowUnchanged(canvas, height)) {
-		// Either the conversation settled (no mutation since the last frame) or
-		// the visible window changed (a new block started after the appended
-		// content): the stale scrollback must be re-synced with ONE full reset
-		// before any further incremental scroll emission, or the wrong rows
-		// would be pushed into scrollback.
+	if c.scrollbackDirty && scene.MutationGen != c.prevMutationGen {
+		// Still mutating: defer the expensive wipe+re-emit until a settled frame
+		// (MutationGen unchanged). Advance the watermark bookkeeping and repaint
+		// the window bounded by O(viewport) without pushing shifted rows into
+		// terminal scrollback.
+		c.deferScrollbackSync(canvas, scene.Cursor, width, height, target)
+		c.prevMutationGen = scene.MutationGen
+		c.prevLines = copySlice(canvas)
+		c.prevW = width
+		c.prevH = height
+		return true
+	}
+	if c.scrollbackDirty {
+		// Settled (no mutation since the last frame): re-sync the stale
+		// scrollback with ONE full reset before any further incremental scroll
+		// emission, so terminal scrollback matches the canvas again.
 		canvas, _ = scene.compose(0)
 		c.drawWindowResetScrollback(canvas, scene.Cursor, width, height)
 		c.scrollbackDirty = false

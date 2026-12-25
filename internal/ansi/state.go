@@ -5,7 +5,6 @@
 package ansi
 
 import (
-	"fmt"
 	"strings"
 )
 
@@ -31,30 +30,66 @@ func (a *AnsiState) Process(seq string) {
 		a.reset()
 		return
 	}
-	parts := strings.Split(params, ";")
-	for i := 0; i < len(parts); i++ {
-		a.handleSGRCodeAt(parts, &i)
+	for pos := 0; pos < len(params); {
+		fEnd, nextStart := nextSGRField(params, pos)
+		field := params[pos:fEnd]
+		// Color codes (38/48/58) need additional parameter consumption.
+		// 58 is the ISO 8613-6 underline color; it does not toggle underlining.
+		switch field {
+		case "38":
+			a.fgColor, pos = consumeColorField(params, pos, nextStart)
+		case "48":
+			a.bgColor, pos = consumeColorField(params, pos, nextStart)
+		case "58":
+			a.ulColor, pos = consumeColorField(params, pos, nextStart)
+		default:
+			if fn, ok := sgrHandlers[field]; ok {
+				fn(a)
+			}
+			pos = nextStart
+		}
 	}
 }
 
-// handleSGRCodeAt processes a single SGR parameter, consuming additional
-// elements from parts (for color sequences like 38;5;N or 38;2;R;G;B).
-func (a *AnsiState) handleSGRCodeAt(parts []string, i *int) {
-	if fn, ok := sgrHandlers[parts[*i]]; ok {
-		fn(a)
-		return
+// nextSGRField returns the end of the ';'-separated field starting at start
+// plus the start offset of the following field (len(s)+1 when at the last).
+func nextSGRField(s string, start int) (fieldEnd, nextStart int) {
+	if i := strings.IndexByte(s[start:], ';'); i >= 0 {
+		return start + i, start + i + 1
 	}
-	// Color codes (38/48/58) need additional parameter consumption.
-	// 58 is the ISO 8613-6 underline color; it does not toggle underlining
-	// (plain SGR 4 remains responsible for that).
-	switch parts[*i] {
-	case "38":
-		a.fgColor = consumeColor(parts, i)
-	case "48":
-		a.bgColor = consumeColor(parts, i)
-	case "58":
-		a.ulColor = consumeColor(parts, i)
+	return len(s), len(s) + 1
+}
+
+// consumeColorField consumes a 38/48/58 color specification starting at
+// fStart, with nextStart pointing at the sub-mode field. It returns a
+// substring of s (no string concat allocation) and the offset of the next
+// unconsumed field, matching consumeColor's exact advance rules.
+func consumeColorField(s string, fStart, nextStart int) (string, int) {
+	if nextStart >= len(s) {
+		return "", nextStart
 	}
+	subEnd, afterSub := nextSGRField(s, nextStart)
+	var extra int
+	switch s[nextStart:subEnd] {
+	case "5":
+		extra = 1
+	case "2":
+		extra = 3
+	default:
+		return "", nextStart
+	}
+	pos := afterSub
+	lastEnd := subEnd
+	for k := 0; k < extra; k++ {
+		if pos > len(s) {
+			return "", nextStart
+		}
+		lastEnd, pos = nextSGRField(s, pos)
+	}
+	if pos > len(s) {
+		pos = len(s)
+	}
+	return s[fStart:lastEnd], pos
 }
 
 // sgrHandlers maps SGR parameter codes to state mutations.
@@ -102,66 +137,34 @@ func (a *AnsiState) processHyperlink(seq string) {
 
 // GetActiveCodes returns the ANSI escape sequence to restore the current state.
 func (a *AnsiState) GetActiveCodes() string {
-	var parts []string
-	a.appendActiveAttrs(&parts)
-	if a.fgColor != "" {
-		parts = append(parts, a.fgColor)
-	}
-	if a.bgColor != "" {
-		parts = append(parts, a.bgColor)
-	}
-	if a.ulColor != "" {
-		parts = append(parts, a.ulColor)
-	}
-	var sgr string
-	if len(parts) > 0 {
-		sgr = "\x1b[" + strings.Join(parts, ";") + "m"
+	var scratch [192]byte
+	b := append(scratch[:0], CSI...)
+	b = a.appendSGRParamsBytes(b)
+	if len(b) > len(CSI) {
+		b = append(b, 'm')
+	} else {
+		b = b[:0]
 	}
 	if a.hyperlinkURL == "" {
-		return sgr
+		return string(b)
 	}
-	return fmt.Sprintf("\x1b]8;;%s\x07", a.hyperlinkURL) + sgr
-}
-
-func (a *AnsiState) appendActiveAttrs(parts *[]string) {
-	if a.bold {
-		*parts = append(*parts, "1")
-	}
-	if a.dim {
-		*parts = append(*parts, "2")
-	}
-	if a.italic {
-		*parts = append(*parts, "3")
-	}
-	if a.underline {
-		*parts = append(*parts, "4")
-	}
-	if a.blink {
-		*parts = append(*parts, "5")
-	}
-	if a.inverse {
-		*parts = append(*parts, "7")
-	}
-	if a.hidden {
-		*parts = append(*parts, "8")
-	}
-	if a.strikethrough {
-		*parts = append(*parts, "9")
-	}
+	return "\x1b]8;;" + a.hyperlinkURL + "\x07" + string(b)
 }
 
 // GetLineEndReset returns the reset code for attributes that bleed across lines
 // (underline and hyperlink should be reset at line endings).
 func (a *AnsiState) GetLineEndReset() string {
 	// Underline and hyperlink need explicit reset at line ends
-	var resets []string
-	if a.underline {
-		resets = append(resets, "\x1b[24m")
+	switch {
+	case a.underline && a.hyperlinkURL != "":
+		return "\x1b[24m\x1b]8;;\x07"
+	case a.underline:
+		return "\x1b[24m"
+	case a.hyperlinkURL != "":
+		return "\x1b]8;;\x07"
+	default:
+		return ""
 	}
-	if a.hyperlinkURL != "" {
-		resets = append(resets, "\x1b]8;;\x07")
-	}
-	return strings.Join(resets, "")
 }
 
 func (a *AnsiState) reset() {
@@ -229,19 +232,51 @@ func (a *AnsiState) isDefaultSGR() bool {
 // Hyperlink state is not represented (see EqualSGR). A default state yields
 // Reset — the canonical way to reach no-attributes.
 func (a *AnsiState) sgrSequence() string {
-	var parts []string
-	a.appendActiveAttrs(&parts)
-	if a.fgColor != "" {
-		parts = append(parts, a.fgColor)
-	}
-	if a.bgColor != "" {
-		parts = append(parts, a.bgColor)
-	}
-	if a.ulColor != "" {
-		parts = append(parts, a.ulColor)
-	}
-	if len(parts) == 0 {
+	var scratch [160]byte
+	b := append(scratch[:0], CSI...)
+	b = a.appendSGRParamsBytes(b)
+	if len(b) == len(CSI) {
 		return Reset
 	}
-	return CSI + strings.Join(parts, ";") + "m"
+	b = append(b, 'm')
+	return string(b)
+}
+
+// appendSGRParamsBytes appends canonical SGR parameters (no separators at
+// ends) onto b without allocating intermediate part slices.
+func (a *AnsiState) appendSGRParamsBytes(b []byte) []byte {
+	for _, flag := range a.attrFlagList() {
+		if flag.on {
+			b = appendSGRParamBytes(b, flag.code)
+		}
+	}
+	if a.fgColor != "" {
+		b = appendSGRParamBytes(b, a.fgColor)
+	}
+	if a.bgColor != "" {
+		b = appendSGRParamBytes(b, a.bgColor)
+	}
+	if a.ulColor != "" {
+		b = appendSGRParamBytes(b, a.ulColor)
+	}
+	return b
+}
+
+type sgrAttrFlag struct {
+	on   bool
+	code string
+}
+
+func (a *AnsiState) attrFlagList() [8]sgrAttrFlag {
+	return [8]sgrAttrFlag{
+		{a.bold, "1"}, {a.dim, "2"}, {a.italic, "3"}, {a.underline, "4"},
+		{a.blink, "5"}, {a.inverse, "7"}, {a.hidden, "8"}, {a.strikethrough, "9"},
+	}
+}
+
+func appendSGRParamBytes(b []byte, part string) []byte {
+	if len(b) > len(CSI) {
+		b = append(b, ';')
+	}
+	return append(b, part...)
 }

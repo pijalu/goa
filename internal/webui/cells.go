@@ -168,6 +168,16 @@ func (g *CellGrid) Process(s string) bool {
 	return !unchanged
 }
 
+// SetScrollbackStorage enables or disables retaining scrolled-off rows in the
+// emulator's scrollback buffers. Screen rows, cursor and dirty tracking always
+// run; VirtualTerminal disables retention while only blocks-plane clients are
+// attached because the blocks plane never reads cell scrollback.
+func (g *CellGrid) SetScrollbackStorage(enabled bool) {
+	g.mu.Lock()
+	g.emu.SetScrollbackStorage(enabled)
+	g.mu.Unlock()
+}
+
 // MarkState forces the next Patches call to ship a state-only frame — no row
 // patches, the current cursor — used after a title or cursor-visibility change.
 //
@@ -450,6 +460,51 @@ func (g *CellGrid) Patches() []RowPatch {
 	}
 	var out []RowPatch
 	for _, r := range changed {
+		cells := g.rowCellsLocked(r)
+		if !rowDiffers(g.prev[r], cells) {
+			continue
+		}
+		out = append(out, RowPatch{Row: r, Runs: RowRuns(cells)})
+		g.prev[r] = cells
+	}
+	return out
+}
+
+// BandPatches returns row patches only for rows at or below top (the chrome
+// band), or every row from top down when full is set, re-baselining only those
+// rows. Used by the blocks plane when no cells-plane client is attached: the
+// blocks plane never paints transcript rows, so diffing and materialising
+// CellAttrs/Run slices for them would be discarded work. A later cells-plane
+// attach always receives FullFrame (FullPatches re-baselines every row), so
+// skipped baselines never leak into a cells delta.
+func (g *CellGrid) BandPatches(top int, full bool) []RowPatch {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if top < 0 {
+		top = 0
+	}
+	if top > g.rows {
+		top = g.rows
+	}
+	if full {
+		g.stateDirty = false
+		out := make([]RowPatch, 0, g.rows-top)
+		for r := top; r < g.rows; r++ {
+			cells := g.rowCellsLocked(r)
+			g.prev[r] = cells
+			out = append(out, RowPatch{Row: r, Runs: RowRuns(cells)})
+		}
+		return out
+	}
+	changed, stateOnly := g.takeDirtyRowsLocked()
+	if stateOnly {
+		return nil
+	}
+	var out []RowPatch
+	for _, r := range changed {
+		if r < top || r >= g.rows {
+			continue
+		}
 		cells := g.rowCellsLocked(r)
 		if !rowDiffers(g.prev[r], cells) {
 			continue

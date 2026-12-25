@@ -5,6 +5,7 @@
 package webui
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -39,11 +40,20 @@ type BlockOp struct {
 
 // blockState is the tracker's record of the block a client last received.
 type blockState struct {
-	kind string
-	text string
-	meta map[string]string
-	runs []Run
+	kind  string
+	text  string
+	meta  map[string]string
+	runs  []Run
+	lines []string
 }
+
+// blockJournalWindow bounds how many of the newest blocks a full rebuild
+// (reset rebuild or Journal) and a non-rewrite Sync ship to clients. The
+// browser's block plane retains BLOCKS_MAX (800) DOM blocks; 1000 stays above
+// that budget (and 1+1000 <= blocksLogMaxEntryOps) so every block a client can
+// display is covered while a restored 30k-block session never marshals,
+// compresses, and DOM-inserts 29k doomed blocks on restore.
+const blockJournalWindow = 1000
 
 // BlockTracker turns Scene block snapshots into the wire ops a client needs
 // to mirror the conversation. It is the blocks-plane counterpart of the cell
@@ -55,6 +65,7 @@ type BlockTracker struct {
 	prev     map[int]blockState
 	ids      []int // current ids, in order
 	replaced bool  // pending: client must drop its blocks and rebuild
+	seen     map[int]struct{}
 }
 
 // NewBlockTracker returns a tracker with no client state.
@@ -72,65 +83,98 @@ func (t *BlockTracker) ResetForgets() {
 }
 
 // Sync diffs one Scene snapshot into ops. The returned ops are the smallest
-// set that brings a client holding the previous snapshot to this one; a nil
-// result means nothing changed. A snapshot that lost blocks (a compression
-// collapsed the history) is answered with a reset: ops rebuilding the whole
-// journal, flagged so the client clears first.
+// set of tail-window ops that keeps a client's displayed blocks (its last
+// BLOCKS_MAX DOM blocks, inside blockJournalWindow) current; a nil result
+// means nothing in the window changed. A snapshot that lost blocks (a
+// compression collapsed the history) is answered with a reset: window ops
+// rebuilding the tail, flagged so the client clears first. t.prev and t.ids
+// still track every block so unchanged-detection stays exact.
 func (t *BlockTracker) Sync(blocks []tui.SceneBlock) []BlockOp {
 	// Lost blocks mean the conversation the client mirrors no longer exists
-	// in that form: rebuild from scratch.
-	kept := make(map[int]struct{}, len(blocks))
+	// in that form: rebuild from scratch. Reuse the membership map across Sync
+	// calls so unchanged snapshots allocate no map per publish.
+	if t.seen == nil {
+		t.seen = make(map[int]struct{}, len(blocks))
+	} else {
+		clear(t.seen)
+	}
+	kept := t.seen
 	for _, b := range blocks {
 		kept[b.ID] = struct{}{}
 	}
-	rewrite := t.replaced
+	if t.replaced || t.hasLostID(kept) {
+		return t.syncRebuildOps(blocks)
+	}
+	return t.syncDiffOps(blocks)
+}
+
+func (t *BlockTracker) hasLostID(kept map[int]struct{}) bool {
 	for _, id := range t.ids {
 		if _, ok := kept[id]; !ok {
-			rewrite = true
-			break
+			return true
 		}
 	}
+	return false
+}
 
-	var ops []BlockOp
-	if rewrite {
-		t.prev = map[int]blockState{}
-		t.ids = t.ids[:0]
-		t.replaced = false
-		ops = append(ops, BlockOp{Op: "reset"})
-		for _, b := range blocks {
-			ops = append(ops, t.set(b)...)
-		}
-		return ops
-	}
-
-	for _, b := range blocks {
-		if op, changed := t.diff(b); changed {
-			ops = append(ops, op)
+func (t *BlockTracker) syncRebuildOps(blocks []tui.SceneBlock) []BlockOp {
+	t.ids = t.ids[:0]
+	clear(t.prev)
+	t.replaced = false
+	windowStart := max(0, len(blocks)-blockJournalWindow)
+	ops := make([]BlockOp, 0, len(blocks)-windowStart+1)
+	ops = append(ops, BlockOp{Op: "reset"})
+	for i, b := range blocks {
+		st := t.recordFull(b)
+		if i >= windowStart {
+			ops = append(ops, setBlockOp(b.ID, st))
 		}
 	}
 	return ops
 }
 
-// Journal returns ops that rebuild the whole conversation for a newly
-// attached client (which holds nothing yet).
-func (t *BlockTracker) Journal() []BlockOp {
-	ops := make([]BlockOp, 0, len(t.ids)+1)
-	ops = append(ops, BlockOp{Op: "reset"})
-	for _, id := range t.ids {
-		st := t.prev[id]
-		ops = append(ops, BlockOp{Op: "set", ID: id, Kind: st.kind, Text: st.text, Meta: st.meta, Runs: st.runs})
+func (t *BlockTracker) syncDiffOps(blocks []tui.SceneBlock) []BlockOp {
+	windowStart := max(0, len(blocks)-blockJournalWindow)
+	var ops []BlockOp
+	for i, b := range blocks {
+		op, changed := t.diff(b)
+		if !changed || i < windowStart {
+			continue
+		}
+		if ops == nil {
+			ops = make([]BlockOp, 0, min(len(blocks)-windowStart, 256))
+		}
+		ops = append(ops, op)
 	}
 	return ops
+}
+
+// Journal returns ops that rebuild the tail block window for a client that
+// needs a fresh baseline (it clears first via the leading reset op).
+func (t *BlockTracker) Journal() []BlockOp {
+	start := max(0, len(t.ids)-blockJournalWindow)
+	ops := make([]BlockOp, 0, len(t.ids)-start+1)
+	ops = append(ops, BlockOp{Op: "reset"})
+	for _, id := range t.ids[start:] {
+		ops = append(ops, setBlockOp(id, t.prev[id]))
+	}
+	return ops
+}
+
+func setBlockOp(id int, st blockState) BlockOp {
+	return BlockOp{Op: "set", ID: id, Kind: st.kind, Text: st.text, Meta: st.meta, Runs: st.runs}
 }
 
 // diff produces the op for one block, reporting whether anything changed.
 func (t *BlockTracker) diff(b tui.SceneBlock) (BlockOp, bool) {
-	st := blockState{kind: string(b.Kind), text: b.Text, meta: b.Meta}
-	if len(b.Lines) > 0 {
-		st.runs = StyledLinesToRuns(b.Lines)
-	}
 	old, seen := t.prev[b.ID]
-	if seen && old.kind == st.kind && sameMeta(old.meta, st.meta) && sameRuns(old.runs, st.runs) {
+	kind := string(b.Kind)
+	linesSame := slices.Equal(old.lines, b.Lines)
+	if seen && old.kind == kind && old.text == b.Text && linesSame && sameMeta(old.meta, b.Meta) {
+		return BlockOp{}, false
+	}
+	st := nextBlockState(old, b, linesSame)
+	if seen && sameBlockStyle(old, st) {
 		if old.text == st.text {
 			return BlockOp{}, false
 		}
@@ -148,15 +192,35 @@ func (t *BlockTracker) diff(b tui.SceneBlock) (BlockOp, bool) {
 	return BlockOp{Op: "set", ID: b.ID, Kind: st.kind, Text: st.text, Meta: st.meta, Runs: st.runs}, true
 }
 
-// set unconditionally records and emits a full set (reset path).
-func (t *BlockTracker) set(b tui.SceneBlock) []BlockOp {
-	st := blockState{kind: string(b.Kind), text: b.Text, meta: b.Meta}
+// nextBlockState builds the new tracker state, re-parsing styled lines into
+// runs only when Lines changed (unchanged Lines produce identical runs).
+func nextBlockState(old blockState, b tui.SceneBlock, linesSame bool) blockState {
+	st := blockState{kind: string(b.Kind), text: b.Text, meta: b.Meta, runs: old.runs, lines: old.lines}
+	if !linesSame {
+		st.lines = slices.Clone(b.Lines)
+		st.runs = nil
+		if len(b.Lines) > 0 {
+			st.runs = StyledLinesToRuns(b.Lines)
+		}
+	}
+	return st
+}
+
+func sameBlockStyle(a, b blockState) bool {
+	return a.kind == b.kind && sameMeta(a.meta, b.meta) && sameRuns(a.runs, b.runs)
+}
+
+// recordFull unconditionally records b in the tracker baseline and returns its
+// stored state (rebuild path). Callers build wire ops without per-block slice
+// allocations.
+func (t *BlockTracker) recordFull(b tui.SceneBlock) blockState {
+	st := blockState{kind: string(b.Kind), text: b.Text, meta: b.Meta, lines: slices.Clone(b.Lines)}
 	if len(b.Lines) > 0 {
 		st.runs = StyledLinesToRuns(b.Lines)
 	}
 	t.prev[b.ID] = st
 	t.ids = append(t.ids, b.ID)
-	return []BlockOp{{Op: "set", ID: b.ID, Kind: st.kind, Text: st.text, Meta: st.meta, Runs: st.runs}}
+	return st
 }
 
 // sameMeta compares two meta maps (nil == empty).
@@ -214,18 +278,20 @@ type sgrState struct {
 // run is flushed BEFORE a sequence applies — the state change must not leak
 // into the text before it.
 func (st *sgrState) emit(line string, runs []Run) []Run {
-	var text strings.Builder
+	// Reuse one byte scratch across spans within this line: strings.Builder.Reset
+	// drops its buffer, which allocated a fresh backing array on every span.
+	text := make([]byte, 0, 128)
 	flush := func() {
-		if text.Len() == 0 {
+		if len(text) == 0 {
 			return
 		}
-		runs = append(runs, Run{Text: text.String(), Flags: tui.AttrFlags(st.flags), FG: st.fg, BG: st.bg, Link: st.link})
-		text.Reset()
+		runs = append(runs, Run{Text: string(text), Flags: tui.AttrFlags(st.flags), FG: st.fg, BG: st.bg, Link: st.link})
+		text = text[:0]
 	}
 	for i := 0; i < len(line); {
 		c := line[i]
 		if c != 0x1b {
-			text.WriteByte(c)
+			text = append(text, c)
 			i++
 			continue
 		}

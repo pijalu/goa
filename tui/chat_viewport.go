@@ -113,11 +113,20 @@ type ChatViewport struct {
 
 	// generation increments on every mutation (append, update, invalidate).
 	// Render compares it to lastRenderGen: when they match and the cache is
-	// valid, it skips the O(n) dirtyIndices scan entirely. This avoids
+	// valid, it skips the O(n) dirty-entry scan entirely. This avoids
 	// scanning all entries on every frame when only the input editor changes
 	// (the common typing scenario).
 	generation    int
 	lastRenderGen int
+
+	// Block export cache (command loop only): ExportBlocks builds per-entry Meta
+	// maps and is O(conversation). Reusing the immutable slice while generation,
+	// width and live-tick state are unchanged avoids rebuilding thousands of maps
+	// on preview/drain frames that only move editor or chrome cells.
+	blocksSnap      []SceneBlock
+	blocksSnapGen   int
+	blocksSnapWidth int
+	blocksSnapValid bool
 
 	// allocatedHeight is the vertical budget the layout (buildScene) reserves
 	// for this viewport (terminal height minus chrome). Render bottom-anchors
@@ -129,6 +138,23 @@ type ChatViewport struct {
 	// no anchoring — render the content at its natural height.
 	allocatedHeight int
 	lastRenderWidth int
+
+	// Batch preview snapshot windowing (set only around buildScene on the
+	// command loop): before the budgeted warm pass finishes, preview snapshots
+	// expose only a tail window of the warm prefix instead of cold-rebuilding
+	// the whole transcript synchronously on the command loop.
+	batchSceneMode  bool
+	batchSceneTermH int
+	// bandOnlySceneMode is set for preview snapshots on deferred-blocks
+	// terminals whose compositor frame paints only the chrome band; scene
+	// lines then skip cold-rendering tail entries nobody paints.
+	bandOnlySceneMode bool
+	batchWarmDone     bool
+	// tailWarmOnly keeps post-commit deferred warm slices exposing tail-window
+	// scene lines instead of rebuilding the whole partial prefix on each frame.
+	// warmBaseGen pins the generation a multi-slice warm pass started from.
+	tailWarmOnly bool
+	warmBaseGen  int
 
 	// Tool view policy (Summary/Full + preview line count). toolsDefaultExpanded
 	// comes from config (tui.tools.view == "full"); toolsExpandOverride is set
@@ -163,6 +189,10 @@ type ChatViewport struct {
 	// (chat_viewport_offscreen.go). sync.Map because it is written from the
 	// widget hooks on the command loop while remaining lock-free to read.
 	offscreenResynced sync.Map
+	// suppressOffscreenResync pauses off-screen resync requests during bulk
+	// transcript replay batches (commandLoop-only); the episode guard is not
+	// marked while suppressed so a later live change can still resync.
+	suppressOffscreenResync bool
 }
 
 // SetScrollWatermark records the compositor's scrollback watermark (the
@@ -193,6 +223,22 @@ func (cv *ChatViewport) setTranscriptOrigin(y int) {
 // visible tail at the correct absolute Y in the virtual buffer.
 func (cv *ChatViewport) TotalHeight() int {
 	return len(cv.renderCache.lines)
+}
+
+// sceneCanvasHeight reports the canvas height buildBaseLayers reserves for
+// this viewport. During tailWarmOnly (non-scrollback terminals whose history
+// arrives via blocks), sceneLines returns only a bottom tail window; reserving
+// len(renderCache.lines) rows would make each growing warm slice look like tens
+// of thousands of new rows above the window, triggering advanceScrollback and
+// canvas allocations over the full prefix height on every frame.
+func (cv *ChatViewport) sceneCanvasHeight(renderedLen int) int {
+	if cv.tailWarmOnly && !cv.batchWarmDone {
+		return renderedLen
+	}
+	if th := cv.TotalHeight(); th > renderedLen {
+		return th
+	}
+	return renderedLen
 }
 
 // NewChatViewport creates a ChatViewport backed by a fresh Conversation.
@@ -364,6 +410,9 @@ func (cv *ChatViewport) sceneLines(width int) []string {
 		cv.lastRenderWidth = width
 		cv.resetRenderCaches(width)
 	}
+	if (cv.batchSceneMode || cv.tailWarmOnly) && !cv.batchWarmDone {
+		return cv.batchWarmPrefixTailLines()
+	}
 	// Fast path: when no mutations have occurred since the last render, the
 	// frame cache is valid, and no tool animation is pending, return it
 	// immediately without scanning all entries.
@@ -434,18 +483,86 @@ func (cv *ChatViewport) rebuildFrame(width int) {
 		cv.fullRebuild(width)
 		return
 	}
-	dirty := cv.dirtyIndices()
-	if len(dirty) == 0 && cv.renderCache.lines != nil && !cv.toolWidgetsDirty.Load() {
+	first := cv.firstDirtyIndex(width)
+	if first < 0 && !cv.toolWidgetsDirty.Load() {
 		return
 	}
-	if len(dirty) == 1 && dirty[0] == len(cv.entries)-1 && cv.lastEntryAtBottom() {
-		cv.updateLastEntry(width)
-	} else {
-		cv.fullRebuild(width)
+	if first >= 0 {
+		cv.rebuildTail(width, first)
 	}
 	if cv.toolWidgetsDirty.CompareAndSwap(true, false) {
 		cv.patchRunningToolWidgets(width)
 	}
+}
+
+// firstDirtyIndex returns the index of the earliest entry needing re-render
+// at width, or -1 when every entry's rendered cache is fresh. Allocation-free
+// alternative to building a slice of all dirty indices.
+func (cv *ChatViewport) firstDirtyIndex(width int) int {
+	for i := range cv.entries {
+		e := &cv.entries[i]
+		if e.renderedWidth != width || e.dirty || e.renderedLines == nil {
+			return i
+		}
+	}
+	return -1
+}
+
+// rebuildTail re-appends only entries [first, len) after validating the clean
+// prefix boundary at first. Clean entries keep their renderedLines slices and
+// only have lineOffset recomputed (O(tail lines) string headers instead of
+// re-concatenating the entire transcript on every batch preview frame).
+func (cv *ChatViewport) rebuildTail(width, first int) {
+	if first == len(cv.entries)-1 && cv.lastEntryAtBottom() {
+		cv.updateLastEntry(width)
+		return
+	}
+	start, ok := cv.tailPrefixEnd(first)
+	if !ok {
+		cv.fullRebuild(width)
+		return
+	}
+	cv.renderCache.lines = cv.renderCache.lines[:start]
+	cv.ensureRenderCapacity(start + cv.estimatedTailLines(first))
+	offset := start
+	for i := first; i < len(cv.entries); i++ {
+		offset += cv.appendEntry(&cv.entries[i], width, offset)
+	}
+	cv.renderCache.width = width
+}
+
+// tailPrefixEnd returns the canvas offset at which entry first begins in the
+// current frame cache, verifying the preceding entry's boundary agrees.
+func (cv *ChatViewport) tailPrefixEnd(first int) (int, bool) {
+	if first < 0 || first >= len(cv.entries) || cv.renderCache.lines == nil {
+		return 0, false
+	}
+	if first == 0 {
+		return 0, true
+	}
+	prev := &cv.entries[first-1]
+	start := prev.lineOffset + len(prev.renderedLines)
+	if prev.lineOffset < 0 || start > len(cv.renderCache.lines) {
+		return 0, false
+	}
+	return start, cv.entries[first].lineOffset == start
+}
+
+func (cv *ChatViewport) ensureRenderCapacity(n int) {
+	if n <= cap(cv.renderCache.lines) {
+		return
+	}
+	grown := make([]string, len(cv.renderCache.lines), n)
+	copy(grown, cv.renderCache.lines)
+	cv.renderCache.lines = grown
+}
+
+func (cv *ChatViewport) estimatedTailLines(first int) int {
+	total := 0
+	for i := first; i < len(cv.entries); i++ {
+		total += len(cv.entries[i].renderedLines) + 2
+	}
+	return total
 }
 
 // lastEntryAtBottom reports whether the last entry renders at the bottom of
@@ -460,6 +577,9 @@ func (cv *ChatViewport) Invalidate() {
 	cv.renderCache.width = 0
 	cv.renderCache.lines = nil
 	cv.sceneSnap = nil
+	cv.batchWarmDone = false
+	cv.tailWarmOnly = false
+	cv.warmBaseGen = 0
 	cv.generation++
 	for i := range cv.entries {
 		cv.entries[i].View.Invalidate()
@@ -480,6 +600,9 @@ func (cv *ChatViewport) Clear() {
 	cv.renderCache.width = 0
 	cv.renderCache.lines = nil
 	cv.sceneSnap = nil
+	cv.batchWarmDone = false
+	cv.tailWarmOnly = false
+	cv.warmBaseGen = 0
 	cv.generation++
 }
 
@@ -554,6 +677,7 @@ func (cv *ChatViewport) resetRenderCaches(width int) {
 	cv.renderCache.width = width
 	cv.renderCache.lines = nil
 	cv.sceneSnap = nil
+	cv.batchWarmDone = false
 	cv.generation++
 	for i := range cv.entries {
 		cv.entries[i].renderedWidth = 0
@@ -561,18 +685,6 @@ func (cv *ChatViewport) resetRenderCaches(width int) {
 		cv.entries[i].lineOffset = 0
 		cv.entries[i].dirty = true
 	}
-}
-
-// dirtyIndices returns the indices of entries that need to be re-rendered.
-func (cv *ChatViewport) dirtyIndices() []int {
-	var idx []int
-	for i := range cv.entries {
-		e := &cv.entries[i]
-		if e.renderedWidth != cv.renderCache.width || e.dirty || e.renderedLines == nil {
-			idx = append(idx, i)
-		}
-	}
-	return idx
 }
 
 // fullRebuild re-renders all dirty entries and concatenates the per-entry
@@ -587,6 +699,7 @@ func (cv *ChatViewport) dirtyIndices() []int {
 func (cv *ChatViewport) fullRebuild(width int) {
 	cv.renderCache.width = width
 	cv.lastRenderFilter = cv.agentFilter
+	cv.ensureRenderCapacity(cv.estimatedTailLines(0))
 	cv.renderCache.lines = cv.renderCache.lines[:0]
 	offset := 0
 	for i := range cv.entries {

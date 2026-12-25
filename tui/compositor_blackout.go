@@ -64,12 +64,27 @@ package tui
 // and never collapses; a genuinely short canvas (a conversation that fits the
 // screen) has naturalTop == clamped top and is not collapsed either.
 func (c *Compositor) windowCollapsed(canvasLen, height int) bool {
-	if canvasLen-c.chromeH <= 0 || c.scrollTop <= 0 {
+	contentEnd := canvasLen - c.chromeH
+	if contentEnd <= 0 || c.scrollTop <= 0 {
 		return false
 	}
 	clamped := newWindowMapping(canvasLen, height, c.chromeH, c.scrollTop)
 	natural := newWindowMapping(canvasLen, height, c.chromeH, 0)
-	return clamped.transcriptRows() < natural.transcriptRows()
+	if clamped.transcriptRows() >= natural.transcriptRows() {
+		return false
+	}
+	// A bottom-chrome band getting SHORTER (a status line expiring, a bubble
+	// closing) lowers the natural bottom anchor into rows already committed to
+	// scrollback without removing any transcript row (contentEnd unchanged).
+	// The watermark clamp stays exact there — only bottom filler above chrome
+	// appears, which the incremental painter repaints O(viewport) — whereas a
+	// scrollback wipe + full transcript re-emit destroys valid scrollback and
+	// burns CPU for nothing. Arm a NEW collapse only when transcript rows above
+	// chrome actually shrank; an episode already armed still settles normally.
+	if c.blackoutPending != nil || c.prevLines == nil {
+		return true
+	}
+	return contentEnd < len(c.prevLines)-c.prevChromeH
 }
 
 // blackoutSettled reports whether this collapsed canvas is the SAME one seen on

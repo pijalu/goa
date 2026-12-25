@@ -19,6 +19,7 @@ import (
 // can never be repainted (bugs.md: tool execution scrolled out of view stops
 // updating).
 func (tc *ToolExecutionComponent) LiveStatusLine() string {
+	tc.ensureBox()
 	parts := []string{ansi.Strip(tc.box.header)}
 	if tc.status != ToolRunning && tc.status != ToolPending {
 		return strings.Join(parts, " ")

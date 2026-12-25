@@ -40,6 +40,35 @@ type SceneObserver interface {
 	ObserveScene(scene *Scene)
 }
 
+// ScrollbackConsumer is an optional Terminal extension for terminals that serve
+// different planes (such as WebUI's cell and blocks planes). It reports whether
+// any attached audience consumes terminal scrollback rows. When it reports
+// false, session-restore batch drain skips pushing the off-screen backlog into
+// emulator scrollback and commits one final window frame instead; the semantic
+// transcript still reaches blocks clients via SceneObserver.
+type ScrollbackConsumer interface {
+	ConsumesScrollback() bool
+}
+
+// BatchPreviewBlocks is an optional Terminal extension for block-plane
+// terminals. When DeferPreviewBlocks reports true during batch preview, the TUI
+// skips exporting transient conversation blocks on preview snapshots and calls
+// ObservePreviewScene instead of ObserveScene so chrome/band geometry updates
+// without shipping partial block histories. The complete block set is delivered
+// once via ObserveScene when batch commit runs.
+type BatchPreviewBlocks interface {
+	DeferPreviewBlocks() bool
+	ObservePreviewScene(scene *Scene)
+}
+
+// BandScenePublisher is an optional Terminal extension for block-plane
+// terminals that ship transcript blocks via SceneObserver and paint only the
+// bottom chrome band into the cell grid. PublishBandScene flushes observed block
+// deltas and band patches even when a frame wrote no cell bytes.
+type BandScenePublisher interface {
+	PublishBandScene()
+}
+
 // screenOwnerCount tracks live ProcessTerminal sessions holding raw mode —
 // i.e. a full-screen TUI currently owns the display. While it is non-zero,
 // stray process-level writes to stdout/stderr (macOS libmalloc warnings such

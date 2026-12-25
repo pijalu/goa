@@ -147,6 +147,32 @@ type Compositor struct {
 	// changing what the terminal renders. nil disables coalescing (test
 	// baseline for byte-count comparisons).
 	sgr *ansi.SGRCoalescer
+
+	// batchCanvas and batchBuf are reusable scratch buffers for batch preview
+	// and drain slices so per-slice work never allocates a fresh canvas-sized
+	// slice or strings.Builder. batchCanvas NEVER aliases prevLines.
+	batchCanvas []string
+	batchBuf    strings.Builder
+	// prevPreviewValid marks that the terminal's physical screen still shows
+	// the exact baseline recorded by the last renderBatchPreview (no normal
+	// Render, Clear, or drain push has touched it since).
+	prevPreviewValid bool
+	// bandPrevRows / bandPrevValid / bandPrevW / bandPrevH track the chrome-band
+	// baseline painted by renderBatchBandPreview (preview on deferred-blocks
+	// terminals paints band rows only, never transcript rows).
+	bandPrevRows      []string
+	bandPrevW         int
+	bandPrevH         int
+	bandPrevValid     bool
+	bandCursorScreenR int
+	bandCursorCol     int
+	// lastFullBatchPreviewNanos records when renderBatchPreview last painted a
+	// full window on a plain PTY terminal (guarded by mu). Intervening preview
+	// frames paint only the chrome band to keep live echo responsive without
+	// repainting a shifting transcript window 30 times a second.
+	lastFullBatchPreviewNanos int64
+	// lastDrainWriteBytes is the byte count of the last drain slice's write.
+	lastDrainWriteBytes int
 }
 
 // NewCompositor creates a Compositor bound to a Terminal. cursorVisible starts
@@ -292,6 +318,7 @@ func (c *Compositor) RestoreFrame(s FrameState) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.prevLines = nil
+	c.prevPreviewValid = false
 	c.scrollTop = s.ScrollTop
 	c.vt = s.VT
 	c.scrollbackDirty = false
@@ -365,6 +392,7 @@ func (c *Compositor) Clear() {
 	c.vt = 0
 	c.prevLines = nil
 	c.regionBot = 0
+	c.prevPreviewValid = false
 	c.scrollbackDirty = false // the wipe re-syncs scrollback to the new canvas
 	c.prevMutationGen = 0
 	c.blackoutPending = nil
@@ -471,6 +499,7 @@ func (c *Compositor) Render(scene *Scene) {
 	if scene.ClearGen != c.clearGen {
 		return
 	}
+	c.prevPreviewValid = false
 
 	// A pending Clear() must be honored by THIS frame: wipe the screen and
 	// scrollback atomically inside the frame's sync, then repaint the fresh

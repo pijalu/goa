@@ -512,12 +512,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	// carries the grid's current revision, which is what lets the client's own
 	// hello be answered with "you are current" when nothing changed while it
 	// was away.
-	sendFrame(client, s.term.AttachFrame(plane))
+	attach := s.term.AttachFrame(plane)
+	sendFrame(client, attach)
 	client.ReadLoop(ClientHandlers{
 		Input:  func(in string) { s.term.Input(in) },
 		Key:    func(ev KeyEvent) { s.term.Input(string(EncodeKey(ev))) },
 		Resize: func(cols, rows int) { s.term.Resize(cols, rows) },
-		Hello:  s.resyncer(client, plane),
+		Hello:  s.resyncer(client, plane, attach.Seq),
 	})
 }
 
@@ -530,18 +531,84 @@ func sendFrame(client Client, f *Frame) {
 	}
 }
 
+const (
+	// helloReplyInterval bounds how often one client gets a direct answer to
+	// its resync hellos. Until the client applies our answer its lastSeq has
+	// not moved, so every extra hello it sends during that window repeats the
+	// same stale `since` and its answer is already in flight.
+	helloReplyInterval = 60 * time.Millisecond
+	// helloAttachGrace is how long after attach a hello announcing a revision
+	// older than the attach snapshot itself is left unanswered: the snapshot
+	// we just sent already covers it and is in the client's socket queue.
+	// Browsers send `hello` on socket open with their pre-attach lastSeq (0 on
+	// first load), which otherwise forced a second full journal per connect.
+	helloAttachGrace = 300 * time.Millisecond
+	// fullJournalInterval bounds how often one client is sent a full block
+	// journal. A journal for a long session is multi-megabyte JSON and
+	// thousands of DOM rebuilds in the browser; sending another while the
+	// first is still being read evicts it from the small socket queue and
+	// turns one missed frame into a self-sustaining resync storm.
+	fullJournalInterval = time.Second
+)
+
 // resyncer answers a client's hello with the revision it announced: nothing when
-// the client's view already is the grid's, one authoritative full frame — in the
-// plane the client watches — when it is not. A client that missed frames — both
-// transports drop the oldest queued frame for a client that cannot keep up —
-// uses this to stop drifting instead of patching deltas onto a grid that no
-// longer matches the server's.
-func (s *Server) resyncer(client Client, plane Plane) func(uint64) {
+// the client's view already is current (or an answer covering it is already in
+// flight), otherwise one frame — in the plane the client watches — that brings
+// it up to date. For blocks clients Resync prefers replaying just the missed
+// deltas over the whole journal.
+func (s *Server) resyncer(client Client, plane Plane, attachSeq uint64) func(uint64) {
+	throttle := helloThrottle{attachAt: time.Now(), attachSeq: attachSeq}
 	return func(since uint64) {
-		if f, due := s.term.Resync(plane, since); due {
-			sendFrame(client, f)
+		now := time.Now()
+		if plane == PlaneBlocks && !throttle.allow(since, now) {
+			return
+		}
+		f, due := s.term.Resync(plane, since)
+		if !due {
+			return
+		}
+		sendFrame(client, f)
+		if plane == PlaneBlocks {
+			throttle.record(rebuildsAllBlocks(f), f.Seq, now)
 		}
 	}
+}
+
+// helloThrottle coalesces redundant resync requests from one PlaneBlocks client.
+// It is driven by the connection's read goroutine and tests pass explicit times.
+type helloThrottle struct {
+	attachAt       time.Time
+	attachSeq      uint64
+	lastReplyAt    time.Time
+	lastJournalAt  time.Time
+	lastJournalSeq uint64
+}
+
+func (h *helloThrottle) allow(since uint64, now time.Time) bool {
+	if since < h.attachSeq && now.Sub(h.attachAt) < helloAttachGrace {
+		return false
+	}
+	if !h.lastReplyAt.IsZero() && now.Sub(h.lastReplyAt) < helloReplyInterval {
+		return false
+	}
+	if !h.lastJournalAt.IsZero() && since < h.lastJournalSeq && now.Sub(h.lastJournalAt) < fullJournalInterval {
+		return false
+	}
+	return true
+}
+
+func (h *helloThrottle) record(rebuild bool, seq uint64, now time.Time) {
+	h.lastReplyAt = now
+	if rebuild {
+		h.lastJournalAt = now
+		h.lastJournalSeq = seq
+	}
+}
+
+// rebuildsAllBlocks reports whether a frame resets and rebuilds every block in
+// the page — both a full journal and a catch-up containing a history reset.
+func rebuildsAllBlocks(f *Frame) bool {
+	return f != nil && len(f.Blocks) > 0 && f.Blocks[0].Op == "reset"
 }
 
 // knownSession reports whether id addresses the live session. An empty id is

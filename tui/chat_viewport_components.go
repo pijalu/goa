@@ -253,6 +253,11 @@ func hashColor(s string) string {
 type systemMessage struct {
 	text         string
 	preformatted bool // if true, render line-by-line without markdown parsing
+
+	cacheText   string
+	cachePre    bool
+	cacheWidth  int
+	renderCache []string
 }
 
 func newSystemMessage(text string) *systemMessage {
@@ -270,7 +275,13 @@ func (m *systemMessage) Render(width int) []string {
 	if m.text == "" {
 		return nil
 	}
-	return renderGoaPanel(m.text, m.preformatted, width)
+	if m.renderCache != nil && m.cacheText == m.text && m.cachePre == m.preformatted && m.cacheWidth == width {
+		return m.renderCache
+	}
+	lines := renderGoaPanel(m.text, m.preformatted, width)
+	m.cacheText, m.cachePre, m.cacheWidth = m.text, m.preformatted, width
+	m.renderCache = lines
+	return lines
 }
 
 // renderGoaPanel renders goa-originated text (command output) inside a bordered

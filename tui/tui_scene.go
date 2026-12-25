@@ -4,7 +4,10 @@
 
 package tui
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // handleCollapseExpand toggles every global collapsible surface together.
 // Central dispatch is required because tool output, goal state, and background
@@ -99,7 +102,7 @@ func (t *TUI) buildScene(w, h int) *Scene {
 	// the terminal Compositor ignores them. Exporting all conversation blocks
 	// on every snapshot in terminal sessions allocated per-tool maps for the
 	// whole history every frame (O(history) allocations per frame).
-	if _, ok := t.terminal.(SceneObserver); ok {
+	if _, ok := t.terminal.(SceneObserver); ok && !t.previewBlocksDeferred() {
 		scene.Blocks, scene.BlockWidth = t.exportSceneBlocks(rendered, w)
 	}
 	return scene
@@ -108,9 +111,10 @@ func (t *TUI) buildScene(w, h int) *Scene {
 // exportSceneBlocks collects the Scene's semantic blocks: the header art
 // (every child rendered above the scrollable transcript) and the transcript
 // viewport's conversation blocks. Runs on the commandLoop; components with
-// nothing to export are simply absent.
+// nothing to export are simply absent. When header and exporter slices are
+// unchanged from the previous assembly, the prior immutable slice is reused
+// rather than copying thousands of SceneBlock structs per frame.
 func (t *TUI) exportSceneBlocks(rendered [][]string, w int) ([]SceneBlock, int) {
-	var blocks []SceneBlock
 	var header []string
 	transcriptIdx := t.transcriptChildIndex()
 	for i := range t.children {
@@ -119,19 +123,60 @@ func (t *TUI) exportSceneBlocks(rendered [][]string, w int) ([]SceneBlock, int) 
 		}
 		header = append(header, rendered[i]...)
 	}
+	var parts [][]SceneBlock
+	total := 0
+	if len(header) > 0 {
+		total++
+	}
+	for _, child := range t.children {
+		if be, ok := child.(BlockExporter); ok {
+			p := be.ExportBlocks()
+			if len(p) == 0 {
+				continue
+			}
+			parts = append(parts, p)
+			total += len(p)
+		}
+	}
+	if t.sceneBlocksSnapshotMatches(header, parts, total) {
+		return t.sceneBlocksSnap, w
+	}
+	blocks := make([]SceneBlock, 0, total)
 	if len(header) > 0 {
 		blocks = append(blocks, SceneBlock{
 			ID:    HeaderBlockID,
 			Kind:  BlockHeader,
-			Lines: header,
+			Lines: slices.Clone(header),
 		})
 	}
-	for _, child := range t.children {
-		if be, ok := child.(BlockExporter); ok {
-			blocks = append(blocks, be.ExportBlocks()...)
+	for _, p := range parts {
+		blocks = append(blocks, p...)
+	}
+	t.sceneBlocksSnap = blocks
+	t.sceneBlocksSnapHdr = slices.Clone(header)
+	t.sceneBlocksSnapParts = slices.Clone(parts)
+	return blocks, w
+}
+
+// sceneBlocksSnapshotMatches reports whether t.sceneBlocksSnap was assembled
+// from these exact header lines and these exact exporter slice backings. Parts
+// that come from generation-cached exporters keep the same backing array until
+// their content changes; sceneBlocksSnapParts holds references to those arrays
+// so comparing first-element addresses is safe and exact.
+func (t *TUI) sceneBlocksSnapshotMatches(header []string, parts [][]SceneBlock, total int) bool {
+	if t.sceneBlocksSnap == nil || len(t.sceneBlocksSnap) != total || !slices.Equal(t.sceneBlocksSnapHdr, header) {
+		return false
+	}
+	if len(t.sceneBlocksSnapParts) != len(parts) {
+		return false
+	}
+	for i, p := range parts {
+		prev := t.sceneBlocksSnapParts[i]
+		if len(prev) != len(p) || (len(p) > 0 && &prev[0] != &p[0]) {
+			return false
 		}
 	}
-	return blocks, w
+	return true
 }
 
 // publishScrollWatermark pushes the compositor's scrollback watermark (the
@@ -225,6 +270,9 @@ func (t *TUI) setViewportHeight(c Component, h int) {
 }
 
 func (t *TUI) totalHeight(c Component, renderedLen int) int {
+	if cv, ok := c.(*ChatViewport); ok {
+		return cv.sceneCanvasHeight(renderedLen)
+	}
 	if hr, ok := c.(interface{ TotalHeight() int }); ok {
 		if th := hr.TotalHeight(); th > renderedLen {
 			return th
@@ -267,7 +315,7 @@ func (t *TUI) buildBaseLayers(rendered [][]string, w, h int) ([]Layer, []AgentNo
 		// allocated budget, the blank bottom-align padding the viewport
 		// prepends (renderCache rows start after it).
 		if cv, ok := child.(*ChatViewport); ok {
-			cv.setTranscriptOrigin(rectY + max(0, len(lines)-totalH))
+			cv.setTranscriptOrigin(rectY + len(lines) - totalH)
 			// ChatViewport strips CURSOR_MARKER from entry lines at render time.
 			layer.cursorClean = true
 		}

@@ -4,7 +4,11 @@
 
 package ansi
 
-import "bytes"
+import "strings"
+
+// byteSeq abstracts []byte and string escape scanning so callers can parse
+// strings in place without heap-copying frames.
+type byteSeq interface{ ~[]byte | ~string }
 
 // FindNextUnescaped finds the next occurrence of target that is NOT inside
 // an ANSI escape sequence, starting from start. Returns -1 if not found.
@@ -17,16 +21,12 @@ func FindNextUnescaped(text, target string, start int) int {
 	if start < 0 || start >= len(text) {
 		return -1
 	}
-	buf := []byte(text)
-	targetBytes := []byte(target)
-	i := start
-
-	for i < len(buf) {
-		if buf[i] == 0x1b {
-			i = skipANSISequence(buf, i)
+	for i := start; i < len(text); {
+		if text[i] == 0x1b {
+			i = skipANSISequence(text, i)
 			continue
 		}
-		if bytes.HasPrefix(buf[i:], targetBytes) {
+		if strings.HasPrefix(text[i:], target) {
 			return i
 		}
 		i++
@@ -37,7 +37,7 @@ func FindNextUnescaped(text, target string, start int) int {
 
 // skipANSISequence advances past a single escape sequence starting at i.
 // Returns the index of the first byte after the sequence.
-func skipANSISequence(buf []byte, i int) int {
+func skipANSISequence[B byteSeq](buf B, i int) int {
 	if i+1 >= len(buf) {
 		return i + 1
 	}
@@ -57,7 +57,7 @@ func skipANSISequence(buf []byte, i int) int {
 }
 
 // skipCSI advances past a CSI sequence ESC [ ... final byte 0x40-0x7E.
-func skipCSI(buf []byte, i int) int {
+func skipCSI[B byteSeq](buf B, i int) int {
 	i += 2
 	for i < len(buf) && buf[i] < 0x40 {
 		i++
@@ -69,7 +69,7 @@ func skipCSI(buf []byte, i int) int {
 }
 
 // skipOSC advances past an OSC sequence terminated by BEL or ST.
-func skipOSC(buf []byte, i int) int {
+func skipOSC[B byteSeq](buf B, i int) int {
 	i += 2
 	for i < len(buf) {
 		if buf[i] == 0x07 {
@@ -84,7 +84,7 @@ func skipOSC(buf []byte, i int) int {
 }
 
 // skipSS3 advances past an SS3 sequence ESC O <final byte>.
-func skipSS3(buf []byte, i int) int {
+func skipSS3[B byteSeq](buf B, i int) int {
 	if i+2 < len(buf) && buf[i+2] >= 0x40 && buf[i+2] <= 0x7E {
 		return i + 3
 	}

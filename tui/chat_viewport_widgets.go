@@ -248,6 +248,21 @@ type thinkingBlock struct {
 	textColor   string // theme token name; defaults to "thinking_text"
 	headerColor string // theme token name; defaults to "thinking_header"
 	agentLabel  string
+
+	cacheKey    thinkingRenderKey
+	renderCache []string
+}
+
+type thinkingRenderKey struct {
+	text        string
+	width       int
+	expanded    bool
+	timing      string
+	tokenCount  int
+	turnNumber  int
+	textColor   string
+	headerColor string
+	agentLabel  string
 }
 
 func newThinkingBlock(text string) *thinkingBlock {
@@ -272,6 +287,23 @@ func (m *thinkingBlock) HandleInput(data string) {
 }
 func (m *thinkingBlock) Invalidate() {}
 func (m *thinkingBlock) Render(width int) []string {
+	// Key every rendered input so direct field updates (timing, expand toggle,
+	// label) invalidate automatically without needing Invalidate() side effects.
+	key := thinkingRenderKey{
+		text: m.text, width: width, expanded: m.expanded, timing: m.timing,
+		tokenCount: m.tokenCount, turnNumber: m.turnNumber, textColor: m.textColor,
+		headerColor: m.headerColor, agentLabel: m.agentLabel,
+	}
+	if m.renderCache != nil && m.cacheKey == key {
+		return m.renderCache
+	}
+	lines := m.renderFrame(width)
+	m.cacheKey = key
+	m.renderCache = lines
+	return lines
+}
+
+func (m *thinkingBlock) renderFrame(width int) []string {
 	clean := strings.TrimSpace(m.text)
 	header := m.buildHeader()
 	if !m.expanded || clean == "" {
@@ -336,14 +368,28 @@ func (m *thinkingBlock) renderThinkingContent(clean, gutterPrefix string, cw, wi
 func (m *thinkingBlock) renderMarkdownContent(clean, gutterPrefix string, cw, width int) []string {
 	renderer := NewMDStreamRenderer(cw, TheTheme)
 	rendered := renderer.Render(clean)
-	var lines []string
+	return packThinkingLines(rendered, gutterPrefix, width)
+}
+
+// packThinkingLines prefixes gutterPrefix and right-pads each line to width,
+// hoisting blank-line composition out of the loop and measuring width without
+// a per-line Strip allocation.
+func packThinkingLines(rendered []string, gutterPrefix string, width int) []string {
+	lines := make([]string, 0, len(rendered))
 	reset := ansi.Reset
+	spaces := strings.Repeat(" ", max(0, width))
+	buf := make([]byte, 0, len(gutterPrefix)+width*2+len(reset))
 	for _, mdLine := range rendered {
-		if ansi.Strip(mdLine) == "" {
-			lines = append(lines, padToWidth(gutterPrefix+reset, width))
-			continue
+		buf = append(buf[:0], gutterPrefix...)
+		if ansi.HasPlainText(mdLine) {
+			buf = append(buf, mdLine...)
 		}
-		lines = append(lines, padToWidth(gutterPrefix+mdLine+reset, width))
+		buf = append(buf, reset...)
+		vw := ansi.WidthBytes(buf)
+		if vw < width {
+			buf = append(buf, spaces[:width-vw]...)
+		}
+		lines = append(lines, string(buf))
 	}
 	return lines
 }

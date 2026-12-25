@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -408,15 +409,39 @@ func expandTilde(prefix string) (expanded string, ok bool) {
 	return home + "/" + prefix[len("~/"):], true
 }
 
+// homeDirCache memoizes HomeDir per $HOME value so UI callers rendering frames
+// on the hot path do not pay an os.Stat syscall on every frame. Tests (and users)
+// changing $HOME change the cache key and re-run the stat check.
+var homeDirCache struct {
+	mu    sync.Mutex
+	env   string
+	value string
+	valid bool
+}
+
 // HomeDir returns the user's home directory as a slash path, or "" when none
 // resolves. $HOME wins when it names an existing directory (POSIX, and tests
 // that sandbox it), otherwise the OS home is used — on Windows $HOME is often
 // a shell-only value such as "/c/Users/me" that a native binary cannot stat,
 // which silently broke ~ completion (and the ~ abbreviation in the UI).
 func HomeDir() string {
-	if home := os.Getenv("HOME"); home != "" {
-		if st, err := os.Stat(home); err == nil && st.IsDir() {
-			return filepath.ToSlash(home)
+	env := os.Getenv("HOME")
+	homeDirCache.mu.Lock()
+	defer homeDirCache.mu.Unlock()
+	if homeDirCache.valid && homeDirCache.env == env {
+		return homeDirCache.value
+	}
+	val := resolveHomeDir(env)
+	homeDirCache.env = env
+	homeDirCache.value = val
+	homeDirCache.valid = true
+	return val
+}
+
+func resolveHomeDir(env string) string {
+	if env != "" {
+		if st, err := os.Stat(env); err == nil && st.IsDir() {
+			return filepath.ToSlash(env)
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {

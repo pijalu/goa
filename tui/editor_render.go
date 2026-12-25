@@ -125,11 +125,7 @@ func (e *Editor) Render(width int) []string {
 }
 
 func (e *Editor) computeLayout(width int) editorLayout {
-	e.bufMu.RLock()
-	buf, pos := e.buf, e.pos
-	e.bufMu.RUnlock()
-	fullText := e.prompt + string(buf)
-	chunks := wrapChunks(fullText, width)
+	chunks, fullText, pos := e.layoutWrap(width)
 	totalVisualLines := len(chunks)
 
 	cursorFullPos := len(e.prompt) + pos
@@ -171,6 +167,37 @@ func (e *Editor) computeLayout(width int) editorLayout {
 		dispEnd:          dispEnd,
 		translatedLine:   cursorVisLine - e.scroll,
 	}
+}
+
+// layoutWrap returns cached wrapChunks and source text for unchanged buffer
+// state, falling back to wrapChunks under the write lock when input changed.
+func (e *Editor) layoutWrap(width int) (chunks []wrapChunk, fullText string, pos int) {
+	e.bufMu.RLock()
+	if e.wrapCacheHitLocked(width) {
+		chunks, fullText, pos = e.wrapCacheChunks, e.wrapCacheFull, e.pos
+		e.bufMu.RUnlock()
+		return chunks, fullText, pos
+	}
+	e.bufMu.RUnlock()
+
+	e.bufMu.Lock()
+	defer e.bufMu.Unlock()
+	if !e.wrapCacheHitLocked(width) {
+		rest := string(e.buf)
+		full := e.prompt + rest
+		e.wrapCachePrompt = e.prompt
+		e.wrapCacheBuf = rest
+		e.wrapCacheFull = full
+		e.wrapCacheWidth = width
+		e.wrapCacheChunks = wrapChunks(full, width)
+		e.wrapCacheValid = true
+	}
+	return e.wrapCacheChunks, e.wrapCacheFull, e.pos
+}
+
+func (e *Editor) wrapCacheHitLocked(width int) bool {
+	return e.wrapCacheValid && e.wrapCacheWidth == width &&
+		e.wrapCachePrompt == e.prompt && e.wrapCacheBuf == string(e.buf)
 }
 
 func (e *Editor) terminalRows() int {

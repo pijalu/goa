@@ -462,13 +462,59 @@ func (s *SessionStore) DeleteSession(name string) error {
 	return nil
 }
 
+// sessionEventCapacityHint estimates event count from file size (~600 B or
+// smaller typical JSONL event line) so LoadSession avoids O(n) backing-array
+// growths and the dead pointer-rich arrays those growths leave for the GC to
+// scan. Bounded so sessions with huge tool-result lines never cause an
+// outsized preallocation.
+func sessionEventCapacityHint(path string) int {
+	if path == "" {
+		return 64
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return 64
+	}
+	return sessionEventHintBytes(info.Size())
+}
+
+func sessionEventHintBytes(size int64) int {
+	const minHint, maxHint = 64, 200_000
+	if size <= 0 {
+		return minHint
+	}
+	est := int(size / 600)
+	if est < minHint {
+		return minHint
+	}
+	if est > maxHint {
+		return maxHint
+	}
+	return est
+}
+
 func (s *SessionStore) LoadSession(name string) ([]agentic.OutputEvent, error) {
-	// Stream the JSONL file instead of loading and splitting the entire file.
-	// This keeps memory bounded for sessions with large tool results and uses the
-	// same validated path handling as other session readers.
-	var events []agentic.OutputEvent
-	_, err := s.ScanSessionEvents(name, func(_ int, event agentic.OutputEvent) bool {
-		events = append(events, event)
+	path := s.sessionFilePath(name)
+	if path == "" {
+		return nil, os.ErrNotExist
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	// Stream the JSONL file in multi-megabyte reads instead of loading the whole
+	// file into memory, preallocating event capacity from file size and decoding
+	// directly into slice slots so 58k+ events never allocate a heap OutputEvent
+	// struct per line or copy structs twice.
+	events := make([]agentic.OutputEvent, 0, sessionEventCapacityHint(path))
+	decodeLine := newSessionLineDecoder()
+	_, err = scanSessionJSONLLines(f, func(_ int, line []byte) bool {
+		events = append(events, agentic.OutputEvent{})
+		if err := decodeLine(line, &events[len(events)-1]); err != nil {
+			events = events[:len(events)-1]
+		}
 		return true
 	})
 	if err != nil {

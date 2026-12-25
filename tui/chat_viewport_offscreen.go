@@ -29,10 +29,20 @@ func (cv *ChatViewport) SetScrollbackResyncRequest(fn func()) {
 	cv.scrollbackResync = fn
 }
 
+// SetSuppressOffscreenResync pauses off-screen tool scrollback resync requests
+// during bulk transcript replay. Re-enabling does not consume or mark any
+// episode, so subsequent live off-screen updates resync normally.
+func (cv *ChatViewport) SetSuppressOffscreenResync(suppress bool) {
+	cv.suppressOffscreenResync = suppress
+}
+
 // maybeResyncOffscreenTool fires the one-time scrollback resync when tc's
 // rows are fully committed to scrollback and this episode has not requested
 // one yet. Called from the widget's invalidate/status hooks.
 func (cv *ChatViewport) maybeResyncOffscreenTool(tc *ToolExecutionComponent) {
+	if cv.suppressOffscreenResync {
+		return
+	}
 	if cv.scrollbackResync == nil || !cv.IsScrolledOff(tc) {
 		return
 	}
