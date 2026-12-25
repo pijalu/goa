@@ -121,6 +121,8 @@ func newUIScenarioOn(tb testing.TB, term tui.Terminal, w, h int, tuiCfg *config.
 	if spinnerLocation(cfg) != "statusbar" {
 		engine.AddChild(statusBar)
 	}
+	flashLine := tui.NewFlashLine()
+	engine.AddChild(flashLine)
 	engine.AddChild(goal)
 	engine.AddChild(steering)
 	// Same production rule as assembleEngine (T2): the per-delegation tab
@@ -135,6 +137,7 @@ func newUIScenarioOn(tb testing.TB, term tui.Terminal, w, h int, tuiCfg *config.
 
 	pending.SetTUI(engine)
 	statusBar.SetTUI(engine)
+	flashLine.SetTUI(engine)
 	statusBar.SetOnFrameChange(func() { chat.InvalidateRunningToolWidgets() })
 	inp.SetTUI(engine)
 
@@ -144,6 +147,7 @@ func newUIScenarioOn(tb testing.TB, term tui.Terminal, w, h int, tuiCfg *config.
 	subs.chat = chat
 	subs.agentRegistry = agentReg
 	subs.statusMsg = statusBar
+	subs.flashLine = flashLine
 	subs.footer = footer
 	subs.goalBubble = goal
 	subs.steeringChrome = steering

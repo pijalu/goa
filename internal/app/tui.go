@@ -385,6 +385,14 @@ func (a *App) assembleEngine(engine *tui.TUI, header *tui.Header, chat *tui.Chat
 	if spinnerLocation(a.subs.cfg) != "statusbar" {
 		engine.AddChild(statusBar)
 	}
+	// Transient flash banner in pinned bottom chrome: outside overlays'
+	// transcript-row clamp so an open Selector never hides it. Renders zero
+	// rows while idle and is independent of spinnerLocation (never touches
+	// statusMsg).
+	flashLine := tui.NewFlashLine()
+	flashLine.SetTUI(engine)
+	a.subs.flashLine = flashLine
+	engine.AddChild(flashLine)
 	engine.AddChild(goalBubble)
 	engine.AddChild(steeringChrome)
 	engine.AddChild(bgPanel)

@@ -188,6 +188,7 @@ type subsystems struct {
 	// Logger for structured stats output
 	logger    *agentic.Logger
 	statusMsg *tui.StatusMsg
+	flashLine *tui.FlashLine
 
 	// Perf-load mode settings.
 	perfLoad         bool

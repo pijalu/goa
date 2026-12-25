@@ -11,6 +11,7 @@ import (
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/internal"
+	"github.com/pijalu/goa/internal/event"
 )
 
 // handleOpenModeSelector opens the major-mode selector, equivalent to /mode.
@@ -233,11 +234,5 @@ func (a *App) handleJumpAgentTab(index int) {
 }
 
 func (a *App) flash(text string) {
-	subs := a.subs
-	if subs.chat != nil {
-		subs.chat.AddFlashMessage("⚡ " + text)
-	}
-	if subs.tuiEngine != nil {
-		subs.tuiEngine.RequestRender()
-	}
+	a.showFlash(&event.Flash{Text: text})
 }

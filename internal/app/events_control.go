@@ -238,10 +238,19 @@ func (a *App) clearChat() {
 }
 
 func (a *App) showFlash(f *event.Flash) {
-	if a.subs.chat == nil || f == nil {
+	if f == nil {
 		return
 	}
-	a.subs.chat.AddFlashMessage("⚡ " + f.Text)
+	text := "⚡ " + f.Text
+	if a.subs.chat != nil {
+		a.subs.chat.AddFlashMessage(text)
+	}
+	if a.subs.flashLine != nil {
+		a.subs.flashLine.Show(text)
+	}
+	if a.subs.tuiEngine != nil {
+		a.subs.tuiEngine.RequestRender()
+	}
 }
 
 // showSystemMessage appends a durable system message posted from a background
