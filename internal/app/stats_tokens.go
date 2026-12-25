@@ -26,8 +26,38 @@ type turnStatsFingerprint struct {
 }
 
 func (a *App) handleTokenStats(ev *agentic.OutputEvent) {
+	a.applyTokenStats(ev)
+	if a.replayBatch {
+		return // batch end refreshes the footer once
+	}
+
 	a.statsMu.Lock()
-	// Extract token counts from timings
+	// Compute cost from active model's pricing config
+	stats := a.buildFooterStatsLocked()
+	a.statsMu.Unlock()
+
+	subs := a.subs
+	subs.footer.SetData(tui.FooterData{
+		Workdir:                subs.projectDir,
+		Model:                  activeModelDisplay(subs),
+		Profile:                string(subs.effectiveModeState().Major),
+		Mode:                   string(subs.effectiveModeState().Autonomy),
+		Stats:                  formatFooterStats(stats),
+		StatsSegments:          buildFooterStatSegments(stats),
+		CompanionModel:         companionModelDisplay(subs),
+		Provider:               sessionProviderID(subs),
+		ThinkingLevel:          mainThinkingLevel(subs),
+		CompanionThinkingLevel: companionThinkingLevel(subs),
+	})
+}
+
+// applyTokenStats folds one token-stats event into the in-memory session
+// accumulators and persists genuinely new live rounds to usage.db. Historical
+// replay events update in-memory totals so the footer reflects the restored
+// session, but must never re-record historical usage into the persistent store.
+func (a *App) applyTokenStats(ev *agentic.OutputEvent) {
+	a.statsMu.Lock()
+	defer a.statsMu.Unlock()
 	appliedStats := false
 	if ev.Timings != nil {
 		a.turnStatsSeen = true
@@ -63,29 +93,15 @@ func (a *App) handleTokenStats(ev *agentic.OutputEvent) {
 	}
 
 	// Record per-turn usage to the global store (best-effort, non-fatal).
-	// Only for genuinely new stats — a duplicate re-emission would append the
-	// same usage.db row twice.
-	if appliedStats {
+	// Only for genuinely new live stats — a duplicate re-emission or a replayed
+	// historical round must never append another usage.db row.
+	if shouldRecordUsage(appliedStats, ev) {
 		a.recordTurnUsageLocked()
 	}
+}
 
-	// Compute cost from active model's pricing config
-	stats := a.buildFooterStatsLocked()
-	a.statsMu.Unlock()
-
-	subs := a.subs
-	subs.footer.SetData(tui.FooterData{
-		Workdir:                subs.projectDir,
-		Model:                  activeModelDisplay(subs),
-		Profile:                string(subs.effectiveModeState().Major),
-		Mode:                   string(subs.effectiveModeState().Autonomy),
-		Stats:                  formatFooterStats(stats),
-		StatsSegments:          buildFooterStatSegments(stats),
-		CompanionModel:         companionModelDisplay(subs),
-		Provider:               sessionProviderID(subs),
-		ThinkingLevel:          mainThinkingLevel(subs),
-		CompanionThinkingLevel: companionThinkingLevel(subs),
-	})
+func shouldRecordUsage(applied bool, ev *agentic.OutputEvent) bool {
+	return applied && !isReplay(ev)
 }
 
 // applyTokenTimingsLocked folds one round of provider token statistics into
