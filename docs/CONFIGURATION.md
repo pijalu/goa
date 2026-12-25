@@ -1558,7 +1558,7 @@ tools:
     lsp: true                # LSP code navigation (default on, opt-out)
     todo_list: false         # session todo list (goal-linked when a goal is active)
     clarify_disabled: false  # set true to remove ask_user_question (default enabled)
-    mcp: true                # drive MCP servers via agent-mcp (default on, deferred)
+    mcp: true                # drive MCP servers via agent-mcp (default on, direct tool)
     schedule: false          # schedule_create/schedule_delete/schedule_list family
     session: false           # session_search/session_event_read family
   # Per-tool model/provider/thinking bindings (all optional; empty = inherit).
@@ -1984,7 +1984,7 @@ value in `config/configs/default.yaml` and is mirrored by `tools/registry.go`
 |---|---|---|---|
 | `webfetch` | `true` | `tools.enabled.webfetch` | Deferred-eligible (behind `tool` proxy when withheld) |
 | `lsp` | `true` | `tools.enabled.lsp` | Deferred-eligible |
-| `mcp` | `true` | `tools.enabled.mcp` | Deferred-eligible |
+| `mcp` | `true` | `tools.enabled.mcp` | Direct (non-deferred) |
 | `goal` | `true` | `tools.enabled.goal` | Always registered when enabled; `false` blocks **only** autonomous `goal` `create` when no goal exists (`--goal` also permits create); all other goal actions and `create` while a goal exists keep working |
 | `ask_user_question` | `true` (via `clarify_disabled: false`) | `tools.enabled.clarify_disabled` (**inverted raw bool**) | `tools.enabled.ask_user_question true` stores `clarify_disabled: false`; `goa config get tools.enabled.clarify_disabled` returns the raw stored `false` |
 | `generate_image` | `true` (`tools.image_generation.enabled: true`) | `tools.image_generation.enabled` | Also gated by provider image capability (`ToolGateReasonText`); deferred-eligible |
@@ -2012,11 +2012,11 @@ Always-on ungated tools (`read`, `write`, `edit`, `bash`, `search`, `tool` proxy
 `true` are *withheld-eligible*: `agentic.PartitionWithheld` (`WithholdThreshold = 2`)
 places them behind the `tool` search/dispatch proxy only when **at least 2**
 deferred-eligible tools are in the candidate tool set; below 2 all tools are
-declared directly. With default `webfetch` + `lsp` + `mcp` enabled, any additional
+declared directly. With default `webfetch` + `lsp` enabled, any additional
 deferred-eligible tool you enable (including `request_review`) is withheld behind
-the `tool` proxy by default. `agent`, `agent_swarm`, `goa`, and `delegate_to` do
-**not** implement `Deferred()` — when enabled/registered they always appear
-directly in the tool list, never inside `tool` search.
+the `tool` proxy by default. `agent`, `agent_swarm`, `goa`, `delegate_to`, and `mcp`
+do **not** implement `Deferred()` — when enabled/registered they always appear
+directly in the tool list, never behind `tool` proxy search.
 
 Tool toggles persist to the **project** layer `<project>/.goa/config.yaml` at the
 canonical YAML path in the table (including `tools.enabled.*` aliases —

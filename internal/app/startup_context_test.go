@@ -119,12 +119,22 @@ func TestStartupContextBreakdown(t *testing.T) {
 // schema (~1,016 bytes) joins the fixed payload while the retired loader schema
 // (~575 bytes) and the eager schemas of every withheld tool are gone, so the
 // pre-B57 26,000 ceiling holds again.
+//
+// 2026-12-25 (`mcp` on by default in the direct tool surface, user requirement):
+// `mcp` no longer implements `Deferred()`, so its schema ships eagerly on every
+// request instead of behind the `tool` proxy. Fresh measured breakdown:
+//   - system:deferred-tools 526 -> 435 bytes (-91; lsp/webfetch/run_skill remain)
+//   - tool:mcp 0 -> 2,008 bytes itemized, and tool:eager-total 11,276 -> 13,284
+//     (+2,008); totalBytes() sums itemized rows AND the eager-total summary row.
+//   - Measured totalBytes() total: 25,972 -> 29,897 bytes (~7,475 tokens).
+// Ceiling raised 26,000 -> 31,500 (~5.4% headroom over the 29,897 measured
+// baseline, matching the ~4.5–5% policy). The hard ceiling stays enforced.
 func TestStartupContextBudget(t *testing.T) {
 	subs := newStartupContextSubsystems(t)
 	cs := StartupContextBreakdown(subs)
 	total := cs.totalBytes()
 
-	const maxStartupContextBytes = 26000
+	const maxStartupContextBytes = 31500
 	if total > maxStartupContextBytes {
 		t.Errorf("startup context = %d bytes, ceiling %d — the fixed payload ships with EVERY provider request; "+
 			"shrink a component (see TestStartupContextBreakdown -v) or raise the ceiling with a measured justification",

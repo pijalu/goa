@@ -28,11 +28,12 @@ import "gopkg.in/yaml.v3"
 //     Deferred-eligible (behind the `tool` proxy when withheld). Team `review: gated`
 //     runs internal gates without needing this tool.
 //
-// Direct vs deferred: when enabled, `agent`, `agent_swarm`, `goa`, and `delegate_to`
-// are direct (non-deferred) tools — they do not implement `Deferred()` and appear
-// in the eager tool list, never behind the `tool` proxy. `request_review` and
-// `webfetch`/`lsp`/`mcp` are deferred-eligible (`Deferred()` true) and sit behind
-// the `tool` proxy whenever at least two deferred tools are declared.
+// Direct vs deferred: when enabled, `agent`, `agent_swarm`, `goa`, `delegate_to`,
+// and `mcp` are direct (non-deferred) tools — they do not implement `Deferred()`
+// and appear in the eager tool list, never behind the `tool` proxy.
+// `request_review` and `webfetch`/`lsp` are deferred-eligible (`Deferred()` true)
+// and sit behind the `tool` proxy whenever at least two deferred tools are
+// declared.
 type ToolEnabledConfig struct {
 	BGExec        bool `yaml:"bg_exec"`
 	DelegateTo    bool `yaml:"delegate_to"`
@@ -81,8 +82,8 @@ type ToolEnabledConfig struct {
 	// AgentMCP controls the `mcp` tool (drive MCP servers through the
 	// agent-mcp daemon/library: list tools, call tools, read resources,
 	// prompts, connect servers via config_add). Opt-OUT: defaults to true
-	// (set in the embedded default config) so a fresh install can discover it
-	// via tool search; disable with `tools.enabled.mcp: false`.
+	// (set in the embedded default config) with its schema declared directly
+	// in the model's tool surface; disable with `tools.enabled.mcp: false`.
 	AgentMCP bool `yaml:"mcp"`
 	// Schedule gates the schedule_create/schedule_delete/schedule_list tool
 	// family (persistent reminders across sessions). Opt-IN: defaults to

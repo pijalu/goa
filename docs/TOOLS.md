@@ -983,9 +983,10 @@ Drives MCP servers through the agent-mcp library compiled into goa and its
 shared daemon — discovery, tool calls, resources, and prompts stay warm across
 goa runs and are shared with other agent-mcp clients. Goa auto-starts the
 daemon itself; no `agent-mcp` executable installation is required. **Enabled
-by default** (opt out with
-`tools.enabled.mcp: false`); like other deferred tools the full schema
-loads on demand through the `tool` proxy (`{"operation":"exec","name":"mcp","args":{...}}`).
+by default** (opt out with `tools.enabled.mcp: false`) as a direct non-deferred
+tool (no `Deferred()`): the full schema ships directly in the request's tool
+array, so calls go straight to `mcp` without needing the `tool` proxy (it also
+works through the `tool` proxy `{"operation":"exec","name":"mcp","args":{...}}`).
 
 **Actions:** `list_servers`, `list_tools`, `call_tool`, `list_resources`,
 `read_resource`, `list_prompts`, `get_prompt`, `config_add`, `shutdown`.

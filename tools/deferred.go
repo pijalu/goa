@@ -42,7 +42,7 @@ func (*ScheduleListTool) Deferred() bool   { return true }
 // (name=python); the registry still serves it by name like any other tool.
 func (*PythonTool) Deferred() bool { return true }
 
-// mcp drives MCP servers through the agent-mcp daemon; it is enabled by
-// default (tools.enabled.mcp) and its discovery schema is heavy, so its schema
-// is withheld and the model reaches it through the `tool` proxy.
-func (*AgentMCPTool) Deferred() bool { return true }
+// Note: AgentMCPTool (mcp) deliberately does NOT implement Deferred. It is
+// enabled by default (tools.enabled.mcp) and ships its schema directly in the
+// default request tool array (user requirement: mcp on by default); opt out
+// with tools.enabled.mcp: false or /tools:mcp:off.
