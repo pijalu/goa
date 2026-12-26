@@ -163,7 +163,11 @@ func (s *subsystems) applyLiveConfigSnapshot(newCfg *config.Config, opts ...live
 	return s.runOnCommandLoop(func() error {
 		s.configApplyMu.Lock()
 		defer s.configApplyMu.Unlock()
-		return s.applyLiveConfigSnapshotLocked(newCfg, o)
+		if err := s.applyLiveConfigSnapshotLocked(newCfg, o); err != nil {
+			return err
+		}
+		s.maybeStartSessionAfterConfigApply()
+		return nil
 	})
 }
 

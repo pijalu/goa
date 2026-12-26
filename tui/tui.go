@@ -1086,12 +1086,9 @@ func (t *TUI) renderBatchPreviewFrame() {
 		// Blocks-plane terminal with no cells client: history ships as blocks
 		// on commit (band geometry observed above), so paint only the chrome
 		// band into the cell grid to keep live editor/status echo responsive
-		// without rendering transcript rows nobody reads.
-		func() {
-			defer recoverToLog("render")
-			t.compositor.renderBatchBandPreview(scene)
-			t.publishBandScene()
-		}()
+		// without rendering transcript rows nobody reads — except while an
+		// input-capturing overlay is up (full-cell fallback).
+		t.renderDeferredBandPreviewFrame(scene)
 		return
 	}
 	if t.previewFullPaintThrottled() {
@@ -1135,9 +1132,27 @@ func (t *TUI) blocksOnlyCells() bool {
 	return ok && pb.DeferPreviewBlocks()
 }
 
+// renderDeferredBandPreviewFrame paints one preview frame for a terminal that
+// defers preview blocks. Only the chrome band is painted into the cell grid
+// unless an input-capturing overlay is up: then the blocks page flips to
+// full-cell rendering, so the full window and overlay must be painted.
+func (t *TUI) renderDeferredBandPreviewFrame(scene *Scene) {
+	func() {
+		defer recoverToLog("render")
+		if scene.OverlayCapturesInput {
+			t.compositor.Render(scene)
+			t.publishScrollWatermark()
+		} else {
+			t.compositor.renderBatchBandPreview(scene)
+		}
+		t.publishBandScene()
+	}()
+}
+
 // renderBandSceneFrame paints one normal-mode frame for a blocks-only terminal:
-// it observes the scene (shipping full block deltas via ObserveScene), paints
-// only the chrome band into the cell grid, and flushes block/band patches via
+// it observes the scene (shipping full block deltas via ObserveScene) and paints
+// only the chrome band into the cell grid (full window + overlays when an
+// input-capturing overlay flips the page to overlay-mode), flushing patches via
 // BandScenePublisher even when no band cell moved.
 func (t *TUI) renderBandSceneFrame() {
 	scene := t.requestDrainScene()
@@ -1147,7 +1162,11 @@ func (t *TUI) renderBandSceneFrame() {
 	t.observeScene(scene)
 	func() {
 		defer recoverToLog("render")
-		t.compositor.renderBatchBandPreview(scene)
+		if scene.OverlayCapturesInput {
+			t.compositor.Render(scene)
+		} else {
+			t.compositor.renderBatchBandPreview(scene)
+		}
 		t.publishBandScene()
 	}()
 	t.publishScrollWatermark()
@@ -1478,6 +1497,7 @@ func (c *Compositor) renderBatchPreview(scene *Scene) {
 		return
 	}
 	c.lastFullBatchPreviewNanos = time.Now().UnixNano()
+	c.bandPrevValid = false
 	c.classifyFrame(scene, width, height)
 	scene.ScrollTop = c.scrollTop
 	canvasLen := max(1, baseCanvasHeight(scene.Layers))
@@ -1639,6 +1659,7 @@ func (c *Compositor) renderBatchWindowCommit(scene *Scene) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.prevPreviewValid = false
+	c.bandPrevValid = false
 	if scene.ClearGen != c.clearGen {
 		return
 	}
@@ -1842,6 +1863,7 @@ func (c *Compositor) renderBatchDrainFrame(scene *Scene, maxBytes, maxRows int) 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.prevPreviewValid = false
+	c.bandPrevValid = false
 	if scene.ClearGen != c.clearGen {
 		return true, false
 	}

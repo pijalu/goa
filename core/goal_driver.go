@@ -175,9 +175,13 @@ type GoalDriver struct {
 	// the goal's duration and removes it when the goal ends (mirrors
 	// FreshContext's per-goal tracking). overlayGoalID records which goal the
 	// overlay is currently bound to so it is applied once per goal. Nil =
-	// team overlays disabled (no TeamManager wired). Both fields are only
-	// touched from the single Drive loop.
+	// team overlays disabled (no TeamManager wired). overlayMu serializes
+	// overlay transitions and guards overlayGoalID (Mode's state observer
+	// also calls SyncTeamOverlay outside the drive goroutine); overlayOnce
+	// registers that observer idempotently.
 	TeamOverlay   TeamOverlayManager
+	overlayMu     sync.Mutex
+	overlayOnce   sync.Once
 	overlayGoalID string
 }
 
@@ -230,6 +234,7 @@ func (d *GoalDriver) Drive(ctx context.Context) error {
 		d.stopSource = ""
 		notify := d.OnCancel
 		d.mu.Unlock()
+		d.SyncTeamOverlay()
 		stop()
 		if ctx.Err() != nil && notify != nil {
 			if source == "" {
@@ -260,7 +265,7 @@ func (d *GoalDriver) driveOneTurn(ctx context.Context) (bool, error) {
 	}
 	active := d.Mode.GetActiveGoal()
 	if active == nil {
-		d.syncTeamOverlay(nil)
+		d.SyncTeamOverlay()
 		return false, nil
 	}
 	// Apply/remove the goal-scoped team overlay to match the active goal
@@ -280,25 +285,61 @@ func (d *GoalDriver) driveOneTurn(ctx context.Context) (bool, error) {
 
 	current := d.Mode.GetActiveGoal()
 	if current == nil {
+		d.SyncTeamOverlay()
 		return false, nil
 	}
 	if current.Budget.OverBudget {
 		reason := "A configured budget was reached"
 		d.Mode.MarkBlocked(goal.GoalReasonInput{Reason: &reason}, goal.GoalActorSystem)
+		d.SyncTeamOverlay()
 		return false, nil
 	}
 	d.checkStall(current)
 	return true, nil
 }
 
-// syncTeamOverlay keeps the goal-scoped team overlay aligned to the active goal
-// (TEAMS.md §5.2). When a team-bound goal is active and the overlay is not yet
-// bound to it, the team is applied for the goal's duration. When the active goal
-// clears (nil) or has no team, any lingering overlay is removed so the session
-// state is restored. It is a no-op when no TeamOverlay manager is wired. Errors
-// are logged via the overlay manager's own logging; the drive loop continues
-// (a missing/undefined team does not block the goal — it runs session-default).
+// ensureOverlayObserver subscribes Mode's post-unlock state observer once so
+// goal record removal/replacement outside the drive loop (cancel while paused,
+// /goal:cancel:all, model complete in a user turn) also syncs the overlay.
+func (d *GoalDriver) ensureOverlayObserver() {
+	if d.Mode == nil || d.TeamOverlay == nil {
+		return
+	}
+	d.overlayOnce.Do(func() {
+		d.Mode.SetStateObserver(d.SyncTeamOverlay)
+	})
+}
+
+// SyncTeamOverlay reconciles the goal-scoped team overlay with the current
+// goal record (Mode.GetGoal().Goal). Safe to call from any goroutine outside
+// GoalMode.mu — notably from Mode's state observer, which runs after m.mu is
+// released, and from Drive's exit defer. Serialized by overlayMu.
+func (d *GoalDriver) SyncTeamOverlay() {
+	d.ensureOverlayObserver()
+	d.overlayMu.Lock()
+	defer d.overlayMu.Unlock()
+	if d.Mode == nil {
+		return
+	}
+	d.syncTeamOverlayLocked(d.Mode.GetGoal().Goal)
+}
+
+// syncTeamOverlay applies/removes the overlay for a specific goal snapshot on
+// the drive goroutine, serialized against Mode's state observer by overlayMu.
 func (d *GoalDriver) syncTeamOverlay(active *goal.GoalSnapshot) {
+	d.ensureOverlayObserver()
+	d.overlayMu.Lock()
+	defer d.overlayMu.Unlock()
+	d.syncTeamOverlayLocked(active)
+}
+
+// syncTeamOverlayLocked keeps the goal-scoped team overlay aligned to the given
+// goal record (TEAMS.md §5.2; caller holds d.overlayMu). A team-bound goal
+// record that still exists (even paused/blocked) keeps its overlay; when the
+// goal record clears (nil) or has no team, any lingering overlay is removed so
+// the session state is restored. No-op when TeamOverlay is nil. Apply/remove
+// errors are logged; they never block or pause the goal.
+func (d *GoalDriver) syncTeamOverlayLocked(active *goal.GoalSnapshot) {
 	if d.TeamOverlay == nil {
 		return
 	}
@@ -310,7 +351,7 @@ func (d *GoalDriver) syncTeamOverlay(active *goal.GoalSnapshot) {
 	}
 	switch {
 	case want == "" && d.overlayGoalID != "":
-		// Active goal ended (or has no team): tear down the lingering overlay.
+		// Bound goal ended (or has no team): tear down the lingering overlay.
 		// Errors are logged, not swallowed — a silently stuck overlay leaves a
 		// hidden team governing the session (RC-4).
 		if err := d.TeamOverlay.RemoveOverlay(); err != nil {

@@ -231,6 +231,9 @@ func (m *GoalMode) SetCompletionReviewFunc(fn CompletionReviewFunc) {
 // verification steps run WITHOUT holding the mode lock; the goal is only
 // closed afterwards, and only if its state did not change meanwhile.
 func (m *GoalMode) RequestComplete(ctx context.Context, input GoalReasonInput, actor GoalActor) (CompleteResult, error) {
+	// No m.mu is held in this outer frame (inner helpers lock/unlock their
+	// own critical sections); defer observer delivery until they return.
+	defer m.notifyStateObserver()
 	if ctx == nil {
 		ctx = context.Background()
 	}

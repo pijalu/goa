@@ -157,9 +157,12 @@ type Compositor struct {
 	// the exact baseline recorded by the last renderBatchPreview (no normal
 	// Render, Clear, or drain push has touched it since).
 	prevPreviewValid bool
-	// bandPrevRows / bandPrevValid / bandPrevW / bandPrevH track the chrome-band
-	// baseline painted by renderBatchBandPreview (preview on deferred-blocks
-	// terminals paints band rows only, never transcript rows).
+	// bandPrevRows / bandPrevValid / bandPrevW / bandPrevH track the physical
+	// chrome-band baseline last painted by renderBatchBandPreview (preview on
+	// deferred-blocks terminals paints band rows only, never transcript rows).
+	// Like prevPreviewValid, bandPrevValid is only true while no other paint or
+	// clear path (Render, renderBatchPreview, drain slice, window commit, Clear,
+	// RestoreFrame, InitialClear) has touched terminal cells since.
 	bandPrevRows      []string
 	bandPrevW         int
 	bandPrevH         int
@@ -319,6 +322,7 @@ func (c *Compositor) RestoreFrame(s FrameState) {
 	defer c.mu.Unlock()
 	c.prevLines = nil
 	c.prevPreviewValid = false
+	c.bandPrevValid = false
 	c.scrollTop = s.ScrollTop
 	c.vt = s.VT
 	c.scrollbackDirty = false
@@ -339,6 +343,7 @@ func (c *Compositor) RestoreFrame(s FrameState) {
 func (c *Compositor) InitialClear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.bandPrevValid = false
 	c.terminal.Write([]byte("\x1b[?2026h\x1b[2J\x1b[H\x1b[3J\x1b[?2026l"))
 }
 
@@ -393,6 +398,7 @@ func (c *Compositor) Clear() {
 	c.prevLines = nil
 	c.regionBot = 0
 	c.prevPreviewValid = false
+	c.bandPrevValid = false
 	c.scrollbackDirty = false // the wipe re-syncs scrollback to the new canvas
 	c.prevMutationGen = 0
 	c.blackoutPending = nil
@@ -500,6 +506,7 @@ func (c *Compositor) Render(scene *Scene) {
 		return
 	}
 	c.prevPreviewValid = false
+	c.bandPrevValid = false
 
 	// A pending Clear() must be honored by THIS frame: wipe the screen and
 	// scrollback atomically inside the frame's sync, then repaint the fresh

@@ -763,6 +763,11 @@ func (t *GoalTool) handlePostpone(args goalArgs) (agentic.ToolResult, error) {
 		return agentic.ToolResult{}, goalToolErr("goal", "postpone_failed",
 			fmt.Errorf("no goal queue available"))
 	}
+	queuedBefore, err := t.Queue.Read()
+	if err != nil {
+		return agentic.ToolResult{}, goalToolErr("goal", "postpone_failed", err)
+	}
+	hadQueued := len(queuedBefore) > 0
 	if _, err := t.Queue.AppendGoal(goal.UpcomingGoalInput{
 		Objective:           snap.Objective,
 		CompletionCriterion: snap.CompletionCriterion,
@@ -774,18 +779,31 @@ func (t *GoalTool) handlePostpone(args goalArgs) (agentic.ToolResult, error) {
 		return agentic.ToolResult{}, goalToolErr("goal", "postpone_failed", err)
 	}
 	// Runtime actor: a postpone is a framework RESCHEDULE, not a user/model
-	// cancellation — the goal survives at the back of the queue. The actor
-	// matters: the host applies the successor policy from the clear event's
-	// actor, and only runtime/framework clears keep the start-the-next-goal
-	// behavior a postpone promises (mirrors the unblock flow below).
-	if _, err := t.Mode.CancelGoal(goal.GoalActorRuntime); err != nil {
-		return agentic.ToolResult{}, goalToolErr("goal", "postpone_failed", err)
+	// cancellation — the goal survives at the back of the queue. With another
+	// goal already queued, the clear promotes that previously queued head; with
+	// an empty queue (only the just-parked goal in it), ClearForQueuePark keeps
+	// the queue parked so the goal is not immediately restarted.
+	var clearErr error
+	if hadQueued {
+		_, clearErr = t.Mode.CancelGoal(goal.GoalActorRuntime)
+	} else {
+		_, clearErr = t.Mode.ClearForQueuePark(goal.GoalActorRuntime)
+	}
+	if clearErr != nil {
+		return agentic.ToolResult{}, goalToolErr("goal", "postpone_failed", clearErr)
 	}
 	out, _ := json.Marshal(map[string]any{"postponed": goal.ForModel(*snap), "position": "back"})
 	return agentic.ToolResult{
-		Output:   string(out) + "\nGoal moved to the back of the queue; the next queued goal starts now.",
+		Output:   string(out) + postponeResultNote(hadQueued),
 		StopTurn: true,
 	}, nil
+}
+
+func postponeResultNote(hadQueued bool) string {
+	if hadQueued {
+		return "\nGoal moved to the back of the queue; the next queued goal starts now."
+	}
+	return "\nGoal moved to the back of the queue and parked until promoted (no other goal was queued)."
 }
 
 // handlePromote activates a queued goal NOW (Goal scheduling): the

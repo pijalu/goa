@@ -606,6 +606,39 @@ func startAgentSession(subs *subsystems, chat *tui.ChatViewport) {
 	subs.tuiEngine.RequestRender()
 }
 
+// maybeStartSessionAfterConfigApply starts a main session after a successful
+// live config apply when an interactive TUI session has none (for example
+// startup ran on defaults without providers, then a confirmed repair or
+// external edit supplied loadable config). An active session is never
+// restarted, and reloads without a resolvable provider/model do nothing.
+// Caller runs on the command loop holding configApplyMu.
+func (s *subsystems) maybeStartSessionAfterConfigApply() {
+	if !s.readyForSessionAutoStart() {
+		return
+	}
+	startAgentSession(s, s.chat)
+}
+
+func (s *subsystems) readyForSessionAutoStart() bool {
+	if s == nil || s.headless || s.agentMgr == nil || s.agentMgr.CurrentAgent() != nil {
+		return false
+	}
+	return s.hasInteractiveSessionDeps() && s.hasResolvableActiveModel()
+}
+
+func (s *subsystems) hasInteractiveSessionDeps() bool {
+	return s.tuiEngine != nil && s.chat != nil && s.footer != nil &&
+		s.providerMgr != nil && s.toolRegistry != nil && s.skillRegistry != nil
+}
+
+func (s *subsystems) hasResolvableActiveModel() bool {
+	if providerCfg, _ := s.providerMgr.Active(); providerCfg == nil {
+		return false
+	}
+	_, err := s.providerMgr.ResolveActiveModel()
+	return err == nil
+}
+
 // maybeInjectBashComplexityNotice sends a durable system message to the LLM
 // when bash complexity analysis is enabled and the conversation already has
 // user/assistant messages (i.e. the setting is being applied to an ongoing

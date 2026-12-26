@@ -596,14 +596,30 @@ definition in the same slot and notifies with `reason = "synced"`.
 
 ### 5.2 Execution semantics and goal overlays
 
-`GoalDriver.syncTeamOverlay(active *goal.GoalSnapshot)` runs from the goal
-driver loop (`core/goal_driver.go`):
+`GoalDriver` applies/removes goal-scoped overlays in `core/goal_driver.go`
+(serialized by `overlayMu`, which also guards `overlayGoalID`) from two
+complementary hooks so the overlay never outlives the goal record:
 
-| Active goal state | Overlay action |
+1. **Goal record state observer (`GoalDriver.SyncTeamOverlay()`)** — wired via
+   `GoalMode.SetStateObserver` in `assembleSubsystems` and idempotently by the
+   driver. `GoalMode` invokes state observers synchronously **after** releasing
+   `GoalMode.mu` at the end of public lifecycle methods that can create, replace,
+   or clear the goal record (`CreateGoal`, `CancelGoal`, `CancelGoalByID`,
+   `MarkComplete`, `MarkCompleteByID`, `CleanupExpired`, `RequestComplete`).
+   `SyncTeamOverlay` reconciles against the live goal record
+   (`Mode.GetGoal().Goal`, non-nil for active/paused/blocked goals and `nil`
+   once cancelled/completed/cleared).
+2. **Drive loop (`GoalDriver.syncTeamOverlay(active)` and `Drive` exit defer)** —
+   `driveOneTurn` applies the overlay before running a turn, and `Drive`'s
+   cleanup defer plus post-turn `current == nil` / budget-block exits call
+   `SyncTeamOverlay()` so mid-turn cancellation or completion inside
+   `Agent.Run` never leaves a lingering overlay.
+
+| Bound goal record state | Overlay action |
 |---|---|
-| Active goal has `strings.TrimSpace(Team) != ""` and (`overlayGoalID` empty or different from this `GoalID`) | Removes prior overlay if tracked (`RemoveOverlay()`), then calls `TeamOverlay.ApplyOverlay(want)`. Errors from `RemoveOverlay`/`ApplyOverlay` are logged via `log.Printf("warning: ...")`; drive loop continues. Sets `d.overlayGoalID = active.GoalID`. |
-| Same goal still active with same `Team` (`overlayGoalID == wantID`) | No-op — overlay stays applied across continuation turns (re-applied on fresh resume/restore when `overlayGoalID` resets). |
-| Active goal is `nil`, or its `Team` is empty, while `overlayGoalID != ""` | Calls `TeamOverlay.RemoveOverlay()` (restores pre-overlay session state) and clears `d.overlayGoalID = ""`. |
+| Record exists with `strings.TrimSpace(Team) != ""` and (`overlayGoalID` empty or different from this `GoalID`) | Removes prior overlay if tracked (`RemoveOverlay()`), then calls `TeamOverlay.ApplyOverlay(want)`. Errors from `RemoveOverlay`/`ApplyOverlay` are logged via `log.Printf("warning: ...")`; driving continues. Sets `d.overlayGoalID = record.GoalID`. |
+| Record still exists (including `paused` or `blocked`) with same `Team` (`overlayGoalID == wantID`) | No-op — overlay stays applied across pause/resume and continuation turns (re-applied on fresh resume/restore when `overlayGoalID` resets). |
+| Record is `nil` (cancelled, completed, cleared, expired) or its `Team` is empty, while `overlayGoalID != ""` | Calls `TeamOverlay.RemoveOverlay()` (restores pre-overlay session state including session-only `turn_budget` override) and clears `d.overlayGoalID = ""` synchronously before the cancelling/completing lifecycle call returns. |
 
 While a goal overlay is active:
 - `EffectiveTeam()`, `EffectiveDefinition()`, review gate/quorum/reviewers,
@@ -1098,9 +1114,12 @@ budget** fields, `CascadeLoader` heals them **in memory** during
 
 **Last-resort structural safety net (`recoverInvalidTeamsOnly`):**
 - Runs inside `loadCascade(useLayers=true)` only when `cfg.Validate()` still
-  fails **after** field heals, and **only** if `ValidateTeamsSection(cfg)` is
-  failing while non-team `cfg.Validate()` passes (non-team errors never drop
-  teams).
+  fails **after** field heals, and commits to memory **only** if a candidate
+  copy with those invalid teams removed (and dangling `Teams.Active` cleared)
+  passes full `cfg.Validate()` — non-team errors never drop teams, and
+  `tools.delegate_to.roles` bindings are validated against the candidate's
+  surviving team member names (so bindings to surviving members are kept and
+  bindings left dangling by a drop fall back to defaults).
 - For each team definition still failing `validateSingleTeamDefinition`,
   deletes **only** that invalid team definition from memory (`Fixed: "removed"`,
   `Key: "teams.definitions.<name>"`), never touching `models`, `providers`,

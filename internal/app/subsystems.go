@@ -330,7 +330,9 @@ func (s *subsystems) stopConfigWatcher() {
 // live snapshot pipeline on the command loop (pools, pool roles, tools.enabled,
 // thinking levels, teams, orchestrator getters, provider manager, ansi/imagegen
 // host gates). Session /model selection and session-only thinking survive. The
-// static boot subs.cfg is never swapped or mutated in place.
+// static boot subs.cfg is never swapped or mutated in place. If startup left an
+// interactive session without an agent (e.g. defaults had no providers) and the
+// new config resolves a model, a session is started.
 func (s *subsystems) applyReloadedConfig(cfg *config.Config) {
 	if s == nil || cfg == nil {
 		return

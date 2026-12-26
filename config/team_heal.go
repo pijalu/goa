@@ -269,43 +269,55 @@ func (cl *CascadeLoader) teamHealSource(teamName string) string {
 
 // recoverInvalidTeamsOnly is the loader's last-resort safety net for team
 // errors that have no narrow field heal (bad workflow loops, member role
-// typos, mixed shorthand+members, etc.). It runs ONLY when teams validation
-// fails AND non-team validation passes; it drops only the still-invalid team
-// definitions from memory (never touching models, providers, or valid
-// sibling teams, and never writing files). Returns true when cfg.Teams now
-// validates cleanly.
+// typos, mixed shorthand+members, etc.). It drops only the still-invalid team
+// definitions on a candidate copy and commits them to memory ONLY when the
+// whole candidate then validates: non-team errors never drop teams, and
+// tools.delegate_to.roles keys are validated against the candidate's
+// surviving team member names (never wiped, never left dangling by a drop).
+// Never touches models/providers/valid teams and never writes files.
 func (cl *CascadeLoader) recoverInvalidTeamsOnly(cfg *Config, rep *LoadReport) bool {
 	if ValidateTeamsSection(cfg) == nil {
 		return false
 	}
-	nonTeam := *cfg
-	nonTeam.Teams = TeamsConfig{}
-	if nonTeam.Validate() != nil {
+	cand := cfg.DeepCopy()
+	var dropped []string
+	reasons := make(map[string]string)
+	for _, name := range cand.TeamNames() {
+		if err := cand.validateSingleTeamDefinition(name, cand.Teams.Definitions[name]); err != nil {
+			delete(cand.Teams.Definitions, name)
+			dropped = append(dropped, name)
+			reasons[name] = singleLineReason(err)
+		}
+	}
+	if len(dropped) == 0 {
 		return false
 	}
-	for _, name := range cfg.TeamNames() {
-		def := cfg.Teams.Definitions[name]
-		err := cfg.validateSingleTeamDefinition(name, def)
-		if err == nil {
-			continue
+	droppedActive := cand.Teams.Active
+	activeCleared := false
+	if droppedActive != "" {
+		if _, ok := cand.Teams.Definitions[droppedActive]; !ok {
+			cand.Teams.Active = ""
+			activeCleared = true
 		}
+	}
+	if cand.Validate() != nil {
+		return false
+	}
+	for _, name := range dropped {
 		delete(cfg.Teams.Definitions, name)
 		cl.emitTeamHeal(rep, Heal{
 			Source: cl.teamHealSource(name),
 			Key:    "teams.definitions." + name,
 			Bad:    name,
 			Fixed:  "removed",
-			Reason: "invalid team definition dropped in memory only to preserve user layers: " + singleLineReason(err),
+			Reason: "invalid team definition dropped in memory only to preserve user layers: " + reasons[name],
 		})
 	}
-	if cfg.Teams.Active != "" {
-		if _, ok := cfg.Teams.Definitions[cfg.Teams.Active]; !ok {
-			droppedActive := cfg.Teams.Active
-			cfg.Teams.Active = ""
-			cl.ReportDiagnostic(rep, DiagnosticWarning, fmt.Sprintf("teams.active %q cleared because its team definition was dropped in memory", droppedActive))
-		}
+	if activeCleared {
+		cfg.Teams.Active = ""
+		cl.ReportDiagnostic(rep, DiagnosticWarning, fmt.Sprintf("teams.active %q cleared because its team definition was dropped in memory", droppedActive))
 	}
-	return ValidateTeamsSection(cfg) == nil
+	return true
 }
 
 func singleLineReason(err error) string {

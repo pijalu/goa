@@ -109,6 +109,11 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 	// applies the team's overlay for its duration). The driver no-ops the
 	// overlay when this is nil.
 	s.goalDriver.TeamOverlay = s.teamManager
+	if s.goalManager != nil && s.goalManager.Mode != nil {
+		// Sync overlay removal synchronously on goal end/clear even before the
+		// first drive loop runs (state observer runs after GoalMode.mu unlock).
+		s.goalManager.Mode.SetStateObserver(s.goalDriver.SyncTeamOverlay)
+	}
 	// Supply shared project/tool context (AGENTS.md, tool usage rules, workdir
 	// scope — never the interactive coder mode prompt) to every orchestration
 	// role's system prompt, static per agent creation.
