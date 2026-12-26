@@ -123,13 +123,16 @@ func TestOverlayModeGridFlowsWithoutStickyPinning(t *testing.T) {
 	if len(overlayGrid) == 0 {
 		t.Fatal("app.css has no overlay-mode .grid rule")
 	}
-	if !anyRuleBodyHas(overlayGrid, "height:auto") {
-		t.Errorf("overlay-mode .grid must keep height:auto for full-cell overlay rendering, got %+v", overlayGrid)
+	if anyRuleBodyHas(overlayGrid, "height:auto") {
+		t.Errorf("overlay-mode .grid must not override height to auto: the base --chrome band height sizes the compact overlay+chrome window, got %+v", overlayGrid)
 	}
 	if !anyRuleBodyHas(overlayGrid, "position:relative") {
 		t.Errorf("overlay-mode .grid must set position:relative (in-flow, non-sticky, containing block for #caret), got %+v", overlayGrid)
 	}
+	if !anyRuleBodyHas(overlayGrid, "margin-top:auto") {
+		t.Errorf("overlay-mode .grid must keep margin-top:auto in flow after #blocks, got %+v", overlayGrid)
+	}
 	if anyRuleBodyHas(overlayGrid, "position:sticky") {
-		t.Errorf("overlay-mode .grid must not pin a full-screen sticky grid over conversation history, got %+v", overlayGrid)
+		t.Errorf("overlay-mode .grid must not pin a sticky grid over conversation history, got %+v", overlayGrid)
 	}
 }

@@ -4,8 +4,9 @@
    Two planes share this sheet (specs/webui.md §22): the cells plane styles
    the whole screen as cell rows; the blocks plane styles the conversation as
    HTML flow content (#blocks) with the editor band (#grid) as a cell footer,
-   plus the overlay fallback that flips the page back to full cells while an
-   input-capturing overlay is up. */
+   plus the compact overlay window (#grid grows to overlay + chrome rows, still
+   cell-band height, without transcript cells) while an input-capturing overlay
+   is up. */
 
 :root {
   --bg: #0d1117;
@@ -131,16 +132,15 @@ body[data-plane="blocks"] .grid {
   padding-top: 0;
 }
 
-/* Overlay fallback: an input-capturing overlay owns the live screen; #grid
-   grows back to the whole screen in normal flow after #blocks. #blocks stays
-   in flow above #grid and #grid is position:relative (not sticky) so wheel /
-   scrollbar scrolling moves past #grid into the conversation history. Hiding
-   #blocks left nothing above the viewport-sized #grid to scroll (maxScroll 0);
-   leaving #grid sticky at near-viewport height would pin it over the history.
-   position:relative keeps #grid a containing block for the absolute #caret. */
+/* Overlay window: an input-capturing overlay owns the bottom live window.
+   #grid keeps the base --chrome band height above (now --chrome = overlay rows
+   + chrome band rows, and rows above the window are blank server-side) so no
+   mascot or transcript cell is repeated below #blocks. #blocks stays in flow
+   above #grid and #grid stays position relative (not sticky) in flow after
+   #blocks so wheel / scrollbar scrolling moves past #grid into the history.
+   Relative positioning also keeps #grid a containing block for #caret. */
 body[data-plane="blocks"] .screen.overlay-mode .grid {
   position: relative;
-  height: auto;
   margin-top: auto;
 }
 

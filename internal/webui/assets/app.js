@@ -313,8 +313,9 @@
 
   // bandChrome/overlayMode describe the blocks-plane band the caret lives in:
   // the caret is positioned relative to #grid, which shows only the LAST
-  // bandChrome rows of the grid model until an overlay flips the page to
-  // full-cell rendering. In cells mode bandChrome stays 0 (grid == screen).
+  // bandChrome rows of the grid model in both normal band mode and overlay
+  // mode (where those rows are the overlay window + chrome band). In cells
+  // mode bandChrome stays 0 and the caret uses whole-screen coordinates.
   var bandChrome = 0;
   var overlayMode = false;
 
@@ -326,13 +327,12 @@
     }
     cursor = cur;
     caret.style.left = (PAD + cur.c * charWidth) + "px";
-    // The blocks-plane band renders only the input line and the status
-    // rows: the caret is LIMITED to it. A frame whose cursor sits outside
-    // the band (mid-transcript output positions the emulator cursor
-    // elsewhere) draws nothing — the grid-absolute fallback used here
-    // before placed the caret outside the window, where the clip made it
-    // invisible after a command like /quota.
-    if (PLANE === "blocks" && !overlayMode) {
+    // The blocks-plane band window renders only the overlay window (when
+    // open) plus the pinned chrome rows: the caret is LIMITED to it. A frame
+    // whose cursor sits outside that window (mid-transcript output, or a
+    // row above the compact overlay window) draws nothing — a grid-absolute
+    // position would place the caret over the HTML blocks above #grid.
+    if (PLANE === "blocks") {
       var rel = cur.r - Math.max(0, rows.length - bandChrome);
       if (rel < 0 || rel >= bandChrome) {
         caret.hidden = true;

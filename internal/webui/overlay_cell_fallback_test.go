@@ -117,13 +117,12 @@ func bandEditorVisible(rows []string, ovl bool, chrome int) bool {
 }
 
 func capturingOverlayCellsVisible(rows []string, ovl bool, chrome int) bool {
-	if !ovl || chrome <= 0 || len(rows) < chrome+1 {
+	if !ovl || chrome <= 0 || len(rows) < chrome {
 		return false
 	}
-	aboveBand := strings.Join(rows[:len(rows)-chrome], "\n")
 	band := strings.Join(rows[len(rows)-chrome:], "\n")
-	return strings.Contains(aboveBand, "search>") &&
-		strings.Contains(aboveBand, "OVERLAY_ITEM_ALPHA") &&
+	return strings.Contains(band, "search>") &&
+		strings.Contains(band, "OVERLAY_ITEM_ALPHA") &&
 		strings.Contains(band, "BAND_EDITOR_ECHO_TOKEN")
 }
 
@@ -151,7 +150,7 @@ func TestBlocksPlaneSelectorPaintsFullCellsAndRestoresBand(t *testing.T) {
 
 	rows, ovl, chrome := pollOverlayBrowserState(sink, 2*time.Second, capturingOverlayCellsVisible)
 	if !capturingOverlayCellsVisible(rows, ovl, chrome) {
-		t.Fatalf("selector cells missing above chrome band in blocks-plane client rows: ovl=%v chrome=%d\nrows:\n%s", ovl, chrome, strings.Join(rows, "\n"))
+		t.Fatalf("selector cells missing from bottom chrome window in blocks-plane client rows: ovl=%v chrome=%d\nrows:\n%s", ovl, chrome, strings.Join(rows, "\n"))
 	}
 	assertOverlayCellsStayVisible(t, sink, capturingOverlayCellsVisible)
 
@@ -173,7 +172,7 @@ func TestBlocksPlanePreviewFramePaintsCapturingOverlayCells(t *testing.T) {
 
 	rows, ovl, chrome := pollOverlayBrowserState(sink, 2*time.Second, capturingOverlayCellsVisible)
 	if !capturingOverlayCellsVisible(rows, ovl, chrome) {
-		t.Fatalf("batch-preview selector cells missing above chrome band: ovl=%v chrome=%d\nrows:\n%s", ovl, chrome, strings.Join(rows, "\n"))
+		t.Fatalf("batch-preview selector cells missing from bottom chrome window: ovl=%v chrome=%d\nrows:\n%s", ovl, chrome, strings.Join(rows, "\n"))
 	}
 	assertOverlayCellsStayVisible(t, sink, capturingOverlayCellsVisible)
 

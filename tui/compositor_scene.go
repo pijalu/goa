@@ -25,9 +25,9 @@ type Layer struct {
 	Rect    Rect     // position/size in the virtual buffer
 	Content []string // styled lines; expected len == Rect.H
 	// CapturesInput marks an overlay that owns the keyboard while visible
-	// (selectors, confirms). The web block plane falls back to full-cell
-	// frames while one is up; overlays without it (the autocomplete popup)
-	// merely extend the rendered band.
+	// (selectors, confirms). Blocks-plane clients render the overlay window
+	// compactly above the chrome band while one is up; non-capturing overlays
+	// seated on the band (the autocomplete popup) also extend that band.
 	CapturesInput bool
 	// cursorClean guarantees Content contains no CURSOR_MARKER (e.g. the chat
 	// viewport strips markers from each entry at render time), letting

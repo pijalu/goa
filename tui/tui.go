@@ -1084,10 +1084,10 @@ func (t *TUI) renderBatchPreviewFrame() {
 	t.publishScrollWatermark()
 	if t.previewBlocksDeferred() {
 		// Blocks-plane terminal with no cells client: history ships as blocks
-		// on commit (band geometry observed above), so paint only the chrome
-		// band into the cell grid to keep live editor/status echo responsive
-		// without rendering transcript rows nobody reads — except while an
-		// input-capturing overlay is up (full-cell fallback).
+		// on commit (band geometry observed above), so paint only the bottom
+		// band window (overlay + chrome rows when an overlay is up, chrome
+		// rows otherwise) into the cell grid to keep live overlay and editor
+		// echo responsive without rendering transcript rows nobody reads.
 		t.renderDeferredBandPreviewFrame(scene)
 		return
 	}
@@ -1123,7 +1123,7 @@ func (t *TUI) previewFullPaintThrottled() bool {
 
 // blocksOnlyCells reports whether the terminal renders transcript history from
 // Scene blocks and consumes no cell scrollback, so normal frames only need to
-// paint the bottom chrome band into the cell grid.
+// paint the bottom band window into the cell grid.
 func (t *TUI) blocksOnlyCells() bool {
 	if t.scrollbackDrainNeeded() {
 		return false
@@ -1133,28 +1133,23 @@ func (t *TUI) blocksOnlyCells() bool {
 }
 
 // renderDeferredBandPreviewFrame paints one preview frame for a terminal that
-// defers preview blocks. Only the bottom band window (chrome + seated
-// non-capturing overlays such as the slash completion popup) is painted into
-// the cell grid unless an input-capturing overlay is up: then the blocks page
-// flips to full-cell rendering, so the full window and overlay must be painted.
+// defers preview blocks. Only the bottom band window is painted into the cell
+// grid — the input-capturing overlay window above chrome when one is up,
+// otherwise seated non-capturing overlays such as the slash completion popup,
+// plus the chrome band. Transcript blocks stay in Scene blocks.
 func (t *TUI) renderDeferredBandPreviewFrame(scene *Scene) {
 	func() {
 		defer recoverToLog("render")
-		if scene.OverlayCapturesInput {
-			t.compositor.Render(scene)
-			t.publishScrollWatermark()
-		} else {
-			t.compositor.renderBlocksBandWindow(scene)
-		}
+		t.compositor.renderBlocksBandWindow(scene)
 		t.publishBandScene()
 	}()
 }
 
 // renderBandSceneFrame paints one normal-mode frame for a blocks-only terminal:
 // it observes the scene (shipping full block deltas via ObserveScene) and paints
-// the bottom band window into the cell grid (full window + overlays when an
-// input-capturing overlay flips the page to overlay-mode), flushing patches via
-// BandScenePublisher even when no band cell moved.
+// only the bottom band window (overlay + chrome rows when an input-capturing
+// overlay is up, chrome/popup rows otherwise) into the cell grid, flushing
+// patches via BandScenePublisher even when no band cell moved.
 func (t *TUI) renderBandSceneFrame() {
 	scene := t.requestDrainScene()
 	if scene == nil {
@@ -1163,11 +1158,7 @@ func (t *TUI) renderBandSceneFrame() {
 	t.observeScene(scene)
 	func() {
 		defer recoverToLog("render")
-		if scene.OverlayCapturesInput {
-			t.compositor.Render(scene)
-		} else {
-			t.compositor.renderBlocksBandWindow(scene)
-		}
+		t.compositor.renderBlocksBandWindow(scene)
 		t.publishBandScene()
 	}()
 	t.publishScrollWatermark()

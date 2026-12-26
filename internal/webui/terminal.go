@@ -109,16 +109,18 @@ type VirtualTerminal struct {
 
 // SceneView is the part of a Scene the block plane consumes, normalised for
 // shipping: the block snapshot, the pinned chrome height, and the band
-// extension the non-input-capturing overlays (the autocomplete popup) add.
+// extension the overlay window above chrome adds.
 type SceneView struct {
 	Blocks []tui.SceneBlock
 	// Chrome is the pinned bottom-chrome row count.
 	Chrome int
 	// BandExtra is how many rows ABOVE the chrome band the page must render
-	// as part of the band (the autocomplete popup riding on top of it).
+	// as part of the band (the input-capturing overlay window, or the
+	// autocomplete popup riding on top of the band).
 	BandExtra int
 	// Overlay is true while an input-capturing overlay (selector, confirm)
-	// owns the screen: the page falls back to full-cell rendering.
+	// owns the bottom live window: the page marks overlay-mode so #grid flows
+	// non-sticky after #blocks while keeping the --chrome band height.
 	Overlay bool
 	// Width is the width the header art was rendered at.
 	Width int
@@ -145,9 +147,7 @@ func (v *VirtualTerminal) ObserveScene(scene *tui.Scene) {
 		Overlay: scene.OverlayCapturesInput,
 		Width:   scene.BlockWidth,
 	}
-	if !view.Overlay {
-		view.BandExtra = scene.BlocksBandExtra()
-	}
+	view.BandExtra = scene.BlocksBandExtra()
 	v.blocksMu.Lock()
 	v.observed = view
 	v.blocksMu.Unlock()
@@ -206,10 +206,7 @@ func (v *VirtualTerminal) ObservePreviewScene(scene *tui.Scene) {
 	view.Chrome = scene.ChromeHeight
 	view.Overlay = scene.OverlayCapturesInput
 	view.Width = scene.BlockWidth
-	view.BandExtra = 0
-	if !view.Overlay {
-		view.BandExtra = scene.BlocksBandExtra()
-	}
+	view.BandExtra = scene.BlocksBandExtra()
 	v.observed = view
 }
 

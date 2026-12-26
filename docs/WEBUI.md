@@ -13,9 +13,18 @@ HTML — scrolling, resize and history are the browser's own — while the input
 line and status band stay live terminal cells, so typing behaves exactly like
 the TUI and keys reach the agent byte-for-byte as they do in a real terminal.
 Input-capturing overlays (including `ask_user_question` option lists, pickers,
-and input prompts) grow the bottom live grid to full terminal cells while the
-HTML conversation stays in flow above it, so scrolling through history keeps
-working while a question or overlay is open.
+`/session`, `/config`, `/orchestrate` selectors) open a compact band window at
+the bottom: `#grid` renders only the overlay window (title, `search>` filter,
+options/hints) directly above the editor/status chrome band — the last
+`chrome` rows (`--chrome` = base chrome + overlay rows) — while rows above
+that window are blanked server-side and never materialize mascot or transcript
+cells. The mascot and conversation render exactly once, in HTML `#blocks` above
+`#grid`. In overlay mode `#grid` flows `position: relative` (non-sticky) after
+`#blocks` at that `--chrome` band height, so wheel/scrollbar scrolling moves
+into the HTML history above and stays parked across live overlay frames until
+you scroll back to the bottom; `#caret` is positioned relative to that bottom
+band window. Closing the overlay restores the chrome-only band. The `cells`
+plane still renders the whole screen as terminal cells.
 
 ```bash
 goa server                                   # loopback only, no credentials

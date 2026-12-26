@@ -10,14 +10,15 @@ import (
 )
 
 // BlocksBandExtra reports how many screen rows above the visible chrome band a
-// blocks-only terminal paints as part of its bottom band window: non-capturing
-// overlays seated on the band (the slash autocomplete popup) and not the
-// transcript above them. It is the single source of band geometry shared by the
-// compositor's band-window paint and VirtualTerminal's frame.Chrome and band
-// patch window, so a row painted at screen row r always lands inside the band
-// window the browser displays.
+// blocks-only terminal paints as part of its bottom band window: the input-
+// capturing overlay window when one is up, otherwise only non-capturing overlays
+// seated on the band (the slash autocomplete popup) — never the transcript above
+// them. It is the single source of band geometry shared by the compositor's
+// band-window paint and VirtualTerminal's frame.Chrome and band patch window, so
+// a row painted at screen row r always lands inside the band window the browser
+// displays (and ChromeHeight + BlocksBandExtra equals the window row count).
 func (s *Scene) BlocksBandExtra() int {
-	if s == nil || s.OverlayCapturesInput {
+	if s == nil {
 		return 0
 	}
 	height := s.TerminalH
@@ -32,33 +33,40 @@ func (s *Scene) BlocksBandExtra() int {
 }
 
 // bandWindowStart returns the 0-indexed screen row where the bottom band window
-// begins. Only non-capturing overlays reaching the chrome band (bottom at or
+// begins. While an input-capturing overlay owns the screen, bandStart is the
+// first placed screen row of any overlay (falling back to windowH when none).
+// Otherwise only non-capturing overlays reaching the chrome band (bottom at or
 // below windowH) extend the band above the chrome; floating passive overlays
 // higher on screen are not part of the band.
 func (s *Scene) bandWindowStart(windowH int, ovM windowMapping) int {
 	bandStart := windowH
 	for _, l := range s.Layers {
-		if l.Kind != LayerOverlay || l.CapturesInput {
+		if l.Kind != LayerOverlay {
 			continue
 		}
-		if l.Rect.Y+l.Rect.H < windowH {
+		if !s.OverlayCapturesInput && (l.CapturesInput || l.Rect.Y+l.Rect.H < windowH) {
 			continue
 		}
 		pr := overlayCanvasRect(l.Rect, len(l.Content), ovM)
-		if sy := max(0, pr.Y-ovM.top); sy < bandStart {
+		if pr.H <= 0 {
+			continue
+		}
+		if sy := min(max(0, pr.Y-ovM.top), windowH); sy < bandStart {
 			bandStart = sy
 		}
 	}
 	return bandStart
 }
 
-// renderBlocksBandWindow paints only the bottom band window (non-capturing
-// overlays seated on the band plus the pinned chrome band) into terminal cells
-// on blocks-only terminals, blanking rows above the band window so closed popup
-// rows never linger in the cell grid. Transcript rows are never materialized:
-// blocks clients render history from Scene blocks. It leaves clearRequested and
-// scrollTop untouched and never establishes prevPreviewValid, bandPrevValid or
-// prevLines baselines, so a later full-window Render or commit starts clean.
+// renderBlocksBandWindow paints only the bottom band window (input-capturing
+// overlay window when present, otherwise non-capturing overlays seated on the
+// band, plus the pinned chrome band) into terminal cells on blocks-only
+// terminals, blanking rows above the band window so neither transcript rows nor
+// closed overlay rows linger in the cell grid. Transcript rows are never
+// materialized: blocks clients render history from Scene blocks. It leaves
+// clearRequested and scrollTop untouched and never establishes prevPreviewValid,
+// bandPrevValid or prevLines baselines, so a later full-window Render or commit
+// starts clean.
 func (c *Compositor) renderBlocksBandWindow(scene *Scene) {
 	width, height := scene.TerminalW, scene.TerminalH
 	if width < 1 {
@@ -114,11 +122,12 @@ func (c *Compositor) renderBlocksBandWindow(scene *Scene) {
 
 // bandWindowLines assembles the full screen-row content for one band-window
 // frame: blank rows above bandStart, Z-ordered overlay lines in
-// [bandStart, windowH), and chrome base rows pinned to [windowH, height).
+// [bandStart, windowH) over blank filler (never transcript rows), and chrome
+// base rows pinned to [windowH, height).
 func (c *Compositor) bandWindowLines(scene *Scene, chromeM, ovM windowMapping, baseLen, bandStart, width, height int) []string {
 	win := make([]string, height)
 	windowH := chromeM.windowH
-	placeBandOverlays(win, scene.Layers, bandStart, windowH, width, ovM)
+	placeBandOverlays(win, scene.Layers, bandStart, windowH, width, ovM, scene.OverlayCapturesInput)
 
 	canvas := canvasScratch(c.batchCanvas, baseLen)
 	c.batchCanvas = canvas
@@ -129,15 +138,20 @@ func (c *Compositor) bandWindowLines(scene *Scene, chromeM, ovM windowMapping, b
 	return win
 }
 
-// placeBandOverlays composites non-capturing overlays onto win's band window
-// [bandStart, windowH) using the exact same overlayCanvasRect placement and
-// whole-row replacement as placeLayer/placeOverlays, in stable Z order.
-func placeBandOverlays(win []string, layers []Layer, bandStart, windowH, width int, ovM windowMapping) {
+// placeBandOverlays composites overlays onto win's band window [bandStart,
+// windowH) using the exact same overlayCanvasRect placement and whole-row
+// replacement as placeLayer/placeOverlays, in stable Z order. When
+// includeCapturing is false (no input-capturing overlay owns the screen),
+// input-capturing layers are skipped.
+func placeBandOverlays(win []string, layers []Layer, bandStart, windowH, width int, ovM windowMapping, includeCapturing bool) {
 	for _, l := range overlaysOf(layers) {
-		if l.CapturesInput {
+		if l.CapturesInput && !includeCapturing {
 			continue
 		}
 		pr := overlayCanvasRect(l.Rect, len(l.Content), ovM)
+		if pr.H <= 0 {
+			continue
+		}
 		placed := l
 		placed.Rect = Rect{X: pr.X, Y: pr.Y - ovM.top, W: pr.W, H: pr.H}
 		placed.Content = l.Content[:pr.H]
