@@ -12,6 +12,10 @@ HTTP. The conversation is streamed as semantic blocks the page renders as
 HTML — scrolling, resize and history are the browser's own — while the input
 line and status band stay live terminal cells, so typing behaves exactly like
 the TUI and keys reach the agent byte-for-byte as they do in a real terminal.
+Input-capturing overlays (including `ask_user_question` option lists, pickers,
+and input prompts) grow the bottom live grid to full terminal cells while the
+HTML conversation stays in flow above it, so scrolling through history keeps
+working while a question or overlay is open.
 
 ```bash
 goa server                                   # loopback only, no credentials

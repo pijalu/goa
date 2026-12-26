@@ -502,12 +502,18 @@ try:
     d.check("picker_sorted_order", 0 <= ia < il < inn, f"idx alpha={ia} legacy={il} new={inn}")
     d.screenshot("01_picker")
 
-    # Picker -> + New template -> partial draft -> Cancel -> picker -> Escape.
+    # Picker -> + New template -> roles-first draft -> Continue -> topology -> Cancel -> picker -> Escape.
     d.type_text("create a template and return")
     d.wait_for(sel("+ New template"), timeout=15, desc="picker_filter_new_template_cursor")
     d.press_key("Enter")
     d.wait_for("Template ID", timeout=15, desc="wizard_template_id_prompt")
     d.type_text("draft-cancel")
+    d.press_key("Enter")
+    d.wait_for(r"Template roles \(draft-cancel\):", timeout=15, desc="wizard_roles_first_list")
+    st, _ = d.wait_for(sel("+ Add role"), timeout=15, desc="wizard_roles_add_cursor")
+    d.check("wizard_roles_continue_row_shown", "finish editing draft roles" in st["grid"], "Continue row missing on create roles list")
+    d.type_text("finish editing draft")
+    d.wait_for(sel("Continue"), timeout=15, desc="wizard_roles_continue_cursor")
     d.press_key("Enter")
     d.wait_for("Template topology:", timeout=15, desc="wizard_topology_prompt")
     d.press_key("Enter")
@@ -534,54 +540,66 @@ try:
     d.wait_for(sel("+ New template"), timeout=15, desc="picker_filter_new_template_cursor_2")
     d.press_key("Enter")
     d.wait_for("Template ID", timeout=15, desc="wizard_template_id_prompt_2")
-    d.type_text("bad id")
+    d.type_text("bad:id")
     d.press_key("Enter")
     d.wait_for("Invalid template ID", timeout=15, target="transcript", desc="invalid_template_id_rejected")
+    d.wait_for("Template ID", timeout=15, desc="wizard_template_id_reprompt")
 
     d.type_text("web-new")
     d.press_key("Enter")
-    d.wait_for("Template topology:", timeout=15, desc="topology_prompt_web_new")
-    d.press_key("Enter")
-    d.wait_for("New template web-new:", timeout=15, desc="hub_open_web_new")
+    d.wait_for(r"Template roles \(web-new\):", timeout=15, desc="roles_first_list_web_new")
 
-    # Add orchestrator: mock-orch / xhigh
-    d.type_text("draft")
-    d.wait_for(sel("+ Add role"), timeout=15, desc="hub_add_role_cursor_orch")
+    # Roles-first create list -> known-role preset dropdown -> add orchestrator (mock-orch / xhigh).
+    d.type_text("choose a known role")
+    d.wait_for(sel("+ Add role"), timeout=15, desc="roles_add_role_cursor_orch")
     d.press_key("Enter")
-    d.wait_for("Role name", timeout=15, desc="role_name_prompt_orch")
-    d.type_text("orchestrator")
+    d.wait_for(r"Add role \(web-new\):", timeout=15, desc="known_role_dropdown_orch")
+    d.wait_for(sel("orchestrator"), timeout=15, desc="known_role_orchestrator_preselected")
     d.press_key("Enter")
-    d.wait_for("Role model", timeout=15, desc="role_model_prompt_orch")
+    d.wait_for(r"Role model \(orchestrator\):", timeout=15, desc="role_model_prompt_orch")
     d.type_text("mock-orch")
     d.wait_for(sel("mock-orch"), timeout=15, desc="role_model_cursor_orch")
     d.press_key("Enter")
-    d.wait_for("Role thinking level", timeout=15, desc="role_thinking_prompt_orch")
+    d.wait_for(r"Role thinking level \(orchestrator\):", timeout=15, desc="role_thinking_prompt_orch")
     d.type_text("xhigh")
     d.wait_for(sel("xhigh"), timeout=15, desc="role_thinking_cursor_orch")
     d.press_key("Enter")
-    d.wait_for("Role: orchestrator", timeout=15, desc="hub_shows_orchestrator_role")
+    d.wait_for(r"Role prompt \(orchestrator\):", timeout=15, desc="role_prompt_preset_orch")
+    d.type_text("orchestration orchestrator")
+    d.wait_for(sel("orchestration"), timeout=15, desc="role_prompt_orchestration_cursor_orch")
+    d.press_key("Enter")
+    d.wait_for(r"Template roles \(web-new\):", timeout=15, desc="role_list_after_orch_added")
+    d.wait_for(r"mock/mock-orch · xhigh", timeout=15, desc="role_list_orchestrator_binding_rendered")
 
-    # Add worker: mock-work / medium
-    d.type_text("draft")
-    d.wait_for(sel("+ Add role"), timeout=15, desc="hub_add_role_cursor_worker")
+    # Add custom worker role via Custom role name… dropdown (mock-work / medium).
+    d.type_text("choose a known role")
+    d.wait_for(sel("+ Add role"), timeout=15, desc="roles_add_role_cursor_worker")
+    d.press_key("Enter")
+    d.wait_for(r"Add role \(web-new\):", timeout=15, desc="known_role_dropdown_worker")
+    d.type_text("enter a custom role name")
+    d.wait_for(sel("Custom role name"), timeout=15, desc="known_role_custom_row_cursor")
     d.press_key("Enter")
     d.wait_for("Role name", timeout=15, desc="role_name_prompt_worker")
     d.type_text("worker")
     d.press_key("Enter")
-    d.wait_for("Role model", timeout=15, desc="role_model_prompt_worker")
+    d.wait_for(r"Role model \(worker\):", timeout=15, desc="role_model_prompt_worker")
     d.type_text("mock-work")
     d.wait_for(sel("mock-work"), timeout=15, desc="role_model_cursor_worker")
     d.press_key("Enter")
-    d.wait_for("Role thinking level", timeout=15, desc="role_thinking_prompt_worker")
+    d.wait_for(r"Role thinking level \(worker\):", timeout=15, desc="role_thinking_prompt_worker")
     d.type_text("medium")
     d.wait_for(sel("medium"), timeout=15, desc="role_thinking_cursor_worker")
     d.press_key("Enter")
-    d.wait_for("Role: worker", timeout=15, desc="hub_shows_worker_role")
-    d.wait_for("Role: orchestrator", timeout=10, desc="hub_still_shows_orchestrator_role")
+    d.wait_for(r"Role prompt \(worker\):", timeout=15, desc="role_prompt_preset_worker")
+    d.type_text("executor executor")
+    d.wait_for(sel("executor"), timeout=15, desc="role_prompt_executor_cursor_worker")
+    d.press_key("Enter")
+    d.wait_for(r"Template roles \(web-new\):", timeout=15, desc="role_list_after_worker_added")
+    d.wait_for(r"mock/mock-work · medium", timeout=15, desc="role_list_worker_binding_rendered")
 
-    # Open worker role editor -> screenshot role editor -> verify thinking persisted.
-    d.type_text("role worker")
-    d.wait_for(sel("Role: worker"), timeout=15, desc="hub_worker_row_cursor")
+    # Open worker role detail from highlighted role-list row -> verify thinking persisted.
+    d.type_text("mock/mock-work")
+    d.wait_for(sel("worker"), timeout=15, desc="role_list_worker_row_cursor")
     d.press_key("Enter")
     st, _ = d.wait_for("Role worker:", timeout=15, desc="role_editor_opens")
     d.check("role_editor_overlay_mode", st.get("overlay") is True, f"overlay={st.get('overlay')}")
@@ -599,9 +617,21 @@ try:
     d.press_key("Escape")
     d.wait_for("Role worker:", timeout=15, desc="escape_thinking_back_to_role_editor")
     d.press_key("Escape")
-    st, _ = d.wait_for("New template web-new:", timeout=15, desc="escape_role_editor_back_to_hub")
-    d.wait_for("Role: orchestrator", timeout=10, desc="hub_final_has_orchestrator")
-    st, _ = d.wait_for("Role: worker", timeout=10, desc="hub_final_has_worker")
+    d.wait_for(r"Template roles \(web-new\):", timeout=15, desc="escape_role_editor_back_to_role_list")
+
+    # Continue on create role list -> topology -> draft hub with both roles in Roles summary.
+    d.type_text("finish editing draft")
+    d.wait_for(sel("Continue"), timeout=15, desc="role_list_continue_cursor_web_new")
+    d.press_key("Enter")
+    d.wait_for("Template topology:", timeout=15, desc="topology_prompt_web_new")
+    d.type_text("hub")
+    d.wait_for(sel("hub"), timeout=15, desc="topology_hub_cursor_web_new")
+    d.press_key("Enter")
+    d.wait_for("New template web-new:", timeout=15, desc="hub_open_web_new")
+    st, _ = d.wait_for(r"2 role\(s\): orchestrator, worker", timeout=10, desc="hub_roles_summary_counts_both_roles")
+    d.check("hub_grid_has_title_and_roles_summary",
+            "New template web-new:" in st["grid"] and "2 role(s): orchestrator, worker" in st["grid"],
+            "hub grid missing title or Roles summary")
     with open(os.path.join(E2E_ROOT, "configured_hub_screen.txt"), "w", encoding="utf-8") as f:
         f.write(st["grid"])
     d.screenshot("02_configured_hub")
@@ -630,7 +660,9 @@ try:
             and roles.get("orchestrator", {}).get("model") == "mock-orch"
             and roles.get("orchestrator", {}).get("thinking_level") == "xhigh"
             and roles.get("worker", {}).get("model") == "mock-work"
-            and roles.get("worker", {}).get("thinking_level") == "medium",
+            and roles.get("worker", {}).get("thinking_level") == "medium"
+            and bool(roles.get("orchestrator", {}).get("prompt"))
+            and bool(roles.get("worker", {}).get("prompt")),
             json.dumps(roles))
     d.check("disk_default_template_unchanged", hy.get("orchestrator", {}).get("default_template") == "alpha-pre",
             str(hy.get("orchestrator", {}).get("default_template")))
@@ -670,7 +702,12 @@ try:
 
     d.wait_for("ORCHESTRATOR_SYNTHESIS_OK", timeout=90, target="transcript", desc="dom_renders_synthesis_text")
     wait_run_finished_on_disk(1, timeout=30)
-    d.wait_for(r"\(mock\) mock-chat", timeout=20, target="grid", desc="status_bar_active_model_mock_chat_after_run")
+    # Persistent per-role footer rows after run finish (simplified single chat + stats layout):
+    # line 1 keeps workdir/mode badge; role rows keep showing per-role model + level with stats,
+    # while session active_model itself stays mock-chat (verified on disk below).
+    d.wait_for(r"Orchestrator:.*\(mock\) mock-orch", timeout=20, target="grid", desc="footer_role_orchestrator_model_after_run")
+    d.wait_for(r"Worker:.*\(mock\) mock-work", timeout=20, target="grid", desc="footer_role_worker_model_after_run")
+    d.wait_for(r"YOLO", timeout=20, target="grid", desc="status_bar_mode_badge_yolo_after_run")
     st = d.page_state()
     with open(os.path.join(E2E_ROOT, "dom_blocks_run1.txt"), "w", encoding="utf-8") as f:
         f.write(st["blocks"])

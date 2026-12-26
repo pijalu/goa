@@ -16,9 +16,10 @@
          cells — #scrollback holds the rows that scrolled off the top and
            #grid is the whole live screen, exactly like the v1 terminal.
          In blocks mode an input-capturing overlay (selector, confirm) flips
-         the page to overlay-mode: #blocks hides and #grid grows to the full
-         screen until the overlay closes. #caret is positioned inside #grid
-         so it scrolls with the content it marks. -->
+         the page to overlay-mode: #grid grows to the full screen in flow at
+         the bottom while #blocks stays visible and scrollable above it until
+         the overlay closes. #caret is positioned inside #grid so it scrolls
+         with the content it marks. -->
     <div id="screen" class="screen">
       <div id="blocks" class="blocks" role="log" aria-live="polite" aria-label="goa conversation" hidden></div>
       <div id="scrollback" class="scrollback" aria-hidden="true"></div>

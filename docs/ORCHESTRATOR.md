@@ -1299,8 +1299,10 @@ resumable/replayable via `ReplaySnapshot`.
 
 - **Buffered durable store (`FileEventStore`)**: each open log is wrapped in a
   32 KiB `bufio.Writer` guarded by a shared per-path mutex (`sharedStore`,
-  shared by handles for the same `events.jsonl` path via weak registry entries
-  so closed/unreferenced stores never pin file descriptors). `Append` assigns
+  shared by handles for the same `events.jsonl` path via strong registry entries
+  so GC can never reclaim unflushed `bufio` buffers or reset `Seq`; `Close()`
+  releases the fd and read-only handles never open one, so closed/read-only
+  stores never pin file descriptors). `Append` assigns
   monotonic `Seq` in the same critical section as the buffered write, so file
   line order always matches `Seq` order. `Flush()` (void, no `fsync`) writes
   buffered lines to the file descriptor; the durable sink calls `Flush()`

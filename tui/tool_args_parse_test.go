@@ -85,6 +85,32 @@ func TestFormatToolArgsSingleJSONParseAllocations(t *testing.T) {
 	}
 }
 
+func TestFormatToolArgsLSPIndexForms(t *testing.T) {
+	cases := []struct {
+		name string
+		args string
+		want string
+	}{
+		{"integral floats", `{"op":"definition","path":"m.go","line":12.0,"character":4.0}`, "definition m.go:13:5"},
+		{"zero indices", `{"op":"definition","path":"m.go","line":0,"character":0}`, "definition m.go:1:1"},
+		{"negative index", `{"op":"definition","path":"m.go","line":-1,"character":0}`, "definition m.go:0:1"},
+		{"string numeric indices", `{"op":"definition","path":"m.go","line":"9","character":"2"}`, "definition m.go:10:3"},
+		{"fractional float line", `{"op":"definition","path":"m.go","line":2.5,"character":4}`, "definition m.go:2.5:5"},
+		{"non-numeric string line", `{"op":"definition","path":"m.go","line":"abc","character":"4"}`, "definition m.go:abc:5"},
+		{"boolean line ignored", `{"op":"definition","path":"m.go","line":true,"character":4}`, "definition m.go"},
+		{"empty string line ignored", `{"op":"definition","path":"m.go","line":"","character":"4"}`, "definition m.go"},
+		{"missing character falls back to path", `{"op":"definition","path":"m.go","line":12}`, "definition m.go"},
+		{"missing position rename still appends target", `{"op":"rename","path":"m.go","newName":"Bar"}`, "rename m.go → Bar"},
+		{"string indices rename", `{"op":"rename","path":"m.go","line":"9","character":"2","newName":"Bar"}`, "rename m.go:10:3 → Bar"},
+		{"workspace symbol query quoting", `{"op":"workspaceSymbol","query":"Foo","path":"m.go"}`, `workspaceSymbol "Foo"`},
+	}
+	for _, tc := range cases {
+		if got := FormatToolArgs("lsp", tc.args); got != tc.want {
+			t.Errorf("%s: FormatToolArgs(lsp, %s) = %q, want %q", tc.name, tc.args, got, tc.want)
+		}
+	}
+}
+
 func TestAddToolExecutionAndSetArgsJSONParseOnceAndDedup(t *testing.T) {
 	raw := `{"path":"main.go","start_line":1,"end_line":50}`
 

@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
-	"weak"
 )
 
 // EventType enumerates the state transitions appended to a run's event log.
@@ -80,30 +79,25 @@ type sharedStore struct {
 
 var (
 	storeRegistryMu sync.Mutex
-	storeRegistry   = make(map[string]weak.Pointer[sharedStore])
+	storeRegistry   = make(map[string]*sharedStore)
 )
 
-// sharedStoreFor returns the live shared state for path, creating it on first
-// use. Entries are weak pointers so unused stores (and their open fds via the
-// os.File finalizer) are reclaimed by GC rather than pinned for process life.
+// sharedStoreFor returns the canonical shared state for path, creating it on
+// first use. Registry entries are held strongly for the life of the process so
+// GC can never reclaim a sharedStore whose bufio.Writer still holds unflushed
+// Append bytes (closing the underlying os.File via finalizer would drop those
+// buffered lines and reset seq on a fresh sharedStore). Close() flushes and
+// closes the file descriptor (niling bw and closer) and read-only handles never
+// open a write fd, so closed logs pin neither open fds nor unflushed data.
 func sharedStoreFor(path string) *sharedStore {
 	key := filepath.Clean(path)
 	storeRegistryMu.Lock()
 	defer storeRegistryMu.Unlock()
-	if len(storeRegistry) > 64 {
-		for k, p := range storeRegistry {
-			if p.Value() == nil {
-				delete(storeRegistry, k)
-			}
-		}
-	}
-	if p, ok := storeRegistry[key]; ok {
-		if st := p.Value(); st != nil {
-			return st
-		}
+	if st, ok := storeRegistry[key]; ok {
+		return st
 	}
 	st := &sharedStore{}
-	storeRegistry[key] = weak.Make(st)
+	storeRegistry[key] = st
 	return st
 }
 

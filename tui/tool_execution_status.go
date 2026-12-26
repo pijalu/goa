@@ -340,13 +340,25 @@ func formatLSPArgsMap(m map[string]any) string {
 		return fmt.Sprintf("%s %q", op, query)
 	}
 	target := path
-	if line, char := jsonIntField(m, "line"), jsonIntField(m, "character"); line != "" && char != "" {
-		target = fmt.Sprintf("%s:%s:%s", path, bumpIndex(line), bumpIndex(char))
+	if line, char := jsonIndexPlusOne(m, "line"), jsonIndexPlusOne(m, "character"); line != "" && char != "" {
+		target = path + ":" + line + ":" + char
 	}
 	if newName != "" {
 		target += " → " + newName
 	}
 	return strings.TrimSpace(op + " " + target)
+}
+
+// jsonIndexPlusOne returns the 1-indexed display string for an LSP line or
+// character field. Integral JSON numbers bump directly with strconv.Itoa so
+// callers avoid a float -> Sprintf string -> Atoi -> Itoa roundtrip and fmt's
+// sync.Pool-backed formatter allocations; all other field shapes keep
+// bumpIndex(jsonIntField(...)) semantics.
+func jsonIndexPlusOne(m map[string]any, field string) string {
+	if v, ok := m[field].(float64); ok && v == float64(int(v)) {
+		return strconv.Itoa(int(v) + 1)
+	}
+	return bumpIndex(jsonIntField(m, field))
 }
 
 // bumpIndex converts a 0-indexed LSP line/character string to its 1-indexed

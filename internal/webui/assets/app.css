@@ -131,11 +131,15 @@ body[data-plane="blocks"] .grid {
   padding-top: 0;
 }
 
-/* Overlay fallback: an input-capturing overlay owns the screen; #blocks
-   hides and #grid grows back to the whole screen (still bottom-anchored, so
-   it reads like the terminal the cells plane draws). */
-body[data-plane="blocks"] .screen.overlay-mode #blocks { display: none; }
+/* Overlay fallback: an input-capturing overlay owns the live screen; #grid
+   grows back to the whole screen in normal flow after #blocks. #blocks stays
+   in flow above #grid and #grid is position:relative (not sticky) so wheel /
+   scrollbar scrolling moves past #grid into the conversation history. Hiding
+   #blocks left nothing above the viewport-sized #grid to scroll (maxScroll 0);
+   leaving #grid sticky at near-viewport height would pin it over the history.
+   position:relative keeps #grid a containing block for the absolute #caret. */
 body[data-plane="blocks"] .screen.overlay-mode .grid {
+  position: relative;
   height: auto;
   margin-top: auto;
 }
