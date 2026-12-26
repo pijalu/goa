@@ -169,6 +169,17 @@ type Compositor struct {
 	bandPrevValid     bool
 	bandCursorScreenR int
 	bandCursorCol     int
+	// bandWinRows / bandWinValid / bandWinW / bandWinH track the physical screen
+	// baseline painted by renderBlocksBandWindow (bottom band window + blanked
+	// rows above it on blocks-only terminals). writeFrame and the direct
+	// terminal.Write paths invalidate bandWinValid so no other paint or clear
+	// can leave it describing rows the terminal no longer shows.
+	bandWinRows    []string
+	bandWinW       int
+	bandWinH       int
+	bandWinValid   bool
+	bandWinCursorR int
+	bandWinCursorC int
 	// lastFullBatchPreviewNanos records when renderBatchPreview last painted a
 	// full window on a plain PTY terminal (guarded by mu). Intervening preview
 	// frames paint only the chrome band to keep live echo responsive without
@@ -195,6 +206,7 @@ func (c *Compositor) writeFrame(buf *strings.Builder) (int, error) {
 	if c.sgr != nil {
 		out = c.sgr.Filter(out)
 	}
+	c.bandWinValid = false
 	return c.terminal.Write([]byte(out))
 }
 
@@ -344,6 +356,7 @@ func (c *Compositor) InitialClear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.bandPrevValid = false
+	c.bandWinValid = false
 	c.terminal.Write([]byte("\x1b[?2026h\x1b[2J\x1b[H\x1b[3J\x1b[?2026l"))
 }
 
@@ -465,6 +478,7 @@ func (c *Compositor) Restore() {
 		buf.WriteString(fmt.Sprintf("\x1b[%d;1H", bottom))
 	}
 	buf.WriteString("\r\n")
+	c.bandWinValid = false
 	c.terminal.Write([]byte(buf.String()))
 	c.terminal.ShowCursor()
 	if c.tracer != nil {

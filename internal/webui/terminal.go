@@ -146,33 +146,11 @@ func (v *VirtualTerminal) ObserveScene(scene *tui.Scene) {
 		Width:   scene.BlockWidth,
 	}
 	if !view.Overlay {
-		view.BandExtra = bandExtra(scene, view.Chrome)
+		view.BandExtra = scene.BlocksBandExtra()
 	}
 	v.blocksMu.Lock()
 	v.observed = view
 	v.blocksMu.Unlock()
-}
-
-// bandExtra reports how far non-capturing overlays reach above the chrome
-// band. Only overlays seated on the band (the autocomplete popup, whose
-// bottom touches the band's top) extend it; a floating passive overlay is
-// not part of the band.
-func bandExtra(scene *tui.Scene, chrome int) int {
-	bandTop := scene.TerminalH - chrome
-	extra := 0
-	for i := range scene.Layers {
-		l := &scene.Layers[i]
-		if l.Kind != tui.LayerOverlay || l.CapturesInput {
-			continue
-		}
-		if l.Rect.Y+l.Rect.H < bandTop {
-			continue
-		}
-		if reach := bandTop - l.Rect.Y; reach > extra {
-			extra = reach
-		}
-	}
-	return extra
 }
 
 // SetPlane selects the DEFAULT plane for clients that attach without naming
@@ -230,7 +208,7 @@ func (v *VirtualTerminal) ObservePreviewScene(scene *tui.Scene) {
 	view.Width = scene.BlockWidth
 	view.BandExtra = 0
 	if !view.Overlay {
-		view.BandExtra = bandExtra(scene, view.Chrome)
+		view.BandExtra = scene.BlocksBandExtra()
 	}
 	v.observed = view
 }

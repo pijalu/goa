@@ -128,5 +128,6 @@ func (c *Compositor) replayFinish() {
 	c.resetScrollRegion(&buf)
 	buf.WriteString("\x1b[1;1H")
 	buf.WriteString("\x1b[?2026l")
+	c.bandWinValid = false
 	_, _ = c.terminal.Write([]byte(buf.String()))
 }
