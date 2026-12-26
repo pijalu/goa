@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -551,12 +552,29 @@ func TestErrorCode(t *testing.T) {
 }
 
 func TestHTTPErrorRecordsCode(t *testing.T) {
-	imgErr := httpError("p", 429, []byte(`{"error":{"code":"insufficient_quota","message":"spent"}}`))
-	if imgErr.Code != "insufficient_quota" {
-		t.Fatalf("Code = %q", imgErr.Code)
+	cases := []struct {
+		name     string
+		status   int
+		code     string
+		wantKind schema.ImageErrorKind
+	}{
+		{"quota code overrides 429 status default", 429, "insufficient_quota", schema.ImageErrorInsufficientQuota},
+		{"quota code overrides 400 status default", 400, "insufficient_quota", schema.ImageErrorInsufficientQuota},
+		{"non-quota code keeps 429 status default rate_limit", 429, "rate_limit_exceeded", schema.ImageErrorRateLimit},
+		{"non-quota code keeps 400 status default invalid_request", 400, "invalid_request_error", schema.ImageErrorInvalidRequest},
+		{"missing code keeps 429 status default rate_limit", 429, "", schema.ImageErrorRateLimit},
 	}
-	if imgErr.Kind != schema.ImageErrorRateLimit {
-		t.Fatalf("kind = %q, want the status default rate_limit", imgErr.Kind)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"error":{"code":%q,"message":"spent"}}`, tc.code)
+			imgErr := httpError("p", tc.status, []byte(body))
+			if imgErr.Code != tc.code {
+				t.Fatalf("Code = %q, want %q recorded verbatim", imgErr.Code, tc.code)
+			}
+			if imgErr.Kind != tc.wantKind {
+				t.Fatalf("kind = %q, want %q", imgErr.Kind, tc.wantKind)
+			}
+		})
 	}
 }
 

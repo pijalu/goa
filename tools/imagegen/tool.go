@@ -52,6 +52,10 @@ type Environment struct {
 	// BashJail reports whether the bash tool is jailed. An unset
 	// tools.image_generation.jail inherits it (§5.1).
 	BashJail func() bool
+	// Exhaustion holds session-scoped quota-exhausted provider marks shared
+	// across Tool instances serving the same session. NewTool allocates a
+	// private tracker when nil.
+	Exhaustion *ExhaustionTracker
 }
 
 // config returns the live config, or nil when the app has not wired one.
@@ -97,7 +101,12 @@ type Tool struct {
 // NewTool builds the tool over an environment. BaseTool supplies the default
 // IsRetryable=false, which is the at-most-once billing rule rather than a
 // convenience: a retried image request is billed twice (§7.7).
-func NewTool(env Environment) *Tool { return &Tool{env: env} }
+func NewTool(env Environment) *Tool {
+	if env.Exhaustion == nil {
+		env.Exhaustion = NewExhaustionTracker()
+	}
+	return &Tool{env: env}
+}
 
 // Deferred withholds the schema from the request's tool array: an image call
 // is rare, and the schema is one of the larger ones, so the model reaches it
@@ -225,11 +234,12 @@ func (t *Tool) ExecuteContextWithResult(ctx context.Context, input string) (agen
 // call is one fully validated request: everything resolved before the first paid
 // byte, so a bad path or option never costs money (§9 steps 4–5).
 type call struct {
-	params  params
-	ref     schema.ImageModelRef
-	request schema.ImageRequest
-	plan    plan
-	jail    layout
+	params           params
+	ref              schema.ImageModelRef
+	request          schema.ImageRequest
+	plan             plan
+	jail             layout
+	skippedProviders []string
 }
 
 // prepare resolves the model, the destinations and the inputs (§9 steps 2–5).
@@ -337,8 +347,9 @@ func (t *Tool) layout(cfg *config.Config, p params) layout {
 // happened: the prompt or the request is the problem, or the host may already
 // have served the call and another model would bill the same image twice.
 func (t *Tool) run(ctx context.Context, cfg *config.Config, p params, refs []schema.ImageModelRef) (agentic.ToolResult, error) {
+	sid, activeRefs, skipped := t.sessionCandidates(refs)
 	walked := attempts{}
-	for _, ref := range refs {
+	for _, ref := range activeRefs {
 		c, prepErr := t.prepareRef(cfg, p, ref)
 		if prepErr != nil {
 			if walked.empty() {
@@ -349,14 +360,16 @@ func (t *Tool) run(ctx context.Context, cfg *config.Config, p params, refs []sch
 		}
 		response, attemptErr := t.attempt(ctx, cfg, c)
 		if attemptErr == nil {
+			c.skippedProviders = skipped
 			return t.finish(c, response, walked.refused)
 		}
 		if !schema.ImageErrorKind(attemptErr.Type).FallbackEligible() {
 			return failed(attemptErr)
 		}
+		t.markQuotaExhausted(sid, ref.Provider, attemptErr)
 		walked.add(ref, attemptErr)
 	}
-	return failed(walked.exhausted())
+	return failed(withSkippedProviders(walked.exhausted(), skipped))
 }
 
 // attempt performs the paid call for one prepared model (§9 steps 6–7): the

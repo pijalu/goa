@@ -36,6 +36,7 @@ import (
 	"github.com/pijalu/goa/tools"
 	"github.com/pijalu/goa/tools/ask"
 	goaltools "github.com/pijalu/goa/tools/goal"
+	"github.com/pijalu/goa/tools/imagegen"
 	"github.com/pijalu/goa/tui"
 	"github.com/pijalu/goa/tui/agentctx"
 	bgpanel "github.com/pijalu/goa/tui/background"
@@ -68,11 +69,15 @@ type subsystems struct {
 	docEngine         *core.DocEngine
 	modeRegistry      *core.ModeRegistry
 	toolRegistry      *tools.ToolRegistry
-	ptyMgr            *internal.PTYManager
-	pipelineRunner    *multiagent.PipelineRunner
-	foregroundOrch    *multiagent.ForegroundOrchestrator
-	workflowReg       *multiagent.WorkflowRegistry
-	agentPool         *multiagent.AgentPool
+	// imageGenExhaustion is the lazy singleton of session quota-exhausted
+	// provider marks shared by every generate_image Tool instance.
+	imageGenExhaustionMu sync.Mutex
+	imageGenExhaustion   *imagegen.ExhaustionTracker
+	ptyMgr               *internal.PTYManager
+	pipelineRunner       *multiagent.PipelineRunner
+	foregroundOrch       *multiagent.ForegroundOrchestrator
+	workflowReg          *multiagent.WorkflowRegistry
+	agentPool            *multiagent.AgentPool
 	// reconfigurePoolRoles re-applies live multi_agent and thinking_levels role
 	// settings onto agentPool's managed roles. Rebuilt with the subsystems; nil-safe.
 	reconfigurePoolRoles func(*config.Config)
