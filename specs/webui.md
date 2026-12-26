@@ -4,6 +4,7 @@
 **Branch:** `feature/webui`
 **Author:** Pierre Poissinger (spec drafted with agent assistance)
 **Date:** 2026-10-02
+**Related:** [webui-openwebui-ui.md](webui-openwebui-ui.md) — optional Open WebUI-styled native chat surface (`chat` plane; default remains `blocks`).
 
 ---
 
