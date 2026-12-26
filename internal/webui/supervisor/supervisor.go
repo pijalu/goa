@@ -283,8 +283,23 @@ func (s *Supervisor) Handler() http.Handler {
 	mux.HandleFunc("POST /connect", s.handleConnect)
 	mux.HandleFunc("GET /sessions", s.handleSessions)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	// Shared static assets (app.css, app.js, and later chat assets) are served
+	// directly by the supervisor: browsers request /assets/app.js without a
+	// session id, so routing them to handleProxy 404'd every stylesheet and
+	// script on proxied session pages.
+	mux.Handle("GET /assets/{name}", webui.SharedAssetHandler())
+	// Token-auth login form (LoginPath is "" for Basic/none auth, and LoginGet/
+	// LoginPost are nil then — only register non-nil handlers on ServeMux).
+	if lp := s.guard.LoginPath(); lp != "" {
+		if h := s.guard.LoginGet(); h != nil {
+			mux.Handle("GET "+lp, h)
+		}
+		if h := s.guard.LoginPost(); h != nil {
+			mux.Handle("POST "+lp, h)
+		}
+	}
 	// Everything else belongs to a child session: /s/<id>…, /ws?s=<id>,
-	// /events, /input, /key, /resize, /upload, /assets. The proxy resolves
+	// /events, /input, /key, /resize, /upload. The proxy resolves
 	// the session id and 404s when no child claims it.
 	mux.HandleFunc("/", s.handleProxy)
 	return s.guard.Wrap(mux)

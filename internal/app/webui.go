@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -112,6 +113,9 @@ func maybeRunSupervisor(opts RuntimeOptions) bool {
 // authenticated surface: the session index, the connect-by-path handshake
 // (goa attach --path, the browser's open form), and a reverse proxy.
 func runSupervisorServer(opts RuntimeOptions) {
+	if err := opts.Validate(); err != nil {
+		fatalExitf("Error: %v\n", err)
+	}
 	ctx, releaseSignals := shutdownSignals()
 	defer releaseSignals()
 	authCfg, err := webuiAuthConfig(opts)
@@ -128,6 +132,7 @@ func runSupervisorServer(opts RuntimeOptions) {
 		InsecureNoAuth: opts.InsecureNoAuth,
 		MaxSessions:    opts.ServerMaxSessions,
 		IdleTimeout:    idleTimeoutFor(opts),
+		ServerArgs:     supervisorServerArgs(opts),
 		Log:            log.New(os.Stderr, "", 0),
 	})
 	if err != nil {
@@ -136,6 +141,25 @@ func runSupervisorServer(opts RuntimeOptions) {
 	if err := sup.ListenAndServe(ctx); err != nil {
 		fatalExitf("Error: %v\n", err)
 	}
+}
+
+// supervisorServerArgs builds the extra CLI flags every child `goa server`
+// process receives from the supervisor. Forwards --server-cells (when set
+// without an explicit UI), --server-ui, and --server-read-only so multi-project
+// child sessions run with the UI mode and read-only policy the operator asked
+// the supervisor for.
+func supervisorServerArgs(opts RuntimeOptions) []string {
+	var args []string
+	ui := strings.ToLower(strings.TrimSpace(opts.ServerUI))
+	if ui != "" {
+		args = append(args, "--server-ui", ui)
+	} else if opts.ServerCells {
+		args = append(args, "--server-cells")
+	}
+	if opts.ServerReadOnly {
+		args = append(args, "--server-read-only")
+	}
+	return args
 }
 
 // idleTimeoutFor maps the flag onto the supervisor's policy: 0 keeps the

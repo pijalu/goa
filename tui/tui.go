@@ -117,6 +117,18 @@ type TUI struct {
 	loopsRunning  atomic.Bool
 	loopGoroutine atomic.Uint64 // commandLoop's goroutine ID; lets ApplySync detect re-entrancy
 
+	// Lazy actor/render loop startup bookkeeping. loopsMu serializes channel
+	// init and commandLoop launch; renderMu serializes terminal/render-loop
+	// start flags. renderStartOnce guarantees renderLoop/listenResize launch
+	// at most once per engine lifetime.
+	loopsMu           sync.Mutex
+	loopsInited       bool
+	cmdLoopStarted    bool
+	renderMu          sync.Mutex
+	renderStartOnce   sync.Once
+	terminalStarted   bool
+	renderLoopStarted bool
+
 	// Priority input inbox: terminal input callbacks enqueue here instead of
 	// the bounded command FIFO so a full t.cmds never blocks the terminal
 	// reader, and commandLoop drains queued keys before non-input commands.
@@ -537,10 +549,15 @@ func (t *TUI) hideOverlaysMatching(match func(OverlayOptions) bool) {
 // (production). Tests call Start() only, so they stay single-goroutine and
 // can mutate components directly without locks (single-ownership via commandLoop).
 func (t *TUI) Start() error {
-	t.done = make(chan struct{})
+	if !t.loopsRunning.Load() {
+		t.done = make(chan struct{})
+	}
 	t.started.Store(true)
 
 	t.terminal.Start(func(data string) { t.enqueueInput(func() { t.handleKey(data) }) }, func() { t.RequestRender() })
+	t.renderMu.Lock()
+	t.terminalStarted = true
+	t.renderMu.Unlock()
 	t.terminal.HideCursor()
 
 	w, h := t.terminal.Size()
@@ -573,8 +590,17 @@ func (t *TUI) Start() error {
 // first and using CompareAndSwap, the happens-before chain guarantees Apply
 // always sees a fully-initialized engine when it observes loopsRunning=true.
 func (t *TUI) RunLoops() {
-	if t.loopsRunning.Load() {
-		return // already running
+	t.ensureCommandLoop()
+	t.startRenderLoops()
+}
+
+// initLoops initializes actor channels and publishes loopsRunning=true only
+// after every channel is ready. Safe to call multiple times / concurrently.
+func (t *TUI) initLoops() {
+	t.loopsMu.Lock()
+	defer t.loopsMu.Unlock()
+	if t.loopsInited {
+		return
 	}
 	t.cmds = make(chan func(), 256)
 	t.snapReq = make(chan chan<- *Scene)
@@ -583,13 +609,90 @@ func (t *TUI) RunLoops() {
 		t.inputWake = make(chan struct{}, 1)
 	}
 	t.inputMu.Unlock()
+	t.loopsInited = true
+	t.loopsRunning.Store(true)
+}
 
-	if !t.loopsRunning.CompareAndSwap(false, true) {
-		return // another caller won the race
+func (t *TUI) ensureCommandLoop() {
+	t.initLoops()
+	t.loopsMu.Lock()
+	if t.cmdLoopStarted {
+		t.loopsMu.Unlock()
+		return
 	}
+	t.cmdLoopStarted = true
+	t.loopsMu.Unlock()
 	go t.commandLoop()
-	go t.renderLoop()
-	go t.listenResize()
+}
+
+// RunCommandLoop starts only the command-loop actor, without renderLoop or
+// resize listening, for native chat surfaces that never render a CellGrid.
+// Safe to call once or repeatedly; subsequent calls are no-ops.
+func (t *TUI) RunCommandLoop() {
+	t.ensureCommandLoop()
+}
+
+// startRenderLoops launches renderLoop and listenResize at most once.
+func (t *TUI) startRenderLoops() {
+	t.renderStartOnce.Do(func() {
+		t.renderMu.Lock()
+		t.renderLoopStarted = true
+		t.renderMu.Unlock()
+		go t.renderLoop()
+		go t.listenResize()
+	})
+}
+
+// EnsureRenderLoop starts terminal rendering (if Start was skipped),
+// renderLoop, and listenResize on first call, and runs one initial frame on
+// commandLoop before returning. Subsequent calls are no-ops beyond that
+// initial frame sync. Safe to call from commandLoop or any other goroutine.
+func (t *TUI) EnsureRenderLoop() {
+	if t.stopped.Load() {
+		return
+	}
+	if t.OnCommandLoop() {
+		t.ensureRenderLoopOnLoop()
+		return
+	}
+	if !t.loopsRunning.Load() {
+		t.RunCommandLoop()
+	}
+	t.ApplySync(func() { t.ensureRenderLoopOnLoop() })
+}
+
+func (t *TUI) ensureRenderLoopOnLoop() {
+	if t.stopped.Load() {
+		return
+	}
+	t.ensureTerminalStartedOnLoop()
+	t.startRenderLoops()
+	// ApplySync runs inline when already on commandLoop (no self-deadlock).
+	t.RenderNow()
+}
+
+// ensureTerminalStartedOnLoop performs the terminal/compositor half of
+// Start() without resetting t.done (commandLoop may already select on it).
+func (t *TUI) ensureTerminalStartedOnLoop() {
+	t.renderMu.Lock()
+	defer t.renderMu.Unlock()
+	alreadyStarted := t.terminalStarted
+	if !t.terminalStarted {
+		t.terminal.Start(func(data string) { t.enqueueInput(func() { t.handleKey(data) }) }, func() { t.RequestRender() })
+		t.terminalStarted = true
+	}
+	t.terminal.HideCursor()
+	w, h := t.terminal.Size()
+	t.termW.Store(int64(w))
+	t.termH.Store(int64(h))
+	if cv := t.findChatViewport(); cv != nil {
+		cv.SetScrollbackResyncRequest(t.compositor.RequestScrollbackResync)
+		cv.onTrimCommittedRows = t.compositor.DropCommittedRows
+	}
+	if !alreadyStarted {
+		t.compositor.InitialClear()
+	}
+	t.started.Store(true)
 }
 
 // LoopsRunning reports whether the Actor-model command/render loops are active.
@@ -876,7 +979,10 @@ func (t *TUI) Apply(cmd func()) {
 		cmd()
 		return
 	}
-	t.cmds <- cmd
+	select {
+	case t.cmds <- cmd:
+	case <-t.done:
+	}
 }
 
 // ApplySync submits a Command to the commandLoop and blocks until the loop has
@@ -899,11 +1005,18 @@ func (t *TUI) ApplySync(cmd func()) {
 		return
 	}
 	done := make(chan struct{})
-	t.cmds <- func() {
+	select {
+	case t.cmds <- func() {
 		cmd()
 		close(done)
+	}:
+	case <-t.done:
+		return
 	}
-	<-done
+	select {
+	case <-done:
+	case <-t.done:
+	}
 }
 
 // RequestRender marks the next fixed-ticker frame dirty. Safe from any

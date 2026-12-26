@@ -114,17 +114,24 @@ func (t *TUI) ShowSelectorLoading(title, loadingLabel string) (*Selector, <-chan
 }
 
 func (t *TUI) showSelector(title string, items []SelectorItem, currentValue string) (*Selector, <-chan string) {
+	sel, result, _ := t.showSelectorOverlay(title, items, currentValue)
+	return sel, result
+}
+
+// showSelectorOverlay shows the selector overlay and reports ok=false when
+// the terminal is too small (termH < 4) and the selector was not overlaid.
+func (t *TUI) showSelectorOverlay(title string, items []SelectorItem, currentValue string) (*Selector, <-chan string, bool) {
 	result := make(chan string, 1)
 	sel := NewSelector(title, items, currentValue, result)
 	sel.SetTUI(t)
 	_, termH := t.terminal.Size()
 	if termH < 4 {
 		// Terminal too small for overlay — render inline instead
-		result := make(chan string, 1)
+		inlineResult := make(chan string, 1)
 		go func() {
-			result <- ""
+			inlineResult <- ""
 		}()
-		return sel, result
+		return sel, inlineResult, false
 	}
 	h := len(items) + 4
 	if h > termH {
@@ -138,7 +145,25 @@ func (t *TUI) showSelector(title string, items []SelectorItem, currentValue stri
 	// activeSelector is maintained by addOverlayLocked/hideOverlay on the
 	// commandLoop so programmatic hides and stacked selectors stay coherent.
 	sel.SetDone(func() { handle.Hide() })
-	return sel, result
+	return sel, result, true
+}
+
+// ShowSelectorWithHandle displays a selector with keymap, sticky mode, and a
+// synchronous emit hook, returning the live selector and whether it was
+// actually overlaid. When the terminal is too small (ok == false), no hook is
+// attached and nil, false is returned so callers can delegate to another
+// surface without risking an automatic cancel.
+func (t *TUI) ShowSelectorWithHandle(title string, items []SelectorItem, current string, keys SelectorKeymap, sticky bool, onEmit func(value string, closes bool)) (*Selector, bool) {
+	sel, _, ok := t.showSelectorOverlay(title, items, current)
+	if !ok || sel == nil {
+		return nil, false
+	}
+	sel.SetKeymap(keys)
+	if sticky {
+		sel.SetSticky(true)
+	}
+	sel.SetEmitHook(onEmit)
+	return sel, true
 }
 
 // ActiveSelector returns the selector overlay currently on screen (nil when

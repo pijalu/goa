@@ -324,6 +324,42 @@ func (t *TUI) RegisterPluginHotkey(keyName string, handler func()) {
 	t.pluginHotkeys = append(t.pluginHotkeys, pluginHotkey{keyName: keyName, handler: handler})
 }
 
+// PluginHotkeyNames returns the canonical key names of all registered plugin
+// hotkeys that have a non-nil handler, in registration order. The returned
+// slice is always non-nil and owned by the caller.
+func (t *TUI) PluginHotkeyNames() []string {
+	t.pluginHotkeysMu.RLock()
+	defer t.pluginHotkeysMu.RUnlock()
+	out := make([]string, 0, len(t.pluginHotkeys))
+	for _, hk := range t.pluginHotkeys {
+		if hk.handler != nil {
+			out = append(out, hk.keyName)
+		}
+	}
+	return out
+}
+
+// InvokePluginHotkey invokes the plugin hotkey registered under the exact
+// canonical keyName (literal match — never key-alias matching). Returns false
+// when no such key (or a nil handler) exists. The lock is released before the
+// handler runs so handlers may freely register/unregister hotkeys.
+func (t *TUI) InvokePluginHotkey(keyName string) bool {
+	t.pluginHotkeysMu.RLock()
+	var fn func()
+	for _, hk := range t.pluginHotkeys {
+		if hk.keyName == keyName {
+			fn = hk.handler
+			break
+		}
+	}
+	t.pluginHotkeysMu.RUnlock()
+	if fn == nil {
+		return false
+	}
+	fn()
+	return true
+}
+
 // appShortcut is one application-level keybinding: a set of accepted key names
 // (plus the macOS Option-alias form) and the callback it resolves to.
 type appShortcut struct {

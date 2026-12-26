@@ -87,6 +87,11 @@ type ToolExecutionComponent struct {
 	toolName string
 	toolArgs string
 	args     map[string]any
+	// toolCallID identifies the logical provider tool call this widget
+	// renders (set by tooltracker on registration / late-id adoption).
+	toolCallID  string
+	exitCode    int
+	hasExitCode bool
 	// lastArgsJSON records the last successfully parsed complete JSON passed to
 	// SetArgsJSON so duplicate finalizations with identical input are no-ops.
 	// Cleared by SetArgsPartial and SetArgs.

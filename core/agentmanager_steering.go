@@ -45,6 +45,23 @@ func (am *AgentManager) SteeringQueue() *SteeringQueue {
 	return am.steering
 }
 
+// SteerNow delivers text into the running turn's steering queue at the front
+// of pending entries. Returns false without enqueuing when the agent is not
+// busy (caller should start a normal new turn instead). Lock order is
+// strictly sequential: am.mu is released by IsBusy/SteeringQueue before
+// sq.mu is acquired in PrependTagged.
+func (am *AgentManager) SteerNow(text string, meta map[string]string) bool {
+	if !am.IsBusy() {
+		return false
+	}
+	sq := am.SteeringQueue()
+	if sq == nil {
+		return false
+	}
+	sq.PrependTagged(text, meta)
+	return true
+}
+
 // SetSteeringQueue replaces the steering queue. Used by tests and by wiring
 // code that wants a shared queue instance.
 func (am *AgentManager) SetSteeringQueue(sq *SteeringQueue) {

@@ -87,7 +87,24 @@ func (cv *ChatViewport) AddMessage(msg *ChatMessage) {
 
 // AddUserMessage adds a user message (blue background, bright text).
 func (cv *ChatViewport) AddUserMessage(text string) {
-	cv.Append(MessageEntry{Data: MessageData{Type: ConsoleUserMessage, Text: text}, View: newUserMessage(text)})
+	cv.AddUserMessageMeta(text, nil)
+}
+
+// AddUserMessageMeta appends a user bubble with defensive-copied metadata
+// and returns its assigned entry ID. Appends even when text is empty so
+// attachment-only prompts get one user card.
+func (cv *ChatViewport) AddUserMessageMeta(text string, meta map[string]string) int {
+	var metaCopy map[string]string
+	if len(meta) > 0 {
+		metaCopy = make(map[string]string, len(meta))
+		for k, v := range meta {
+			metaCopy[k] = v
+		}
+	}
+	return cv.Append(MessageEntry{
+		Data: MessageData{Type: ConsoleUserMessage, Text: text, Meta: metaCopy},
+		View: newUserMessage(text),
+	})
 }
 
 // AddAssistantMessage adds an assistant message (markdown).

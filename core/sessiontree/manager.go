@@ -4,7 +4,10 @@
 
 package sessiontree
 
-import "sync"
+import (
+	"sort"
+	"sync"
+)
 
 // Manager wraps a Tree with concurrency-safe access and persistence.
 type Manager struct {
@@ -55,6 +58,47 @@ func (m *Manager) Clone(sourceID, parentID string) (*Node, error) {
 	}
 	_ = m.saveLocked()
 	return n, nil
+}
+
+// SnapshotNodes returns value copies of all nodes in the session tree,
+// sorted by CreatedAt ascending with ID tie-break, under m.mu read lock.
+// Never returns the live *Tree or pointers into it.
+func (m *Manager) SnapshotNodes() []Node {
+	if m == nil {
+		return []Node{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Node, 0)
+	if m.tree != nil {
+		out = make([]Node, 0, len(m.tree.nodes))
+		for _, n := range m.tree.nodes {
+			if n != nil {
+				out = append(out, *n)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	return out
+}
+
+// RootID returns the session tree's root node ID ("" when unset). Safe under
+// concurrent Fork/Clone and on nil Manager.
+func (m *Manager) RootID() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.tree == nil {
+		return ""
+	}
+	return m.tree.rootID
 }
 
 func (m *Manager) saveLocked() error {

@@ -41,6 +41,21 @@ func (cv *ChatViewport) ExportBlocks() []SceneBlock {
 	return out
 }
 
+// ExportBlocksAt exports SceneBlocks using the given logical render width
+// for raw (Type < 0) fallback rendering instead of lastRenderWidth, which may
+// never have been set on a headless engine. width <= 0 defaults to 80. Does
+// not touch the width-keyed ExportBlocks cache.
+func (cv *ChatViewport) ExportBlocksAt(width int) []SceneBlock {
+	if width <= 0 {
+		width = 80
+	}
+	out := make([]SceneBlock, 0, cv.Len())
+	cv.ForEach(func(e MessageEntry) {
+		out = append(out, sceneBlockForEntry(e, width))
+	})
+	return out
+}
+
 // exportedBlocksFresh reports whether cv.blocksSnap reflects current entry
 // model/view state. Live running tool widgets (animation duration ticks) and
 // in-progress warm passes update fields without bumping generation, so they

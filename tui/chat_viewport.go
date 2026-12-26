@@ -672,6 +672,17 @@ func (cv *ChatViewport) RemoveLast(types []ConsoleItemType) (MessageEntry, bool)
 	return MessageEntry{}, false
 }
 
+// RemoveByID removes the entry with the given ID (if present), invalidates
+// the render cache so the next frame rebuilds cleanly, and keeps nextID
+// monotonic so removed IDs are never reused.
+func (cv *ChatViewport) RemoveByID(id int) bool {
+	if !cv.Conversation.RemoveByID(id) {
+		return false
+	}
+	cv.resetRenderCaches(0)
+	return true
+}
+
 // resetRenderCaches invalidates every entry's cache and clears the frame cache.
 func (cv *ChatViewport) resetRenderCaches(width int) {
 	cv.renderCache.width = width

@@ -100,6 +100,26 @@ func (c *Conversation) RemoveLast(types []ConsoleItemType) (MessageEntry, bool) 
 	return last, true
 }
 
+// RemoveByID removes the entry with Data.ID == id and reports whether one
+// was removed. nextID is never decremented, so a removed ID is never reused
+// within this Conversation's lifetime.
+func (c *Conversation) RemoveByID(id int) bool {
+	if c == nil {
+		return false
+	}
+	for i := range c.entries {
+		if c.entries[i].Data.ID != id {
+			continue
+		}
+		copy(c.entries[i:], c.entries[i+1:])
+		last := len(c.entries) - 1
+		c.entries[last] = MessageEntry{}
+		c.entries = c.entries[:last]
+		return true
+	}
+	return false
+}
+
 // LastView returns the View of the most recent entry matching types
 // (nil/empty = any), or nil if none.
 func (c *Conversation) LastView(types []ConsoleItemType) Component {

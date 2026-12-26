@@ -159,6 +159,16 @@ func findUnclosedQuote(text string) int {
 	return -1
 }
 
+// IsTokenStart reports whether byte index idx in text begins a token (idx <= 0
+// or preceded by one of space, tab, newline, quotes, '=', '(', '['). Indices
+// past len(text) return false.
+func IsTokenStart(text string, idx int) bool {
+	if idx > len(text) {
+		return false
+	}
+	return isTokenStart(text, idx)
+}
+
 // isTokenStart returns true if the position at `idx` is the start of a token.
 // A token starts at the beginning of the text or after a delimiter.
 func isTokenStart(text string, idx int) bool {

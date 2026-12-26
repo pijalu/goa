@@ -724,6 +724,12 @@ func (s *Server) readOnlyReason() string {
 	return "viewer limit reached"
 }
 
+// ChildProxyHost is the Host header value a multi-project supervisor's
+// reverse proxy sets on requests forwarded to a child session server over its
+// Unix socket. Requests arriving with this Host are trusted to come from that
+// supervisor's proxy (which rewrites Origin checks against X-Forwarded-Host).
+const ChildProxyHost = "goa-child"
+
 // sameOrigin accepts only requests whose Origin host matches the Host header
 // (absent Origin — a native client or curl — is allowed).
 //
@@ -731,13 +737,34 @@ func (s *Server) readOnlyReason() string {
 // and Origin as "http://goa.local:8080", so comparing the origin host against
 // the raw Host header would refuse the page's own requests — the exact request
 // the check exists to allow.
+//
+// When proxied through a supervisor, Host is ChildProxyHost (the child socket's
+// logical host); in that case Origin is compared against X-Forwarded-Host,
+// which the supervisor's proxy sets to the browser-facing supervisor host.
 func sameOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return true
 	}
 	uHost := hostOf(origin)
-	return uHost != "" && strings.EqualFold(uHost, hostOnly(r.Host))
+	if uHost == "" {
+		return false
+	}
+	return strings.EqualFold(uHost, hostOnly(effectiveOriginHost(r)))
+}
+
+func effectiveOriginHost(r *http.Request) string {
+	if !strings.EqualFold(hostOnly(r.Host), ChildProxyHost) {
+		return r.Host
+	}
+	fwd := r.Header.Get("X-Forwarded-Host")
+	if i := strings.IndexByte(fwd, ','); i >= 0 {
+		fwd = fwd[:i]
+	}
+	if fwd = strings.TrimSpace(fwd); fwd != "" {
+		return fwd
+	}
+	return r.Host
 }
 
 // hostOnly strips a trailing :port from a Host header value. It works on the

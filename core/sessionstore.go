@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
@@ -407,6 +408,52 @@ func (s *SessionStore) ListSessions() ([]SessionInfo, error) {
 	})
 
 	return sessions, nil
+}
+
+// SessionMeta returns the SessionInfo for a single persisted session by its
+// stem name (without .jsonl), matching ListSessions semantics: only regular
+// files whose scan contains conversation content (hasConversation) are
+// returned. Invalid, dot, traversal, slash-containing, or control-character
+// names are rejected with (SessionInfo{}, false).
+func (s *SessionStore) SessionMeta(name string) (SessionInfo, bool) {
+	if s == nil || !validSessionMetaName(name) {
+		return SessionInfo{}, false
+	}
+	path := s.sessionFilePath(name)
+	if path == "" {
+		return SessionInfo{}, false
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return SessionInfo{}, false
+	}
+	count, tokens, firstMsg, hasConversation, hasModelTurn := s.scanSessionFile(path)
+	if !hasConversation {
+		return SessionInfo{}, false
+	}
+	return SessionInfo{
+		Name:         name,
+		Date:         info.ModTime(),
+		EventCount:   count,
+		TokenTotal:   tokens,
+		FirstMessage: firstMsg,
+		HasModelTurn: hasModelTurn,
+	}, true
+}
+
+func validSessionMetaName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) || filepath.Base(name) != name {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // PruneSessions deletes session logs whose last write is older than maxAge and
