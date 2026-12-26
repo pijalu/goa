@@ -884,7 +884,14 @@ function numMs(v) {
 // goa.sessionUsage as a markdown table.
 function renderSessionTable() {
 	var u = goa.sessionUsage ? goa.sessionUsage() : {};
+	var model = u.modelDisplay || u.model || "";
 	var lines = [];
+	if (model) {
+		lines.push("| Model | Msgs | Input | Output |");
+		lines.push("| --- | ---: | ---: | ---: |");
+		lines.push("| " + String(model).replace(/\|/g, "\\|") + " | " + (u.turns || 0) + " | " + format.tokens(u.input || 0) + " | " + format.tokens(u.output || 0) + " |");
+		return lines.join("\n");
+	}
 	lines.push("| Msgs | Input | Output |");
 	lines.push("| ---: | ---: | ---: |");
 	lines.push("| " + (u.turns || 0) + " | " + format.tokens(u.input || 0) + " | " + format.tokens(u.output || 0) + " |");
