@@ -162,11 +162,21 @@ func assertImageGenRowEditable(t *testing.T, row imageGenRow) {
 	if row.current == nil {
 		t.Errorf("row %q has no current-value accessor", row.value)
 	}
-	if len(row.choices) == 0 && row.prompt == "" {
+	if row.value == "models" || row.value == "disabled_models" {
+		assertImageGenListRowDropdown(t, row)
+	} else if len(row.choices) == 0 && row.prompt == "" {
 		t.Errorf("row %q has neither choices nor a prompt", row.value)
 	}
 	if _, ok := configSetters[row.key]; !ok {
 		t.Errorf("row %q edits %q, which has no config setter", row.value, row.key)
+	}
+}
+
+// assertImageGenListRowDropdown pins list-valued model rows to dropdown editing.
+func assertImageGenListRowDropdown(t *testing.T, row imageGenRow) {
+	t.Helper()
+	if row.prompt != "" {
+		t.Errorf("row %q must use dropdown editing, not a free-text prompt", row.value)
 	}
 }
 

@@ -6,6 +6,8 @@ package commands
 
 import (
 	"fmt"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -286,16 +288,14 @@ var imageGenRows = []imageGenRow{
 	{value: "enabled", label: "Enabled", desc: imageGenEnabledDesc},
 	{
 		value: "models", label: "Model set", desc: imageGenModelSetDesc,
-		key:    "tools.image_generation.models",
-		prompt: "Model set — comma list of provider/model (entry 0 is the default, empty = detect):",
+		key: imageGenModelsKey,
 		current: func(cfg *config.Config) string {
 			return strings.Join(cfg.Tools.ImageGeneration.Models, ", ")
 		},
 	},
 	{
 		value: "disabled_models", label: "Disabled models", desc: imageGenDisabledModelsDesc,
-		key:    "tools.image_generation.disabled_models",
-		prompt: "Disabled models — comma list of provider/model, provider/* or provider (empty = none):",
+		key: imageGenDisabledKey,
 		current: func(cfg *config.Config) string {
 			return strings.Join(cfg.Tools.ImageGeneration.DisabledModels, ", ")
 		},
@@ -458,7 +458,7 @@ func imageGenDisabledModelsDesc(ctx core.Context) string {
 	if len(patterns) == 0 {
 		return "none"
 	}
-	return strings.Join(patterns, ", ")
+	return "disabled: " + strings.Join(patterns, ", ")
 }
 
 func imageGenAutoDetectDesc(ctx core.Context) string {
@@ -641,10 +641,19 @@ func (m *configMenu) toggleImageGen() {
 	}
 }
 
-// editImageGenRow asks for the row's value — a picker when the knob is a closed
-// set, a text input otherwise — and applies it through the config setter, which
-// validates and persists it to the project layer.
+// editImageGenRow asks for the row's value — a dynamic dropdown for the model
+// set and disable lists, a picker when the knob is a closed set, a text input
+// otherwise — and applies it through the config setter, which validates and
+// persists it to the project layer.
 func (m *configMenu) editImageGenRow(row imageGenRow) {
+	switch row.value {
+	case "disabled_models":
+		m.openImageGenDisabledList(row)
+		return
+	case "models":
+		m.openImageGenModelSetList(row)
+		return
+	}
 	current := row.current(m.ctx.Config)
 	if len(row.choices) > 0 {
 		m.ctx.SelectOption(row.label+":", imageGenChoiceItems(row.choices), current, func(v string, ok bool) {
@@ -670,4 +679,376 @@ func imageGenChoiceItems(choices []string) []tui.SelectorItem {
 		out = append(out, tui.SelectorItem{Value: choice, Label: choice})
 	}
 	return out
+}
+
+// Dynamic dropdown editing for the two list-valued image generation knobs
+// (models and disabled_models). Selecting a provider/model toggle updates its
+// canonical pattern in disabled_models and reopens the dropdown so several
+// toggles can be made in one visit; Escape returns to the Image generation page.
+const (
+	imageGenModelsKey           = "tools.image_generation.models"
+	imageGenDisabledKey         = "tools.image_generation.disabled_models"
+	imageGenEnableAllValue      = "__enable_all__"
+	imageGenAutoDetectModelsVal = "__auto_detect_models__"
+	imageGenTogglePrefix        = "toggle:"
+	imageGenModelSetPrefix      = "model:"
+)
+
+func (m *configMenu) openImageGenDisabledList(row imageGenRow) {
+	cfg := m.ctx.Config
+	items := imageGenDisabledToggleItems(cfg, imageGenConfigCredentials(cfg), imageGenDisabledPatterns(cfg))
+	m.ctx.SelectOption("Enable / disable providers and models", items, "", func(v string, ok bool) {
+		m.handleDisabledToggleChoice(row, v, ok)
+	})
+}
+
+func (m *configMenu) handleDisabledToggleChoice(row imageGenRow, v string, ok bool) {
+	if !ok {
+		m.settingImageGen()
+		return
+	}
+	if v == imageGenEnableAllValue {
+		m.applySet(imageGenDisabledKey, "")
+		m.openImageGenDisabledList(row)
+		return
+	}
+	raw, found := strings.CutPrefix(v, imageGenTogglePrefix)
+	if !found {
+		m.openImageGenDisabledList(row)
+		return
+	}
+	m.toggleImageGenDisabledAndReopen(row, raw)
+}
+
+func (m *configMenu) toggleImageGenDisabledAndReopen(row imageGenRow, raw string) {
+	canonical, valid := canonicalDisablePatternString(raw)
+	if !valid {
+		m.flash(fmt.Sprintf("Invalid image disable pattern %q", raw))
+		m.openImageGenDisabledList(row)
+		return
+	}
+	next := toggleImageGenDisabledPattern(imageGenDisabledPatterns(m.ctx.Config), canonical)
+	m.applySet(imageGenDisabledKey, strings.Join(next, ", "))
+	m.openImageGenDisabledList(row)
+}
+
+func (m *configMenu) openImageGenModelSetList(row imageGenRow) {
+	cfg := m.ctx.Config
+	items := imageGenModelSetDropdownItems(cfg, imageGenConfigCredentials(cfg))
+	m.ctx.SelectOption("Model set — select provider/model or auto-detect", items, "", func(v string, ok bool) {
+		m.handleModelSetChoice(row, v, ok)
+	})
+}
+
+func (m *configMenu) handleModelSetChoice(row imageGenRow, v string, ok bool) {
+	if !ok {
+		m.settingImageGen()
+		return
+	}
+	if v == imageGenAutoDetectModelsVal {
+		m.applySet(imageGenModelsKey, "")
+		m.settingImageGen()
+		return
+	}
+	chosen, found := strings.CutPrefix(v, imageGenModelSetPrefix)
+	if !found {
+		m.openImageGenModelSetList(row)
+		return
+	}
+	if _, err := images.ParseModelRef(chosen); err != nil {
+		m.flash(fmt.Sprintf("Invalid image model reference %q", chosen))
+		m.openImageGenModelSetList(row)
+		return
+	}
+	m.applySet(imageGenModelsKey, chosen)
+	m.settingImageGen()
+}
+
+func imageGenDisabledPatterns(cfg *config.Config) []string {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.Tools.ImageGeneration.DisabledModels
+}
+
+// canonicalDisablePatternString normalizes a disable pattern to its canonical
+// config spelling: bare "provider" for a whole provider ("provider/*" folds to
+// the same form), "provider/model" for one model.
+func canonicalDisablePatternString(raw string) (string, bool) {
+	p, err := images.ParseDisablePattern(raw)
+	if err != nil {
+		return "", false
+	}
+	if p.Model == "" {
+		return p.Provider, true
+	}
+	return p.Provider + "/" + p.Model, true
+}
+
+// toggleImageGenDisabledPattern toggles canonical membership in the pattern
+// list: matching canonical entries are removed, otherwise target is appended.
+// Unparseable fragments and duplicates are dropped so the result always
+// validates through images.ParseDisablePatterns.
+func toggleImageGenDisabledPattern(existing []string, canonical string) []string {
+	target, ok := canonicalDisablePatternString(canonical)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(existing)+1)
+	found := false
+	for _, entry := range existing {
+		c, valid := canonicalDisablePatternString(entry)
+		if !valid {
+			continue
+		}
+		if c == target {
+			found = true
+			continue
+		}
+		if !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	if !found {
+		out = append(out, target)
+	}
+	return out
+}
+
+func imageGenProviderDisabled(patterns []images.DisablePattern, provider string) bool {
+	for _, p := range patterns {
+		if p.Model == "" && strings.EqualFold(p.Provider, provider) {
+			return true
+		}
+	}
+	return false
+}
+
+func imageGenProviderToggleItem(provider string, patterns []images.DisablePattern) tui.SelectorItem {
+	state := "enabled"
+	if imageGenProviderDisabled(patterns, provider) {
+		state = "disabled"
+	}
+	return tui.SelectorItem{
+		Value:       imageGenTogglePrefix + provider,
+		Label:       "Provider " + provider + " — all models",
+		Description: "whole provider · " + state,
+	}
+}
+
+func imageGenModelToggleItem(provider, model string, patterns []images.DisablePattern) tui.SelectorItem {
+	ref := images.ModelRefSpec{Provider: provider, Model: model}
+	state := "enabled"
+	if images.AnyMatches(patterns, ref) {
+		state = "disabled"
+	}
+	return tui.SelectorItem{
+		Value:       imageGenTogglePrefix + ref.String(),
+		Label:       ref.String(),
+		Description: "model · " + state,
+	}
+}
+
+func parseDisablePatternsLenient(raw []string) []images.DisablePattern {
+	out := make([]images.DisablePattern, 0, len(raw))
+	for _, entry := range raw {
+		if p, err := images.ParseDisablePattern(entry); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// imageGenDisabledToggleItems builds the provider & model enable/disable
+// dropdown: bulk enable-all first, then per-provider whole-provider toggles and
+// per-model toggles sorted deterministically by provider and model id.
+func imageGenDisabledToggleItems(cfg *config.Config, creds imagegen.Credentials, patterns []string) []tui.SelectorItem {
+	items := []tui.SelectorItem{{
+		Value:       imageGenEnableAllValue,
+		Label:       "Enable all providers and models",
+		Description: "Clear " + imageGenDisabledKey,
+	}}
+	parsed := parseDisablePatternsLenient(patterns)
+	providers := imageGenToggleProviders(cfg)
+	models := imageGenCandidateModels(cfg, creds, providers)
+	for _, provider := range providers {
+		items = append(items, imageGenProviderToggleItem(provider, parsed))
+		for _, model := range models[provider] {
+			items = append(items, imageGenModelToggleItem(provider, model, parsed))
+		}
+	}
+	return items
+}
+
+// imageGenModelSetDropdownItems lists the explicit Auto-detect / clear entry
+// first, then candidate provider/model refs that write tools.image_generation.models.
+func imageGenModelSetDropdownItems(cfg *config.Config, creds imagegen.Credentials) []tui.SelectorItem {
+	items := []tui.SelectorItem{{
+		Value:       imageGenAutoDetectModelsVal,
+		Label:       "Auto-detect image models (clear model set)",
+		Description: "Clear " + imageGenModelsKey + " to use provider auto-detection",
+	}}
+	providers := imageGenToggleProviders(cfg)
+	byProvider := imageGenCandidateModels(cfg, creds, providers)
+	for _, provider := range providers {
+		for _, model := range byProvider[provider] {
+			if item, ok := imageGenModelSetItem(provider + "/" + model); ok {
+				items = append(items, item)
+			}
+		}
+	}
+	return items
+}
+
+func imageGenModelSetItem(ref string) (tui.SelectorItem, bool) {
+	if _, err := images.ParseModelRef(ref); err != nil {
+		return tui.SelectorItem{}, false
+	}
+	return tui.SelectorItem{
+		Value:       imageGenModelSetPrefix + ref,
+		Label:       ref,
+		Description: "Set model set to this model (entry 0 default)",
+	}, true
+}
+
+// imageGenToggleProviders is the sorted union of image-capable providers and
+// providers referenced by models or disabled_models (invalid fragments skipped).
+func imageGenToggleProviders(cfg *config.Config) []string {
+	if cfg == nil {
+		return nil
+	}
+	set := map[string]bool{}
+	for _, id := range imagegen.ImageCapableProviders(cfg) {
+		if id != "" {
+			set[id] = true
+		}
+	}
+	addModelRefProviders(set, cfg.Tools.ImageGeneration.Models)
+	for _, p := range parseDisablePatternsLenient(cfg.Tools.ImageGeneration.DisabledModels) {
+		if p.Provider != "" {
+			set[p.Provider] = true
+		}
+	}
+	return sortedStringSetKeys(set)
+}
+
+func addModelRefProviders(set map[string]bool, raw []string) {
+	for _, entry := range raw {
+		if ref, err := images.ParseModelRef(entry); err == nil && ref.Provider != "" {
+			set[ref.Provider] = true
+		}
+	}
+}
+
+func sortedStringSetKeys(set map[string]bool) []string {
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// imageGenCandidateModels returns sorted model ids per listed provider, merged
+// from explicit models, cfg.Models, disable patterns naming a model, static
+// route defaults, and imagegen.Evaluate's resolved set.
+func imageGenCandidateModels(cfg *config.Config, creds imagegen.Credentials, providers []string) map[string][]string {
+	sets := make(map[string]map[string]bool, len(providers))
+	for _, p := range providers {
+		sets[p] = map[string]bool{}
+	}
+	addExplicitModelCandidates(sets, cfg)
+	addDisabledModelCandidates(sets, cfg)
+	addConfiguredModelCandidates(sets, cfg)
+	addRouteDefaultCandidates(sets, cfg)
+	addEvaluatedModelCandidates(sets, cfg, creds)
+	out := make(map[string][]string, len(providers))
+	for _, p := range providers {
+		out[p] = sortedStringSetKeys(sets[p])
+	}
+	return out
+}
+
+func addExplicitModelCandidates(sets map[string]map[string]bool, cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	for _, entry := range cfg.Tools.ImageGeneration.Models {
+		if ref, err := images.ParseModelRef(entry); err == nil {
+			if set, ok := sets[ref.Provider]; ok && ref.Model != "" {
+				set[ref.Model] = true
+			}
+		}
+	}
+}
+
+func addDisabledModelCandidates(sets map[string]map[string]bool, cfg *config.Config) {
+	for _, p := range parseDisablePatternsLenient(imageGenDisabledPatterns(cfg)) {
+		if set, ok := sets[p.Provider]; ok && p.Model != "" {
+			set[p.Model] = true
+		}
+	}
+}
+
+func addConfiguredModelCandidates(sets map[string]map[string]bool, cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	for _, model := range cfg.Models {
+		if set, ok := sets[model.ProviderID]; ok {
+			if id := strings.TrimSpace(model.ID); id != "" {
+				set[id] = true
+			}
+		}
+	}
+}
+
+func addRouteDefaultCandidates(sets map[string]map[string]bool, cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	for _, pr := range cfg.Providers {
+		set, ok := sets[pr.ID]
+		if !ok {
+			continue
+		}
+		endpoint := pr.BaseURL
+		if endpoint == "" {
+			endpoint = pr.Endpoint
+		}
+		for _, route := range images.DetectRoutes(images.ProviderSignature{Name: pr.ID, API: pr.API, Endpoint: endpoint}) {
+			if route.DefaultModel != "" {
+				set[route.DefaultModel] = true
+			}
+		}
+	}
+}
+
+func addEvaluatedModelCandidates(sets map[string]map[string]bool, cfg *config.Config, creds imagegen.Credentials) {
+	if cfg == nil {
+		return
+	}
+	for _, ref := range imagegen.Evaluate(cfg, creds).Set.Refs {
+		if set, ok := sets[ref.Provider]; ok && ref.Model != "" {
+			set[ref.Model] = true
+		}
+	}
+}
+
+// imageGenConfigCredentials resolves inline config api_keys so imagegen.Evaluate
+// (which filters refs without a credential) can populate candidate refs without
+// depending on network or auth-store state; static route defaults and cfg.Models
+// above already cover providers whose keys come from env or OAuth.
+func imageGenConfigCredentials(cfg *config.Config) imagegen.Credentials {
+	return imagegen.CredentialsFunc(func(providerID string) (imagegen.Credential, bool) {
+		if cfg == nil {
+			return imagegen.Credential{}, false
+		}
+		for _, p := range cfg.Providers {
+			if strings.EqualFold(p.ID, providerID) && p.APIKey != "" {
+				return imagegen.Credential{APIKey: p.APIKey}, true
+			}
+		}
+		return imagegen.Credential{}, false
+	})
 }
