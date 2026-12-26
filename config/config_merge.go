@@ -17,6 +17,7 @@ func (c *Config) DeepMerge(other *Config) {
 	c.mergeSkills(other)
 	c.mergeTools(other)
 	c.mergeTUI(other)
+	c.mergeServer(other)
 	c.mergePlugins(other)
 	c.mergeLogging(other)
 	c.mergePrompts(other)
@@ -32,6 +33,14 @@ func (c *Config) DeepMerge(other *Config) {
 	c.mergeSessions(other)
 	c.mergeFeatures(other)
 	c.mergeMCP(other)
+}
+
+// mergeServer merges server defaults field by field; an empty UI leaves the
+// lower layer's value intact.
+func (c *Config) mergeServer(other *Config) {
+	if other.Server.UI != "" {
+		c.Server.UI = other.Server.UI
+	}
 }
 
 // mergeSessions merges the session-log retention field by field. Both of its

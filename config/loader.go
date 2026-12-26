@@ -298,6 +298,13 @@ func (cl *CascadeLoader) normalizeWithReport(cfg *Config, rep *LoadReport) error
 	cl.applyEnvOverrides(cfg)
 	cl.applyCLIOverrides(cfg)
 
+	// Canonicalize server.ui after all layers/env/flags applied; empty falls
+	// back to the blocks default, unknown non-empty values fail cfg.Validate().
+	cfg.Server.UI = normalizeServerUI(cfg.Server.UI)
+	if cfg.Server.UI == "" {
+		cfg.Server.UI = "blocks"
+	}
+
 	// Migrate deprecated active_profile to mode.default.major. This runs after
 	// CLI/env overrides so that legacy configs are upgraded without losing the
 	// user's explicit --profile flag.

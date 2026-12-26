@@ -32,6 +32,7 @@ func (c *Config) Validate() error {
 	c.validateToolingBindings(&ve)
 	c.validateImageGeneration(&ve)
 	c.validateTimeContext(&ve)
+	c.validateServer(&ve)
 	if ve.HasErrors() {
 		return &ve
 	}
@@ -63,6 +64,28 @@ func (c *Config) validateTimeContext(ve *internal.ValidationError) {
 func (c *Config) validateTools(ve *internal.ValidationError) {
 	if c.Tools.MaxInlineBytes < 0 {
 		ve.Add(fmt.Sprintf("tools.max_inline_bytes: must be a non-negative integer (got %d)", c.Tools.MaxInlineBytes))
+	}
+}
+
+// normalizeServerUI canonicalizes a server UI name (trimmed, lowercase).
+func normalizeServerUI(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func validServerUI(s string) bool {
+	switch normalizeServerUI(s) {
+	case "", "blocks", "chat", "cells":
+		return true
+	default:
+		return false
+	}
+}
+
+// validateServer rejects unknown server.ui values so an invalid setting is
+// surfaced for repair instead of silently coerced to another UI.
+func (c *Config) validateServer(ve *internal.ValidationError) {
+	if !validServerUI(c.Server.UI) {
+		ve.Add(fmt.Sprintf("server.ui: must be one of 'blocks', 'chat', or 'cells' (got %q)", c.Server.UI))
 	}
 }
 

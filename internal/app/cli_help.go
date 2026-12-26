@@ -123,7 +123,7 @@ var flagGroups = []flagGroup{
 		"prompt", "prompt-file", "goal", "orchestrate", "yes", "plain", "color",
 	}},
 	{"Web UI (goa server)", []string{
-		"server-addr", "server-read-only", "server-max-clients", "server-cells",
+		"server-addr", "server-read-only", "server-max-clients", "server-cells", "server-ui",
 		"server-auth", "server-auth-user", "server-auth-password",
 		"server-auth-token", "insecure-no-auth", "server-projects-root",
 		"server-session-idle", "server-max-sessions",

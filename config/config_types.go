@@ -57,6 +57,7 @@ type Config struct {
 	Tools              ToolsConfig              `yaml:"tools"`
 	Completion         CompletionConfig         `yaml:"completion"`
 	TUI                TUIConfig                `yaml:"tui"`
+	Server             ServerConfig             `yaml:"server,omitempty"`
 	Plugins            PluginsConfig            `yaml:"plugins"`
 	Logging            LoggingConfig            `yaml:"logging"`
 	Prompts            PromptsConfig            `yaml:"prompts"`
@@ -91,6 +92,15 @@ type Config struct {
 	Aliases   map[string]string `yaml:"aliases,omitempty"`
 	FirstRun  bool              `yaml:"-"`
 	ConfigDir string            `yaml:"-"`
+}
+
+// ServerConfig configures `goa server` defaults. Per-browser appearance
+// preferences live in browser localStorage, not in server YAML, so operators
+// sharing one session URL do not fight over client preferences.
+type ServerConfig struct {
+	// UI is the default web UI plane: "blocks" (default), "chat", or "cells".
+	// Settable via YAML `server.ui`, GOA_SERVER_UI, or `--server-ui`.
+	UI string `yaml:"ui"`
 }
 
 // ExecutionConfig controls execution mode, retries, thresholds, and timeouts.

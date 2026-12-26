@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,6 +63,10 @@ type RuntimeOptions struct {
 	// default is the blocks plane (specs/webui.md §22): semantic conversation
 	// blocks rendered as HTML by the browser, with the editor band as cells.
 	ServerCells bool
+	// ServerUI selects the goa server default UI (--server-ui): "blocks",
+	// "chat", or "cells". Empty means unset so YAML server.ui / GOA_SERVER_UI
+	// apply; --server-cells still wins over YAML/env when ServerUI is empty.
+	ServerUI string
 	// ServerAuth selects the web UI's auth scheme ("none", "basic", "token").
 	// Without it the server only binds loopback; see webui.CheckExposure.
 	ServerAuth      string
@@ -138,6 +143,25 @@ func (o RuntimeOptions) Validate() error {
 	}
 	if o.Timeout < 0 {
 		return fmt.Errorf("--timeout must be >= 0")
+	}
+	if err := o.validateServerUI(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (o RuntimeOptions) validateServerUI() error {
+	if o.ServerUI == "" {
+		return nil
+	}
+	ui := strings.ToLower(strings.TrimSpace(o.ServerUI))
+	switch ui {
+	case "blocks", "chat", "cells":
+	default:
+		return fmt.Errorf("--server-ui must be one of 'blocks', 'chat', or 'cells' (got %q)", o.ServerUI)
+	}
+	if o.ServerCells && ui != "cells" {
+		return fmt.Errorf("cannot combine --server-cells with --server-ui %s", ui)
 	}
 	return nil
 }
@@ -268,6 +292,7 @@ func ParseCLIFlags() (map[string]string, RuntimeOptions) {
 	flags := map[string]string{}
 	collectStringFlags(flags, defs.strPtrs)
 	defs.scalar.collectInto(flags)
+	defs.runtime.collectServerUIFlag(flags)
 	return flags, defs.runtime.collectInto(defs.fs)
 }
 
@@ -373,6 +398,7 @@ type runtimeFlagDefs struct {
 	serverReadOnly     *bool
 	serverMaxClients   *int
 	serverCells        *bool
+	serverUI           *string
 	serverAuth         *string
 	serverAuthUser     *string
 	serverAuthPass     *string
@@ -434,6 +460,7 @@ func defineRuntimeFlags(fs *flag.FlagSet) runtimeFlagDefs {
 		serverReadOnly:     fs.Bool("server-read-only", false, "Serve 'goa server' as a viewer: browsers see the session but cannot drive it"),
 		serverMaxClients:   fs.Int("server-max-clients", 0, "Maximum browsers attached to 'goa server' (0 = built-in default)"),
 		serverCells:        fs.Bool("server-cells", false, "Serve 'goa server' in the legacy cell-terminal plane (default: blocks plane — HTML blocks + cell band)"),
+		serverUI:           fs.String("server-ui", "", "goa server UI: blocks (default), chat (native chat UI), or cells"),
 		serverAuth:         fs.String("server-auth", "none", "Authentication for 'goa server': none, basic or token"),
 		serverAuthUser:     fs.String("server-auth-user", "", "Username for --server-auth=basic"),
 		serverAuthPass:     fs.String("server-auth-password", "", "Password for --server-auth=basic (prefer the env var GOA_SERVER_AUTH_PASSWORD)"),
@@ -489,6 +516,7 @@ func (r *runtimeFlagDefs) collectInto(fs *flag.FlagSet) RuntimeOptions {
 		ServerReadOnly:   *r.serverReadOnly,
 		ServerMaxClients: *r.serverMaxClients,
 		ServerCells:      *r.serverCells,
+		ServerUI:         strings.ToLower(strings.TrimSpace(*r.serverUI)),
 		ServerAuth:       *r.serverAuth,
 		ServerAuthUser:   *r.serverAuthUser,
 		ServerAuthPass:   serverAuthSecret(*r.serverAuthPass, "GOA_SERVER_AUTH_PASSWORD"),
@@ -498,6 +526,14 @@ func (r *runtimeFlagDefs) collectInto(fs *flag.FlagSet) RuntimeOptions {
 		ServerProjectsRoot: *r.serverProjectsRoot,
 		ServerSessionIdle:  *r.serverSessionIdle,
 		ServerMaxSessions:  *r.serverMaxSessions,
+	}
+}
+
+// collectServerUIFlag forwards a non-empty --server-ui into config overrides
+// so CascadeLoader's server_ui scalar applier keeps flag > env > YAML order.
+func (r *runtimeFlagDefs) collectServerUIFlag(flags map[string]string) {
+	if *r.serverUI != "" {
+		flags["server_ui"] = *r.serverUI
 	}
 }
 

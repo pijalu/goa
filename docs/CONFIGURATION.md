@@ -3124,6 +3124,24 @@ tools:
     output_dir: assets/generated
 ```
 
+## Server Web UI (`server.ui`)
+
+`server.ui` sets the default surface served by `goa server`:
+
+- `blocks` (default): HTML conversation blocks with the live terminal band.
+- `chat`: Native Chat (Goa Chat), an opt-in Open WebUI-inspired semantic chat surface.
+- `cells`: legacy whole-screen terminal cell grid.
+
+Precedence for the server default is `--server-ui` (or `--server-cells`, which is
+equivalent to `--server-ui cells`) > `GOA_SERVER_UI` > YAML `server.ui` >
+`blocks`. `--server-cells` cannot be combined with `--server-ui chat` or
+`--server-ui blocks` (the process refuses to start on conflicting flags).
+Setting `server.ui` via `/config:set server.ui chat` applies to **future**
+`goa server` starts; already-open tabs keep their UI, and any running `goa server`
+can be opened with `?ui=chat`, `?ui=blocks`, or `?ui=cells` on `/s/<sessionID>`
+to switch just that tab. `?mode=plain`, `/page`, and `/text` always serve the
+plain/console views regardless of `server.ui` or `?ui=`.
+
 ## Env Var Overrides
 
 Environment variables use the `GOA_` prefix with `_` as path separator:
@@ -3145,6 +3163,7 @@ export GOA_MEMORY_DREAM_AUTO="true"
 export GOA_TUI_THEME="light"
 export GOA_TUI_TRANSPARENCY_SHOW_THINKING="true"
 export GOA_TUI_TRANSPARENCY_THINKING_COLLAPSED="false"
+export GOA_SERVER_UI="blocks"
 
 # Set API key via env (avoids plaintext in config)
 export OPENAI_API_KEY="sk-..."

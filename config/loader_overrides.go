@@ -225,6 +225,11 @@ var scalarCLIAppliers = map[string]func(*Config, string){
 			cfg.Logging.CaptureStream = value
 		}
 	},
+	"server_ui": func(cfg *Config, value string) {
+		if value != "" {
+			cfg.Server.UI = normalizeServerUI(value)
+		}
+	},
 }
 
 func (cl *CascadeLoader) applyProviderCLIOverrides(cfg *Config) {
