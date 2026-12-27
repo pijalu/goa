@@ -128,28 +128,3 @@ scrolls.
 `scrollHeight > clientHeight`, and a `scrollTop` write sticks.
 
 **Validation.** E2E.
-
----
-
-## 12. Session list shows the system id instead of a preview
-
-**Observed.** Sidebar rows show `1798371…` (the session file stem) with the first
-message as tiny muted meta.
-
-**Expected.** The row shows the conversation preview; hover shows a longer preview
-with details (context, turns, models, date).
-
-**Review.** `renderSessionList` labels the row with `s.name`
-(`chat-ui.js:1154-1156`) and prints `first_message` only as muted meta (`1162`).
-`SessionEntryMeta` (`internal/webui/chat/model.go:222-230`) carries `first_message`,
-`event_count`, `token_total`, `date_ms` but no model list.
-
-**Fix plan.** Use a trimmed `first_message` as the row label (fallback to the name
-when empty) and set `title` to multi-line details (name, preview, date, events,
-tokens, models); add `models []string` to `SessionEntryMeta` and populate it in
-`sessionsForApp`.
-
-**Tests.** App test: session meta carries models; goja: the row label is the
-preview and `title` carries the details; e2e: assert label text and title.
-
-**Validation.** Unit + e2e.

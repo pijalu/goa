@@ -570,6 +570,14 @@ and running servers do not switch mid-stream.
   (`#gchat-tools-btn .gchat-tool-count`, `aria-hidden`) and the tooltip spells it
   out (`Configure tools — N enabled`); the accessible name never changes with the
   count.
+* **Sidebar session rows.** A row's label is the session's conversation
+  preview (a trimmed, whitespace-collapsed `first_message`, cut at 80 chars),
+  falling back to the session file stem only when the session has no preview
+  text. Hovering shows a multi-line tooltip with the session name, a longer
+  preview (400 chars), the date (`Date: YYYY-MM-DD HH:MM:SS`), `Events: N ·
+  Tokens: M` and `Models: a, b` — the model list rides on `SessionEntryMeta`
+  (`models[]`), folded out of the session stream's `model_selected` markers in
+  first-use order. The sidebar filter matches name, preview and models alike.
 * **Tools palette.** A **Tools** button in the header (accessible name
   `Configure tools`, numeric badge `N` of enabled tools) opens a native modal titled **Tools**
   over the shared configurable-tool catalog — the same list `/tools` and

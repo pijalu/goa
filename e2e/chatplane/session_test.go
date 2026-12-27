@@ -550,6 +550,29 @@ func TestSessionPreviewNewLoadEpochRotation(t *testing.T) {
 })()`); err != nil {
 		t.Fatalf("session 1 not in sidebar buttons: %v\nsessions=%s", err, p.evalStringOrEmpty(`JSON.stringify(GoaChat.getState().sessions)`))
 	}
+	// The row must read as a conversation preview (not the session file stem)
+	// and carry the full details in its hover tooltip (bugs.md item 12).
+	if err := p.waitFor("session 1 row shows preview label + detail tooltip", 12*time.Second, `(function(){
+  var bs = document.querySelectorAll('#gchat-session-list button.gchat-session-open');
+  for (var i = 0; i < bs.length; i++) {
+    if (bs[i].getAttribute('data-session-name') !== `+jsonString(name1)+`) continue;
+    var label = String(bs[i].textContent || '');
+    var title = String(bs[i].getAttribute('title') || '');
+    return label.indexOf('W5-SESS-ONE-MARK') >= 0 && label.indexOf(`+jsonString(name1)+`) < 0 &&
+      title.indexOf(`+jsonString(name1)+`) >= 0 && title.indexOf('W5-SESS-ONE-MARK') >= 0 &&
+      title.indexOf('Date: ') >= 0 && title.indexOf('Events: ') >= 0 &&
+      title.indexOf('Tokens: ') >= 0 && title.indexOf('Models: mock-chat') >= 0;
+  }
+  return false;
+})()`); err != nil {
+		t.Fatalf("session 1 row lacks preview label or detail tooltip: %v\nbuttons=%s", err,
+			p.evalStringOrEmpty(`(function(){
+  var bs = document.querySelectorAll('#gchat-session-list button.gchat-session-open'), out = [];
+  for (var i = 0; i < bs.length; i++) out.push({ name: bs[i].getAttribute('data-session-name'), label: bs[i].textContent, title: bs[i].getAttribute('title') });
+  return JSON.stringify(out);
+})()`))
+	}
+
 	if err := clickExpr(p, `(function(){
   var bs = document.querySelectorAll('#gchat-session-list button.gchat-session-open');
   for (var i = 0; i < bs.length; i++) if (bs[i].getAttribute('data-session-name') === `+jsonString(name1)+`) return bs[i];

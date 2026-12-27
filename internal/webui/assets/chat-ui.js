@@ -1078,6 +1078,36 @@
     }
   }
 
+  // sessionRowPreview is the visible row label for a saved session: a trimmed
+  // conversation preview (the session's first user message) rather than the
+  // session file stem, which is a timestamp id nobody can read. Falls back to
+  // the stem for sessions that carry no preview text.
+  function sessionRowPreview(s) {
+    var txt = cleanPlain((s && s.first_message) || "", 80);
+    txt = String(txt).replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
+    if (txt) return txt;
+    return (s && s.name) || "";
+  }
+
+  // sessionRowTitle builds the hover tooltip for a sidebar row: the session
+  // name, a longer conversation preview, and the details the row itself has no
+  // room for (date, events/turns, token total, models).
+  function sessionRowTitle(s) {
+    if (!s) return "";
+    var lines = [];
+    if (s.name) lines.push(String(s.name));
+    var long = String(cleanPlain(s.first_message || "", 400)).replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
+    if (long) lines.push(long);
+    var when = formatMessageTime(s.date_ms);
+    if (when.valid) lines.push("Date: " + when.title);
+    var counts = [];
+    if (typeof s.event_count === "number" && isFinite(s.event_count)) counts.push("Events: " + s.event_count);
+    if (typeof s.token_total === "number" && isFinite(s.token_total)) counts.push("Tokens: " + s.token_total);
+    if (counts.length) lines.push(counts.join(" \u00b7 "));
+    if (Array.isArray(s.models) && s.models.length) lines.push("Models: " + s.models.join(", "));
+    return lines.join("\n");
+  }
+
   function renderSessionList() {
     if (!sessionListEl) return;
     var st = getState() || {};
@@ -1106,24 +1136,24 @@
         if (q) {
           var hay1 = s.name.toLowerCase();
           var hay2 = (s.first_message || "").toLowerCase();
-          if (hay1.indexOf(q) < 0 && hay2.indexOf(q) < 0) return;
+          var hay3 = Array.isArray(s.models) ? s.models.join(" ").toLowerCase() : "";
+          if (hay1.indexOf(q) < 0 && hay2.indexOf(q) < 0 && hay3.indexOf(q) < 0) return;
         }
         var active = s.name === st.sessionId || (s.active !== undefined ? !!s.active : false);
         var li = el("li", "gchat-session-item" + (active ? " is-active" : ""));
         li.setAttribute("data-session-name", s.name);
 
-        var openB = btn(s.name, "gchat-session-open");
+        var label = sessionRowPreview(s);
+        var openB = btn(label, "gchat-session-open");
         openB.setAttribute("data-session-name", s.name);
-        openB.setAttribute("aria-label", "Session " + s.name);
+        openB.setAttribute("aria-label", "Session " + label);
+        openB.setAttribute("title", sessionRowTitle(s));
         openB.addEventListener("click", function () { openSessionPreview(s.name); });
         li.appendChild(openB);
 
         if (active) li.appendChild(el("span", "gchat-session-badge", "Active"));
-        if (s.first_message) {
-          li.appendChild(el("div", "gchat-session-meta", cleanPlain(s.first_message, 80)));
-        }
 
-        var menuB = btn("⋯", "gchat-icon-btn gchat-session-menu-btn", "Session actions for " + s.name);
+        var menuB = btn("⋯", "gchat-icon-btn gchat-session-menu-btn", "Session actions for " + label);
         menuB.addEventListener("click", function (ev) {
           if (ev && ev.stopPropagation) ev.stopPropagation();
           if (activeMenu && activeMenuTrigger === menuB) closeActiveMenu(true);

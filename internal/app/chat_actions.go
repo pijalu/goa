@@ -1134,7 +1134,7 @@ func (ca *chatActions) loadAndPublishSessions() {
 	ca.sessionsMu.Lock()
 	prev := ca.lastEmittedSessions
 	initDone := ca.lastEmittedInit
-	changed := !initDone || !slices.Equal(prev, list)
+	changed := !initDone || !slices.EqualFunc(prev, list, sessionMetaEqual)
 	ca.sessionsCache = list
 	if changed {
 		ca.lastEmittedSessions = append([]chat.SessionEntryMeta(nil), list...)

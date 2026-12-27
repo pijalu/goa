@@ -501,9 +501,25 @@ func sessionEntryMetaFromInfo(info core.SessionInfo, activeName string) chat.Ses
 		EventCount:   info.EventCount,
 		TokenTotal:   info.TokenTotal,
 		FirstMessage: ansi.Strip(info.FirstMessage),
+		Models:       append([]string(nil), info.Models...),
 		HasModelTurn: info.HasModelTurn,
 		Active:       info.Name == activeName,
 	}
+}
+
+// sessionMetaEqual reports whether two published session rows are the same
+// record (the sessions.changed emit gate; SessionEntryMeta carries a model
+// slice, so it is compared field by field). Keep in sync with
+// chat.SessionEntryMeta.
+func sessionMetaEqual(a, b chat.SessionEntryMeta) bool {
+	return a.Name == b.Name &&
+		a.DateMS == b.DateMS &&
+		a.EventCount == b.EventCount &&
+		a.TokenTotal == b.TokenTotal &&
+		a.FirstMessage == b.FirstMessage &&
+		a.HasModelTurn == b.HasModelTurn &&
+		a.Active == b.Active &&
+		slices.Equal(a.Models, b.Models)
 }
 
 func goalCardFromSnapshot(snap goal.GoalSnapshot, nowMS int64) *chat.GoalCard {

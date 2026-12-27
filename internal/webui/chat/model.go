@@ -225,8 +225,10 @@ type SessionEntryMeta struct {
 	EventCount   int    `json:"event_count"`
 	TokenTotal   int    `json:"token_total"`
 	FirstMessage string `json:"first_message,omitempty"`
-	HasModelTurn bool   `json:"has_model_turn"`
-	Active       bool   `json:"active"`
+	// Models lists the model IDs the session ran on, in first-use order.
+	Models       []string `json:"models,omitempty"`
+	HasModelTurn bool     `json:"has_model_turn"`
+	Active       bool     `json:"active"`
 }
 
 type BranchNode struct {
