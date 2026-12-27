@@ -452,6 +452,22 @@ samp {
   color: var(--gchat-fg);
 }
 
+/* Steering target slot: a plain text label for the single-target case, the
+   .gchat-select when real orchestration targets exist. */
+.gchat-steer-slot {
+  display: inline-flex;
+  align-items: center;
+}
+
+.gchat-steer-target {
+  padding: 4px 8px;
+  border-radius: var(--gchat-radius-sm);
+  border: 1px solid var(--gchat-border);
+  background: var(--gchat-panel-bg);
+  color: var(--gchat-fg);
+  white-space: nowrap;
+}
+
 /* Appearance controls: Show reasoning toggle and Theme select. */
 .gchat-toggle {
   display: inline-flex;
