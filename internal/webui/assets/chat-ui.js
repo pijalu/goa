@@ -2369,6 +2369,42 @@
     return actId;
   }
 
+  // pushPromptHistory records a submitted line in the local recall ring (max
+  // 100). Mirrors the terminal path, which records every submitted line —
+  // commands included (internal/app/submithandler.go handleUserSubmitText).
+  function pushPromptHistory(text) {
+    if (text.trim() === "") return;
+    if (promptHistory[promptHistory.length - 1] !== text) {
+      promptHistory.push(text);
+      if (promptHistory.length > 100) promptHistory.shift();
+    }
+  }
+
+  // isSlashCommandLine mirrors the terminal submit rule: a trimmed line that
+  // starts with "/" is a command, not a prompt — unless the submission carries
+  // image attachments, where a leading slash-path belongs to the message.
+  function isSlashCommandLine(text, readyAttachments) {
+    return readyAttachments === 0 && text.trim().charAt(0) === "/";
+  }
+
+  // submitSlashCommand submits a composer line as a command (command.run) —
+  // the chat equivalent of the terminal dispatchUserSubmit -> handleSlashCommand
+  // path. Returns the action id (or null when nothing could be enqueued).
+  function submitSlashCommand(c, input, text) {
+    var line = text.trim();
+    var aid = c.sendAction("command.run", { command: line }, null);
+    if (!aid) return null;
+    pushPromptHistory(text);
+    promptHistoryIdx = -1;
+    promptHistoryStash = "";
+    input.value = "";
+    syncComposerMetrics();
+    closeCompletion();
+    syncSendButtonState();
+    if (typeof renderStream === "function") renderStream();
+    return aid;
+  }
+
   function submitComposer() {
     var c = getCtx();
     var st = getState();
@@ -2410,6 +2446,10 @@
 
     if (errChips > 0) {
       addLocalToast("info", errChips + " failed upload(s) skipped — retry or remove them", false);
+    }
+
+    if (isSlashCommandLine(text, ready.length)) {
+      return submitSlashCommand(c, input, text);
     }
 
     var attachmentIDs = [];
@@ -2460,12 +2500,7 @@
     if (!aid) return null;
 
     // Push prompt to local recall ring (max 100 sent prompts).
-    if (text.trim() !== "") {
-      if (promptHistory[promptHistory.length - 1] !== text) {
-        promptHistory.push(text);
-        if (promptHistory.length > 100) promptHistory.shift();
-      }
-    }
+    pushPromptHistory(text);
     promptHistoryIdx = -1;
     promptHistoryStash = "";
 
