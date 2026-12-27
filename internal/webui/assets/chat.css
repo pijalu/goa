@@ -581,6 +581,24 @@ samp {
   color: var(--gchat-fg-muted);
 }
 
+.gchat-msg-time {
+  color: var(--gchat-fg-muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.gchat-msg-user .gchat-msg-time {
+  color: var(--gchat-user-fg);
+  opacity: 0.75;
+}
+
+.gchat-msg-placeholder {
+  margin: 0;
+  color: var(--gchat-fg-muted);
+  font-size: 13px;
+  font-style: italic;
+}
+
 .gchat-msg-user {
   align-self: flex-end;
   max-width: min(78%, 680px);

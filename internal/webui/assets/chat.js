@@ -205,6 +205,7 @@
       connReadOnly: opts.connReadOnly !== undefined ? !!opts.connReadOnly : true,
       serverReadOnly: !!opts.serverReadOnly,
       status: isPlainObj(opts.status) ? Object.assign({}, opts.status) : {},
+      turnStatuses: Object.create(null),
       items: [],
       itemsByID: new Map(),
       toolByCallID: new Map(),
@@ -284,6 +285,7 @@
     s = s || initialState();
     var next = Object.assign({}, s);
     next.status = Object.assign({}, s.status || {});
+    next.turnStatuses = Object.assign(Object.create(null), s.turnStatuses || {});
     next.items = Array.isArray(s.items) ? s.items.slice() : [];
     next.itemsByID = new Map(s.itemsByID || []);
     next.toolByCallID = new Map(s.toolByCallID || []);
@@ -643,6 +645,7 @@
         rebuildItemMaps(draft);
         var reason = typeof d.reason === "string" ? d.reason : "";
         var clearOpt = reason === "new_session" || reason === "restore" || reason === "clear";
+        if (clearOpt) draft.turnStatuses = Object.create(null);
         pruneOptimisticAgainstItems(draft, draft.items, clearOpt);
         intents.push({ type: "history_reset", reason: reason });
         return true;
@@ -712,6 +715,11 @@
       case "turn.finished": {
         var finStatus = typeof d.status === "string" ? d.status : "ok";
         var turnID = typeof d.turn_id === "string" ? d.turn_id : "";
+        if (turnID) {
+          var nextTurnStatuses = Object.assign(Object.create(null), draft.turnStatuses || {});
+          nextTurnStatuses[turnID] = finStatus;
+          draft.turnStatuses = nextTurnStatuses;
+        }
         draft.status = Object.assign({}, draft.status, { busy: false, stopping: false });
         draft.stoppingLocal = false;
         if (finStatus === "error" && typeof d.error_text === "string" && d.error_text) {
@@ -1036,6 +1044,7 @@
     next.toolByCallID = new Map();
     next.goalCardsByID = Object.create(null);
     next.orchestrationCards = Object.create(null);
+    next.turnStatuses = Object.create(null);
     next.activeGoal = null;
     next.pendingInteractions = new Map();
     next.steering = [];
@@ -1074,6 +1083,7 @@
     next.lastSeq = 0;
     next.gapBuf = new Map();
     next.snapshotLoaded = false;
+    next.turnStatuses = Object.create(null);
     next.items = [];
     next.itemsByID = new Map();
     next.toolByCallID = new Map();
@@ -1260,7 +1270,10 @@
     next.theme = d.theme;
     next.pluginHotkeys = Array.isArray(d.plugin_hotkeys) ? d.plugin_hotkeys.slice() : [];
     next.recentModals = Array.isArray(d.recent_modals) ? d.recent_modals.slice() : [];
-    if (typeof d.session_id === "string" && d.session_id) next.sessionId = d.session_id;
+    if (typeof d.session_id === "string" && d.session_id) {
+      if (next.sessionId && d.session_id !== next.sessionId) next.turnStatuses = Object.create(null);
+      next.sessionId = d.session_id;
+    }
 
     rebuildItemMaps(next);
 

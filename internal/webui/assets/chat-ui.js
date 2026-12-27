@@ -192,6 +192,34 @@
     return (m < 10 ? m.toFixed(1) : Math.round(m)) + " MiB";
   }
 
+  function padTwo(n) {
+    return (n < 10 ? "0" : "") + String(n);
+  }
+
+  // formatMessageTime returns a semantic local display plus the exact UTC ISO
+  // instant. Invalid or missing values are hidden (never "Invalid Date").
+  function formatMessageTime(createdAtMS) {
+    var invalid = { valid: false, datetime: "", display: "", title: "" };
+    if (typeof createdAtMS !== "number" || !isFinite(createdAtMS) || createdAtMS <= 0) return invalid;
+    var d = new Date(createdAtMS);
+    if (isNaN(d.getTime())) return invalid;
+    var display = padTwo(d.getHours()) + ":" + padTwo(d.getMinutes());
+    var title = d.getFullYear() + "-" + padTwo(d.getMonth() + 1) + "-" + padTwo(d.getDate()) +
+      " " + display + ":" + padTwo(d.getSeconds());
+    return { valid: true, datetime: d.toISOString(), display: display, title: title };
+  }
+
+  function appendMessageTime(head, item) {
+    if (!head || !item) return null;
+    var t = formatMessageTime(item.created_at_ms);
+    if (!t.valid) return null;
+    var node = el("time", "gchat-msg-time", t.display);
+    node.setAttribute("datetime", t.datetime);
+    node.setAttribute("title", t.title);
+    head.appendChild(node);
+    return node;
+  }
+
   function setSelectOptions(sel, values, current, labelsFn) {
     if (!sel) return;
     var sig = JSON.stringify(values) + "|" + (labelsFn ? labelsFn.length : 0);
@@ -3210,10 +3238,50 @@
     if (tool.citations) renderCitationsInto(li, tool.citations);
   }
 
-  function fillItemBody(container, item) {
+  function assistantContentState(item, st) {
+    item = item || {};
+    var body = typeof item.markdown === "string" ? item.markdown : "";
+    var hasBody = body.trim() !== "";
+    var hasError = typeof item.error_text === "string" && item.error_text.trim() !== "";
+    if (hasError && !hasBody) return "error";
+    if (item.streaming === true) return hasBody ? "content" : "streaming";
+    if (hasBody) return "content";
+    return "empty";
+  }
+
+  function assistantCancelled(item, st) {
+    var statuses = st && st.turnStatuses;
+    var tid = item && typeof item.turn_id === "string" ? item.turn_id : "";
+    return !!(statuses && tid && statuses[tid] === "cancelled");
+  }
+
+  function appendAssistantPlaceholder(container, state, item, st) {
+    var text = "";
+    var cls = "gchat-msg-placeholder";
+    if (state === "streaming") {
+      text = "Waiting for response…";
+      cls += " gchat-msg-placeholder-waiting";
+    } else if (state === "empty") {
+      if (assistantCancelled(item, st)) {
+        text = "Response stopped";
+        cls += " gchat-msg-placeholder-stopped";
+      } else {
+        text = "No text response";
+        cls += " gchat-msg-placeholder-empty";
+      }
+    } else {
+      return null;
+    }
+    var node = el("p", cls, text);
+    container.appendChild(node);
+    return node;
+  }
+
+  function fillItemBody(container, item, st) {
+    st = st || getState();
     var kind = item.kind || "system";
     switch (kind) {
-      case "assistant":
+      case "assistant": {
         if (item.thinking) {
           var dth = el("details", "gchat-thinking");
           dth.open = !!item.streaming;
@@ -3224,8 +3292,11 @@
           dth.appendChild(thBody);
           container.appendChild(dth);
         }
-        addMarkdownInto(container, item.markdown || "");
+        var aState = assistantContentState(item, st);
+        if (aState === "content") addMarkdownInto(container, item.markdown || "");
+        else if (aState === "streaming" || aState === "empty") appendAssistantPlaceholder(container, aState, item, st);
         break;
+      }
       case "thinking": {
         var dth2 = el("details", "gchat-thinking");
         dth2.open = true;
@@ -3257,25 +3328,35 @@
         break;
     }
 
-    if (item.error_text) container.appendChild(el("p", "gchat-banner gchat-banner-error", cleanPlain(item.error_text, 512)));
+    if (typeof item.error_text === "string" && item.error_text.trim() !== "") {
+      container.appendChild(el("p", "gchat-banner gchat-banner-error", cleanPlain(item.error_text, 512)));
+    }
     renderAttachmentsInto(container, item.attachments);
     renderCitationsInto(container, item.citations);
     renderLinksInto(container, item.links);
 
     if (kind === "assistant" || kind === "user") {
-      var foot = el("div", "gchat-msg-foot");
-      var copyB = btn("Copy", "gchat-btn", "Copy message");
-      (function (txt) {
-        copyB.addEventListener("click", function () { copyPlainText(txt); });
-      })(item.markdown || "");
-      foot.appendChild(copyB);
-      container.appendChild(foot);
+      var copyText = typeof item.markdown === "string" ? item.markdown : "";
+      var copyOK = kind === "assistant" ? assistantContentState(item, st) === "content" : copyText.trim() !== "";
+      if (copyOK) {
+        var foot = el("div", "gchat-msg-foot");
+        var copyB = btn("Copy", "gchat-btn", "Copy message");
+        (function (txt) {
+          copyB.addEventListener("click", function () { copyPlainText(txt); });
+        })(copyText);
+        foot.appendChild(copyB);
+        container.appendChild(foot);
+      }
     }
   }
 
   function fillOptimisticContent(li, opt) {
+    clearNode(li);
+    var failed = opt.status === "failed" || opt.failed;
+    li.setAttribute("class", failed ? "gchat-msg gchat-msg-user gchat-opt gchat-opt-failed" : "gchat-msg gchat-msg-user gchat-opt");
     var head = el("div", "gchat-msg-head");
     head.appendChild(el("span", "gchat-msg-kind-label", "You"));
+    appendMessageTime(head, opt);
     var stLabel = opt.status === "failed" ? "Not delivered" : (opt.status === "sending" ? "Sending…" : "Sending");
     head.appendChild(el("span", "gchat-opt-status", stLabel));
     li.appendChild(head);
@@ -3285,8 +3366,7 @@
     li.appendChild(body);
     renderAttachmentsInto(li, opt.attachments);
 
-    if (opt.status === "failed" || opt.failed) {
-      li.setAttribute("class", "gchat-msg gchat-msg-user gchat-opt gchat-opt-failed");
+    if (failed) {
       li.appendChild(el("p", "gchat-opt-error", "Not delivered: " + (opt.error || "Message could not be sent")));
       var actions = el("div", "gchat-opt-actions");
 
@@ -3354,12 +3434,14 @@
 
   function renderItemInto(li, item) {
     clearNode(li);
+    var kind = item.kind || "system";
     var head = el("div", "gchat-msg-head");
     head.appendChild(el("span", "gchat-msg-kind-label", cleanPlain(kindLabelFor(item), 120)));
     if (item.provider) head.appendChild(el("span", "gchat-msg-meta", cleanPlain(item.provider, 60)));
+    if (kind === "user" || kind === "assistant") appendMessageTime(head, item);
     if (item.streaming) head.appendChild(el("span", "gchat-pill", "streaming"));
     li.appendChild(head);
-    fillItemBody(li, item);
+    fillItemBody(li, item, getState());
   }
 
   function collectDetailsOpen(rootNode) {
@@ -4192,6 +4274,9 @@
     reconcileStream: reconcileStream,
     renderStream: renderStream,
     renderItemInto: renderItemInto,
+    formatMessageTime: formatMessageTime,
+    appendMessageTime: appendMessageTime,
+    assistantContentState: assistantContentState,
     stickToBottom: stickToBottom,
     distanceFromBottom: distanceFromBottom,
     isStickToBottom: function () { return stickMode; },
