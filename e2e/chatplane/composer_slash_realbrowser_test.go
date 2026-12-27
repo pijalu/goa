@@ -103,3 +103,154 @@ func TestComposerSlashModelRealKeysOpensSelector(t *testing.T) {
 		t.Fatalf("selector modal did not close on Escape: %v", err)
 	}
 }
+
+// systemItemHas builds a JS predicate: some rendered chat item (system/command
+// kind) carries needle in its markdown.
+func systemItemHas(needle string) string {
+	return `(function(){
+  var st = GoaChat.getState();
+  if (!st || !Array.isArray(st.items)) return false;
+  for (var i = 0; i < st.items.length; i++) {
+    var it = st.items[i] || {};
+    if ((it.kind === 'system' || it.kind === 'command') &&
+        typeof it.markdown === 'string' && it.markdown.indexOf(` + jsonString(needle) + `) >= 0) return true;
+  }
+  return false;
+})()`
+}
+
+// submitSlashLineInComposer types line into the live composer with real
+// keyboard input and presses Enter like a user: a first Enter may accept the
+// slash-completion popup, the next one submits the line. Returns whether the
+// command echoed into the transcript (`> line` system item), which proves the
+// composer dispatched command.run rather than a prompt.
+func submitSlashLineInComposer(t *testing.T, p *page, line string) bool {
+	t.Helper()
+	if err := p.typeInto("#gchat-input", line); err != nil {
+		t.Fatalf("typeInto composer: %v", err)
+	}
+	if err := p.waitFor("composer holds the slash line", 5*time.Second,
+		`document.getElementById('gchat-input').value === `+jsonString(line)); err != nil {
+		t.Fatal(err)
+	}
+	echoNeedle := "> " + line
+	dispatched := false
+	for attempt := 0; attempt < 3 && !dispatched; attempt++ {
+		if err := p.pressEnter(); err != nil {
+			t.Fatalf("press Enter (%d): %v", attempt, err)
+		}
+		time.Sleep(400 * time.Millisecond)
+		dispatched = p.evalBool(systemItemHas(echoNeedle))
+	}
+	return dispatched
+}
+
+// assertModelSawNoTraffic fails when the mock LLM received any completion
+// request (and hence any user prompt) in the window that started at
+// beforeCompletions / beforeLog.
+func assertModelSawNoTraffic(t *testing.T, beforeCompletions, beforeLog int, line string) {
+	t.Helper()
+	prompts := loggedUserTexts(env.mock.logSince(beforeLog))
+	if after := env.mock.completionRequests(); after != beforeCompletions {
+		t.Fatalf("agent received %d completion request(s) after %q, want 0 (prompts=%q)",
+			after-beforeCompletions, line, prompts)
+	}
+	if len(prompts) != 0 {
+		t.Fatalf("model received %d prompt(s) after %q: %q", len(prompts), line, prompts)
+	}
+}
+
+// assertNoUserTurnCarries reports whether the transcript holds a user turn (or
+// an optimistic bubble) carrying line.
+func assertNoUserTurnCarries(t *testing.T, p *page, line string) {
+	t.Helper()
+	leaked := p.evalBool(`(function(){
+  var st = GoaChat.getState();
+  if (!st) return false;
+  if (Array.isArray(st.optimisticItems) && st.optimisticItems.length > 0) return true;
+  var items = Array.isArray(st.items) ? st.items : [];
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i] || {};
+    if (it.kind !== 'user') continue;
+    var txt = (typeof it.markdown === 'string' ? it.markdown : '') + '' +
+              (typeof it.text === 'string' ? it.text : '');
+    if (txt.indexOf(` + jsonString(line) + `) >= 0) return true;
+  }
+  return false;
+})()`)
+	if leaked {
+		t.Fatalf("%q leaked into the transcript as a user turn (diag=%s)", line, p.diag())
+	}
+}
+
+// assertPlainPromptReachedModel checks that the plain prompt was delivered to
+// the mock LLM and that no completion request in the window carried the slash
+// line.
+func assertPlainPromptReachedModel(t *testing.T, beforeCompletions, beforeLog int, plain, line string) {
+	t.Helper()
+	if after := env.mock.completionRequests(); after <= beforeCompletions {
+		t.Fatalf("plain prompt %q produced no completion request (before=%d after=%d)",
+			plain, beforeCompletions, after)
+	}
+	prompts := loggedUserTexts(env.mock.logSince(beforeLog))
+	sawPlain := false
+	for _, pr := range prompts {
+		if strings.Contains(pr, line) {
+			t.Fatalf("a completion request carried the slash line %q: %q", line, pr)
+		}
+		if strings.Contains(pr, plain) {
+			sawPlain = true
+		}
+	}
+	if !sawPlain {
+		t.Fatalf("no logged completion request carried the plain prompt %q: %q", plain, prompts)
+	}
+}
+
+// TestComposerSlashSessionNeverReachesModel is the headless-browser regression
+// test for the composer slash-routing bug: a slash command typed into the live
+// composer must never be forwarded to the model as a prompt, while the plain
+// prompt that follows is still submitted normally.
+//
+// Not parallel: it compares the shared mock LLM's request counter and request
+// log slice before and after, so no other test may drive completions inside
+// its window.
+func TestComposerSlashSessionNeverReachesModel(t *testing.T) {
+	srv := newTestServer(t, serverSpec{label: "composer-slash-nomodel", extraArgs: []string{"--server-ui", "chat"}})
+	p := openLiveChatPage(t, srv, serverSessionID(srv), "")
+	p.bringToFront()
+
+	const slashLine = "/session:list"
+	beforeCompletions := env.mock.completionRequests()
+	beforeLog := env.mock.logSize()
+
+	// 1. Real keyboard input of the slash command, submitted like a user.
+	dispatched := submitSlashLineInComposer(t, p, slashLine)
+
+	// 2. Nothing reached the model: no completion request at all, hence none
+	//    carrying the slash text.
+	time.Sleep(500 * time.Millisecond)
+	assertModelSawNoTraffic(t, beforeCompletions, beforeLog, slashLine)
+
+	// 3. The line really ran as a command: its echo and its output are in the
+	//    transcript (proves the composer dispatched command.run, not a prompt).
+	if !dispatched {
+		t.Fatalf("submitting %q did not echo as a command (diag=%s)\nitems=%s", slashLine, p.diag(),
+			p.evalStringOrEmpty(`JSON.stringify(GoaChat.getState().items)`))
+	}
+	if err := p.waitFor("command output rendered", 10*time.Second,
+		`(function(){ return `+systemItemHas("No saved sessions found.")+` || `+systemItemHas("Available sessions:")+`; })()`); err != nil {
+		t.Fatalf("slash command produced no output in the transcript: %v\ndiag=%s", err, p.diag())
+	}
+
+	// 4. The slash line is not in the transcript as a user turn, and no
+	//    optimistic user bubble was created for it.
+	assertNoUserTurnCarries(t, p, slashLine)
+
+	// 5. A plain follow-up prompt is still submitted and answered normally, and
+	//    it is the only traffic the model got — with no request carrying the
+	//    slash text anywhere in the window.
+	plain := "AFTER-SLASH-PLAIN-PROMPT-" + randHex16()[:8]
+	sendPromptAndWaitText(t, p, plain, "DEFAULT-MOCK-OK", 30*time.Second)
+	assertPlainPromptReachedModel(t, beforeCompletions, beforeLog, plain, slashLine)
+}

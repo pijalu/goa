@@ -153,6 +153,7 @@ func startMockLLM(dir string) (*mockLLM, error) {
 		"MOCK_SCRIPT="+scriptPath,
 		"MOCK_STREAM_CHUNK_DELAY_MS=20",
 		"MOCK_LLM_LOG="+m.logPath,
+		"MOCK_LLM_LOG_USERS=1",
 		"MOCK_CONTEXT_LENGTH=200000",
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -192,6 +193,44 @@ func (m *mockLLM) completionRequests() int {
 		return 0
 	}
 	return strings.Count(string(b), "POST /v1/chat/completions")
+}
+
+// logSize returns the mock request log's current length in bytes; capture it
+// before an action and pass it to logSince to isolate that action's requests.
+func (m *mockLLM) logSize() int {
+	st, err := os.Stat(m.logPath)
+	if err != nil {
+		return 0
+	}
+	return int(st.Size())
+}
+
+// logSince returns the request-log text written after offset.
+func (m *mockLLM) logSince(offset int) string {
+	b, err := os.ReadFile(m.logPath)
+	if err != nil || offset < 0 || offset > len(b) {
+		return ""
+	}
+	return string(b[offset:])
+}
+
+// loggedUserTexts parses the `USER <json>` lines (MOCK_LLM_LOG_USERS) out of a
+// request-log slice: one entry per completion request, holding the user text
+// the model was actually sent.
+func loggedUserTexts(logSlice string) []string {
+	var out []string
+	for _, ln := range strings.Split(logSlice, "\n") {
+		i := strings.Index(ln, " USER ")
+		if i < 0 {
+			continue
+		}
+		var txt string
+		if err := json.Unmarshal([]byte(ln[i+len(" USER "):]), &txt); err != nil {
+			continue
+		}
+		out = append(out, txt)
+	}
+	return out
 }
 
 func (m *mockLLM) stop() error {

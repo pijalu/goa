@@ -21,6 +21,10 @@ Configuration (environment):
     MOCK_CONTEXT_LENGTH   advertised context   (default 32768)
     MOCK_FILLER_KB        filler size in KB    (default 30)
     MOCK_LLM_LOG          request log path     (default: no logging)
+    MOCK_LLM_LOG_USERS    when non-empty alongside MOCK_LLM_LOG, append one
+                          `USER <json user-text>` line per completions
+                          request so tests can assert what text the model
+                          actually received (default: off)
     MOCK_ZERO_AT          comma-separated request ordinals (1-based) that
                           report cached_tokens=0 (hard cache miss)
     MOCK_SCRIPT           path to a scripted-response JSON file (see
@@ -96,6 +100,7 @@ MODEL_ID = os.environ.get("MOCK_MODEL_ID", "mock-gen")
 CONTEXT_LENGTH = int(os.environ.get("MOCK_CONTEXT_LENGTH", "32768"))
 FILLER_KB = int(os.environ.get("MOCK_FILLER_KB", "30"))
 LOG_PATH = os.environ.get("MOCK_LLM_LOG", "")
+LOG_USERS = os.environ.get("MOCK_LLM_LOG_USERS", "") != ""
 BUST_EVERY = int(os.environ.get("MOCK_BUST_EVERY", "4"))
 ZERO_AT = {int(x) for x in os.environ.get("MOCK_ZERO_AT", "").split(",") if x.strip()}
 SCRIPT_PATH = os.environ.get("MOCK_SCRIPT", "")
@@ -529,6 +534,16 @@ class Handler(BaseHTTPRequestHandler):
         msgs = payload.get("messages") or []
         if not isinstance(msgs, list):
             msgs = []
+
+        # MOCK_LLM_LOG_USERS: record exactly what user text the model was
+        # handed, so a test can assert a line never reached the model at all.
+        if LOG_PATH and LOG_USERS:
+            try:
+                with open(LOG_PATH, "a") as f:
+                    f.write("%s USER %s\n" % (time.strftime("%H:%M:%S"),
+                                              json.dumps(user_text(msgs))))
+            except OSError:
+                pass
 
         # Script mode takes precedence when a rule matches the user's prompt;
         # otherwise the classic filler/summarize behavior applies, so the
