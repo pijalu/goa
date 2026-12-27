@@ -60,7 +60,7 @@ func NewProjector(clock Clock) *Projector {
 			ThinkingLevels:      []string{},
 			Steering:            []SteeringItem{},
 			Followups:           []SteeringItem{},
-			SteerTargets:        []AgentInfo{{Name: "main", Role: "main", Status: "main"}},
+			SteerTargets:        DefaultSteerTargets(),
 			PendingInteractions: []InteractionView{},
 			Sessions:            []SessionEntryMeta{},
 			Branches:            []BranchNode{},
@@ -657,7 +657,7 @@ func (p *Projector) bestActiveGoalIDLocked() string {
 }
 
 func (p *Projector) recomputeSteerTargetsLocked() {
-	targets := []AgentInfo{{Name: "main", Role: "main", Status: "main"}}
+	targets := DefaultSteerTargets()
 	seen := map[string]bool{"main": true}
 	runIDs := make([]string, 0, len(p.orchestrationCards))
 	for id := range p.orchestrationCards {

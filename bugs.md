@@ -130,30 +130,6 @@ scrolls.
 **Validation.** E2E.
 
 ---
-## 10. Steer target "main" is a useless dropdown
-
-**Observed.** The header renders a "Steering target" select whose only option is
-`main`.
-
-**Expected.** No dropdown for a single target — show the target as plain text;
-render a select only when real orchestration targets exist.
-
-**Review.** `SteerTargets` is hard-coded to `[{Name:"main"}]` in the empty seed
-(`internal/app/chat_tap.go:290`) and the rotation seed (`chat_tap.go:329`); the
-projector recomputes them from orchestration ops
-(`internal/webui/chat/projector_ops.go:301`). The client always builds a select and
-only disables it when there is one option (`chat-ui.js:836-843`, `962-963`).
-
-**Fix plan.** Render the single target as text (no `<select>`); wire real
-orchestration targets into the seed.
-
-**Tests.** Goja: single-target state renders no select but shows the target text;
-multi-target state renders the select. App test: orchestration targets reach the
-seed.
-
-**Validation.** Unit + e2e screenshot.
-
----
 
 ## 11. Title bar uses text where icons fit
 

@@ -41,7 +41,7 @@
   var OP_NAMES = [
     "message.upsert", "message.append", "message.remove", "history.reset",
     "tool.upsert", "tool.append", "turn.started", "turn.finished",
-    "goal.upsert", "orchestration.upsert", "steering.changed", "followups.changed",
+    "goal.upsert", "orchestration.upsert", "steering.changed", "steer_targets.changed", "followups.changed",
     "model.changed", "mode.changed", "status.changed", "theme.changed",
     "interaction.requested", "interaction.updated", "interaction.resolved",
     "composer.prefill", "composer.restore_steering", "completion.invalidate",
@@ -765,6 +765,24 @@
 
       case "orchestration.upsert": {
         if (!updateOrchestrationCards(draft, d.card)) return opDataError(draft, name, intents);
+        return true;
+      }
+
+      case "steer_targets.changed": {
+        // Complete replacement of the steering-target list (app truth). An
+        // absent or empty list never blanks the targets: the client keeps "main".
+        var targetRows = Array.isArray(d.targets) ? d.targets : [];
+        var nextTargets = [];
+        for (var ti = 0; ti < targetRows.length; ti++) {
+          var tr = targetRows[ti];
+          if (!tr || typeof tr.name !== "string" || !tr.name) continue;
+          nextTargets.push({
+            name: tr.name,
+            role: typeof tr.role === "string" && tr.role ? tr.role : tr.name,
+            status: typeof tr.status === "string" && tr.status ? tr.status : "running"
+          });
+        }
+        if (nextTargets.length) draft.steerTargets = nextTargets;
         return true;
       }
 

@@ -49,6 +49,9 @@
   var compDebounceTimer = null;
   var completionRetryForSeq = -1;
   var selectedSteerTarget = "main";
+  // Steering-target header control: a plain text label for the single-target
+  // case, a <select> only when real orchestration targets exist.
+  var steerRenderedSig = "";
 
   var toastTimers = Object.create(null);
   var toastActions = Object.create(null);
@@ -725,13 +728,9 @@
     });
     g1.appendChild(autoSel);
 
-    var steerSel = el("select", "gchat-select");
-    steerSel.setAttribute("id", "gchat-steer-target");
-    steerSel.setAttribute("aria-label", "Steering target");
-    steerSel.addEventListener("change", function () {
-      selectedSteerTarget = steerSel.value || "main";
-    });
-    g1.appendChild(steerSel);
+    var steerSlot = el("div", "gchat-steer-slot");
+    steerSlot.setAttribute("id", "gchat-steer-target-slot");
+    g1.appendChild(steerSlot);
 
     bar.appendChild(g1);
 
@@ -799,10 +798,61 @@
     bar.appendChild(g2);
     topbarRefs = {
       model: modelSel, thinking: thinkSel, mode: modeSel, autonomy: autoSel,
-      steer: steerSel, statusPill: statusPill, ctxProg: ctxProg, ctxText: ctxText,
+      steer: null, steerSlot: steerSlot, statusPill: statusPill, ctxProg: ctxProg, ctxText: ctxText,
       roBadge: roBadge, theme: themeSel, showReasoning: reasonChk,
       tools: toolsBtn, toolsCount: toolsCount
     };
+  }
+
+  // buildSteerSelect creates the multi-target steering <select>.
+  function buildSteerSelect(names, labels, cur) {
+    var sel = el("select", "gchat-select");
+    sel.setAttribute("id", "gchat-steer-target");
+    sel.setAttribute("aria-label", "Steering target");
+    sel.addEventListener("change", function () {
+      selectedSteerTarget = sel.value || "main";
+    });
+    setSelectOptions(sel, names, cur, function (v) { return labels[v] || v; });
+    return sel;
+  }
+
+  // renderSteerTarget renders the header steering-target control: plain text
+  // when there is a single target (no <select> element at all), a <select>
+  // when multiple targets exist. The node is rebuilt only when the shape or the
+  // option set changes, so an open dropdown survives routine re-renders.
+  function renderSteerTarget(targets, ro, reason) {
+    if (!topbarRefs || !topbarRefs.steerSlot) return;
+    var names = [];
+    var labels = {};
+    for (var t = 0; t < targets.length; t++) {
+      var tg = targets[t] || {};
+      var name = tg.name || "main";
+      names.push(name);
+      labels[name] = tg.role || name;
+    }
+    var stVal = selectedSteerTarget && names.indexOf(selectedSteerTarget) >= 0 ? selectedSteerTarget : (names[0] || "main");
+    selectedSteerTarget = stVal;
+    var single = names.length <= 1;
+    var sigParts = [single ? "text" : "select"];
+    for (var n = 0; n < names.length; n++) sigParts.push(names[n] + "\u0000" + labels[names[n]]);
+    sigParts.push(stVal);
+    var sig = sigParts.join("\u0001");
+    if (sig !== steerRenderedSig) {
+      steerRenderedSig = sig;
+      clearNode(topbarRefs.steerSlot);
+      if (single) {
+        var label = el("span", "gchat-steer-target", labels[names[0] || "main"] || "main");
+        label.setAttribute("id", "gchat-steer-target-text");
+        label.setAttribute("aria-label", "Steering target");
+        topbarRefs.steerSlot.appendChild(label);
+        topbarRefs.steer = null;
+      } else {
+        var sel = buildSteerSelect(names, labels, stVal);
+        topbarRefs.steerSlot.appendChild(sel);
+        topbarRefs.steer = sel;
+      }
+    }
+    if (topbarRefs.steer) setDisabledCtrl(topbarRefs.steer, ro, ro ? reason : undefined);
   }
 
   function renderTopbar() {
@@ -847,12 +897,7 @@
 
     var targets = Array.isArray(st.steerTargets) && st.steerTargets.length ?
       st.steerTargets : [{ name: "main", role: "main", status: "main" }];
-    var tVals = [];
-    for (var t = 0; t < targets.length; t++) tVals.push(targets[t].name || "main");
-    var stVal = selectedSteerTarget && tVals.indexOf(selectedSteerTarget) >= 0 ? selectedSteerTarget : "main";
-    selectedSteerTarget = stVal;
-    setSelectOptions(topbarRefs.steer, tVals, stVal);
-    setDisabledCtrl(topbarRefs.steer, ro || tVals.length <= 1, ro ? reason : undefined);
+    renderSteerTarget(targets, ro, reason);
 
     var busy = !!(status.busy || status.command_busy || status.commandBusy);
     topbarRefs.statusPill.textContent = status.stopping ? "Stopping…" : (busy ? "Busy" : (status.command_busy_label || "Idle"));

@@ -175,6 +175,7 @@ func TestProjectorTurnLifecycleOps(t *testing.T) {
 func TestProjectorGoalAndOrchestrationOps(t *testing.T) {
 	t.Run("goals", checkGoalUpsertMirror)
 	t.Run("orchestration", checkOrchestrationUpsertMirror)
+	t.Run("steer targets", checkSteerTargetsChangedMirror)
 }
 
 func checkGoalUpsertMirror(t *testing.T) {
@@ -236,6 +237,34 @@ func checkOrchestrationUpsertMirror(t *testing.T) {
 		if it.Kind == "orchestration" && it.Orchestration != nil && len(it.Orchestration.Agents) != 1 {
 			t.Fatal("inline orchestration card mirror not updated")
 		}
+	}
+}
+
+func checkSteerTargetsChangedMirror(t *testing.T) {
+	p := NewProjector(newFakeClock())
+	if got := p.Snapshot().SteerTargets; len(got) != 1 || got[0].Name != "main" {
+		t.Fatalf("default SteerTargets = %+v, want [main]", got)
+	}
+	p.Emit([]Op{opPayload(t, OpSteerTargetsChanged, map[string]any{"targets": []AgentInfo{
+		{Name: "main", Role: "main", Status: "main"},
+		{Name: "coder-1", Role: "coder", Status: "running"},
+	}})})
+	got := p.Snapshot().SteerTargets
+	if len(got) != 2 || got[1].Name != "coder-1" || got[1].Role != "coder" {
+		t.Fatalf("SteerTargets after op = %+v, want main+coder-1", got)
+	}
+	// Complete replacement: a shorter list drops the vanished target.
+	p.Emit([]Op{opPayload(t, OpSteerTargetsChanged, map[string]any{"targets": DefaultSteerTargets()})})
+	if got := p.Snapshot().SteerTargets; len(got) != 1 || got[0].Name != "main" {
+		t.Fatalf("SteerTargets after replace = %+v, want [main]", got)
+	}
+	// Absent or undecodable payload must never blank the list.
+	p.Emit([]Op{
+		opPayload(t, OpSteerTargetsChanged, map[string]any{}),
+		{Op: OpSteerTargetsChanged, Data: json.RawMessage(`bad`)},
+	})
+	if got := p.Snapshot().SteerTargets; len(got) != 1 || got[0].Name != "main" {
+		t.Fatalf("empty/bad steer_targets.changed cleared targets: %+v", got)
 	}
 }
 

@@ -5,7 +5,7 @@ import (
 	"strconv"
 )
 
-// projectorOpHandlers is the closed 26-op dispatch table for p.state mirror
+// projectorOpHandlers is the closed 27-op dispatch table for p.state mirror
 // updates. Targeted ops are filtered out before dispatch by EmitWithToolOutputs.
 var projectorOpHandlers = map[string]func(*Projector, json.RawMessage){
 	OpMessageUpsert:        applyOpMessageUpsert,
@@ -19,6 +19,7 @@ var projectorOpHandlers = map[string]func(*Projector, json.RawMessage){
 	OpGoalUpsert:           applyOpGoalUpsert,
 	OpOrchestrationUpsert:  applyOpOrchestrationUpsert,
 	OpSteeringChanged:      applyOpSteeringChanged,
+	OpSteerTargetsChanged:  applyOpSteerTargetsChanged,
 	OpFollowupsChanged:     applyOpFollowupsChanged,
 	OpModelChanged:         applyOpModelChanged,
 	OpModeChanged:          applyOpModeChanged,
@@ -299,6 +300,16 @@ func applyOpOrchestrationUpsert(p *Projector, raw json.RawMessage) {
 		}
 	}
 	p.recomputeSteerTargetsLocked()
+}
+
+func applyOpSteerTargetsChanged(p *Projector, raw json.RawMessage) {
+	var d struct {
+		Targets []AgentInfo `json:"targets"`
+	}
+	if json.Unmarshal(raw, &d) != nil || len(d.Targets) == 0 {
+		return
+	}
+	p.state.SteerTargets = nonNilSlice(d.Targets)
 }
 
 func applyOpSteeringChanged(p *Projector, raw json.RawMessage) {

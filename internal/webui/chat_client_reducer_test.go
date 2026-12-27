@@ -289,6 +289,25 @@ func TestReducer25OpsTable(t *testing.T) {
 			`,
 		},
 		{
+			op:   "steer_targets.changed",
+			name: "11b steer_targets.changed replaces the target list",
+			script: `
+				var s = base();
+				var r = P.reduceEnvelope(s, evBatch(1, [{ op: "steer_targets.changed", data: { targets: [
+					{ name: "main", role: "main", status: "main" },
+					{ name: "all", role: "all", status: "running" },
+					{ name: "coder-1", role: "coder", status: "running" }
+				] } }]), { nowMs: 131 });
+				if (r.state.steerTargets.length !== 3) return "targets not replaced: " + J(r.state.steerTargets);
+				if (r.state.steerTargets[2].name !== "coder-1" || r.state.steerTargets[2].role !== "coder") return "target row not mapped";
+				var r2 = P.reduceEnvelope(r.state, evBatch(2, [{ op: "steer_targets.changed", data: { targets: [{ name: "main", role: "main", status: "main" }] } }]), { nowMs: 132 });
+				if (r2.state.steerTargets.length !== 1 || r2.state.steerTargets[0].name !== "main") return "targets must be replaced completely";
+				var r3 = P.reduceEnvelope(r2.state, evBatch(3, [{ op: "steer_targets.changed", data: {} }]), { nowMs: 133 });
+				if (!Array.isArray(r3.state.steerTargets) || r3.state.steerTargets.length !== 1) return "absent target list must not clear targets";
+				return "";
+			`,
+		},
+		{
 			op:   "steering.changed",
 			name: "11 steering.changed replaces both arrays",
 			script: `
@@ -562,8 +581,8 @@ func TestReducer25OpsTable(t *testing.T) {
 	}
 	var opNames []string
 	h.jsonInto("window.GoaChat.protocol.OP_NAMES", &opNames)
-	if len(opNames) != 26 || len(covered) != 26 {
-		t.Fatalf("expected coverage of all 26 distinct ops (catalog=%d covered=%d)", len(opNames), len(covered))
+	if len(opNames) != 27 || len(covered) != 27 {
+		t.Fatalf("expected coverage of all 27 distinct ops (catalog=%d covered=%d)", len(opNames), len(covered))
 	}
 	for _, name := range opNames {
 		if !covered[name] {
@@ -1011,11 +1030,11 @@ func TestChatEnvelopeTypesTable(t *testing.T) {
 
 func TestReducer25OpsTableCoversEveryCatalogName(t *testing.T) {
 	t.Parallel()
-	// Verify OP_NAMES closed set is exactly 26 distinct entries with no duplicates.
+	// Verify OP_NAMES closed set is exactly 27 distinct entries with no duplicates.
 	h := newChatHarness(t)
 	n := h.intVal("(function(){ var a = window.GoaChat.protocol.OP_NAMES; var m = {}; for (var i=0;i<a.length;i++) m[a[i]] = true; return Object.keys(m).length; })()")
-	if n != 26 {
-		t.Fatalf("OP_NAMES must contain 26 distinct op names, got %d", n)
+	if n != 27 {
+		t.Fatalf("OP_NAMES must contain 27 distinct op names, got %d", n)
 	}
 }
 

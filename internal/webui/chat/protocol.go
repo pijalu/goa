@@ -28,7 +28,7 @@ const (
 	TypeChatBye        = "chat.bye"
 )
 
-// Canonical 26 chat.events op names.
+// Canonical 27 chat.events op names.
 const (
 	OpMessageUpsert        = "message.upsert"
 	OpMessageAppend        = "message.append"
@@ -41,6 +41,7 @@ const (
 	OpGoalUpsert           = "goal.upsert"
 	OpOrchestrationUpsert  = "orchestration.upsert"
 	OpSteeringChanged      = "steering.changed"
+	OpSteerTargetsChanged  = "steer_targets.changed"
 	OpFollowupsChanged     = "followups.changed"
 	OpModelChanged         = "model.changed"
 	OpModeChanged          = "mode.changed"

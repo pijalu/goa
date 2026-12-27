@@ -67,6 +67,7 @@ type chatTap struct {
 	expectedRotateHint  string
 	lastStatus          chat.StatusView
 	lastSteerSig        string
+	lastSteerTargetsSig string
 	lastModel           chat.ModelView
 	lastAvailableModels []chat.ModelOption
 	lastMode            string
@@ -256,12 +257,17 @@ func (t *chatTap) seedNonItemMirrorsOnLoop(_ []chat.ChatItem) {
 	ops = append(ops, chat.Op{Op: chat.OpToolsChanged, Data: mustRawJSON(map[string]any{
 		"tools": toolList,
 	})})
+	steerTargets := steerTargetsForApp(t.app)
+	ops = append(ops, chat.Op{Op: chat.OpSteerTargetsChanged, Data: mustRawJSON(map[string]any{
+		"targets": steerTargets,
+	})})
 	t.proj.Emit(ops)
 	t.proj.SetBranches(branchNodesForApp(subs))
 	t.proj.SetPluginHotkeys(pluginHotkeysForApp(subs))
 
 	t.lastStatus = st
 	t.lastSteerSig = steeringItemsSig(seedSteer)
+	t.lastSteerTargetsSig = steerTargetsSig(steerTargets)
 	t.lastModel = mv
 	t.lastAvailableModels = avail
 	t.lastMode = modeW
@@ -288,7 +294,7 @@ func (t *chatTap) rotationSeedOnLoop() chat.RotationSeed {
 	if t == nil || t.app == nil || t.app.subs == nil {
 		return chat.RotationSeed{
 			Items: []chat.ChatItem{}, Steering: []chat.SteeringItem{}, Followups: []chat.SteeringItem{},
-			SteerTargets: []chat.AgentInfo{{Name: "main", Role: "main", Status: "main"}},
+			SteerTargets: chat.DefaultSteerTargets(),
 			Sessions:     []chat.SessionEntryMeta{}, Branches: []chat.BranchNode{}, ThinkingLevels: thinkingLevelsStrings(),
 			AvailableModels: []chat.ModelOption{}, Tools: []chat.ToolOption{}, PluginHotkeys: []string{},
 		}
@@ -316,7 +322,9 @@ func (t *chatTap) rotationSeedOnLoop() chat.RotationSeed {
 
 	theme := webui.ChatThemePayload(tui.TheTheme)
 	toolList := toolOptionsForApp(subs)
+	steerTargets := steerTargetsForApp(t.app)
 	t.lastTools = toolList
+	t.lastSteerTargetsSig = steerTargetsSig(steerTargets)
 	return chat.RotationSeed{
 		Items:           items,
 		Status:          st,
@@ -329,12 +337,43 @@ func (t *chatTap) rotationSeedOnLoop() chat.RotationSeed {
 		ActiveGoal:      t.activeGoal,
 		Steering:        steeringItemsForApp(t.app),
 		Followups:       followupsForApp(t.app),
-		SteerTargets:    []chat.AgentInfo{{Name: "main", Role: "main", Status: "main"}},
+		SteerTargets:    steerTargets,
 		Sessions:        sessionsForApp(t.app),
 		Branches:        branchNodesForApp(subs),
 		PluginHotkeys:   pluginHotkeysForApp(subs),
 		Theme:           theme,
 	}
+}
+
+// steerTargetsForApp projects the chat steering targets: "main" alone, plus the
+// live orchestration run's real targets (broadcast "all", the orchestrator and
+// each attached agent) while a steerable run is active. A finished run keeps its
+// view attached but can no longer be steered, so its targets drop out.
+func steerTargetsForApp(app *App) []chat.AgentInfo {
+	targets := chat.DefaultSteerTargets()
+	if app == nil || app.subs == nil {
+		return targets
+	}
+	v := app.subs.agentView
+	if v == nil || !v.Active() || v.Finished() || !orchRuntimeRunning(liveOrchRuntime(app.subs)) {
+		return targets
+	}
+	for _, id := range v.SteerTargets() {
+		if id == "" || id == "main" {
+			continue
+		}
+		targets = append(targets, chat.AgentInfo{Name: id, Role: orchRoleLabel(v, id), Status: "running"})
+	}
+	return targets
+}
+
+// steerTargetsSig fingerprints a target list for change detection.
+func steerTargetsSig(targets []chat.AgentInfo) string {
+	sig := strconv.Itoa(len(targets)) + ":"
+	for _, t := range targets {
+		sig += t.Name + "|" + t.Role + "|" + t.Status + ";"
+	}
+	return sig
 }
 
 func steeringItemsForApp(app *App) []chat.SteeringItem {
@@ -432,7 +471,8 @@ func (t *chatTap) isDirtyForTick() bool {
 	if t.app.isCommandBusy() != t.lastStatus.CommandBusy {
 		return true
 	}
-	return t.app.liveSessionID() != t.lastSessionID || steeringItemsSig(steeringItemsForApp(t.app)) != t.lastSteerSig
+	return t.app.liveSessionID() != t.lastSessionID || steeringItemsSig(steeringItemsForApp(t.app)) != t.lastSteerSig ||
+		steerTargetsSig(steerTargetsForApp(t.app)) != t.lastSteerTargetsSig
 }
 
 // --- Event boundary hooks (called on commandLoop via App.apply) ---
@@ -714,6 +754,12 @@ func (t *chatTap) buildMirrorOps(st chat.StatusView, mv chat.ModelView, avail []
 		t.lastSteerSig = sig
 		ops = append(ops, chat.Op{Op: chat.OpSteeringChanged, Data: mustRawJSON(map[string]any{
 			"items": curSteer, "followups": followupsForApp(t.app),
+		})})
+	}
+	if curTargets := steerTargetsForApp(t.app); steerTargetsSig(curTargets) != t.lastSteerTargetsSig {
+		t.lastSteerTargetsSig = steerTargetsSig(curTargets)
+		ops = append(ops, chat.Op{Op: chat.OpSteerTargetsChanged, Data: mustRawJSON(map[string]any{
+			"targets": curTargets,
 		})})
 	}
 	// The catalogue is mirrored for changes that did not go through tool.set:

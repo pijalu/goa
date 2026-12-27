@@ -101,23 +101,24 @@ func TestProtocolConstants(t *testing.T) {
 		OpHistoryReset: "history.reset", OpToolUpsert: "tool.upsert", OpToolAppend: "tool.append",
 		OpTurnStarted: "turn.started", OpTurnFinished: "turn.finished", OpGoalUpsert: "goal.upsert",
 		OpOrchestrationUpsert: "orchestration.upsert", OpSteeringChanged: "steering.changed",
-		OpFollowupsChanged: "followups.changed", OpModelChanged: "model.changed", OpModeChanged: "mode.changed",
+		OpSteerTargetsChanged: "steer_targets.changed",
+		OpFollowupsChanged:    "followups.changed", OpModelChanged: "model.changed", OpModeChanged: "mode.changed",
 		OpStatusChanged: "status.changed", OpThemeChanged: "theme.changed",
 		OpInteractionRequested: "interaction.requested", OpInteractionUpdated: "interaction.updated",
 		OpInteractionResolved: "interaction.resolved", OpComposerPrefill: "composer.prefill",
 		OpComposerRestoreSteer: "composer.restore_steering", OpCompletionInvalidate: "completion.invalidate",
 		OpSessionsChanged: "sessions.changed", OpToolsChanged: "tools.changed", OpUIModal: "ui.modal", OpNotice: "notice",
 	}
-	if len(opNames) != 26 {
-		t.Fatalf("op constant map size = %d, want 26", len(opNames))
+	if len(opNames) != 27 {
+		t.Fatalf("op constant map size = %d, want 27", len(opNames))
 	}
 	for got, want := range opNames {
 		if got != want {
 			t.Errorf("op constant %q != %q", got, want)
 		}
 	}
-	if len(projectorOpHandlers) != 26 || len(CtrlOpsAllowlist) != 3 {
-		t.Fatal("op dispatch/ctrl allowlist sizes must be 26 and 3")
+	if len(projectorOpHandlers) != 27 || len(CtrlOpsAllowlist) != 3 {
+		t.Fatal("op dispatch/ctrl allowlist sizes must be 27 and 3")
 	}
 	for op := range CtrlOpsAllowlist {
 		if _, ok := projectorOpHandlers[op]; !ok {

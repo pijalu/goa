@@ -113,6 +113,12 @@ func cloneOrchPtr(o *OrchestrationCard) *OrchestrationCard {
 	return &c
 }
 
+// DefaultSteerTargets is the baseline steering-target list: the main agent
+// alone. Callers append live orchestration targets to it.
+func DefaultSteerTargets() []AgentInfo {
+	return []AgentInfo{{Name: "main", Role: "main", Status: "main"}}
+}
+
 func cloneAgentPtr(a *AgentInfo) *AgentInfo {
 	if a == nil {
 		return nil
