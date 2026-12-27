@@ -148,7 +148,6 @@ type chanRecordingWriter struct {
 	items  chan queueItem
 	texts  chan []byte
 	closed chan struct{}
-	once   sync.Once
 }
 
 func newChanRecordingWriter() *chanRecordingWriter {

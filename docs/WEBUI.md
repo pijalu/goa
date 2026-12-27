@@ -558,6 +558,17 @@ and running servers do not switch mid-stream.
   browser tab for another surface. Only external targets (Markdown links,
   citations) keep their hardened `target="_blank"` +
   `rel="noopener noreferrer"`.
+* **Model select.** The top-bar `#gchat-model-select` (accessible
+  name `Model`) lists **every** model the server is configured with — every
+  non-ephemeral `server.models[]` entry, labelled from its `name` (falling back
+  to the model id) with the owning `provider` carried on the option — not just
+  the active session model. The catalogue rides on every `model.changed` op as
+  `available_models` (`modelChangedOpData`) as well as on the `snapshot` and the
+  rotation seed, so the list rebuilds from any of them; it degrades to the
+  single active model only when the server sent no catalogue (`availableModels`
+  empty) or the catalogue omits it. Picking an option sends
+  `model.select {model, provider}` with the provider resolved from the option;
+  read-only viewers see the select `disabled` with the read-only reason.
 * **Icon-first header controls.** The title bar controls are inline **SVG
   icons**, never bare text labels: the sidebar toggle
   (`#gchat-sidebar-toggle`, accessible name + tooltip `Toggle sidebar`), the

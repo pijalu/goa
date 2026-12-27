@@ -5,34 +5,13 @@
 package core
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/pijalu/goa/internal/agentic"
 )
-
-func writeSessionJSONL(t *testing.T, path string, events []agentic.OutputEvent) {
-	t.Helper()
-	var b strings.Builder
-	for _, ev := range events {
-		b.WriteString(fmt.Sprintf(`{"Type":%q,"Role":%q,"Text":%s}`, ev.Type, string(ev.Role), jsonStringForTest(ev.Text)))
-		if ev.Timings != nil {
-			b.WriteString("")
-		}
-		b.WriteString("\n")
-	}
-	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-}
-
-func jsonStringForTest(s string) string {
-	return fmt.Sprintf("%q", s)
-}
 
 func TestSessionMetaRejectsUnsafeNames(t *testing.T) {
 	dir := t.TempDir()

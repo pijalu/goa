@@ -32,35 +32,7 @@ func TestWebUIModelSelectListsConfiguredModelsAndSwitches(t *testing.T) {
 		t.Fatalf("%v\ndiag=%s", err, p.diag())
 	}
 
-	shape := p.evalStringOrEmpty(`(function(){
-  var s = document.getElementById('gchat-model-select');
-  var opts = s.querySelectorAll('option');
-  var out = [];
-  for (var i = 0; i < opts.length; i++) out.push({ value: opts[i].value, label: opts[i].textContent });
-  return JSON.stringify({ value: s.value, options: out });
-})()`)
-	var got struct {
-		Value   string `json:"value"`
-		Options []struct {
-			Value string `json:"value"`
-			Label string `json:"label"`
-		} `json:"options"`
-	}
-	if err := json.Unmarshal([]byte(shape), &got); err != nil {
-		t.Fatalf("decode model select shape: %v (%s)", err, shape)
-	}
-	if len(got.Options) != 2 {
-		t.Fatalf("model select options = %+v, want 2 configured models", got.Options)
-	}
-	if got.Options[0].Value != "mock-chat" || got.Options[1].Value != "mock-chat-2" {
-		t.Fatalf("model select values = %+v, want mock-chat then mock-chat-2", got.Options)
-	}
-	if got.Options[1].Label != "Mock Chat Two" {
-		t.Fatalf("model select second label = %q, want %q", got.Options[1].Label, "Mock Chat Two")
-	}
-	if got.Value != "mock-chat" {
-		t.Fatalf("model select initial value = %q, want %q", got.Value, "mock-chat")
-	}
+	assertModelSelectShape(t, p)
 
 	// Switch to the second configured model through the real select control.
 	if _, err := p.eval(`(function(){
@@ -105,4 +77,40 @@ func TestWebUIModelSelectListsConfiguredModelsAndSwitches(t *testing.T) {
 
 	assertNoCSPOrErrors(t, p, "after model select switch")
 	assertLoopbackOnly(t, p, "after model select switch")
+}
+
+// assertModelSelectShape proves the Model select renders exactly the two
+// configured models in config order, with the configured label and the first
+// model selected, decoded from the live DOM.
+func assertModelSelectShape(t *testing.T, p *page) {
+	t.Helper()
+	shape := p.evalStringOrEmpty(`(function(){
+  var s = document.getElementById('gchat-model-select');
+  var opts = s.querySelectorAll('option');
+  var out = [];
+  for (var i = 0; i < opts.length; i++) out.push({ value: opts[i].value, label: opts[i].textContent });
+  return JSON.stringify({ value: s.value, options: out });
+})()`)
+	var got struct {
+		Value   string `json:"value"`
+		Options []struct {
+			Value string `json:"value"`
+			Label string `json:"label"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal([]byte(shape), &got); err != nil {
+		t.Fatalf("decode model select shape: %v (%s)", err, shape)
+	}
+	if len(got.Options) != 2 {
+		t.Fatalf("model select options = %+v, want 2 configured models", got.Options)
+	}
+	if got.Options[0].Value != "mock-chat" || got.Options[1].Value != "mock-chat-2" {
+		t.Fatalf("model select values = %+v, want mock-chat then mock-chat-2", got.Options)
+	}
+	if got.Options[1].Label != "Mock Chat Two" {
+		t.Fatalf("model select second label = %q, want %q", got.Options[1].Label, "Mock Chat Two")
+	}
+	if got.Value != "mock-chat" {
+		t.Fatalf("model select initial value = %q, want %q", got.Value, "mock-chat")
+	}
 }

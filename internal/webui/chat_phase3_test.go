@@ -769,20 +769,31 @@ func p3HTTPGet(t *testing.T, client *http.Client, rawURL string, hdr map[string]
 	return resp.StatusCode, resp.Header, b
 }
 
-func TestChatServerWebUIIntegration(t *testing.T) {
-	sid := "sess-1"
+// p3Integration bundles a webui.Server wired to a chat.Server through a shared
+// Hub, with the httptest server in front of it and a no-redirect client.
+type p3Integration struct {
+	srv    *Server
+	chat   *chat.Server
+	hub    *Hub
+	render *atomicCounter
+	ts     *httptest.Server
+	client *http.Client
+}
+
+func newP3Integration(t *testing.T, sid string) *p3Integration {
+	t.Helper()
 	root := t.TempDir()
 	sharedHub := NewHub(8)
 	cs := newP3ChatServer(t, sharedHub, nil, root, sid)
 
-	var legacyRenderCalls atomicCounter
+	render := &atomicCounter{}
 	srv := NewServer(NewVirtualTerminal(80, 24), 80, 24, ServerOptions{
 		SessionID:        func() string { return sid },
 		DefaultUI:        "blocks",
 		Plane:            PlaneBlocks,
 		Chat:             cs,
 		ChatHub:          sharedHub,
-		EnsureRenderLoop: func() { legacyRenderCalls.inc() },
+		EnsureRenderLoop: func() { render.inc() },
 		Logger:           discardLogger(),
 	})
 	if srv.Hub() != sharedHub {
@@ -791,14 +802,33 @@ func TestChatServerWebUIIntegration(t *testing.T) {
 	t.Cleanup(func() { _ = srv.Close() })
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-
-	noRedir := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	return &p3Integration{
+		srv: srv, chat: cs, hub: sharedHub, render: render, ts: ts,
+		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
+}
 
-	// The surface is a start-time parameter: ?ui=chat cannot switch this blocks
-	// server to the chat shell.
-	code, hdr, body := p3HTTPGet(t, noRedir, ts.URL+"/s/sess-1?ui=chat", nil)
+func TestChatServerWebUIIntegration(t *testing.T) {
+	sid := "sess-1"
+	it := newP3Integration(t, sid)
+
+	assertQueryCannotSwitchShellSurface(t, it)
+	assertPlainFallbacksWin(t, it)
+	assertDefaultBlocksShell(t, it)
+	assertRootRedirectDropsUISticker(t, it)
+	assertChatStaticAssetsServed(t, it)
+	assertSkipCompressionMatrix(t)
+	assertLegacyRenderHookGuarded(t, it)
+	assertHealthzExposesChatClients(t, it)
+	assertChatSSEAttachesThroughSharedHub(t, it, sid)
+}
+
+// assertQueryCannotSwitchShellSurface proves the surface is a start-time
+// parameter: ?ui=chat cannot switch this blocks server to the chat shell, and the
+// page carries the security headers.
+func assertQueryCannotSwitchShellSurface(t *testing.T, it *p3Integration) {
+	t.Helper()
+	code, hdr, body := p3HTTPGet(t, it.client, it.ts.URL+"/s/sess-1?ui=chat", nil)
 	if code != http.StatusOK {
 		t.Fatalf("GET /s/sess-1?ui=chat = %d: %s", code, body)
 	}
@@ -815,40 +845,55 @@ func TestChatServerWebUIIntegration(t *testing.T) {
 	if strings.Contains(shell, "innerHTML") {
 		t.Error("rendered shell contains innerHTML")
 	}
+}
 
-	// ?mode=plain, /page and /text always win over the surface.
+// assertPlainFallbacksWin proves ?mode=plain, /page and /text always win over
+// the surface.
+func assertPlainFallbacksWin(t *testing.T, it *p3Integration) {
+	t.Helper()
 	for _, u := range []string{
 		"/s/sess-1?mode=plain",
 		"/s/sess-1/page",
 	} {
-		code, _, b := p3HTTPGet(t, noRedir, ts.URL+u, nil)
+		code, _, b := p3HTTPGet(t, it.client, it.ts.URL+u, nil)
 		if code != http.StatusOK || bytes.Contains(b, []byte(`id="gchat-app"`)) || !bytes.Contains(b, []byte("<html")) {
 			t.Errorf("plain page fallback %s: code=%d containsChatApp=%v", u, code, bytes.Contains(b, []byte(`id="gchat-app"`)))
 		}
 	}
-	code, hdrText, bText := p3HTTPGet(t, noRedir, ts.URL+"/s/sess-1/text", nil)
+	code, hdrText, bText := p3HTTPGet(t, it.client, it.ts.URL+"/s/sess-1/text", nil)
 	if code != http.StatusOK || !strings.HasPrefix(hdrText.Get("Content-Type"), "text/plain") || bytes.Contains(bText, []byte(`id="gchat-app"`)) {
 		t.Errorf("/text did not return plain text: code=%d ct=%q", code, hdrText.Get("Content-Type"))
 	}
+}
 
-	// DefaultUI blocks serves the console shell.
-	_, _, bDef := p3HTTPGet(t, noRedir, ts.URL+"/s/sess-1", nil)
+// assertDefaultBlocksShell proves DefaultUI=blocks serves the console shell.
+func assertDefaultBlocksShell(t *testing.T, it *p3Integration) {
+	t.Helper()
+	_, _, bDef := p3HTTPGet(t, it.client, it.ts.URL+"/s/sess-1", nil)
 	if bytes.Contains(bDef, []byte(`id="gchat-app"`)) {
 		t.Error("DefaultUI=blocks rendered chat shell")
 	}
+}
 
-	// Root 302 lands on the session and carries no ?ui= sticker along.
-	code, hdrRed, _ := p3HTTPGet(t, noRedir, ts.URL+"/?ui=chat", nil)
+// assertRootRedirectDropsUISticker proves the root 302 lands on the session and
+// carries no ?ui= sticker along.
+func assertRootRedirectDropsUISticker(t *testing.T, it *p3Integration) {
+	t.Helper()
+	code, hdrRed, _ := p3HTTPGet(t, it.client, it.ts.URL+"/?ui=chat", nil)
 	if code != http.StatusFound {
 		t.Fatalf("GET /?ui=chat = %d, want 302", code)
 	}
 	if loc := hdrRed.Get("Location"); loc != "/s/sess-1" {
 		t.Fatalf("redirect Location = %q, want /s/sess-1", loc)
 	}
+}
 
-	// Static assets: 5 served with nosniff and immutable cache, chat.html never served.
+// assertChatStaticAssetsServed proves the static assets are served with nosniff
+// and an immutable cache, chat.html is never served, and app.js tags the plane.
+func assertChatStaticAssetsServed(t *testing.T, it *p3Integration) {
+	t.Helper()
 	for _, name := range chatStaticAssetNames {
-		code, h, b := p3HTTPGet(t, noRedir, ts.URL+"/assets/"+name, nil)
+		code, h, b := p3HTTPGet(t, it.client, it.ts.URL+"/assets/"+name, nil)
 		if code != http.StatusOK || len(b) == 0 {
 			t.Errorf("GET /assets/%s = %d len=%d, want 200", name, code, len(b))
 			continue
@@ -857,17 +902,20 @@ func TestChatServerWebUIIntegration(t *testing.T) {
 			t.Errorf("/assets/%s cache/nosniff headers: %v", name, h)
 		}
 	}
-	code, _, _ = p3HTTPGet(t, noRedir, ts.URL+"/assets/chat.html", nil)
+	code, _, _ := p3HTTPGet(t, it.client, it.ts.URL+"/assets/chat.html", nil)
 	if code != http.StatusNotFound {
 		t.Errorf("GET /assets/chat.html = %d, want 404", code)
 	}
 	// app.js tags plane on legacy transport requests so chat plane stays isolated.
-	appJS, _, ok := srv.page.Asset("app.js")
+	appJS, _, ok := it.srv.page.Asset("app.js")
 	if !ok || !bytes.Contains(appJS, []byte("&plane=")) {
 		t.Error("app.js does not contain &plane=")
 	}
+}
 
-	// skipCompression unit matrix.
+// assertSkipCompressionMatrix pins which requests skip compression.
+func assertSkipCompressionMatrix(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
 		method, path, upgrade string
 		want                  bool
@@ -889,20 +937,28 @@ func TestChatServerWebUIIntegration(t *testing.T) {
 			t.Errorf("skipCompression(%s, upgrade=%q) = %v, want %v", tc.path, tc.upgrade, got, tc.want)
 		}
 	}
+}
 
-	// Legacy render loop hook: chat plane never triggers it; cells/blocks do.
-	srv.ensureLegacyRender(PlaneChat)
-	if n := legacyRenderCalls.load(); n != 0 {
+// assertLegacyRenderHookGuarded proves the chat plane never triggers the legacy
+// render loop while cells/blocks do.
+func assertLegacyRenderHookGuarded(t *testing.T, it *p3Integration) {
+	t.Helper()
+	it.srv.ensureLegacyRender(PlaneChat)
+	if n := it.render.load(); n != 0 {
 		t.Fatalf("ensureLegacyRender(PlaneChat) invoked EnsureRenderLoop (calls=%d)", n)
 	}
-	srv.ensureLegacyRender(PlaneBlocks)
-	srv.ensureLegacyRender(PlaneCells)
-	if n := legacyRenderCalls.load(); n != 2 {
+	it.srv.ensureLegacyRender(PlaneBlocks)
+	it.srv.ensureLegacyRender(PlaneCells)
+	if n := it.render.load(); n != 2 {
 		t.Fatalf("ensureLegacyRender legacy planes calls = %d, want 2", n)
 	}
+}
 
-	// /healthz exposes chat_clients when Chat is enabled.
-	code, _, healthBody := p3HTTPGet(t, noRedir, ts.URL+"/healthz", nil)
+// assertHealthzExposesChatClients proves /healthz exposes chat_clients when Chat
+// is enabled.
+func assertHealthzExposesChatClients(t *testing.T, it *p3Integration) {
+	t.Helper()
+	code, _, healthBody := p3HTTPGet(t, it.client, it.ts.URL+"/healthz", nil)
 	if code != http.StatusOK {
 		t.Fatalf("/healthz = %d", code)
 	}
@@ -913,12 +969,16 @@ func TestChatServerWebUIIntegration(t *testing.T) {
 	if _, ok := health["chat_clients"]; !ok {
 		t.Fatalf("/healthz missing chat_clients: %s", healthBody)
 	}
+}
 
-	// Live chat SSE attach via /events?plane=chat runs through Chat surface,
-	// not the legacy render loop, and shares Hub capacity.
-	csResp, csCancel := openP3ChatSSE(t, ts, "/events?plane=chat&s="+url.QueryEscape(sid))
+// assertChatSSEAttachesThroughSharedHub proves a live chat SSE attach runs
+// through the Chat surface (not the legacy render loop) and shares Hub capacity.
+func assertChatSSEAttachesThroughSharedHub(t *testing.T, it *p3Integration, sid string) {
+	t.Helper()
+	csResp, csCancel := openP3ChatSSE(t, it.ts, "/events?plane=chat&s="+url.QueryEscape(sid))
 	t.Cleanup(csCancel)
 	defer csCancel()
+
 	helloEnv := csResp.nextMatching(t, func(e chat.Envelope) bool { return e.T == chat.TypeChatHelloAck })
 	var hello chat.HelloAckData
 	if err := json.Unmarshal(helloEnv.Data, &hello); err != nil {
@@ -927,33 +987,37 @@ func TestChatServerWebUIIntegration(t *testing.T) {
 	if len(hello.ClientToken) != 64 || hello.Role != "driver" {
 		t.Fatalf("unexpected hello_ack data: %+v", hello)
 	}
-	if got := legacyRenderCalls.load(); got != 2 {
+	if got := it.render.load(); got != 2 {
 		t.Fatalf("chat SSE attach triggered legacy EnsureRenderLoop (calls=%d, want 2)", got)
 	}
-	// /healthz chat_clients reflects the attached chat connection.
-	p3Eventually(t, 3*time.Second, "chat_clients == 1 in /healthz", func() bool {
-		_, _, hb := p3HTTPGet(t, noRedir, ts.URL+"/healthz", nil)
+	waitHealthzChatClients(t, it, float64(1))
+	if it.hub.Clients() != 1 {
+		t.Fatalf("shared Hub.Clients() = %d, want 1 (chat slot attached to shared hub)", it.hub.Clients())
+	}
+	csCancel()
+	p3Eventually(t, 3*time.Second, "chat client detaches after SSE close", func() bool {
+		return it.chat.Clients() == 0
+	})
+
+	// Ensure cs.Close is CAS-idempotent and srv.Close triggers it cleanly.
+	_ = it.srv.Close()
+	it.chat.Close("session ended")
+	if it.chat.Clients() != 0 {
+		t.Fatal("cs.Clients() != 0 after Close")
+	}
+}
+
+// waitHealthzChatClients waits until /healthz reports want chat_clients.
+func waitHealthzChatClients(t *testing.T, it *p3Integration, want float64) {
+	t.Helper()
+	p3Eventually(t, 3*time.Second, "chat_clients reflects attached chat connections", func() bool {
+		_, _, hb := p3HTTPGet(t, it.client, it.ts.URL+"/healthz", nil)
 		var hm map[string]any
 		if json.Unmarshal(hb, &hm) != nil {
 			return false
 		}
-		return hm["chat_clients"] == float64(1)
+		return hm["chat_clients"] == want
 	})
-	// Server Hub also counts the chat attachment (shared caps).
-	if sharedHub.Clients() != 1 {
-		t.Fatalf("shared Hub.Clients() = %d, want 1 (chat slot attached to shared hub)", sharedHub.Clients())
-	}
-	csCancel()
-	p3Eventually(t, 3*time.Second, "chat client detaches after SSE close", func() bool {
-		return cs.Clients() == 0
-	})
-
-	// Ensure cs.Close is CAS-idempotent and srv.Close triggers it cleanly.
-	_ = srv.Close()
-	cs.Close("session ended")
-	if cs.Clients() != 0 {
-		t.Fatal("cs.Clients() != 0 after Close")
-	}
 }
 
 type atomicCounter struct {
@@ -987,15 +1051,30 @@ func TestChatDisabledFallbacksInWebUI(t *testing.T) {
 	t.Cleanup(ts.Close)
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+	assertChatNilFallsBackToConsole(t, client, ts)
+	assertChatNilRESTReturnsJSON404(t, srv)
+	assertChatNilPlaneStreamsReturn404(t, client, ts)
+	assertChatNilHealthzOmitsClients(t, client, ts)
+	assertChatShellFixedAtStart(t, client, sid)
+}
+
+// assertChatNilFallsBackToConsole proves a chat-default server with Chat == nil
+// falls back to the console shell.
+func assertChatNilFallsBackToConsole(t *testing.T, client *http.Client, ts *httptest.Server) {
+	t.Helper()
 	for _, u := range []string{"/s/sess-1?ui=chat", "/s/sess-1"} {
 		code, _, b := p3HTTPGet(t, client, ts.URL+u, nil)
 		if code != http.StatusOK || bytes.Contains(b, []byte(`id="gchat-app"`)) {
 			t.Errorf("Chat==nil GET %s should fall back to console shell: code=%d", u, code)
 		}
 	}
+}
 
-	// /chat/... REST returns JSON 404 not_found through webui (wrong methods
-	// and unknown subpaths alike, never HTML 404 or 405).
+// assertChatNilRESTReturnsJSON404 proves /chat/... REST returns a JSON 404
+// not_found when chat is disabled — wrong methods and unknown subpaths alike,
+// never HTML 404 or 405.
+func assertChatNilRESTReturnsJSON404(t *testing.T, srv *Server) {
+	t.Helper()
 	for _, tc := range []struct{ method, target string }{
 		{http.MethodGet, "/chat/metrics"},
 		{http.MethodPost, "/chat/actions"},
@@ -1004,29 +1083,39 @@ func TestChatDisabledFallbacksInWebUI(t *testing.T) {
 		{http.MethodGet, "/chat/nope"},
 		{http.MethodPost, "/chat/attachments/"},
 	} {
-		req := httptest.NewRequest(tc.method, tc.target, nil)
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("Chat==nil %s %s status = %d, want 404", tc.method, tc.target, rec.Code)
-			continue
-		}
-		ct := rec.Header().Get("Content-Type")
-		if !strings.HasPrefix(ct, "application/json") {
-			t.Errorf("Chat==nil %s %s Content-Type = %q, want JSON", tc.method, tc.target, ct)
-		}
-		var body struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Error.Code != "not_found" {
-			t.Errorf("Chat==nil %s %s body = %s (err=%v), want error.code=not_found", tc.method, tc.target, rec.Body.String(), err)
-		}
+		assertChatNilRESTCase(t, srv, tc.method, tc.target)
 	}
+}
 
-	// /ws?plane=chat and /events?plane=chat return JSON 404 when chat disabled.
+// assertChatNilRESTCase checks one method/target pair of the chat REST 404
+// contract.
+func assertChatNilRESTCase(t *testing.T, srv *Server, method, target string) {
+	t.Helper()
+	req := httptest.NewRequest(method, target, nil)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("Chat==nil %s %s status = %d, want 404", method, target, rec.Code)
+		return
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("Chat==nil %s %s Content-Type = %q, want JSON", method, target, ct)
+	}
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Error.Code != "not_found" {
+		t.Errorf("Chat==nil %s %s body = %s (err=%v), want error.code=not_found", method, target, rec.Body.String(), err)
+	}
+}
+
+// assertChatNilPlaneStreamsReturn404 proves /ws?plane=chat and /events?plane=chat
+// answer JSON 404 when chat is disabled.
+func assertChatNilPlaneStreamsReturn404(t *testing.T, client *http.Client, ts *httptest.Server) {
+	t.Helper()
 	for _, path := range []string{"/ws?plane=chat", "/events?plane=chat"} {
 		code, hdr, b := p3HTTPGet(t, client, ts.URL+path, map[string]string{"Connection": "keep-alive"})
 		if code != http.StatusNotFound || !strings.HasPrefix(hdr.Get("Content-Type"), "application/json") {
@@ -1036,17 +1125,26 @@ func TestChatDisabledFallbacksInWebUI(t *testing.T) {
 			t.Errorf("Chat==nil GET %s body = %s", path, b)
 		}
 	}
+}
 
-	// /healthz omits chat_clients when Chat is nil.
+// assertChatNilHealthzOmitsClients proves /healthz omits chat_clients when Chat
+// is nil.
+func assertChatNilHealthzOmitsClients(t *testing.T, client *http.Client, ts *httptest.Server) {
+	t.Helper()
 	_, _, hb := p3HTTPGet(t, client, ts.URL+"/healthz", nil)
 	if bytes.Contains(hb, []byte("chat_clients")) {
 		t.Errorf("Chat==nil /healthz contains chat_clients: %s", hb)
 	}
+}
 
-	// With DefaultUI="chat" and Chat configured, /s/<id> serves the chat shell
-	// and ?ui=blocks cannot switch it: the surface is fixed at start.
+// assertChatShellFixedAtStart proves a chat-default server with Chat configured
+// serves the chat shell for any ?ui= query, and a blocks-default one stays
+// blocks even when the query asks for chat.
+func assertChatShellFixedAtStart(t *testing.T, client *http.Client, sid string) {
+	t.Helper()
 	sharedHub := NewHub(4)
 	cs := newP3ChatServer(t, sharedHub, nil, t.TempDir(), sid)
+
 	srvChatDef := NewServer(NewVirtualTerminal(80, 24), 80, 24, ServerOptions{
 		SessionID: func() string { return sid },
 		DefaultUI: "chat",
@@ -1058,24 +1156,8 @@ func TestChatDisabledFallbacksInWebUI(t *testing.T) {
 	t.Cleanup(func() { _ = srvChatDef.Close() })
 	ts2 := httptest.NewServer(srvChatDef.Handler())
 	t.Cleanup(ts2.Close)
+	assertChatShellServedForAnyQuery(t, client, ts2)
 
-	for _, path := range []string{"/s/sess-1", "/s/sess-1?ui=blocks", "/s/sess-1?ui=cells", "/s/sess-1?ui=bogus"} {
-		code, hdr, body := p3HTTPGet(t, client, ts2.URL+path, nil)
-		if code != http.StatusOK || !bytes.Contains(body, []byte(`id="gchat-app"`)) {
-			t.Errorf("DefaultUI=chat GET %s = %d: did not serve chat shell", path, code)
-			continue
-		}
-		if !bytes.Contains(body, []byte(`data-plane="chat"`)) {
-			t.Errorf("DefaultUI=chat GET %s: missing data-plane=chat", path)
-		}
-		// Inline <style>/<script> nonce matches the per-response CSP nonce.
-		csp := hdr.Get("Content-Security-Policy")
-		m := regexp.MustCompile(`<style nonce="([^"]+)" id="gchat-theme">`).FindStringSubmatch(string(body))
-		if len(m) != 2 || m[1] == "" || !strings.Contains(csp, "nonce-"+m[1]) {
-			t.Errorf("DefaultUI=chat GET %s: style nonce does not match CSP header: m=%v csp=%q", path, m, csp)
-		}
-	}
-	// Start-time blocks stays blocks even when the query asks for chat.
 	srvBlocksDef := NewServer(NewVirtualTerminal(80, 24), 80, 24, ServerOptions{
 		SessionID: func() string { return sid },
 		DefaultUI: "blocks",
@@ -1087,8 +1169,43 @@ func TestChatDisabledFallbacksInWebUI(t *testing.T) {
 	t.Cleanup(func() { _ = srvBlocksDef.Close() })
 	ts3 := httptest.NewServer(srvBlocksDef.Handler())
 	t.Cleanup(ts3.Close)
+	assertBlocksShellServedForAnyQuery(t, client, ts3)
+}
+
+// assertChatShellServedForAnyQuery proves a chat-default server serves the chat
+// shell with a CSP-matching style nonce regardless of the ?ui= query.
+func assertChatShellServedForAnyQuery(t *testing.T, client *http.Client, ts *httptest.Server) {
+	t.Helper()
+	for _, path := range []string{"/s/sess-1", "/s/sess-1?ui=blocks", "/s/sess-1?ui=cells", "/s/sess-1?ui=bogus"} {
+		code, hdr, body := p3HTTPGet(t, client, ts.URL+path, nil)
+		if code != http.StatusOK || !bytes.Contains(body, []byte(`id="gchat-app"`)) {
+			t.Errorf("DefaultUI=chat GET %s = %d: did not serve chat shell", path, code)
+			continue
+		}
+		if !bytes.Contains(body, []byte(`data-plane="chat"`)) {
+			t.Errorf("DefaultUI=chat GET %s: missing data-plane=chat", path)
+		}
+		// Inline <style>/<script> nonce matches the per-response CSP nonce.
+		assertStyleNonceMatchesCSP(t, path, hdr.Get("Content-Security-Policy"), string(body))
+	}
+}
+
+// assertStyleNonceMatchesCSP checks the inline theme style nonce matches the
+// per-response CSP header.
+func assertStyleNonceMatchesCSP(t *testing.T, path, csp, body string) {
+	t.Helper()
+	m := regexp.MustCompile(`<style nonce="([^"]+)" id="gchat-theme">`).FindStringSubmatch(body)
+	if len(m) != 2 || m[1] == "" || !strings.Contains(csp, "nonce-"+m[1]) {
+		t.Errorf("DefaultUI=chat GET %s: style nonce does not match CSP header: m=%v csp=%q", path, m, csp)
+	}
+}
+
+// assertBlocksShellServedForAnyQuery proves a blocks-default server stays blocks
+// even when the query asks for chat.
+func assertBlocksShellServedForAnyQuery(t *testing.T, client *http.Client, ts *httptest.Server) {
+	t.Helper()
 	for _, path := range []string{"/s/sess-1", "/s/sess-1?ui=chat"} {
-		_, _, body := p3HTTPGet(t, client, ts3.URL+path, nil)
+		_, _, body := p3HTTPGet(t, client, ts.URL+path, nil)
 		if bytes.Contains(body, []byte(`id="gchat-app"`)) {
 			t.Errorf("DefaultUI=blocks GET %s rendered the chat shell", path)
 		}
@@ -1355,9 +1472,7 @@ func (s *p3SSEStream) readLoop() {
 			}
 		} else if strings.HasPrefix(trimmed, "data:") {
 			v := strings.TrimPrefix(trimmed, "data:")
-			if strings.HasPrefix(v, " ") {
-				v = v[1:]
-			}
+			v = strings.TrimPrefix(v, " ")
 			dataLines = append(dataLines, v)
 		}
 		if err != nil {

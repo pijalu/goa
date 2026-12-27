@@ -498,27 +498,56 @@ func TestSessionPreviewNewLoadEpochRotation(t *testing.T) {
 	epoch1 := p.evalStringOrEmpty(`GoaChat.getState().epoch`)
 	cid1 := p.evalStringOrEmpty(`GoaChat.getState().clientId`)
 	tok1 := p.evalStringOrEmpty(`GoaChat.getState().clientToken`)
+	name1 := sessionCatalogName(t, p, sid1)
 
-	// Resolve session 1's catalog name (file stem) from state.sessions.
-	if err := p.waitFor("session 1 present in sidebar catalog", 15*time.Second, `(function(){
+	rotateToFreshSession(t, p, sid1, epoch1)
+
+	// Session 2 content.
+	sendPromptAndWaitText(t, p, "W5-SESS-TWO-MARK beta transcript", "DEFAULT-MOCK-OK", 20*time.Second)
+	sid2 := p.evalStringOrEmpty(`GoaChat.getState().sessionId`)
+	epoch2 := p.evalStringOrEmpty(`GoaChat.getState().epoch`)
+
+	assertSessionRowPreviewAndTooltip(t, p, name1)
+	openSessionPreviewDrawer(t, p, name1)
+	assertPreviewLeavesLiveSession(t, p, sid2, epoch2)
+	assertPreviewFetchContract(t, p, name1)
+	assertPreviewRejectsBadNames(t, srv, sid2)
+
+	// Seed a session draft to prove clear_session_drafts on session.rotated.
+	_, _ = p.eval(`(function(){ sessionStorage.setItem('goa.chat.draft.loadclear01', 'must-clear-on-rotate'); return true; })()`)
+
+	resumeSessionFromPreview(t, p)
+	assertResumeRotatedEpoch(t, p, sid2, epoch2)
+	assertSameConnectionSurvivesRotation(t, p, tok1, cid1)
+}
+
+// sessionCatalogName waits until the sidebar catalog lists the live session and
+// returns its catalog name (the session file stem).
+func sessionCatalogName(t *testing.T, p *page, sid string) string {
+	t.Helper()
+	if err := p.waitFor("session present in sidebar catalog", 15*time.Second, `(function(){
   var arr = GoaChat.getState().sessions || [];
-  for (var i = 0; i < arr.length; i++) if (arr[i] && (arr[i].active || arr[i].name === `+jsonString(sid1)+`)) return true;
+  for (var i = 0; i < arr.length; i++) if (arr[i] && (arr[i].active || arr[i].name === `+jsonString(sid)+`)) return true;
   return false;
 })()`); err != nil {
-		t.Fatalf("session catalog did not list session 1: %v", err)
+		t.Fatalf("session catalog did not list the live session: %v", err)
 	}
-	name1 := p.evalStringOrEmpty(`(function(){
+	name := p.evalStringOrEmpty(`(function(){
   var arr = GoaChat.getState().sessions || [];
-  for (var i = 0; i < arr.length; i++) if (arr[i] && (arr[i].active || arr[i].name === ` + jsonString(sid1) + `)) return arr[i].name;
+  for (var i = 0; i < arr.length; i++) if (arr[i] && (arr[i].active || arr[i].name === ` + jsonString(sid) + `)) return arr[i].name;
   return '';
 })()`)
-	if name1 == "" {
-		t.Fatal("could not resolve session 1 catalog name")
+	if name == "" {
+		t.Fatal("could not resolve the session catalog name")
 	}
+	return name
+}
 
-	// Create session 2 via real New Session button (or Ctrl+Shift+O — test button click here).
+// rotateToFreshSession clicks New Session, accepts a busy confirmation when it
+// opens, and waits for a clean rotation to a new session and epoch.
+func rotateToFreshSession(t *testing.T, p *page, sid1, epoch1 string) {
+	t.Helper()
 	p.click("#gchat-new-session-btn")
-	// If a local confirmation opened (busy/command busy guard), accept it.
 	time.Sleep(250 * time.Millisecond)
 	if p.evalBool(`!!document.querySelector('dialog[open]')`) {
 		_ = p.clickButton("dialog[open]", "Confirm")
@@ -536,22 +565,13 @@ func TestSessionPreviewNewLoadEpochRotation(t *testing.T) {
 	if gotUI := p.evalStringOrEmpty(`new URLSearchParams(location.search).get('ui') || ""`); gotUI != "" {
 		t.Fatalf("replace_url must not stamp a surface query: ui=%q", gotUI)
 	}
+}
 
-	// Session 2 content.
-	sendPromptAndWaitText(t, p, "W5-SESS-TWO-MARK beta transcript", "DEFAULT-MOCK-OK", 20*time.Second)
-	sid2 := p.evalStringOrEmpty(`GoaChat.getState().sessionId`)
-	epoch2 := p.evalStringOrEmpty(`GoaChat.getState().epoch`)
-
-	// Open preview drawer for session 1 via sidebar button click.
-	if err := p.waitFor("session 1 button in sidebar list", 12*time.Second, `(function(){
-  var bs = document.querySelectorAll('#gchat-session-list button.gchat-session-open');
-  for (var i = 0; i < bs.length; i++) if (bs[i].getAttribute('data-session-name') === `+jsonString(name1)+`) return true;
-  return false;
-})()`); err != nil {
-		t.Fatalf("session 1 not in sidebar buttons: %v\nsessions=%s", err, p.evalStringOrEmpty(`JSON.stringify(GoaChat.getState().sessions)`))
-	}
-	// The row must read as a conversation preview (not the session file stem)
-	// and carry the full details in its hover tooltip (bugs.md item 12).
+// assertSessionRowPreviewAndTooltip proves the sidebar row reads as the
+// conversation preview (not the session file stem) and carries the full details
+// in its hover tooltip (bugs.md item 12).
+func assertSessionRowPreviewAndTooltip(t *testing.T, p *page, name1 string) {
+	t.Helper()
 	if err := p.waitFor("session 1 row shows preview label + detail tooltip", 12*time.Second, `(function(){
   var bs = document.querySelectorAll('#gchat-session-list button.gchat-session-open');
   for (var i = 0; i < bs.length; i++) {
@@ -572,7 +592,12 @@ func TestSessionPreviewNewLoadEpochRotation(t *testing.T) {
   return JSON.stringify(out);
 })()`))
 	}
+}
 
+// openSessionPreviewDrawer clicks the session row and waits for the read-only
+// preview drawer to show that session's transcript.
+func openSessionPreviewDrawer(t *testing.T, p *page, name1 string) {
+	t.Helper()
 	if err := clickExpr(p, `(function(){
   var bs = document.querySelectorAll('#gchat-session-list button.gchat-session-open');
   for (var i = 0; i < bs.length; i++) if (bs[i].getAttribute('data-session-name') === `+jsonString(name1)+`) return bs[i];
@@ -584,14 +609,24 @@ func TestSessionPreviewNewLoadEpochRotation(t *testing.T) {
 		`!document.getElementById('gchat-drawer').hidden && (document.getElementById('gchat-drawer-body').textContent || '').indexOf('W5-SESS-ONE-MARK') >= 0`); err != nil {
 		t.Fatalf("session-preview drawer did not show session 1 content: %v\n%s", err, p.diag())
 	}
+}
 
-	// Preview purity: live sessionId, epoch, items untouched.
+// assertPreviewLeavesLiveSession proves the preview touched no live state:
+// sessionId, epoch and the live items are untouched.
+func assertPreviewLeavesLiveSession(t *testing.T, p *page, sid2, epoch2 string) {
+	t.Helper()
 	if !p.evalBool(`GoaChat.getState().sessionId === ` + jsonString(sid2) + ` && GoaChat.getState().epoch === ` + jsonString(epoch2)) {
 		t.Fatal("session-preview mutated live sessionId or epoch")
 	}
 	if !hasAssistantMarkdown(p, "DEFAULT-MOCK-OK") || strings.Contains(p.evalStringOrEmpty(`JSON.stringify(GoaChat.getState().items)`), "W5-SESS-ONE-MARK") {
 		t.Fatal("session-preview replaced live items with preview items")
 	}
+}
+
+// assertPreviewFetchContract checks the recorded /chat/session-preview request
+// carries the documented contract: POST, no client token, name + limit 50.
+func assertPreviewFetchContract(t *testing.T, p *page, name1 string) {
+	t.Helper()
 	prevFetch := p.evalStringOrEmpty(`(function(){
   var fs = __w5.fetches || [];
   for (var i = fs.length - 1; i >= 0; i--) {
@@ -616,8 +651,12 @@ func TestSessionPreviewNewLoadEpochRotation(t *testing.T) {
 	if pf.HasToken || pf.HasClientTokenField || pf.Method != "POST" || pf.Name != name1 || pf.Limit != 50 {
 		t.Fatalf("session-preview request contract violated: %+v", pf)
 	}
+}
 
-	// Uniform 404 on traversal names via HTTP.
+// assertPreviewRejectsBadNames proves traversal-shaped names get a uniform 404
+// session_not_found over HTTP.
+func assertPreviewRejectsBadNames(t *testing.T, srv *chatServer, sid2 string) {
+	t.Helper()
 	for _, bad := range []string{"..", "../alpha.txt", "a/b"} {
 		raw, _ := json.Marshal(map[string]any{"name": bad, "limit": 50})
 		res, err := doHTTPRequest(srv.baseURL, http.MethodPost, "/chat/session-preview?s="+url.QueryEscape(sid2), raw,
@@ -626,11 +665,12 @@ func TestSessionPreviewNewLoadEpochRotation(t *testing.T) {
 			t.Fatalf("session-preview invalid name %q status=%d code=%q (want 404 session_not_found)", bad, res.Status, res.errorCode())
 		}
 	}
+}
 
-	// Seed a session draft to prove clear_session_drafts on session.rotated.
-	_, _ = p.eval(`(function(){ sessionStorage.setItem('goa.chat.draft.loadclear01', 'must-clear-on-rotate'); return true; })()`)
-
-	// Resume session 1 via preview Resume button + local confirm dialog.
+// resumeSessionFromPreview clicks Resume in the preview drawer and accepts the
+// local confirmation dialog.
+func resumeSessionFromPreview(t *testing.T, p *page) {
+	t.Helper()
 	if err := clickExpr(p, `document.getElementById('gchat-preview-resume')`); err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +680,12 @@ func TestSessionPreviewNewLoadEpochRotation(t *testing.T) {
 	if err := p.clickButton("dialog[open]", "Resume into live session"); err != nil {
 		t.Fatalf("click local confirm Resume: %v", err)
 	}
+}
 
+// assertResumeRotatedEpoch waits for session.load to restore the previewed
+// session under a rotated epoch.
+func assertResumeRotatedEpoch(t *testing.T, p *page, sid2, epoch2 string) {
+	t.Helper()
 	if err := p.waitFor("session.load rotated epoch and restored session 1 items", 25*time.Second, `(function(){
   var st = GoaChat.getState();
   return st.sessionId && st.sessionId !== `+jsonString(sid2)+` && st.epoch && st.epoch !== `+jsonString(epoch2)+` &&
@@ -649,8 +694,12 @@ func TestSessionPreviewNewLoadEpochRotation(t *testing.T) {
 })()`); err != nil {
 		t.Fatalf("session.load did not restore session 1 with rotated epoch: %v\n%s", err, p.diag())
 	}
+}
 
-	// Same WS connection: client_token and client_id survive rotation; drafts cleared.
+// assertSameConnectionSurvivesRotation proves client_token and client_id survive
+// a same-connection session.rotated, the draft is cleared and the pathname moves.
+func assertSameConnectionSurvivesRotation(t *testing.T, p *page, tok1, cid1 string) {
+	t.Helper()
 	if gotTok := p.evalStringOrEmpty(`GoaChat.getState().clientToken`); gotTok != tok1 {
 		t.Fatalf("client_token changed on same-conn session.rotated (%q -> %q)", tok1, gotTok)
 	}
@@ -663,7 +712,6 @@ func TestSessionPreviewNewLoadEpochRotation(t *testing.T) {
 	if gotPath := p.evalStringOrEmpty(`location.pathname`); gotPath != p.evalStringOrEmpty(`'/s/' + encodeURIComponent(GoaChat.getState().sessionId)`) {
 		t.Fatalf("pathname not updated after session.load rotation: %q", gotPath)
 	}
-	_ = name1
 }
 
 func srvSession(s *chatServer) string { return serverSessionID(s) }

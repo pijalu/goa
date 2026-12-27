@@ -463,24 +463,3 @@ func validateActionCancel(e *brokerEntry, _ Response) (*validatedAction, error) 
 func buildInteractionOp(opName string, payload any) Op {
 	return Op{Op: opName, Data: mustMarshalJSON(payload)}
 }
-
-func buildInteractionResolvedOp(e *brokerEntry, answeredBy string, va *validatedAction) Op {
-	wireValue := ""
-	if va.action == "select" && !e.view.Sensitive {
-		wireValue = va.outcome.Value
-	}
-	payload := struct {
-		RequestID    string `json:"request_id"`
-		Reason       string `json:"reason"`
-		AnsweredBy   string `json:"answered_by,omitempty"`
-		Value        string `json:"value,omitempty"`
-		RestoreDraft bool   `json:"restore_draft,omitempty"`
-	}{
-		RequestID:    e.view.RequestID,
-		Reason:       va.wireReason,
-		AnsweredBy:   answeredBy,
-		Value:        wireValue,
-		RestoreDraft: va.restoreDraft,
-	}
-	return buildInteractionOp(OpInteractionResolved, payload)
-}

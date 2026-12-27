@@ -28,13 +28,12 @@ import (
 // ---------------------------------------------------------------------------
 
 type stubHubBridge struct {
-	mu        sync.Mutex
-	mode      string
-	refused   bool
-	attachN   int
-	detachN   atomic.Int32
-	ports     []HubClientPort
-	closeSeen atomic.Int32
+	mu      sync.Mutex
+	mode    string
+	refused bool
+	attachN int
+	detachN atomic.Int32
+	ports   []HubClientPort
 }
 
 func (h *stubHubBridge) AttachChat(c HubClientPort) (func(), string, bool) {

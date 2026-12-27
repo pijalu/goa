@@ -26,32 +26,70 @@ func TestComposerSlashModelRealKeysOpensSelector(t *testing.T) {
 	beforeCompletions := env.mock.completionRequests()
 
 	// 1. Real keyboard input into the composer.
+	typeIntoComposer(t, p, "/model")
+
+	// 2. Press Enter like a user until the slash command ran and opened its
+	//    selector modal.
+	if !pressEnterUntilSelectorModalOpens(t, p) {
+		t.Fatalf("submitting /model did not open the model selector modal: diag=%s", p.diag())
+	}
+
+	// 3. The model selector modal is open with real options and a title naming
+	//    the model.
+	assertModelSelectorModal(t, p)
+
+	// 4. Nothing was sent to the agent: no completion request, no user message
+	//    carrying the slash line, no optimistic bubble.
+	time.Sleep(500 * time.Millisecond)
+	if after := env.mock.completionRequests(); after != beforeCompletions {
+		t.Fatalf("agent received %d completion request(s) after /model, want 0", after-beforeCompletions)
+	}
+	assertNoUserTurnCarries(t, p, "/model")
+
+	// 5. Escape closes the selector and leaves the composer usable.
+	p.pressEscape()
+	if err := p.waitFor("selector modal closed on Escape", 5*time.Second,
+		`!document.querySelector('dialog[open]')`); err != nil {
+		t.Fatalf("selector modal did not close on Escape: %v", err)
+	}
+}
+
+// typeIntoComposer focuses the chat composer and inserts line with real
+// keyboard input, then waits until the composer holds it.
+func typeIntoComposer(t *testing.T, p *page, line string) {
+	t.Helper()
 	if err := p.click("#gchat-input"); err != nil {
 		t.Fatalf("click composer: %v", err)
 	}
-	if err := p.insertText("/model"); err != nil {
-		t.Fatalf("insertText /model: %v", err)
+	if err := p.insertText(line); err != nil {
+		t.Fatalf("insertText %s: %v", line, err)
 	}
-	if err := p.waitFor("composer holds /model", 5*time.Second,
-		`document.getElementById('gchat-input').value === '/model'`); err != nil {
+	if err := p.waitFor("composer holds "+line, 5*time.Second,
+		`document.getElementById('gchat-input').value === `+jsonString(line)); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	// 2. Press Enter like a user. The first Enter accepts the slash-completion
-	//    popup when it is open; the next Enter submits the composer line.
-	submitted := false
-	for attempt := 0; attempt < 3 && !submitted; attempt++ {
+// pressEnterUntilSelectorModalOpens presses Enter like a user: the first Enter
+// accepts the slash-completion popup when it is open, the next submits the
+// composer line. Reports whether a selector modal ended up open.
+func pressEnterUntilSelectorModalOpens(t *testing.T, p *page) bool {
+	t.Helper()
+	opened := false
+	for attempt := 0; attempt < 3 && !opened; attempt++ {
 		if err := p.pressEnter(); err != nil {
 			t.Fatalf("press Enter (%d): %v", attempt, err)
 		}
 		time.Sleep(400 * time.Millisecond)
-		submitted = p.evalBool(`!!document.querySelector('dialog[open] .gchat-option-main')`)
+		opened = p.evalBool(`!!document.querySelector('dialog[open] .gchat-option-main')`)
 	}
+	return opened
+}
 
-	// 3. The model selector modal must be open with real options.
-	if !submitted {
-		t.Fatalf("submitting /model did not open the model selector modal: diag=%s", p.diag())
-	}
+// assertModelSelectorModal proves the open modal is a selector carrying
+// options and a title that names the model.
+func assertModelSelectorModal(t *testing.T, p *page) {
+	t.Helper()
 	if err := p.waitFor("model selector modal with options", 10*time.Second,
 		`(function(){
   var d = document.querySelector('dialog[open]');
@@ -61,10 +99,7 @@ func TestComposerSlashModelRealKeysOpensSelector(t *testing.T) {
 })()`); err != nil {
 		t.Fatalf("model selector modal did not render options: %v\ndiag=%s", err, p.diag())
 	}
-
-	// 4. The pending interaction must be a selector whose title names the model.
-	kind := firstPendingKind(p)
-	if kind != "selector" {
+	if kind := firstPendingKind(p); kind != "selector" {
 		t.Fatalf("pending interaction kind = %q, want selector (diag=%s)", kind, p.diag())
 	}
 	title := p.evalStringOrEmpty(`(function(){ var m = GoaChat.getState().pendingInteractions; var v = Array.from(m.values()); return v.length && v[0] ? (v[0].title || '') : ''; })()`)
@@ -74,33 +109,6 @@ func TestComposerSlashModelRealKeysOpensSelector(t *testing.T) {
 	optCount, _ := p.eval(`document.querySelectorAll('dialog[open] .gchat-option-main').length`)
 	if n, _ := optCount.(float64); n < 1 {
 		t.Fatalf("selector modal has no options, got %v", optCount)
-	}
-
-	// 5. Nothing was sent to the agent: no completion request, no user message
-	//    carrying the slash line, no optimistic bubble.
-	time.Sleep(500 * time.Millisecond)
-	if after := env.mock.completionRequests(); after != beforeCompletions {
-		t.Fatalf("agent received %d completion request(s) after /model, want 0", after-beforeCompletions)
-	}
-	if p.evalBool(`(function(){
-  var st = GoaChat.getState();
-  if (!st) return false;
-  if (Array.isArray(st.optimisticItems) && st.optimisticItems.length > 0) return true;
-  var items = Array.isArray(st.items) ? st.items : [];
-  for (var i = 0; i < items.length; i++) {
-    var it = items[i] || {};
-    if (it.kind === 'user' && typeof it.text === 'string' && it.text.indexOf('/model') >= 0) return true;
-  }
-  return false;
-})()`) {
-		t.Fatalf("/model leaked to the agent transcript (diag=%s)", p.diag())
-	}
-
-	// 6. Escape closes the selector and leaves the composer usable.
-	p.pressEscape()
-	if err := p.waitFor("selector modal closed on Escape", 5*time.Second,
-		`!document.querySelector('dialog[open]')`); err != nil {
-		t.Fatalf("selector modal did not close on Escape: %v", err)
 	}
 }
 

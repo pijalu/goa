@@ -15,6 +15,12 @@ import (
 	"time"
 )
 
+// nilCtx is a deliberately nil context.Context, used to prove the port
+// helpers and the action processor fail closed (or normalize) a nil context.
+// It is a package var rather than a literal so the intent is named and
+// staticcheck does not flag every call site as an accidental nil.
+var nilCtx context.Context
+
 type execOutcome struct {
 	ack  AckData
 	send bool
@@ -366,14 +372,14 @@ func checkContextHelperPorts(t *testing.T) {
 
 func checkBrokerCallerAndCRIDCtxPorts(t *testing.T) {
 	if !reflect.DeepEqual(BrokerCallerFromContext(context.Background()), BrokerCaller{ReadOnly: true}) ||
-		!reflect.DeepEqual(BrokerCallerFromContext(nil), BrokerCaller{ReadOnly: true}) {
+		!reflect.DeepEqual(BrokerCallerFromContext(nilCtx), BrokerCaller{ReadOnly: true}) {
 		t.Fatal("BrokerCallerFromContext missing must fail closed with ReadOnly:true")
 	}
 	bc := BrokerCaller{ClientID: "ci_x", IsDriver: true, ReadOnly: false}
 	if !reflect.DeepEqual(BrokerCallerFromContext(WithBrokerCaller(context.Background(), bc)), bc) {
 		t.Fatal("WithBrokerCaller round-trip failed")
 	}
-	if ClientRequestIDFromContext(context.Background()) != "" || ClientRequestIDFromContext(nil) != "" {
+	if ClientRequestIDFromContext(context.Background()) != "" || ClientRequestIDFromContext(nilCtx) != "" {
 		t.Fatal("ClientRequestIDFromContext absent must be empty")
 	}
 	if ClientRequestIDFromContext(WithClientRequestID(context.Background(), "crq_abc")) != "crq_abc" {
@@ -382,13 +388,13 @@ func checkBrokerCallerAndCRIDCtxPorts(t *testing.T) {
 }
 
 func checkActionResultSinkPorts(t *testing.T) {
-	if SetActionResult(nil, 1) || SetActionResult(context.Background(), 1) {
+	if SetActionResult(nilCtx, 1) || SetActionResult(context.Background(), 1) {
 		t.Fatal("SetActionResult without sink must return false")
 	}
 	if _, ok := ActionResultFromContext(context.Background()); ok {
 		t.Fatal("ActionResultFromContext without sink must return ok=false")
 	}
-	if _, ok := ActionResultFromContext(nil); ok {
+	if _, ok := ActionResultFromContext(nilCtx); ok {
 		t.Fatal("ActionResultFromContext(nil) must return ok=false")
 	}
 	sctx := WithActionResultSink(context.Background())
@@ -1863,6 +1869,6 @@ func checkProcessorSessionIDAndNilCtx(t *testing.T) {
 	// Nil ctx passed to Execute is normalized and works.
 	fa := &fakeActions{}
 	p4 := NewProcessor(ProcessorConfig{Clock: newFakeClock(), Actions: fa})
-	ack, send := p4.Execute(nil, makeActionEnv(t, testActionID(80), "turn.cancel", "", nil), goodDriverCaller(testClientID(99)))
+	ack, send := p4.Execute(nilCtx, makeActionEnv(t, testActionID(80), "turn.cancel", "", nil), goodDriverCaller(testClientID(99)))
 	mustAckOK(t, ack, send)
 }

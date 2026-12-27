@@ -20,31 +20,8 @@ func TestSessionListingCarriesModelsFromMarkers(t *testing.T) {
 	defer cleanup()
 
 	ss := NewSessionStore(dir)
-
-	// Session A: two distinct models, one repeated, plus a malformed marker
-	// (no model) that must be ignored.
-	ss.StartSession()
-	ss.WriteEvent(agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.User, Text: "A prompt"})
-	ss.WriteEvent(ModelSelectedMarker(ModelMarkerSourceStart, "zai", "glm-4.5-flash"))
-	ss.WriteEvent(agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.Assistant, Text: "A reply"})
-	ss.WriteEvent(ModelSelectedMarker(ModelMarkerSourceSwitch, "opencode-go", "deepseek-v4-1-flash"))
-	ss.WriteEvent(ModelSelectedMarker(ModelMarkerSourceSwitch, "zai", "glm-4.5-flash"))
-	ss.WriteEvent(agentic.OutputEvent{Type: agentic.EventProgress, Metadata: map[string]string{
-		"event": ModelSelectedEventKey, "provider": "zai", "model": "",
-	}})
-	nameA := ss.SessionID()
-	if err := ss.Close(); err != nil {
-		t.Fatalf("Close session A: %v", err)
-	}
-
-	// Session B: legacy file with no marker at all.
-	ss.StartSession()
-	ss.WriteEvent(agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.User, Text: "B prompt"})
-	ss.WriteEvent(agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.Assistant, Text: "B reply"})
-	nameB := ss.SessionID()
-	if err := ss.Close(); err != nil {
-		t.Fatalf("Close session B: %v", err)
-	}
+	nameA := writeMarkerSession(t, ss)
+	nameB := writeMarkerlessSession(t, ss)
 
 	sessions, err := ss.ListSessions()
 	if err != nil {
@@ -59,22 +36,67 @@ func TestSessionListingCarriesModelsFromMarkers(t *testing.T) {
 		byFirst[s.FirstMessage] = s
 	}
 
-	gotA := byFirst["A prompt"]
-	if len(gotA.Models) != 2 || gotA.Models[0] != "glm-4.5-flash" || gotA.Models[1] != "deepseek-v4-1-flash" {
-		t.Errorf("session A models = %v, want [glm-4.5-flash deepseek-v4-1-flash]", gotA.Models)
-	}
-	if gotB := byFirst["B prompt"]; len(gotB.Models) != 0 {
-		t.Errorf("marker-less session reported models %v, want none", gotB.Models)
-	}
+	wantModels := []string{"glm-4.5-flash", "deepseek-v4-1-flash"}
+	assertModelList(t, byFirst["A prompt"].Models, wantModels, "session A models")
+	assertModelList(t, byFirst["B prompt"].Models, nil, "marker-less session models")
 
-	meta, ok := ss.SessionMeta(nameA)
-	if !ok {
+	metaA, okA := ss.SessionMeta(nameA)
+	if !okA {
 		t.Fatalf("SessionMeta(%q) not found", nameA)
 	}
-	if len(meta.Models) != 2 || meta.Models[0] != "glm-4.5-flash" || meta.Models[1] != "deepseek-v4-1-flash" {
-		t.Errorf("SessionMeta models = %v, want [glm-4.5-flash deepseek-v4-1-flash]", meta.Models)
+	assertModelList(t, metaA.Models, wantModels, "SessionMeta models")
+
+	metaB, okB := ss.SessionMeta(nameB)
+	if !okB {
+		t.Fatalf("SessionMeta(%q) not found", nameB)
 	}
-	if metaB, ok := ss.SessionMeta(nameB); !ok || len(metaB.Models) != 0 {
-		t.Errorf("SessionMeta(%q) = %v, %v; want no models", nameB, metaB.Models, ok)
+	assertModelList(t, metaB.Models, nil, "SessionMeta marker-less models")
+}
+
+// writeMarkerSession records a session carrying two distinct models, one
+// repeated, plus a malformed marker (no model) that must be ignored.
+func writeMarkerSession(t *testing.T, ss *SessionStore) string {
+	t.Helper()
+	ss.StartSession()
+	ss.WriteEvent(agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.User, Text: "A prompt"})
+	ss.WriteEvent(ModelSelectedMarker(ModelMarkerSourceStart, "zai", "glm-4.5-flash"))
+	ss.WriteEvent(agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.Assistant, Text: "A reply"})
+	ss.WriteEvent(ModelSelectedMarker(ModelMarkerSourceSwitch, "opencode-go", "deepseek-v4-1-flash"))
+	ss.WriteEvent(ModelSelectedMarker(ModelMarkerSourceSwitch, "zai", "glm-4.5-flash"))
+	ss.WriteEvent(agentic.OutputEvent{Type: agentic.EventProgress, Metadata: map[string]string{
+		"event": ModelSelectedEventKey, "provider": "zai", "model": "",
+	}})
+	name := ss.SessionID()
+	if err := ss.Close(); err != nil {
+		t.Fatalf("Close session A: %v", err)
+	}
+	return name
+}
+
+// writeMarkerlessSession records a legacy session file with no marker at all.
+func writeMarkerlessSession(t *testing.T, ss *SessionStore) string {
+	t.Helper()
+	ss.StartSession()
+	ss.WriteEvent(agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.User, Text: "B prompt"})
+	ss.WriteEvent(agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.Assistant, Text: "B reply"})
+	name := ss.SessionID()
+	if err := ss.Close(); err != nil {
+		t.Fatalf("Close session B: %v", err)
+	}
+	return name
+}
+
+// assertModelList compares a folded model list in first-use order.
+func assertModelList(t *testing.T, got, want []string, what string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Errorf("%s = %v, want %v", what, got, want)
+		return
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("%s = %v, want %v", what, got, want)
+			return
+		}
 	}
 }
