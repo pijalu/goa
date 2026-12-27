@@ -159,7 +159,15 @@ func TestConfigurableToolStatesAvailabilityAndRestart(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Tools.Enabled.Agent = true
 	cfg.Tools.Enabled.Schedule = true
+	assertToolStatesPartialFamily(t, cfg)
+	assertToolStatesFullFamily(t, cfg)
+}
 
+// assertToolStatesPartialFamily checks registry-derived availability: a
+// registered tool is available, an incomplete family needs a restart, and a
+// disabled+absent tool is neither available nor restart-bound.
+func assertToolStatesPartialFamily(t *testing.T, cfg *config.Config) {
+	t.Helper()
 	// agent registered; schedule family missing two of three members.
 	partial := newFakeJailToolRegistry(map[string]agentic.Tool{
 		"agent":           &probeTool{name: "agent"},
@@ -176,7 +184,12 @@ func TestConfigurableToolStatesAvailabilityAndRestart(t *testing.T) {
 	if st := got["python"]; st.Enabled || st.Available || st.RestartRequired {
 		t.Errorf("disabled+absent tool must be Available=false RestartRequired=false, got %+v", st)
 	}
+}
 
+// assertToolStatesFullFamily checks registering every family member makes the
+// family available, while a config-disabled tool never reports enabled.
+func assertToolStatesFullFamily(t *testing.T, cfg *config.Config) {
+	t.Helper()
 	// Registering the remaining family members makes the family available.
 	full := newFakeJailToolRegistry(map[string]agentic.Tool{
 		"schedule_create":    &probeTool{name: "schedule_create"},
@@ -202,13 +215,28 @@ func TestConfigurableToolStatesAvailabilityAndRestart(t *testing.T) {
 func TestConfigurableToolStatesGateReason(t *testing.T) {
 	cfg := &config.Config{}
 	var asked []string
-	gate := func(name string) string {
-		asked = append(asked, name)
+	gate := gateSpy(&asked)
+	assertGateReasonOnEnabledTool(t, cfg, gate, &asked)
+	assertGateReasonClearedWhenDisabled(t, gate)
+	assertGateReasonWithRegisteredTool(t, cfg, gate)
+}
+
+// gateSpy records every tool name the host gate hook is consulted for and
+// reports a closed gate for generate_image.
+func gateSpy(asked *[]string) func(string) string {
+	return func(name string) string {
+		*asked = append(*asked, name)
 		if name == "generate_image" {
 			return "no image-capable provider configured"
 		}
 		return ""
 	}
+}
+
+// assertGateReasonOnEnabledTool checks the gate reason is reported for the
+// enabled tool and the hook is asked only about enabled tools.
+func assertGateReasonOnEnabledTool(t *testing.T, cfg *config.Config, gate func(string) string, asked *[]string) {
+	t.Helper()
 	// Zero config: only ask_user_question (inverted) and generate_image
 	// (pointer-nil Default) are enabled.
 	got := stateByName(t, ConfigurableToolStates(core.Context{Config: cfg, ToolGateReason: gate}))
@@ -219,16 +247,20 @@ func TestConfigurableToolStatesGateReason(t *testing.T) {
 	if st := got["agent"]; st.Enabled || st.GateReason != "" {
 		t.Errorf("disabled tool must not carry a gate reason: %+v", st)
 	}
-	for _, name := range asked {
+	for _, name := range *asked {
 		if name == "agent" || name == "python" {
 			t.Errorf("gate hook must only be consulted for enabled tools, asked %q", name)
 		}
 	}
-	if len(asked) != 2 {
-		t.Errorf("gate hook asked for %v, want exactly the 2 enabled tools", asked)
+	if len(*asked) != 2 {
+		t.Errorf("gate hook asked for %v, want exactly the 2 enabled tools", *asked)
 	}
+}
 
-	// Disabling the gated tool clears the reason instead of reporting a gate.
+// assertGateReasonClearedWhenDisabled checks disabling the gated tool clears
+// the reason instead of reporting a gate.
+func assertGateReasonClearedWhenDisabled(t *testing.T, gate func(string) string) {
+	t.Helper()
 	off := false
 	cfgOff := &config.Config{}
 	cfgOff.Tools.ImageGeneration.Enabled = &off
@@ -236,9 +268,12 @@ func TestConfigurableToolStatesGateReason(t *testing.T) {
 	if st := gotOff["generate_image"]; st.Enabled || st.GateReason != "" || st.RestartRequired {
 		t.Errorf("disabled gated tool = %+v, want Enabled=false GateReason=\"\" RestartRequired=false", st)
 	}
+}
 
-	// With the tool actually registered the gate reason still describes the
-	// host configuration, and no restart is demanded.
+// assertGateReasonWithRegisteredTool checks the gate reason still describes the
+// host configuration when the tool is registered, without demanding a restart.
+func assertGateReasonWithRegisteredTool(t *testing.T, cfg *config.Config, gate func(string) string) {
+	t.Helper()
 	reg := newFakeJailToolRegistry(map[string]agentic.Tool{
 		"generate_image": &probeTool{name: "generate_image"},
 	})

@@ -18,43 +18,49 @@ import (
 func TestChatClientProtocolKindsMatchGoCatalogs(t *testing.T) {
 	t.Parallel()
 	h := newChatHarness(t)
+	assertProtocolActionKinds(t, h)
+	assertProtocolOpNames(t, h)
+	assertProtocolCtrlOps(t, h)
+}
 
+// assertClosedCatalogMatches pins one browser-side closed catalog to its
+// authoritative Go list: no duplicates, no drift, no missing entries.
+func assertClosedCatalogMatches(t *testing.T, label string, got, wantSorted []string) {
+	t.Helper()
+	seen := make(map[string]bool, len(got))
+	for _, k := range got {
+		if seen[k] {
+			t.Fatalf("%s contains duplicate %q", label, k)
+		}
+		seen[k] = true
+	}
+	sorted := append([]string(nil), got...)
+	sort.Strings(sorted)
+	if !slices.Equal(sorted, wantSorted) {
+		t.Fatalf("%s drifted from the Go catalog:\n js=%v\n go=%v", label, sorted, wantSorted)
+	}
+}
+
+func assertProtocolActionKinds(t *testing.T, h *chatClientHarness) {
+	t.Helper()
 	var jsActions []string
 	h.jsonInto("window.GoaChat.protocol.ACTION_KINDS", &jsActions)
 	if len(jsActions) != 18 {
 		t.Fatalf("ACTION_KINDS must be the closed 18-kind catalog, got %d: %v", len(jsActions), jsActions)
 	}
-	seenActions := make(map[string]bool, len(jsActions))
-	for _, k := range jsActions {
-		if seenActions[k] {
-			t.Fatalf("ACTION_KINDS contains duplicate %q", k)
-		}
-		seenActions[k] = true
-	}
-	sortedJS := append([]string(nil), jsActions...)
-	sort.Strings(sortedJS)
-	wantActions := chat.AllowedActionKinds()
-	if !slices.Equal(sortedJS, wantActions) {
-		t.Fatalf("ACTION_KINDS drifted from chat.AllowedActionKinds():\n js=%v\n go=%v", sortedJS, wantActions)
-	}
+	assertClosedCatalogMatches(t, "ACTION_KINDS", jsActions, chat.AllowedActionKinds())
 	if !slices.Contains(jsActions, "tool.set") {
 		t.Fatalf("ACTION_KINDS must include tool.set: %v", jsActions)
 	}
+}
 
+func assertProtocolOpNames(t *testing.T, h *chatClientHarness) {
+	t.Helper()
 	var jsOps []string
 	h.jsonInto("window.GoaChat.protocol.OP_NAMES", &jsOps)
 	if len(jsOps) != 26 {
 		t.Fatalf("OP_NAMES must be the closed 26-op catalog, got %d: %v", len(jsOps), jsOps)
 	}
-	seenOps := make(map[string]bool, len(jsOps))
-	for _, name := range jsOps {
-		if seenOps[name] {
-			t.Fatalf("OP_NAMES contains duplicate %q", name)
-		}
-		seenOps[name] = true
-	}
-	sortedOps := append([]string(nil), jsOps...)
-	sort.Strings(sortedOps)
 	wantOps := []string{
 		chat.OpMessageUpsert, chat.OpMessageAppend, chat.OpMessageRemove, chat.OpHistoryReset,
 		chat.OpToolUpsert, chat.OpToolAppend, chat.OpTurnStarted, chat.OpTurnFinished,
@@ -68,13 +74,14 @@ func TestChatClientProtocolKindsMatchGoCatalogs(t *testing.T) {
 		t.Fatalf("Go op catalog must list 26 names, got %d", len(wantOps))
 	}
 	sort.Strings(wantOps)
-	if !slices.Equal(sortedOps, wantOps) {
-		t.Fatalf("OP_NAMES drifted from the Go op constants:\n js=%v\n go=%v", sortedOps, wantOps)
-	}
+	assertClosedCatalogMatches(t, "OP_NAMES", jsOps, wantOps)
 	if !slices.Contains(jsOps, "tools.changed") {
 		t.Fatalf("OP_NAMES must include tools.changed: %v", jsOps)
 	}
+}
 
+func assertProtocolCtrlOps(t *testing.T, h *chatClientHarness) {
+	t.Helper()
 	var ctrlOps []string
 	h.jsonInto("window.GoaChat.protocol.CTRL_OPS", &ctrlOps)
 	sort.Strings(ctrlOps)

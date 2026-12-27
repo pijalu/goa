@@ -81,6 +81,14 @@ func TestProjectorToolsChangedReplacesCompleteList(t *testing.T) {
 
 func TestProjectorToolsChangedBoundsAndNormalization(t *testing.T) {
 	p := NewProjector(newFakeClock())
+	assertToolsCatalogNormalization(t, p)
+	assertToolsCatalogCapped(t, p)
+}
+
+// assertToolsCatalogNormalization checks empty-name rows are dropped, text is
+// normalized, oversized fields are truncated and boolean flags pass through.
+func assertToolsCatalogNormalization(t *testing.T, p *Projector) {
+	t.Helper()
 	longName := strings.Repeat("n", toolNameMaxRunes+20)
 	longLabel := strings.Repeat("l", toolLabelMaxRunes+20)
 	longDesc := strings.Repeat("d", toolDescMaxRunes+20)
@@ -113,8 +121,12 @@ func TestProjectorToolsChangedBoundsAndNormalization(t *testing.T) {
 	if !got[0].Enabled || !got[0].Available || got[1].RestartRequired {
 		t.Fatalf("boolean flags must pass through normalization: %+v", got)
 	}
+}
 
-	// Oversized catalog lists are capped at the catalog bound.
+// assertToolsCatalogCapped checks oversized catalog lists are capped at the
+// catalog bound.
+func assertToolsCatalogCapped(t *testing.T, p *Projector) {
+	t.Helper()
 	over := make([]ToolOption, 0, toolsCatalogMaxEntries+50)
 	for i := 0; i < toolsCatalogMaxEntries+50; i++ {
 		over = append(over, ToolOption{Name: "t" + strings.Repeat("x", i%3), Label: "T"})

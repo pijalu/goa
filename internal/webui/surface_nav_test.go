@@ -315,6 +315,15 @@ func TestChatModalReusesSurfaceHelper(t *testing.T) {
 // on: tab styles, the conditional legacy return link, and no inline handlers.
 func TestSurfaceNavStaticAssets(t *testing.T) {
 	t.Parallel()
+	assertSurfaceNavChatCSS(t)
+	assertSurfaceNavLegacyCSS(t)
+	assertSurfaceNavIndexHTML(t)
+}
+
+// assertSurfaceNavChatCSS checks the embedded chat stylesheet carries the
+// surface navigation rules and no external asset references.
+func assertSurfaceNavChatCSS(t *testing.T) {
+	t.Helper()
 	chatCSS, err := chatStaticAssets.ReadFile("assets/chat.css")
 	if err != nil {
 		t.Fatalf("read embedded chat.css: %v", err)
@@ -332,7 +341,12 @@ func TestSurfaceNavStaticAssets(t *testing.T) {
 	if strings.Contains(css, "url(") || strings.Contains(css, "@import") {
 		t.Error("chat.css must not contain url() or @import")
 	}
+}
 
+// assertSurfaceNavLegacyCSS checks the legacy stylesheet still styles the
+// conditional return link.
+func assertSurfaceNavLegacyCSS(t *testing.T) {
+	t.Helper()
 	appCSS, err := assets.ReadFile("assets/app.css")
 	if err != nil {
 		t.Fatalf("read embedded app.css: %v", err)
@@ -343,7 +357,12 @@ func TestSurfaceNavStaticAssets(t *testing.T) {
 			t.Errorf("app.css missing %q", want)
 		}
 	}
+}
 
+// assertSurfaceNavIndexHTML checks the index template keeps the conditional
+// return link and no inline handlers.
+func assertSurfaceNavIndexHTML(t *testing.T) {
+	t.Helper()
 	indexHTML, err := assets.ReadFile("assets/index.html")
 	if err != nil {
 		t.Fatalf("read embedded index.html: %v", err)
@@ -428,7 +447,18 @@ func TestHasChatReturn(t *testing.T) {
 // the same session, from=chat alone adds Back to Chat, invalid values do not,
 // and default legacy pages remain unchanged.
 func TestSurfaceNavigationHTTP(t *testing.T) {
-	sid := "sess-1"
+	get := newSurfaceNavGetter(t, "sess-1")
+	assertSurfaceNavChatShell(t, get)
+	assertSurfaceNavPlanePairing(t, get)
+	assertSurfaceNavBackToChat(t, get)
+	assertSurfaceNavInvalidFrom(t, get)
+	assertSurfaceNavLegacyDefault(t, get)
+}
+
+// newSurfaceNavGetter boots one session's chat server behind the real handler
+// and returns a GET helper that asserts HTTP 200.
+func newSurfaceNavGetter(t *testing.T, sid string) func(path string) string {
+	t.Helper()
 	root := t.TempDir()
 	sharedHub := NewHub(8)
 	cs := newP3ChatServer(t, sharedHub, nil, root, sid)
@@ -447,7 +477,7 @@ func TestSurfaceNavigationHTTP(t *testing.T) {
 	noRedir := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	get := func(path string) string {
+	return func(path string) string {
 		t.Helper()
 		code, _, body := p3HTTPGet(t, noRedir, ts.URL+path, nil)
 		if code != http.StatusOK {
@@ -455,8 +485,12 @@ func TestSurfaceNavigationHTTP(t *testing.T) {
 		}
 		return string(body)
 	}
+}
 
-	// Chat plane renders the chat shell for the session.
+// assertSurfaceNavChatShell checks the chat plane renders the chat shell and
+// never the legacy return link.
+func assertSurfaceNavChatShell(t *testing.T, get func(string) string) {
+	t.Helper()
 	chatShell := get("/s/sess-1?ui=chat")
 	for _, want := range []string{`data-plane="chat"`, `data-session="sess-1"`, `id="gchat-app"`} {
 		if !strings.Contains(chatShell, want) {
@@ -466,8 +500,12 @@ func TestSurfaceNavigationHTTP(t *testing.T) {
 	if strings.Contains(chatShell, `id="chat-return"`) {
 		t.Error("chat shell must not render the legacy Back to Chat link")
 	}
+}
 
-	// Blocks and cells planes share the same session and route to each other.
+// assertSurfaceNavPlanePairing checks blocks and cells share the session and
+// never show Back to Chat without from=chat.
+func assertSurfaceNavPlanePairing(t *testing.T, get func(string) string) {
+	t.Helper()
 	for _, plane := range []string{"blocks", "cells"} {
 		body := get("/s/sess-1?ui=" + plane)
 		if !strings.Contains(body, `data-plane="`+plane+`"`) || !strings.Contains(body, `data-session="sess-1"`) {
@@ -477,8 +515,12 @@ func TestSurfaceNavigationHTTP(t *testing.T) {
 			t.Errorf("?ui=%s without from=chat must not render Back to Chat", plane)
 		}
 	}
+}
 
-	// from=chat adds the return link pointing at the same session's chat page.
+// assertSurfaceNavBackToChat checks from=chat adds the return link pointing at
+// the same session's chat page.
+func assertSurfaceNavBackToChat(t *testing.T, get func(string) string) {
+	t.Helper()
 	for _, plane := range []string{"blocks", "cells"} {
 		body := get("/s/sess-1?ui=" + plane + "&from=chat")
 		for _, want := range []string{
@@ -493,8 +535,12 @@ func TestSurfaceNavigationHTTP(t *testing.T) {
 			}
 		}
 	}
+}
 
-	// Invalid or absent from values never show the return link.
+// assertSurfaceNavInvalidFrom checks invalid or absent from values never show
+// the return link.
+func assertSurfaceNavInvalidFrom(t *testing.T, get func(string) string) {
+	t.Helper()
 	for _, q := range []string{
 		"/s/sess-1?ui=blocks&from=blocks",
 		"/s/sess-1?ui=blocks&from=CHAT",
@@ -513,8 +559,12 @@ func TestSurfaceNavigationHTTP(t *testing.T) {
 			t.Errorf("%s must not set data-chat-return", q)
 		}
 	}
+}
 
-	// Default legacy page keeps its plane and session unchanged.
+// assertSurfaceNavLegacyDefault checks the legacy default page keeps its plane
+// and session, and the empty-session alias keeps a query-relative return link.
+func assertSurfaceNavLegacyDefault(t *testing.T, get func(string) string) {
+	t.Helper()
 	defaultBody := get("/s/sess-1")
 	if !strings.Contains(defaultBody, `data-plane="blocks"`) || !strings.Contains(defaultBody, `data-session="sess-1"`) {
 		t.Error("default legacy page plane/session attributes changed")

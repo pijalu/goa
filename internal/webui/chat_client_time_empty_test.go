@@ -17,6 +17,36 @@ type chatTimeWant struct {
 	Title    string
 }
 
+// chatTimeProbe mirrors the DOM probe of one rendered <time> element.
+type chatTimeProbe struct {
+	Count    int    `json:"count"`
+	Datetime string `json:"datetime"`
+	Display  string `json:"display"`
+	Title    string `json:"title"`
+	InHead   bool   `json:"inHead"`
+}
+
+// assertChatHeaderTime checks a header <time>: exactly one, inside the message
+// head, with the expected datetime/display/title.
+func assertChatHeaderTime(t *testing.T, label string, got chatTimeProbe, want chatTimeWant) {
+	t.Helper()
+	if got.Count != 1 || !got.InHead {
+		t.Errorf("%s header time count = %d inHead=%v, want 1/true", label, got.Count, got.InHead)
+	}
+	if got.Datetime != want.Datetime || got.Display != want.Display || got.Title != want.Title {
+		t.Errorf("%s time = %+v, want %+v", label, got, want)
+	}
+}
+
+// assertChatItemTime checks a stream item <time>: exactly one, with the
+// expected datetime/display/title.
+func assertChatItemTime(t *testing.T, label string, got chatTimeProbe, want chatTimeWant) {
+	t.Helper()
+	if got.Count != 1 || got.Datetime != want.Datetime || got.Display != want.Display || got.Title != want.Title {
+		t.Fatalf("%s = %+v, want %+v", label, got, want)
+	}
+}
+
 func chatTimeExpected(ms int64) chatTimeWant {
 	local := time.UnixMilli(ms).In(time.Local)
 	return chatTimeWant{
@@ -98,23 +128,11 @@ func TestChatTimestampHeaders(t *testing.T) {
 	})
 
 	var got struct {
-		Total int `json:"total"`
-		User  struct {
-			Count    int    `json:"count"`
-			Datetime string `json:"datetime"`
-			Display  string `json:"display"`
-			Title    string `json:"title"`
-			InHead   bool   `json:"inHead"`
-		} `json:"user"`
-		Assistant struct {
-			Count    int    `json:"count"`
-			Datetime string `json:"datetime"`
-			Display  string `json:"display"`
-			Title    string `json:"title"`
-			InHead   bool   `json:"inHead"`
-		} `json:"assistant"`
-		Tool     int `json:"tool"`
-		Thinking int `json:"thinking"`
+		Total     int           `json:"total"`
+		User      chatTimeProbe `json:"user"`
+		Assistant chatTimeProbe `json:"assistant"`
+		Tool      int           `json:"tool"`
+		Thinking  int           `json:"thinking"`
 	}
 	h.jsonInto(`(function () {
 		function itemTimes(id) {
@@ -137,22 +155,10 @@ func TestChatTimestampHeaders(t *testing.T) {
 		};
 	})()`, &got)
 
-	wantUser := chatTimeExpected(msUser)
-	wantAsst := chatTimeExpected(msAsst)
+	assertChatHeaderTime(t, "user", got.User, chatTimeExpected(msUser))
+	assertChatHeaderTime(t, "assistant", got.Assistant, chatTimeExpected(msAsst))
 	if got.Total != 2 {
 		t.Errorf("total visible times = %d, want 2", got.Total)
-	}
-	if got.User.Count != 1 || !got.User.InHead {
-		t.Errorf("user header time count = %d inHead=%v, want 1/true", got.User.Count, got.User.InHead)
-	}
-	if got.User.Datetime != wantUser.Datetime || got.User.Display != wantUser.Display || got.User.Title != wantUser.Title {
-		t.Errorf("user time = %+v, want %+v", got.User, wantUser)
-	}
-	if got.Assistant.Count != 1 || !got.Assistant.InHead {
-		t.Errorf("assistant header time count = %d inHead=%v, want 1/true", got.Assistant.Count, got.Assistant.InHead)
-	}
-	if got.Assistant.Datetime != wantAsst.Datetime || got.Assistant.Display != wantAsst.Display || got.Assistant.Title != wantAsst.Title {
-		t.Errorf("assistant time = %+v, want %+v", got.Assistant, wantAsst)
 	}
 	if got.Tool != 0 || got.Thinking != 0 {
 		t.Errorf("tool/thinking rows must not render times: tool=%d thinking=%d", got.Tool, got.Thinking)
@@ -161,32 +167,30 @@ func TestChatTimestampHeaders(t *testing.T) {
 
 func TestOptimisticTimestampStableAcrossRetryAndUpsert(t *testing.T) {
 	t.Parallel()
+	t.Run("OptimisticRenderAndAuthoritativeUpsert", subtestOptimisticRenderAndAuthoritativeUpsert)
+	t.Run("RetryPreservesCreatedAtMS", subtestRetryPreservesCreatedAtMS)
+}
 
-	t.Run("OptimisticRenderAndAuthoritativeUpsert", func(t *testing.T) {
-		t.Parallel()
-		h := newChatHarness(t)
-		h.bootDriver()
+func subtestOptimisticRenderAndAuthoritativeUpsert(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	h.bootDriver()
 
-		h.run(`
+	h.run(`
 			window.__advance(5000);
 			var input = document.getElementById("gchat-input");
 			input.value = "optimistic prompt";
 			input.setSelectionRange(input.value.length, input.value.length);
 			window.GoaChat.ui.submitComposer();
 		`)
-		optMS := h.intVal("window.GoaChat.getState().optimisticItems[0].created_at_ms")
-		if optMS != 15000 {
-			t.Fatalf("optimistic created_at_ms = %d, want 15000", optMS)
-		}
-		crid := h.str("window.GoaChat.getState().optimisticItems[0].client_request_id")
+	optMS := h.intVal("window.GoaChat.getState().optimisticItems[0].created_at_ms")
+	if optMS != 15000 {
+		t.Fatalf("optimistic created_at_ms = %d, want 15000", optMS)
+	}
+	crid := h.str("window.GoaChat.getState().optimisticItems[0].client_request_id")
 
-		var optTime struct {
-			Count    int    `json:"count"`
-			Datetime string `json:"datetime"`
-			Display  string `json:"display"`
-			Title    string `json:"title"`
-		}
-		h.jsonInto(`(function () {
+	var optTime chatTimeProbe
+	h.jsonInto(`(function () {
 			var nodes = document.querySelectorAll("#gchat-stream li.gchat-opt time.gchat-msg-time");
 			var out = { count: nodes.length };
 			if (nodes.length === 1) {
@@ -196,43 +200,40 @@ func TestOptimisticTimestampStableAcrossRetryAndUpsert(t *testing.T) {
 			}
 			return out;
 		})()`, &optTime)
-		wantOpt := chatTimeExpected(optMS)
-		if optTime.Count != 1 || optTime.Datetime != wantOpt.Datetime || optTime.Display != wantOpt.Display || optTime.Title != wantOpt.Title {
-			t.Fatalf("optimistic time = %+v, want %+v", optTime, wantOpt)
-		}
+	assertChatItemTime(t, "optimistic time", optTime, chatTimeExpected(optMS))
 
-		// Non-matching upsert leaves the optimistic bubble and its timestamp alone.
-		chatRecv(h, map[string]any{
-			"v": 1, "t": "chat.events", "epoch": "epoch_1", "seq": 1,
-			"ops": []any{map[string]any{"op": "message.upsert", "data": map[string]any{"item": map[string]any{
-				"id": "500", "kind": "user", "markdown": "other tab prompt", "client_request_id": "crq_other", "created_at_ms": 1,
-			}}}},
-		})
-		if got := h.intVal("window.GoaChat.getState().optimisticItems.length"); got != 1 {
-			t.Fatalf("non-matching upsert pruned optimistic: length=%d", got)
-		}
-		if got := h.intVal(`document.querySelectorAll("#gchat-stream li.gchat-opt time.gchat-msg-time").length`); got != 1 {
-			t.Fatalf("optimistic time count after non-matching upsert = %d, want 1", got)
-		}
+	// Non-matching upsert leaves the optimistic bubble and its timestamp alone.
+	chatRecv(h, map[string]any{
+		"v": 1, "t": "chat.events", "epoch": "epoch_1", "seq": 1,
+		"ops": []any{map[string]any{"op": "message.upsert", "data": map[string]any{"item": map[string]any{
+			"id": "500", "kind": "user", "markdown": "other tab prompt", "client_request_id": "crq_other", "created_at_ms": 1,
+		}}}},
+	})
+	if got := h.intVal("window.GoaChat.getState().optimisticItems.length"); got != 1 {
+		t.Fatalf("non-matching upsert pruned optimistic: length=%d", got)
+	}
+	if got := h.intVal(`document.querySelectorAll("#gchat-stream li.gchat-opt time.gchat-msg-time").length`); got != 1 {
+		t.Fatalf("optimistic time count after non-matching upsert = %d, want 1", got)
+	}
 
-		// Matching authoritative upsert replaces the optimistic bubble exactly once.
-		authMS := int64(20000)
-		chatRecv(h, map[string]any{
-			"v": 1, "t": "chat.events", "epoch": "epoch_1", "seq": 2,
-			"ops": []any{map[string]any{"op": "message.upsert", "data": map[string]any{"item": map[string]any{
-				"id": "501", "kind": "user", "markdown": "optimistic prompt",
-				"client_request_id": crid, "created_at_ms": authMS,
-			}}}},
-		})
-		if got := h.intVal("window.GoaChat.getState().optimisticItems.length"); got != 0 {
-			t.Fatalf("matching upsert left optimistic items: length=%d", got)
-		}
-		var gotDOM struct {
-			Bubbles  int    `json:"bubbles"`
-			Times    int    `json:"times"`
-			Datetime string `json:"datetime"`
-		}
-		h.jsonInto(`(function () {
+	// Matching authoritative upsert replaces the optimistic bubble exactly once.
+	authMS := int64(20000)
+	chatRecv(h, map[string]any{
+		"v": 1, "t": "chat.events", "epoch": "epoch_1", "seq": 2,
+		"ops": []any{map[string]any{"op": "message.upsert", "data": map[string]any{"item": map[string]any{
+			"id": "501", "kind": "user", "markdown": "optimistic prompt",
+			"client_request_id": crid, "created_at_ms": authMS,
+		}}}},
+	})
+	if got := h.intVal("window.GoaChat.getState().optimisticItems.length"); got != 0 {
+		t.Fatalf("matching upsert left optimistic items: length=%d", got)
+	}
+	var gotDOM struct {
+		Bubbles  int    `json:"bubbles"`
+		Times    int    `json:"times"`
+		Datetime string `json:"datetime"`
+	}
+	h.jsonInto(`(function () {
 			var lis = document.querySelectorAll("#gchat-stream li");
 			var bubbles = 0, times = 0, datetime = "";
 			for (var i = 0; i < lis.length; i++) {
@@ -244,45 +245,45 @@ func TestOptimisticTimestampStableAcrossRetryAndUpsert(t *testing.T) {
 			}
 			return { bubbles: bubbles, times: times, datetime: datetime };
 		})()`, &gotDOM)
-		if gotDOM.Bubbles != 1 || gotDOM.Times != 1 {
-			t.Fatalf("authoritative replacement bubbles=%d times=%d, want 1/1", gotDOM.Bubbles, gotDOM.Times)
-		}
-		wantAuth := chatTimeExpected(authMS)
-		if gotDOM.Datetime != wantAuth.Datetime {
-			t.Fatalf("authoritative datetime = %q, want %q", gotDOM.Datetime, wantAuth.Datetime)
-		}
-	})
+	if gotDOM.Bubbles != 1 || gotDOM.Times != 1 {
+		t.Fatalf("authoritative replacement bubbles=%d times=%d, want 1/1", gotDOM.Bubbles, gotDOM.Times)
+	}
+	wantAuth := chatTimeExpected(authMS)
+	if gotDOM.Datetime != wantAuth.Datetime {
+		t.Fatalf("authoritative datetime = %q, want %q", gotDOM.Datetime, wantAuth.Datetime)
+	}
+}
 
-	t.Run("RetryPreservesCreatedAtMS", func(t *testing.T) {
-		t.Parallel()
-		h := newChatHarness(t)
-		h.bootDriver()
+func subtestRetryPreservesCreatedAtMS(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	h.bootDriver()
 
-		h.run(`
+	h.run(`
 			window.__advance(2000);
 			var input = document.getElementById("gchat-input");
 			input.value = "retry prompt";
 			input.setSelectionRange(input.value.length, input.value.length);
 			window.__aid = window.GoaChat.ui.submitComposer();
 		`)
-		aid := h.str("window.__aid")
-		origMS := h.intVal("window.GoaChat.getState().optimisticItems[0].created_at_ms")
-		if origMS != 12000 {
-			t.Fatalf("optimistic created_at_ms = %d, want 12000", origMS)
-		}
-		chatRecv(h, map[string]any{
-			"v": 1, "t": "chat.ack", "id": aid,
-			"data": map[string]any{"ok": false, "code": "turn_busy", "message": "turn busy"},
-		})
-		if got := h.str("window.GoaChat.getState().optimisticItems[0].status"); got != "failed" {
-			t.Fatalf("optimistic status = %q, want failed", got)
-		}
-		if got := h.intVal(`document.querySelectorAll("#gchat-stream li.gchat-opt-failed time.gchat-msg-time").length`); got != 1 {
-			t.Fatalf("failed optimistic time count = %d, want 1", got)
-		}
+	aid := h.str("window.__aid")
+	origMS := h.intVal("window.GoaChat.getState().optimisticItems[0].created_at_ms")
+	if origMS != 12000 {
+		t.Fatalf("optimistic created_at_ms = %d, want 12000", origMS)
+	}
+	chatRecv(h, map[string]any{
+		"v": 1, "t": "chat.ack", "id": aid,
+		"data": map[string]any{"ok": false, "code": "turn_busy", "message": "turn busy"},
+	})
+	if got := h.str("window.GoaChat.getState().optimisticItems[0].status"); got != "failed" {
+		t.Fatalf("optimistic status = %q, want failed", got)
+	}
+	if got := h.intVal(`document.querySelectorAll("#gchat-stream li.gchat-opt-failed time.gchat-msg-time").length`); got != 1 {
+		t.Fatalf("failed optimistic time count = %d, want 1", got)
+	}
 
-		// Advance the clock before retry: the original creation time must be reused.
-		chatExpectModalJS(t, h, `
+	// Advance the clock before retry: the original creation time must be reused.
+	chatExpectModalJS(t, h, `
   var doc = window.document, T = window.__t;
   window.__advance(5000);
   var li = doc.querySelector("#gchat-stream li.gchat-opt-failed");
@@ -313,7 +314,24 @@ func TestOptimisticTimestampStableAcrossRetryAndUpsert(t *testing.T) {
   if (submits.length !== 1) return T.fail("retry must enqueue one new prompt.submit, got " + submits.length);
   return T.ok();
 `)
-	})
+}
+
+// readChatItemTime probes the single <time> of stream item id.
+func readChatItemTime(h *chatClientHarness, id string) chatTimeProbe {
+	var out chatTimeProbe
+	h.jsonInto(`(function () {
+		var li = document.querySelectorAll('#gchat-stream li[data-item-id="`+id+`"]');
+		if (li.length !== 1) return { count: -1 };
+		var times = li[0].querySelectorAll("time.gchat-msg-time");
+		var out = { count: times.length };
+		if (times.length === 1) {
+			out.datetime = times[0].getAttribute("datetime") || "";
+			out.display = times[0].textContent;
+			out.title = times[0].getAttribute("title") || "";
+		}
+		return out;
+	})()`, &out)
+	return out
 }
 
 func TestChatTimestampStreamingStable(t *testing.T) {
@@ -332,40 +350,7 @@ func TestChatTimestampStreamingStable(t *testing.T) {
 	timersBefore := h.intVal("window.__pendingTimers().length")
 	want := chatTimeExpected(ms)
 
-	readTime := func(t *testing.T) struct {
-		Count    int    `json:"count"`
-		Datetime string `json:"datetime"`
-		Display  string `json:"display"`
-		Title    string `json:"title"`
-		Body     string `json:"body"`
-	} {
-		t.Helper()
-		var out struct {
-			Count    int    `json:"count"`
-			Datetime string `json:"datetime"`
-			Display  string `json:"display"`
-			Title    string `json:"title"`
-			Body     string `json:"body"`
-		}
-		h.jsonInto(`(function () {
-			var li = document.querySelectorAll('#gchat-stream li[data-item-id="77"]');
-			if (li.length !== 1) return { count: -1, body: "" };
-			var times = li[0].querySelectorAll("time.gchat-msg-time");
-			var out = { count: times.length, body: li[0].textContent || "" };
-			if (times.length === 1) {
-				out.datetime = times[0].getAttribute("datetime") || "";
-				out.display = times[0].textContent;
-				out.title = times[0].getAttribute("title") || "";
-			}
-			return out;
-		})()`, &out)
-		return out
-	}
-
-	first := readTime(t)
-	if first.Count != 1 || first.Datetime != want.Datetime || first.Display != want.Display || first.Title != want.Title {
-		t.Fatalf("initial streaming time = %+v, want %+v", first, want)
-	}
+	assertChatItemTime(t, "initial streaming time", readChatItemTime(h, "77"), want)
 	if h.intVal(`(function () {
 		var p = document.querySelector('#gchat-stream li[data-item-id="77"] .gchat-msg-placeholder');
 		return p ? 1 : 0;
@@ -379,10 +364,7 @@ func TestChatTimestampStreamingStable(t *testing.T) {
 			"item_id": "77", "from": 0, "text": "Hel", "field": "markdown",
 		}}},
 	})
-	second := readTime(t)
-	if second.Count != 1 || second.Datetime != want.Datetime || second.Display != want.Display || second.Title != want.Title {
-		t.Fatalf("time changed after first append: %+v, want %+v", second, want)
-	}
+	assertChatItemTime(t, "time after first append", readChatItemTime(h, "77"), want)
 
 	chatRecv(h, map[string]any{
 		"v": 1, "t": "chat.events", "epoch": "epoch_1", "seq": 3,
@@ -390,10 +372,7 @@ func TestChatTimestampStreamingStable(t *testing.T) {
 			"item_id": "77", "from": 3, "text": "lo", "field": "markdown",
 		}}},
 	})
-	third := readTime(t)
-	if third.Count != 1 || third.Datetime != want.Datetime || third.Display != want.Display || third.Title != want.Title {
-		t.Fatalf("time changed after second append: %+v, want %+v", third, want)
-	}
+	assertChatItemTime(t, "time after second append", readChatItemTime(h, "77"), want)
 	if got := h.str(`document.querySelector('#gchat-stream li[data-item-id="77"] .gchat-body').textContent`); got != "Hello" {
 		t.Fatalf("streamed body = %q, want Hello", got)
 	}

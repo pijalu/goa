@@ -15,11 +15,13 @@ package chatplane
 //	      hostile payloads rendered as literal text with zero side effects
 //	Fix 7 surface tabs: Chat/Console/Terminal targets, new-tab navigation, Back to Chat
 //
+// Fix 6, Fix 7, the hostile-payload probe and the long-Markdown/mobile layout checks
+// live in webui_fixes_surface_test.go.
+//
 // Screenshots (light/dark, long Markdown, active/settled reasoning, tools palette,
 // mobile layout) land in <run root>/screenshots with a manifest for the run report.
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -395,38 +397,45 @@ func TestWebUIFix3ResponseFirstPresentationOrder(t *testing.T) {
 // Fix 4 — reasoning visibility, active/settled states, disclosure memory.
 // ---------------------------------------------------------------------------
 
-func TestWebUIFix4ReasoningVisibilityAndDisclosureMemory(t *testing.T) {
-	srv := newTestServer(t, serverSpec{label: "fix4-reason", extraArgs: []string{"--server-ui", "chat"}})
-	p := openLiveChatPage(t, srv, "", "")
+// probeReasoningActive reports the shape of the streaming reasoning disclosure.
+func probeReasoningActive(p *page) string {
+	return p.evalStringOrEmpty(`(function(){
+ var d = document.querySelector('details.gchat-reasoning-active');
+ if (!d) return '';
+ var s = d.querySelector('summary');
+ return JSON.stringify({
+   streaming: d.getAttribute('data-streaming'),
+   summary: s ? s.textContent : '',
+   open: !!d.open,
+   hidden: !!d.hidden
+ });
+})()`)
+}
 
-	// Default Show reasoning checkbox is checked and persisted pref absent.
-	if !p.evalBool(`document.getElementById('gchat-show-reasoning').checked`) {
-		t.Fatal("Show reasoning must default to checked")
-	}
+// probeReasoningSettled reports the shape and text of the settled disclosure.
+func probeReasoningSettled(p *page) string {
+	return p.evalStringOrEmpty(`(function(){
+ var d = document.querySelector('details.gchat-reasoning-settled');
+ if (!d) return '';
+ var s = d.querySelector('summary');
+ return JSON.stringify({
+   streaming: d.getAttribute('data-streaming'),
+   summary: s ? s.textContent : '',
+   open: !!d.open,
+   text: (d.textContent || '').slice(0, 4000)
+ });
+})()`)
+}
 
-	if err := p.typeInto("#gchat-input", "W5-REASON think before answering"); err != nil {
-		t.Fatalf("typeInto composer: %v", err)
-	}
-	if err := p.pressEnter(); err != nil {
-		t.Fatalf("press Enter: %v", err)
-	}
-
-	// Active (streaming) reasoning disclosure.
+// assertReasoningActiveDisclosure waits for the streaming disclosure and checks
+// that it is open and visible by default.
+func assertReasoningActiveDisclosure(t *testing.T, p *page) {
+	t.Helper()
 	if err := p.waitFor("active reasoning disclosure", 20*time.Second,
 		`!!document.querySelector('details.gchat-reasoning-active')`); err != nil {
 		t.Fatalf("no active reasoning disclosure observed: %v", err)
 	}
-	active := p.evalStringOrEmpty(`(function(){
-  var d = document.querySelector('details.gchat-reasoning-active');
-  if (!d) return '';
-  var s = d.querySelector('summary');
-  return JSON.stringify({
-    streaming: d.getAttribute('data-streaming'),
-    summary: s ? s.textContent : '',
-    open: !!d.open,
-    hidden: !!d.hidden
-  });
-})()`)
+	active := probeReasoningActive(p)
 	if !strings.Contains(active, `"streaming":"1"`) || !strings.Contains(active, `"summary":"Thinking…"`) {
 		t.Fatalf("active reasoning disclosure wrong: %s", active)
 	}
@@ -434,23 +443,18 @@ func TestWebUIFix4ReasoningVisibilityAndDisclosureMemory(t *testing.T) {
 		t.Fatalf("streaming reasoning must be open and visible by default: %s", active)
 	}
 	captureShot(t, p, "reasoning-active")
+}
 
+// assertReasoningSettledDisclosure waits for the turn to settle, checks the
+// collapsed disclosure and expands it with a real click on its summary.
+func assertReasoningSettledDisclosure(t *testing.T, p *page) {
+	t.Helper()
 	waitAssistantText(t, p, "REASON-REPLY-OK", 40*time.Second)
 	if err := p.waitFor("settled reasoning disclosure", 20*time.Second,
 		`!!document.querySelector('details.gchat-reasoning-settled') && !document.querySelector('details.gchat-reasoning-active')`); err != nil {
 		t.Fatalf("reasoning never settled: %v", err)
 	}
-	settled := p.evalStringOrEmpty(`(function(){
-  var d = document.querySelector('details.gchat-reasoning-settled');
-  if (!d) return '';
-  var s = d.querySelector('summary');
-  return JSON.stringify({
-    streaming: d.getAttribute('data-streaming'),
-    summary: s ? s.textContent : '',
-    open: !!d.open,
-    text: (d.textContent || '').slice(0, 4000)
-  });
-})()`)
+	settled := probeReasoningSettled(p)
 	if !strings.Contains(settled, `"streaming":"0"`) || !strings.Contains(settled, `"summary":"Thinking"`) {
 		t.Fatalf("settled reasoning disclosure wrong: %.200s", settled)
 	}
@@ -470,9 +474,12 @@ func TestWebUIFix4ReasoningVisibilityAndDisclosureMemory(t *testing.T) {
 		`document.querySelector('details.gchat-reasoning-settled').open === true`); err != nil {
 		t.Fatalf("reasoning summary click did not expand: %v", err)
 	}
+}
 
-	// Disclosure memory: a full re-render triggered by toggling the pref off/on
-	// must preserve the user's expanded state.
+// assertReasoningDisclosureMemory proves a full re-render triggered by toggling
+// the preference off/on preserves the user's expanded state.
+func assertReasoningDisclosureMemory(t *testing.T, p *page) {
+	t.Helper()
 	if err := clickExpr(p, `document.getElementById('gchat-show-reasoning')`); err != nil {
 		t.Fatalf("click Show reasoning: %v", err)
 	}
@@ -486,7 +493,6 @@ func TestWebUIFix4ReasoningVisibilityAndDisclosureMemory(t *testing.T) {
 	if got := p.evalStringOrEmpty(`localStorage.getItem('goa.chat.showThinking')`); got != "0" {
 		t.Fatalf("localStorage goa.chat.showThinking = %q, want 0", got)
 	}
-	// Real keyboard toggle: focus the checkbox and press Space.
 	if err := p.click("#gchat-show-reasoning"); err != nil {
 		t.Fatalf("re-click Show reasoning: %v", err)
 	}
@@ -500,7 +506,12 @@ func TestWebUIFix4ReasoningVisibilityAndDisclosureMemory(t *testing.T) {
 	if !p.evalBool(`document.querySelector('details.gchat-reasoning-settled').open === true`) {
 		t.Fatal("disclosure open state was lost across Show reasoning toggle re-render")
 	}
+}
 
+// assertReasoningKeyboardAndReload flips the preference with the keyboard and
+// proves it survives a full reload.
+func assertReasoningKeyboardAndReload(t *testing.T, p *page) {
+	t.Helper()
 	// Keyboard path: Space on the focused checkbox flips the preference.
 	if _, err := p.eval(`(function(){ document.getElementById('gchat-show-reasoning').focus(); return true; })()`); err != nil {
 		t.Fatal(err)
@@ -522,6 +533,31 @@ func TestWebUIFix4ReasoningVisibilityAndDisclosureMemory(t *testing.T) {
 		`document.getElementById('gchat-show-reasoning').checked === false`); err != nil {
 		t.Fatalf("Show reasoning pref did not persist: %v", err)
 	}
+}
+
+func TestWebUIFix4ReasoningVisibilityAndDisclosureMemory(t *testing.T) {
+	srv := newTestServer(t, serverSpec{label: "fix4-reason", extraArgs: []string{"--server-ui", "chat"}})
+	p := openLiveChatPage(t, srv, "", "")
+
+	// Default Show reasoning checkbox is checked and persisted pref absent.
+	if !p.evalBool(`document.getElementById('gchat-show-reasoning').checked`) {
+		t.Fatal("Show reasoning must default to checked")
+	}
+
+	if err := p.typeInto("#gchat-input", "W5-REASON think before answering"); err != nil {
+		t.Fatalf("typeInto composer: %v", err)
+	}
+	if err := p.pressEnter(); err != nil {
+		t.Fatalf("press Enter: %v", err)
+	}
+
+	// Active (streaming) then settled reasoning disclosure.
+	assertReasoningActiveDisclosure(t, p)
+	assertReasoningSettledDisclosure(t, p)
+	// Disclosure memory across a preference-driven re-render.
+	assertReasoningDisclosureMemory(t, p)
+	// Keyboard toggle and reload persistence.
+	assertReasoningKeyboardAndReload(t, p)
 	assertNoCSPOrErrors(t, p, "after reasoning visibility toggles")
 }
 
@@ -562,18 +598,10 @@ func probeToolsState(p *page) toolsStateReport {
 	return rep
 }
 
-func TestWebUIFix1ToolsPaletteSearchToggleAndReadOnly(t *testing.T) {
-	srv := newTestServer(t, serverSpec{label: "fix1-tools", extraArgs: []string{"--server-ui", "chat"}})
-	p := openLiveChatPage(t, srv, "", "")
-
-	initial := probeToolsState(p)
-	if initial.Total < 2 {
-		t.Fatalf("expected a populated authoritative tools catalogue, got %d (%v)", initial.Total, initial.Names)
-	}
-	if !initial.McpOn {
-		t.Fatalf("expected %s to start enabled in this fixture: %v", toolsToggleName, initial.Names)
-	}
-	// Topbar count mirrors the authoritative enabled number.
+// assertToolsInitialState checks the topbar enabled count and the accessible
+// name of the Tools button.
+func assertToolsInitialState(t *testing.T, p *page, initial toolsStateReport) {
+	t.Helper()
 	if err := p.waitFor("topbar tools count", 10*time.Second,
 		fmt.Sprintf(`document.querySelector('#gchat-tools-btn .gchat-tool-count').textContent === '%d enabled'`, initial.Enabled)); err != nil {
 		t.Fatalf("topbar enabled count wrong: %v (text=%q)", err,
@@ -582,8 +610,12 @@ func TestWebUIFix1ToolsPaletteSearchToggleAndReadOnly(t *testing.T) {
 	if !p.evalBool(`document.getElementById('gchat-tools-btn').getAttribute('aria-label') === 'Configure tools'`) {
 		t.Fatal("Tools button must be accessible as 'Configure tools'")
 	}
+}
 
-	// Keyboard path: focus the Tools button and press Enter.
+// openToolsPaletteViaKeyboard focuses the Tools button and opens the palette
+// with Enter, asserting the initial dialog shape.
+func openToolsPaletteViaKeyboard(t *testing.T, p *page, total int) {
+	t.Helper()
 	if _, err := p.eval(`(function(){ document.getElementById('gchat-tools-btn').focus(); return true; })()`); err != nil {
 		t.Fatal(err)
 	}
@@ -595,19 +627,23 @@ func TestWebUIFix1ToolsPaletteSearchToggleAndReadOnly(t *testing.T) {
 		t.Fatalf("Tools palette did not open from keyboard: %v", err)
 	}
 	if err := p.waitFor("tool rows rendered", 10*time.Second,
-		fmt.Sprintf(`document.querySelectorAll('#gchat-tools-list li.gchat-tool-row').length === %d`, initial.Total)); err != nil {
+		fmt.Sprintf(`document.querySelectorAll('#gchat-tools-list li.gchat-tool-row').length === %d`, total)); err != nil {
 		t.Fatalf("tool rows != catalogue size: %v", err)
 	}
-	if got := p.evalStringOrEmpty(`document.getElementById('gchat-tools-count').textContent`); got != fmt.Sprintf("%d tools", initial.Total) {
-		t.Fatalf("tools count text = %q, want %q", got, fmt.Sprintf("%d tools", initial.Total))
+	if got := p.evalStringOrEmpty(`document.getElementById('gchat-tools-count').textContent`); got != fmt.Sprintf("%d tools", total) {
+		t.Fatalf("tools count text = %q, want %q", got, fmt.Sprintf("%d tools", total))
 	}
 	// Focus landed on the filter input.
 	if !p.evalBool(`document.activeElement && document.activeElement.id === 'gchat-tools-filter'`) {
 		t.Fatal("initial focus must be the Filter tools input")
 	}
 	captureShot(t, p, "tools-palette")
+}
 
-	// Typing filters case-insensitively over name/description.
+// assertToolsFilterNarrows proves the filter narrows case-insensitively over
+// name/description and never emits an action.
+func assertToolsFilterNarrows(t *testing.T, p *page, total int) {
+	t.Helper()
 	if err := p.typeInto("#gchat-tools-filter", strings.ToUpper(toolsFilterName)); err != nil {
 		t.Fatalf("typeInto filter: %v", err)
 	}
@@ -615,7 +651,7 @@ func TestWebUIFix1ToolsPaletteSearchToggleAndReadOnly(t *testing.T) {
 		`document.querySelectorAll('#gchat-tools-list li.gchat-tool-row').length === 1`); err != nil {
 		t.Fatalf("filter did not narrow to one row: %v", err)
 	}
-	if got := p.evalStringOrEmpty(`document.getElementById('gchat-tools-count').textContent`); got != fmt.Sprintf("1 of %d tools", initial.Total) {
+	if got := p.evalStringOrEmpty(`document.getElementById('gchat-tools-count').textContent`); got != fmt.Sprintf("1 of %d tools", total) {
 		t.Fatalf("filtered count text = %q", got)
 	}
 	if !p.evalBool(`document.querySelector('#gchat-tools-list li.gchat-tool-row').getAttribute('data-tool-name') === '` + toolsFilterName + `'`) {
@@ -624,8 +660,11 @@ func TestWebUIFix1ToolsPaletteSearchToggleAndReadOnly(t *testing.T) {
 	if n := len(p.evalStrings(`(function(){ var r = GoaChat.getState().outbox || null; return []; })()`)); n != 0 {
 		t.Fatalf("filtering must never send actions (outbox entries: %d)", n)
 	}
+}
 
-	// No-match empty row.
+// assertToolsNoMatchRow checks the no-match empty row and its zero count.
+func assertToolsNoMatchRow(t *testing.T, p *page, total int) {
+	t.Helper()
 	if err := setInputValue(p, "#gchat-tools-filter", "zzz-no-such-tool"); err != nil {
 		t.Fatalf("set filter: %v", err)
 	}
@@ -636,19 +675,33 @@ func TestWebUIFix1ToolsPaletteSearchToggleAndReadOnly(t *testing.T) {
 	if got := p.evalStringOrEmpty(`document.querySelector('#gchat-tools-list li.gchat-tool-empty').textContent`); got != "No tools match" {
 		t.Fatalf("empty row text = %q", got)
 	}
-	if got := p.evalStringOrEmpty(`document.getElementById('gchat-tools-count').textContent`); got != fmt.Sprintf("0 of %d tools", initial.Total) {
+	if got := p.evalStringOrEmpty(`document.getElementById('gchat-tools-count').textContent`); got != fmt.Sprintf("0 of %d tools", total) {
 		t.Fatalf("empty count text = %q", got)
 	}
+}
 
-	// Clear the filter, then toggle bash off with a real click on its switch.
+// assertToolsFilterCleared proves clearing the filter restores the catalogue.
+func assertToolsFilterCleared(t *testing.T, p *page, total int) {
+	t.Helper()
 	if err := setInputValue(p, "#gchat-tools-filter", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.waitFor("rows restored", 5*time.Second,
-		fmt.Sprintf(`document.querySelectorAll('#gchat-tools-list li.gchat-tool-row').length === %d`, initial.Total)); err != nil {
+		fmt.Sprintf(`document.querySelectorAll('#gchat-tools-list li.gchat-tool-row').length === %d`, total)); err != nil {
 		t.Fatal(err)
 	}
-	switchSel := `document.querySelector('#gchat-tools-list li.gchat-tool-row[data-tool-name="` + toolsToggleName + `"] button.gchat-switch')`
+}
+
+// toolsSwitchSelector builds the selector for one row's switch.
+func toolsSwitchSelector(name string) string {
+	return `document.querySelector('#gchat-tools-list li.gchat-tool-row[data-tool-name="` + name + `"] button.gchat-switch')`
+}
+
+// assertToolToggleFlow flips the toggle tool off with a real click on its
+// switch and verifies the authoritative state and rendered counts follow.
+func assertToolToggleFlow(t *testing.T, p *page, initial toolsStateReport) {
+	t.Helper()
+	switchSel := toolsSwitchSelector(toolsToggleName)
 	if got := p.evalStringOrEmpty(`(function(){ var s = ` + switchSel + `; return JSON.stringify({ checked: s && s.getAttribute('aria-checked'), label: s && s.getAttribute('aria-label'), role: s && s.getAttribute('role') }); })()`); !strings.Contains(got, `"checked":"true"`) || !strings.Contains(got, `"role":"switch"`) {
 		t.Fatalf("switch initial state wrong: %s", got)
 	}
@@ -678,6 +731,79 @@ func TestWebUIFix1ToolsPaletteSearchToggleAndReadOnly(t *testing.T) {
 		fmt.Sprintf(`document.querySelector('#gchat-tools-btn .gchat-tool-count').textContent === '%d enabled'`, after.Enabled)); err != nil {
 		t.Fatalf("topbar count did not follow tool change: %v", err)
 	}
+}
+
+// assertReadOnlyToolsPalette proves switches are disabled with the standard
+// read-only reason on a read-only server.
+func assertReadOnlyToolsPalette(t *testing.T) {
+	t.Helper()
+	ro := newTestServer(t, serverSpec{
+		label:     "fix1-tools-ro",
+		extraArgs: []string{"--server-read-only", "--server-ui", "chat"},
+	})
+	pRO := openLiveChatPage(t, ro, "", "")
+	if err := clickExpr(pRO, `document.getElementById('gchat-tools-btn')`); err != nil {
+		t.Fatalf("open Tools palette on read-only: %v", err)
+	}
+	if err := pRO.waitFor("read-only tools rows", 10*time.Second,
+		`document.querySelectorAll('#gchat-tools-list li.gchat-tool-row').length > 0`); err != nil {
+		t.Fatalf("read-only tools rows missing: %v", err)
+	}
+	disabled := pRO.evalStringOrEmpty(`(function(){
+ var sws = document.querySelectorAll('#gchat-tools-list button.gchat-switch');
+ var out = { total: sws.length, disabled: 0, reasons: [] };
+ for (var i = 0; i < sws.length; i++) {
+   if (sws[i].disabled) out.disabled++;
+   var t = sws[i].getAttribute('title') || '';
+   if (t.indexOf('Server is read-only') >= 0) out.reasons.push(t);
+ }
+ return JSON.stringify(out);
+})()`)
+	if !strings.Contains(disabled, `"total":`) {
+		t.Fatalf("read-only probe failed: %s", disabled)
+	}
+	var rep struct {
+		Total    int      `json:"total"`
+		Disabled int      `json:"disabled"`
+		Reasons  []string `json:"reasons"`
+	}
+	if err := jsonUnmarshalString(disabled, &rep); err != nil {
+		t.Fatalf("decode read-only probe: %v (%s)", err, disabled)
+	}
+	if rep.Total == 0 || rep.Disabled != rep.Total {
+		t.Fatalf("read-only switches not all disabled: %+v", rep)
+	}
+	if len(rep.Reasons) != rep.Total {
+		t.Fatalf("read-only switches missing the read-only reason title: %+v", rep)
+	}
+	assertNoCSPOrErrors(t, pRO, "read-only tools palette")
+}
+
+func TestWebUIFix1ToolsPaletteSearchToggleAndReadOnly(t *testing.T) {
+	srv := newTestServer(t, serverSpec{label: "fix1-tools", extraArgs: []string{"--server-ui", "chat"}})
+	p := openLiveChatPage(t, srv, "", "")
+
+	initial := probeToolsState(p)
+	if initial.Total < 2 {
+		t.Fatalf("expected a populated authoritative tools catalogue, got %d (%v)", initial.Total, initial.Names)
+	}
+	if !initial.McpOn {
+		t.Fatalf("expected %s to start enabled in this fixture: %v", toolsToggleName, initial.Names)
+	}
+	assertToolsInitialState(t, p, initial)
+
+	// Keyboard path: focus the Tools button and press Enter.
+	openToolsPaletteViaKeyboard(t, p, initial.Total)
+
+	// Typing filters case-insensitively over name/description.
+	assertToolsFilterNarrows(t, p, initial.Total)
+
+	// No-match empty row.
+	assertToolsNoMatchRow(t, p, initial.Total)
+
+	// Clear the filter, then toggle the row off with a real click on its switch.
+	assertToolsFilterCleared(t, p, initial.Total)
+	assertToolToggleFlow(t, p, initial)
 
 	// Close the palette with Escape (dialog behaviour), nothing else changes.
 	p.pressEscape()
@@ -688,113 +814,79 @@ func TestWebUIFix1ToolsPaletteSearchToggleAndReadOnly(t *testing.T) {
 	assertLoopbackOnly(t, p, "after tools palette toggle")
 
 	// Read-only lockdown: switches disabled with the standard read-only reason.
-	t.Run("read_only", func(t *testing.T) {
-		ro := newTestServer(t, serverSpec{
-			label:     "fix1-tools-ro",
-			extraArgs: []string{"--server-read-only", "--server-ui", "chat"},
-		})
-		pRO := openLiveChatPage(t, ro, "", "")
-		if err := clickExpr(pRO, `document.getElementById('gchat-tools-btn')`); err != nil {
-			t.Fatalf("open Tools palette on read-only: %v", err)
-		}
-		if err := pRO.waitFor("read-only tools rows", 10*time.Second,
-			`document.querySelectorAll('#gchat-tools-list li.gchat-tool-row').length > 0`); err != nil {
-			t.Fatalf("read-only tools rows missing: %v", err)
-		}
-		disabled := pRO.evalStringOrEmpty(`(function(){
-  var sws = document.querySelectorAll('#gchat-tools-list button.gchat-switch');
-  var out = { total: sws.length, disabled: 0, reasons: [] };
-  for (var i = 0; i < sws.length; i++) {
-    if (sws[i].disabled) out.disabled++;
-    var t = sws[i].getAttribute('title') || '';
-    if (t.indexOf('Server is read-only') >= 0) out.reasons.push(t);
-  }
-  return JSON.stringify(out);
-})()`)
-		if !strings.Contains(disabled, `"total":`) {
-			t.Fatalf("read-only probe failed: %s", disabled)
-		}
-		var rep struct {
-			Total    int      `json:"total"`
-			Disabled int      `json:"disabled"`
-			Reasons  []string `json:"reasons"`
-		}
-		if err := jsonUnmarshalString(disabled, &rep); err != nil {
-			t.Fatalf("decode read-only probe: %v (%s)", err, disabled)
-		}
-		if rep.Total == 0 || rep.Disabled != rep.Total {
-			t.Fatalf("read-only switches not all disabled: %+v", rep)
-		}
-		if len(rep.Reasons) != rep.Total {
-			t.Fatalf("read-only switches missing the read-only reason title: %+v", rep)
-		}
-		assertNoCSPOrErrors(t, pRO, "read-only tools palette")
-	})
+	t.Run("read_only", assertReadOnlyToolsPalette)
 }
 
 // ---------------------------------------------------------------------------
 // Fix 5 — theme control with real computed colors and persistence.
 // ---------------------------------------------------------------------------
 
-func TestWebUIFix5ThemeControlComputedStylesAndPersistence(t *testing.T) {
-	srv := newTestServer(t, serverSpec{label: "fix5-theme", extraArgs: []string{"--server-ui", "chat"}})
-	p := openLiveChatPage(t, srv, "", "")
-
-	// Control shape: Theme select with Server/System/Light/Dark labels.
-	labels := p.evalStringOrEmpty(`(function(){
-  var s = document.getElementById('gchat-theme-select');
-  if (!s) return '';
-  var out = { aria: s.getAttribute('aria-label') || '', labels: [], values: [] };
-  for (var i = 0; i < s.children.length; i++) {
-    out.labels.push(s.children[i].textContent);
-    out.values.push(s.children[i].value);
-  }
-  return JSON.stringify(out);
+// themeSelectShape probes the Theme select's label, option labels and values.
+func themeSelectShape(p *page) string {
+	return p.evalStringOrEmpty(`(function(){
+ var s = document.getElementById('gchat-theme-select');
+ if (!s) return '';
+ var out = { aria: s.getAttribute('aria-label') || '', labels: [], values: [] };
+ for (var i = 0; i < s.children.length; i++) {
+   out.labels.push(s.children[i].textContent);
+   out.values.push(s.children[i].value);
+ }
+ return JSON.stringify(out);
 })()`)
+}
+
+// applyThemePreference selects a theme preference and waits until the document
+// reflects the expected state.
+func applyThemePreference(t *testing.T, p *page, pref, wantExpr string) {
+	t.Helper()
+	if err := setSelectValue(p, "#gchat-theme-select", pref); err != nil {
+		t.Fatalf("select %s: %v", pref, err)
+	}
+	if err := p.waitFor(pref+" theme applied", 5*time.Second, wantExpr); err != nil {
+		t.Fatalf("%s theme not applied: %v", pref, err)
+	}
+}
+
+func assertThemeSelectShape(t *testing.T, p *page) {
+	t.Helper()
+	labels := themeSelectShape(p)
 	if !strings.Contains(labels, `"aria":"Theme"`) || !strings.Contains(labels, `"labels":["Server","System","Light","Dark"]`) ||
 		!strings.Contains(labels, `"values":["server","system","light","dark"]`) {
 		t.Fatalf("theme select shape wrong: %s", labels)
 	}
+}
 
-	// Dark: explicit palette applies real computed colors.
-	if err := setSelectValue(p, "#gchat-theme-select", "dark"); err != nil {
-		t.Fatalf("select dark: %v", err)
+// assertExplicitTheme drives one explicit palette preference (dark/light) and
+// verifies the computed colors.
+func assertExplicitTheme(t *testing.T, p *page, pref, wantBG, wantFG, shot string) {
+	t.Helper()
+	applyThemePreference(t, p, pref, fmt.Sprintf(
+		`document.documentElement.dataset.theme === '%s' && document.documentElement.dataset.themePref === '%s'`, pref, pref))
+	if got := computedColor(p, "body", "backgroundColor"); got != wantBG {
+		t.Fatalf("%s body background = %q, want %s", pref, got, wantBG)
 	}
-	if err := p.waitFor("dark theme applied", 5*time.Second,
-		`document.documentElement.dataset.theme === 'dark' && document.documentElement.dataset.themePref === 'dark'`); err != nil {
-		t.Fatalf("dark theme not applied: %v", err)
+	if got := computedColor(p, "body", "color"); got != wantFG {
+		t.Fatalf("%s body color = %q, want %s", pref, got, wantFG)
 	}
-	if got := computedColor(p, "body", "backgroundColor"); got != "rgb(13, 17, 23)" {
-		t.Fatalf("dark body background = %q, want rgb(13, 17, 23)", got)
-	}
-	if got := computedColor(p, "body", "color"); got != "rgb(201, 209, 217)" {
-		t.Fatalf("dark body color = %q, want rgb(201, 209, 217)", got)
-	}
+	captureShot(t, p, shot)
+}
+
+func assertDarkTheme(t *testing.T, p *page) {
+	t.Helper()
+	assertExplicitTheme(t, p, "dark", "rgb(13, 17, 23)", "rgb(201, 209, 217)", "dark-chat")
 	if got := p.evalStringOrEmpty(`localStorage.getItem('goa.chat.theme')`); got != "dark" {
 		t.Fatalf("localStorage goa.chat.theme = %q, want dark", got)
 	}
 	if got := p.evalStringOrEmpty(`document.getElementById('gchat-theme').textContent`); got != "" {
 		t.Fatalf("explicit preference must clear server palette style, got %q", got)
 	}
-	captureShot(t, p, "dark-chat")
+}
 
-	// Light: computed colors flip.
-	if err := setSelectValue(p, "#gchat-theme-select", "light"); err != nil {
-		t.Fatalf("select light: %v", err)
-	}
-	if err := p.waitFor("light theme applied", 5*time.Second,
-		`document.documentElement.dataset.theme === 'light' && document.documentElement.dataset.themePref === 'light'`); err != nil {
-		t.Fatalf("light theme not applied: %v", err)
-	}
-	if got := computedColor(p, "body", "backgroundColor"); got != "rgb(255, 255, 255)" {
-		t.Fatalf("light body background = %q, want rgb(255, 255, 255)", got)
-	}
-	if got := computedColor(p, "body", "color"); got != "rgb(31, 35, 40)" {
-		t.Fatalf("light body color = %q, want rgb(31, 35, 40)", got)
-	}
-	captureShot(t, p, "light-chat")
-
-	// Persistence across reload.
+// assertLightThemePersistsAcrossReload applies the light palette, then proves
+// it survives a full reload.
+func assertLightThemePersistsAcrossReload(t *testing.T, p *page) {
+	t.Helper()
+	assertExplicitTheme(t, p, "light", "rgb(255, 255, 255)", "rgb(31, 35, 40)", "light-chat")
 	if err := p.reload(); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
@@ -806,18 +898,17 @@ func TestWebUIFix5ThemeControlComputedStylesAndPersistence(t *testing.T) {
 	if got := computedColor(p, "body", "backgroundColor"); got != "rgb(255, 255, 255)" {
 		t.Fatalf("light background lost after reload: %q", got)
 	}
+}
 
-	// System follows prefers-color-scheme, including live media changes.
+// assertSystemThemeFollowsMedia verifies that the System preference tracks
+// prefers-color-scheme, including live media changes.
+func assertSystemThemeFollowsMedia(t *testing.T, p *page) {
+	t.Helper()
 	if err := p.emulateColorScheme("light"); err != nil {
 		t.Fatalf("emulate light color scheme: %v", err)
 	}
-	if err := setSelectValue(p, "#gchat-theme-select", "system"); err != nil {
-		t.Fatalf("select system: %v", err)
-	}
-	if err := p.waitFor("system resolves light", 5*time.Second,
-		`document.documentElement.dataset.themePref === 'system' && document.documentElement.dataset.theme === 'light'`); err != nil {
-		t.Fatalf("system preference did not resolve light: %v", err)
-	}
+	applyThemePreference(t, p, "system",
+		`document.documentElement.dataset.themePref === 'system' && document.documentElement.dataset.theme === 'light'`)
 	if got := computedColor(p, "body", "backgroundColor"); got != "rgb(255, 255, 255)" {
 		t.Fatalf("system light background = %q", got)
 	}
@@ -831,518 +922,60 @@ func TestWebUIFix5ThemeControlComputedStylesAndPersistence(t *testing.T) {
 	if got := computedColor(p, "body", "backgroundColor"); got != "rgb(13, 17, 23)" {
 		t.Fatalf("system dark background = %q", got)
 	}
+}
 
-	// Returning to Server restores the server palette path.
-	if err := setSelectValue(p, "#gchat-theme-select", "server"); err != nil {
-		t.Fatalf("select server: %v", err)
-	}
-	if err := p.waitFor("server preference applied", 5*time.Second,
-		`document.documentElement.dataset.themePref === 'server'`); err != nil {
-		t.Fatalf("server preference not applied: %v", err)
-	}
+// assertServerThemePreference checks that returning to Server restores the
+// server palette path and re-syncs the select.
+func assertServerThemePreference(t *testing.T, p *page) {
+	t.Helper()
+	applyThemePreference(t, p, "server", `document.documentElement.dataset.themePref === 'server'`)
 	if !p.evalBool(`document.documentElement.dataset.theme === 'dark' || document.documentElement.dataset.theme === 'light'`) {
 		t.Fatal("server preference must resolve a concrete theme")
 	}
 	if got := p.evalStringOrEmpty(`document.getElementById('gchat-theme-select').value`); got != "server" {
 		t.Fatalf("theme select did not sync to server: %q", got)
 	}
+}
 
-	// Read-only still allows theme changes (appearance is local, not session state).
-	t.Run("read_only", func(t *testing.T) {
-		ro := newTestServer(t, serverSpec{
-			label:     "fix5-theme-ro",
-			extraArgs: []string{"--server-read-only", "--server-ui", "chat"},
-		})
-		pRO := openLiveChatPage(t, ro, "", "")
-		if err := setSelectValue(pRO, "#gchat-theme-select", "light"); err != nil {
-			t.Fatalf("read-only select light: %v", err)
-		}
-		if err := pRO.waitFor("read-only theme applied", 5*time.Second,
-			`document.documentElement.dataset.theme === 'light'`); err != nil {
-			t.Fatalf("theme control not operable in read-only: %v", err)
-		}
-		if got := computedColor(pRO, "body", "backgroundColor"); got != "rgb(255, 255, 255)" {
-			t.Fatalf("read-only light background = %q", got)
-		}
-		if !pRO.evalBool(`document.getElementById('gchat-theme-select').disabled === false`) {
-			t.Fatal("theme select must stay enabled in read-only")
-		}
+// assertReadOnlyThemeControl proves the theme control stays operable on a
+// read-only server: appearance is local, not session state.
+func assertReadOnlyThemeControl(t *testing.T) {
+	t.Helper()
+	ro := newTestServer(t, serverSpec{
+		label:     "fix5-theme-ro",
+		extraArgs: []string{"--server-read-only", "--server-ui", "chat"},
 	})
-	assertNoCSPOrErrors(t, p, "after theme switching")
+	pRO := openLiveChatPage(t, ro, "", "")
+	if err := setSelectValue(pRO, "#gchat-theme-select", "light"); err != nil {
+		t.Fatalf("read-only select light: %v", err)
+	}
+	if err := pRO.waitFor("read-only theme applied", 5*time.Second,
+		`document.documentElement.dataset.theme === 'light'`); err != nil {
+		t.Fatalf("theme control not operable in read-only: %v", err)
+	}
+	if got := computedColor(pRO, "body", "backgroundColor"); got != "rgb(255, 255, 255)" {
+		t.Fatalf("read-only light background = %q", got)
+	}
+	if !pRO.evalBool(`document.getElementById('gchat-theme-select').disabled === false`) {
+		t.Fatal("theme select must stay enabled in read-only")
+	}
 }
 
-// ---------------------------------------------------------------------------
-// Fix 7 — surface tabs, real new-tab navigation, Back to Chat round trip.
-// ---------------------------------------------------------------------------
-
-func TestWebUIFix7SurfaceTabsNewTabAndBackToChat(t *testing.T) {
-	srv := newTestServer(t, serverSpec{label: "fix7-surface", extraArgs: []string{"--server-ui", "chat"}})
-	sid := serverSessionID(srv)
-	p := openLiveChatPage(t, srv, sid, "")
-
-	nav := p.evalStringOrEmpty(`(function(){
-  var nav = document.querySelector('#gchat-topbar nav.gchat-surface-nav');
-  if (!nav) return '';
-  var links = nav.querySelectorAll('a.gchat-surface-tab');
-  var out = { aria: nav.getAttribute('aria-label') || '', entries: [] };
-  for (var i = 0; i < links.length; i++) {
-    out.entries.push({
-      text: links[i].textContent,
-      href: links[i].getAttribute('href') || '',
-      target: links[i].getAttribute('target') || '',
-      rel: links[i].getAttribute('rel') || '',
-      current: links[i].getAttribute('aria-current') || '',
-      ariaLabel: links[i].getAttribute('aria-label') || '',
-      title: links[i].getAttribute('title') || ''
-    });
-  }
-  return JSON.stringify(out);
-})()`)
-	if nav == "" {
-		t.Fatal("no surface navigation strip in the chat header")
-	}
-	wantChat := "/s/" + sid + "?ui=chat"
-	wantConsole := "/s/" + sid + "?ui=blocks&from=chat"
-	wantTerminal := "/s/" + sid + "?ui=cells&from=chat"
-	for _, want := range []string{
-		`"aria":"Surfaces"`,
-		fmt.Sprintf(`"text":"Chat","href":"%s","target":"","rel":"","current":"page"`, wantChat),
-		fmt.Sprintf(`"text":"Console","href":"%s","target":"_blank","rel":"noopener noreferrer"`, wantConsole),
-		fmt.Sprintf(`"text":"Terminal","href":"%s","target":"_blank","rel":"noopener noreferrer"`, wantTerminal),
-		`Console (opens in a new tab)`,
-		`Terminal (opens in a new tab)`,
-	} {
-		if !strings.Contains(nav, want) {
-			t.Fatalf("surface nav missing %q\nnav=%s", want, nav)
-		}
-	}
-
-	// Composer Console link agrees with the header strip.
-	composer := p.evalStringOrEmpty(`(function(){
-  var a = document.getElementById('gchat-console-link');
-  if (!a) return '';
-  return JSON.stringify({ href: a.getAttribute('href'), target: a.getAttribute('target'), rel: a.getAttribute('rel') });
-})()`)
-	if !strings.Contains(composer, fmt.Sprintf(`"href":"%s"`, wantConsole)) ||
-		!strings.Contains(composer, `"target":"_blank"`) || !strings.Contains(composer, `"rel":"noopener noreferrer"`) {
-		t.Fatalf("composer Console link wrong: %s", composer)
-	}
-
-	// Real click on Console opens a new tab with the blocks plane + from=chat.
-	before := env.br.knownTargetIDs()
-	if err := clickExpr(p, `document.querySelector('#gchat-topbar nav.gchat-surface-nav a[href*="ui=blocks"]')`); err != nil {
-		t.Fatalf("click Console tab: %v", err)
-	}
-	pConsole, err := env.br.waitNewPage("ui=blocks&from=chat", before, 20*time.Second)
-	if err != nil {
-		t.Fatalf("Console tab did not open a new page: %v", err)
-	}
-	t.Cleanup(func() { _ = pConsole.close() })
-	if err := pConsole.waitFor("console blocks plane live", 30*time.Second,
-		`document.body.dataset.plane === 'blocks' && document.body.dataset.chatReturn === '1' && !!document.getElementById('chat-return')`); err != nil {
-		t.Fatalf("console tab did not load blocks with Back to Chat: %v (diag=%s)", err, pConsole.diag())
-	}
-	retHref := pConsole.evalStringOrEmpty(`document.getElementById('chat-return').getAttribute('href')`)
-	if retHref != wantChat {
-		t.Fatalf("Back to Chat href = %q, want %q", retHref, wantChat)
-	}
-	if !strings.Contains(pConsole.evalStringOrEmpty(`document.getElementById('chat-return').textContent`), "Back to Chat") {
-		t.Fatal("Back to Chat anchor text missing")
-	}
-	if pConsole.evalBool(`document.getElementById('chat-return').getAttribute('target') !== null`) {
-		t.Fatal("Back to Chat must be a same-tab anchor")
-	}
-	// Original chat tab stayed on the chat plane.
-	if !p.evalBool(`document.body.dataset.plane === 'chat' && location.search.indexOf('ui=chat') >= 0`) {
-		t.Fatalf("chat tab navigated away on Console click: %s", p.diag())
-	}
-
-	// The console page's Back to Chat link returns to chat in the same tab.
-	if err := clickExpr(pConsole, `document.getElementById('chat-return')`); err != nil {
-		t.Fatalf("click Back to Chat: %v", err)
-	}
-	if err := pConsole.waitFor("returned to chat", 30*time.Second,
-		`document.body.dataset.plane === 'chat' && location.search.indexOf('ui=chat') >= 0`); err != nil {
-		t.Fatalf("Back to Chat did not return to the chat surface: %v (diag=%s)", err, pConsole.diag())
-	}
-	// Back on chat the strips re-render with the same session id.
-	if err := pConsole.waitFor("surface tabs after return", 15*time.Second,
-		fmt.Sprintf(`!!document.querySelector('#gchat-topbar nav.gchat-surface-nav a[href="%s"]')`, wantChat)); err != nil {
-		t.Fatalf("surface tabs missing after Back to Chat: %v", err)
-	}
-	_ = pConsole.close()
-
-	// Terminal tab opens the cells surface with the same hardened link shape.
-	beforeTerm := env.br.knownTargetIDs()
-	if err := clickExpr(p, `document.querySelector('#gchat-topbar nav.gchat-surface-nav a[href*="ui=cells"]')`); err != nil {
-		t.Fatalf("click Terminal tab: %v", err)
-	}
-	pTerm, err := env.br.waitNewPage("ui=cells&from=chat", beforeTerm, 20*time.Second)
-	if err != nil {
-		t.Fatalf("Terminal tab did not open a new page: %v", err)
-	}
-	t.Cleanup(func() { _ = pTerm.close() })
-	if err := pTerm.waitFor("cells terminal page loaded", 30*time.Second,
-		`document.body.dataset.plane === 'cells' && !!document.getElementById('chat-return')`); err != nil {
-		t.Fatalf("terminal tab did not load cells with Back to Chat: %v (diag=%s)", err, pTerm.diag())
-	}
-	if got := pTerm.evalStringOrEmpty(`document.getElementById('chat-return').getAttribute('href')`); got != wantChat {
-		t.Fatalf("terminal Back to Chat href = %q, want %q", got, wantChat)
-	}
-	_ = pTerm.close()
-
-	assertNoCSPOrErrors(t, p, "after surface navigation")
-	assertLoopbackOnly(t, p, "after surface navigation")
-}
-
-// ---------------------------------------------------------------------------
-// Fix 6 — browser CSP/console cleanliness across the new interactions.
-// ---------------------------------------------------------------------------
-
-func TestWebUIFix6CSPAndConsoleCleanAcrossNewControls(t *testing.T) {
-	srv := newTestServer(t, serverSpec{label: "fix6-csp", extraArgs: []string{"--server-ui", "chat"}})
-	sid := serverSessionID(srv)
-	p := openLiveChatPage(t, srv, sid, "")
-	assertNoCSPOrErrors(t, p, "initial chat load")
-
-	// 1. Theme change.
-	if err := setSelectValue(p, "#gchat-theme-select", "light"); err != nil {
-		t.Fatalf("select light: %v", err)
-	}
-	if err := p.waitFor("light applied", 5*time.Second, `document.documentElement.dataset.theme === 'light'`); err != nil {
-		t.Fatal(err)
-	}
-	assertNoCSPOrErrors(t, p, "after theme change")
-
-	// 2. Tools filter + toggle + reopen.
-	if err := clickExpr(p, `document.getElementById('gchat-tools-btn')`); err != nil {
-		t.Fatalf("open tools: %v", err)
-	}
-	if err := p.waitFor("tools open", 10*time.Second, `!!document.getElementById('gchat-tools-list')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.typeInto("#gchat-tools-filter", "ba"); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.waitFor("tools filtered", 5*time.Second, `document.querySelectorAll('#gchat-tools-list li.gchat-tool-row').length >= 1`); err != nil {
-		t.Fatal(err)
-	}
-	assertNoCSPOrErrors(t, p, "after tools filter")
-	if err := clickExpr(p, `document.querySelector('#gchat-tools-list li.gchat-tool-row button.gchat-switch')`); err != nil {
-		t.Fatalf("toggle tool: %v", err)
-	}
-	if err := p.waitFor("tool toggle settled", 15*time.Second,
-		`!document.querySelector('#gchat-tools-list li.gchat-tool-row[aria-busy="true"]')`); err != nil {
-		t.Fatalf("tool toggle did not settle: %v", err)
-	}
-	assertNoCSPOrErrors(t, p, "after tools toggle")
-	p.pressEscape()
-	if err := p.waitFor("tools closed", 5*time.Second, `!document.querySelector('dialog[open]')`); err != nil {
-		t.Fatal(err)
-	}
-	assertNoCSPOrErrors(t, p, "after tools close")
-
-	// 3. Reasoning: stream, settle, expand.
-	if err := p.typeInto("#gchat-input", "W5-REASON fix6 csp probe"); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.pressEnter(); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.waitFor("reasoning active", 20*time.Second, `!!document.querySelector('details.gchat-reasoning-active')`); err != nil {
-		t.Fatalf("no active reasoning during CSP probe: %v", err)
-	}
-	assertNoCSPOrErrors(t, p, "while reasoning streams")
-	waitAssistantText(t, p, "REASON-REPLY-OK", 40*time.Second)
-	if err := p.waitFor("reasoning settled", 20*time.Second, `!!document.querySelector('details.gchat-reasoning-settled')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := clickExpr(p, `document.querySelector('details.gchat-reasoning-settled summary')`); err != nil {
-		t.Fatalf("expand reasoning: %v", err)
-	}
-	if err := p.waitFor("reasoning expanded", 5*time.Second, `document.querySelector('details.gchat-reasoning-settled').open === true`); err != nil {
-		t.Fatal(err)
-	}
-	assertNoCSPOrErrors(t, p, "after reasoning expand")
-
-	// 4. Turn reorder: a tool turn that exercises response-first presentation.
-	if err := p.typeInto("#gchat-input", "W5-ORDER fix6 order probe"); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.pressEnter(); err != nil {
-		t.Fatal(err)
-	}
-	waitAssistantText(t, p, "ORDER-ANSWER-OK", 45*time.Second)
-	order := probeOrder(p)
-	if order.DOMAnswerIdx < 0 || order.DOMToolIdx < 0 || order.DOMAnswerIdx > order.DOMToolIdx {
-		t.Fatalf("turn reorder did not hold during CSP probe: %+v", order)
-	}
-	assertNoCSPOrErrors(t, p, "after turn reorder")
-
-	// 5. Opening the terminal tab (and closing it) adds no violations.
-	before := env.br.knownTargetIDs()
-	if err := clickExpr(p, `document.querySelector('#gchat-topbar nav.gchat-surface-nav a[href*="ui=cells"]')`); err != nil {
-		t.Fatalf("open terminal tab: %v", err)
-	}
-	pTerm, err := env.br.waitNewPage("ui=cells&from=chat", before, 20*time.Second)
-	if err != nil {
-		t.Fatalf("terminal tab did not open: %v", err)
-	}
-	if err := pTerm.waitFor("terminal loaded", 30*time.Second,
-		`document.body.dataset.plane === 'cells' && document.body.dataset.chatReturn === '1'`); err != nil {
-		t.Fatalf("terminal page not loaded: %v", err)
-	}
-	assertNoCSPOrErrors(t, pTerm, "terminal cells tab")
-	_ = pTerm.close()
-	assertNoCSPOrErrors(t, p, "after terminal tab")
-
-	assertLoopbackOnly(t, p, "after fix6 interactions")
-}
-
-// ---------------------------------------------------------------------------
-// Fix 6 — hostile server payloads stay literal text in a real browser.
-// ---------------------------------------------------------------------------
-
-func TestWebUIFix6HostilePayloadsStayLiteralInBrowser(t *testing.T) {
-	srv := newTestServer(t, serverSpec{label: "fix6-hostile", extraArgs: []string{"--server-ui", "chat"}})
-	sid := serverSessionID(srv)
-	p := openLiveChatPage(t, srv, sid, "")
-
-	// Feed a hostile tools.changed op through the real reducer path. The seq is
-	// the next expected one so the reducer applies it exactly like a live op.
-	hostileToolName := `<img src=x onerror="window.__xss=1">`
-	hostileDesc := `<svg onload="window.__xss=1">`
-	hostileGate := `"><script>window.__xss=1</script>`
-	hostileID := `id"><img src=x onerror="window.__xss=1">`
-	hostileTurn := `turn" onmouseover="window.__xss=1`
-	hostileMD := `Hi <img src=x onerror="window.__xss=1"> [bad](javascript:window.__xss=1)`
-	hostileThinking := `plan <script>window.__xss=1</script> [ok](https://ok.example/x)`
-
-	inject := fmt.Sprintf(`(function(){
-  var st = GoaChat.getState();
-  if (!st || !st.epoch) return 'no-epoch';
-  window.__xss = 0;
-  var toolsOp = { op: 'tools.changed', data: { tools: [
-    { name: %s, label: 'Hostile label', description: %s, enabled: true, available: true, restart_required: false },
-    { name: 'gated', label: 'Gated', description: 'needs a provider', enabled: false, available: false, gate_reason: %s, restart_required: false }
-  ] } };
-  GoaChat.receiveEnvelope({ v: 1, t: 'chat.events', epoch: st.epoch, seq: st.lastSeq + 1, ops: [toolsOp] });
-  st = GoaChat.getState();
-  var msgOps = [
-    { op: 'message.upsert', data: { item: {
-      id: %s, kind: 'user', markdown: %s, turn_id: %s,
-      created_at_ms: '<script>window.__xss=1</script>'
-    } } },
-    { op: 'message.upsert', data: { item: {
-      id: %s, kind: 'assistant', markdown: 'hostile answer <script>window.__xss=1</script>',
-      thinking: %s, turn_id: %s, streaming: false, created_at_ms: -5
-    } } }
-  ];
-  GoaChat.receiveEnvelope({ v: 1, t: 'chat.events', epoch: st.epoch, seq: st.lastSeq + 1, ops: msgOps });
-  return 'ok';
-})()`,
-		jsonString(hostileToolName), jsonString(hostileDesc), jsonString(hostileGate),
-		jsonString(hostileID), jsonString(hostileMD), jsonString(hostileTurn),
-		jsonString(hostileID+"-a"), jsonString(hostileThinking), jsonString(hostileTurn))
-	if got := p.evalStringOrEmpty(inject); got != "ok" {
-		t.Fatalf("hostile injection failed: %s (diag=%s)", got, p.diag())
-	}
-
-	// Tools palette renders every hostile field as literal text.
-	if err := clickExpr(p, `document.getElementById('gchat-tools-btn')`); err != nil {
-		t.Fatalf("open tools: %v", err)
-	}
-	if err := p.waitFor("hostile tool row rendered", 10*time.Second,
-		`document.querySelectorAll('#gchat-tools-list li.gchat-tool-row').length === 2`); err != nil {
-		t.Fatalf("hostile tool rows not rendered: %v", err)
-	}
-	report := p.evalStringOrEmpty(fmt.Sprintf(`(function(){
-  var rep = { elements: 0, xss: window.__xss || 0, badAttrs: [], literalName: false, literalDesc: false, literalGate: false, literalMD: false, literalThink: false };
-  var doc = document;
-  rep.elements = doc.querySelectorAll('#gchat-stream script, #gchat-stream img, #gchat-stream svg, #gchat-tools-list script, #gchat-tools-list img, #gchat-tools-list svg').length;
-  var rows = doc.querySelectorAll('#gchat-tools-list li.gchat-tool-row');
-  for (var i = 0; i < rows.length; i++) {
-    var n = rows[i].getAttribute('data-tool-name') || '';
-    if (n === %s) {
-      var code = rows[i].querySelector('code.gchat-tool-name');
-      var desc = rows[i].querySelector('p.gchat-tool-desc');
-      rep.literalName = !!code && code.textContent === %s;
-      rep.literalDesc = !!desc && desc.textContent === %s;
-    }
-    if (n === 'gated') {
-      var gate = rows[i].querySelector('span.gchat-tool-gate');
-      rep.literalGate = !!gate && gate.textContent === %s;
-    }
-  }
-  var lis = doc.querySelectorAll('#gchat-stream li[data-item-id]');
-  for (var j = 0; j < lis.length; j++) {
-    var id = lis[j].getAttribute('data-item-id');
-    if (id === %s) rep.literalMD = (lis[j].textContent || '').indexOf('Hi <img src=x onerror="window.__xss=1">') >= 0;
-    if (id === %s) rep.literalThink = (lis[j].textContent || '').indexOf('plan <script>window.__xss=1</script>') >= 0;
-  }
-  var all = doc.querySelectorAll('*');
-  for (var k = 0; k < all.length; k++) {
-    var el = all[k];
-    for (var a = 0; a < el.attributes.length; a++) {
-      var an = String(el.attributes[a].name || '').toLowerCase();
-      if (an.indexOf('on') === 0 || an === 'style') rep.badAttrs.push(el.tagName + ':' + an);
-      if (an === 'href' || an === 'src') {
-        var v = String(el.attributes[a].value || '').replace(/[\x00-\x20]/g, '').toLowerCase();
-        if (v.indexOf('javascript:') === 0 || v.indexOf('data:text/html') === 0) rep.badAttrs.push(el.tagName + ':' + an + '=' + v);
-      }
-    }
-    if (el.getAttribute('target') === '_blank') {
-      var rel = el.getAttribute('rel') || '';
-      if (rel.indexOf('noopener') < 0 || rel.indexOf('noreferrer') < 0) rep.badAttrs.push(el.tagName + ':target-rel');
-    }
-  }
-  return JSON.stringify(rep);
-})()`,
-		jsonString(hostileToolName), jsonString(hostileToolName), jsonString(hostileDesc), jsonString(hostileGate),
-		jsonString(hostileID), jsonString(hostileID+"-a")))
-	if report == "" {
-		t.Fatalf("hostile probe failed (diag=%s)", p.diag())
-	}
-	var hr struct {
-		Elements     int      `json:"elements"`
-		XSS          int      `json:"xss"`
-		BadAttrs     []string `json:"badAttrs"`
-		LiteralName  bool     `json:"literalName"`
-		LiteralDesc  bool     `json:"literalDesc"`
-		LiteralGate  bool     `json:"literalGate"`
-		LiteralMD    bool     `json:"literalMD"`
-		LiteralThink bool     `json:"literalThink"`
-	}
-	if err := jsonUnmarshalString(report, &hr); err != nil {
-		t.Fatalf("decode hostile probe: %v (%s)", err, report)
-	}
-	if hr.Elements != 0 {
-		t.Fatalf("hostile payloads created %d element(s): %s", hr.Elements, report)
-	}
-	if hr.XSS != 0 {
-		t.Fatalf("hostile payload executed script (window.__xss=%d)", hr.XSS)
-	}
-	if len(hr.BadAttrs) > 0 {
-		t.Fatalf("policy-blocked or unsafe attributes present: %v", hr.BadAttrs)
-	}
-	if !hr.LiteralName || !hr.LiteralDesc || !hr.LiteralGate || !hr.LiteralMD || !hr.LiteralThink {
-		t.Fatalf("hostile payloads not literal text: %s", report)
-	}
-	// Invalid numeric timestamps must not render a <time> element.
-	if p.evalBool(`document.querySelectorAll('#gchat-stream time').length > 0`) {
-		t.Fatal("invalid timestamps rendered a <time> element")
-	}
-	// No network requests were triggered by hostile metadata.
-	assertNoCSPOrErrors(t, p, "after hostile payloads")
-	assertLoopbackOnly(t, p, "after hostile payloads")
-}
-
-// ---------------------------------------------------------------------------
-// Long Markdown + mobile layout screenshots.
-// ---------------------------------------------------------------------------
-
-func TestWebUIFixLongMarkdownAndMobileLayout(t *testing.T) {
-	srv := newTestServer(t, serverSpec{label: "fix-md-mobile", extraArgs: []string{"--server-ui", "chat"}})
+func TestWebUIFix5ThemeControlComputedStylesAndPersistence(t *testing.T) {
+	srv := newTestServer(t, serverSpec{label: "fix5-theme", extraArgs: []string{"--server-ui", "chat"}})
 	p := openLiveChatPage(t, srv, "", "")
 
-	if err := p.setViewport(1280, 900, false); err != nil {
-		t.Fatalf("setViewport desktop: %v", err)
-	}
-	sendPromptAndWaitText(t, p, "W5-MD-XSS long markdown layout probe", "STREAM-DONE-MARKER", 45*time.Second)
-	if err := p.waitFor("markdown stream rendered", 10*time.Second,
-		`document.querySelectorAll('#gchat-stream .gchat-code-block').length >= 2 && !!document.querySelector('#gchat-stream .gchat-md h2')`); err != nil {
-		t.Fatalf("long markdown did not render: %v", err)
-	}
-	assertNoCSPOrErrors(t, p, "after long markdown")
-	assertLoopbackOnly(t, p, "after long markdown")
-	captureShot(t, p, "long-markdown")
+	// Control shape: Theme select with Server/System/Light/Dark labels.
+	assertThemeSelectShape(t, p)
+	// Dark and light apply real computed colors; light persists across reload.
+	assertDarkTheme(t, p)
+	assertLightThemePersistsAcrossReload(t, p)
+	// System follows prefers-color-scheme, including live media changes.
+	assertSystemThemeFollowsMedia(t, p)
+	// Returning to Server restores the server palette path.
+	assertServerThemePreference(t, p)
 
-	// Mobile: 390x844 phone viewport. The topbar wraps instead of overflowing.
-	if err := p.setViewport(390, 844, true); err != nil {
-		t.Fatalf("setViewport mobile: %v", err)
-	}
-	if err := p.waitFor("mobile layout applied", 10*time.Second,
-		`window.innerWidth <= 420 && !!document.querySelector('#gchat-topbar nav.gchat-surface-nav')`); err != nil {
-		t.Fatalf("mobile viewport did not apply: %v", err)
-	}
-	overflow := p.evalStringOrEmpty(`(function(){
-  var nav = document.querySelector('#gchat-topbar nav.gchat-surface-nav');
-  var nr = nav.getBoundingClientRect();
-  var bar = document.getElementById('gchat-topbar').getBoundingClientRect();
-  var tabs = nav.querySelectorAll('a.gchat-surface-tab');
-  var tabsFit = tabs.length > 0;
-  for (var i = 0; i < tabs.length; i++) {
-    var tr = tabs[i].getBoundingClientRect();
-    if (tr.left < -1 || tr.right > window.innerWidth + 1) tabsFit = false;
-  }
-  return JSON.stringify({
-    docScrollW: document.documentElement.scrollWidth,
-    winW: window.innerWidth,
-    navRight: Math.round(nr.right),
-    flexWrap: getComputedStyle(nav).flexWrap,
-    tabs: tabs.length,
-    tabsFit: tabsFit,
-    barW: Math.round(bar.width),
-    navWithinBar: nr.right <= bar.right + 1
-  });
-})()`)
-	if overflow == "" {
-		t.Fatal("mobile overflow probe failed")
-	}
-	var mo struct {
-		DocScrollW float64 `json:"docScrollW"`
-		WinW       float64 `json:"winW"`
-		NavRight   float64 `json:"navRight"`
-		FlexWrap   string  `json:"flexWrap"`
-		Tabs       int     `json:"tabs"`
-		TabsFit    bool    `json:"tabsFit"`
-		BarW       float64 `json:"barW"`
-		NavWithin  bool    `json:"navWithinBar"`
-	}
-	if err := jsonUnmarshalString(overflow, &mo); err != nil {
-		t.Fatalf("decode mobile probe: %v (%s)", err, overflow)
-	}
-	if mo.DocScrollW > mo.WinW+1 {
-		t.Fatalf("mobile layout overflows horizontally: scrollWidth=%v innerWidth=%v", mo.DocScrollW, mo.WinW)
-	}
-	if !mo.NavWithin {
-		t.Fatalf("surface nav escapes the topbar at mobile width: %s", overflow)
-	}
-	// The narrow-width rule allows the nav to wrap; whether it actually wraps
-	// depends on how much room the tabs need at this width, so assert the rule
-	// and the outcome (tabs and nav stay inside the viewport) rather than the
-	// coincidence of a second row.
-	if mo.FlexWrap != "wrap" {
-		t.Fatalf("narrow-width rule must allow the surface nav to wrap: %s", overflow)
-	}
-	if mo.Tabs != 3 || !mo.TabsFit {
-		t.Fatalf("surface tabs clipped at mobile width: %s", overflow)
-	}
-	captureShot(t, p, "mobile-chat")
-
-	// Tools palette fits the mobile viewport.
-	if err := clickExpr(p, `document.getElementById('gchat-tools-btn')`); err != nil {
-		t.Fatalf("open tools on mobile: %v", err)
-	}
-	if err := p.waitFor("tools open on mobile", 10*time.Second, `!!document.getElementById('gchat-tools-list')`); err != nil {
-		t.Fatal(err)
-	}
-	fits := p.evalBool(`(function(){
-  var d = document.querySelector('dialog[open]');
-  if (!d) return false;
-  var r = d.getBoundingClientRect();
-  return r.left >= -1 && r.right <= window.innerWidth + 1;
-})()`)
-	if !fits {
-		t.Fatalf("tools dialog does not fit mobile viewport: %s", p.evalStringOrEmpty(`(function(){ var d = document.querySelector('dialog[open]'); var r = d.getBoundingClientRect(); return JSON.stringify({ l: r.left, r: r.right, w: window.innerWidth }); })()`))
-	}
-	captureShot(t, p, "mobile-tools")
-	p.pressEscape()
-	_ = p.waitFor("tools closed on mobile", 5*time.Second, `!document.querySelector('dialog[open]')`)
-	assertNoCSPOrErrors(t, p, "after mobile layout")
-}
-
-// jsonUnmarshalString decodes a JSON string produced by an in-page probe.
-func jsonUnmarshalString(s string, out any) error {
-	return json.Unmarshal([]byte(s), out)
+	// Read-only still allows theme changes (appearance is local, not session state).
+	t.Run("read_only", assertReadOnlyThemeControl)
+	assertNoCSPOrErrors(t, p, "after theme switching")
 }
