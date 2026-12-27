@@ -85,6 +85,41 @@
     return b;
   }
 
+  // Local inline-SVG icons: no remote assets, no inline style or event
+  // attributes. Icons are decorative (aria-hidden); the button carries the
+  // accessible name via aria-label/title.
+  var ICON_NS = "http://www.w3.org/2000/svg";
+  var ICON_PATHS = {
+    menu: ["M3 5h18", "M3 12h18", "M3 19h18"],
+    tools: ["M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2-2z"],
+    diagnostics: ["M3 12h4l3-7 4 14 3-7h4"]
+  };
+
+  function svgIcon(name) {
+    var svg = doc().createElementNS(ICON_NS, "svg");
+    svg.setAttribute("class", "gchat-icon");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    var paths = ICON_PATHS[name] || [];
+    for (var i = 0; i < paths.length; i++) {
+      var p = doc().createElementNS(ICON_NS, "path");
+      p.setAttribute("class", "gchat-icon-path");
+      p.setAttribute("d", paths[i]);
+      svg.appendChild(p);
+    }
+    return svg;
+  }
+
+  // iconBtn builds an icon-first control: inline SVG child, accessible name
+  // (aria-label) and a matching tooltip (title), no bare text label.
+  function iconBtn(iconName, className, label) {
+    var b = btn("", className || "gchat-icon-btn", label);
+    b.setAttribute("title", label);
+    b.appendChild(svgIcon(iconName));
+    return b;
+  }
+
   function clearNode(n) {
     if (!n) return;
     if (typeof n.replaceChildren === "function") n.replaceChildren();
@@ -671,7 +706,7 @@
     clearNode(bar);
     var g1 = el("div", "gchat-topbar-group");
 
-    var sbBtn = btn("☰", "gchat-icon-btn", "Toggle sidebar");
+    var sbBtn = iconBtn("menu", "gchat-icon-btn", "Toggle sidebar");
     sbBtn.setAttribute("id", "gchat-sidebar-toggle");
     sbBtn.addEventListener("click", function () { toggleSidebar(); });
     g1.appendChild(sbBtn);
@@ -777,9 +812,8 @@
     });
     g2.appendChild(themeSel);
 
-    var toolsBtn = btn("", "gchat-btn", "Configure tools");
+    var toolsBtn = iconBtn("tools", "gchat-icon-btn", "Configure tools");
     toolsBtn.setAttribute("id", "gchat-tools-btn");
-    toolsBtn.appendChild(el("span", "gchat-tools-label", "Tools"));
     var toolsCount = el("span", "gchat-tool-count");
     toolsCount.setAttribute("aria-hidden", "true");
     toolsBtn.appendChild(toolsCount);
@@ -788,7 +822,7 @@
     });
     g2.appendChild(toolsBtn);
 
-    var diagBtn = btn("Diagnostics", "gchat-btn", "Open diagnostics");
+    var diagBtn = iconBtn("diagnostics", "gchat-icon-btn", "Open diagnostics");
     diagBtn.setAttribute("id", "gchat-diagnostics-btn");
     diagBtn.addEventListener("click", function () {
       if (G.modal) G.modal.openDiagnostics(getCtx());
@@ -917,8 +951,9 @@
     updateToolsButton();
   }
 
-  // The Tools button carries an optional "N enabled" summary derived from the
-  // authoritative catalogue; it never counts anything the server did not send.
+  // The Tools button carries the enabled count as a numeric badge derived from
+  // the authoritative catalogue; the count is never invented for a catalogue the
+  // server did not send. The tooltip spells the number out.
   function toolsEnabledCount(tools) {
     var list = Array.isArray(tools) ? tools : [];
     var n = 0;
@@ -932,7 +967,12 @@
     if (!topbarRefs || !topbarRefs.toolsCount) return;
     var st = getState() || {};
     var list = Array.isArray(tools) ? tools : (Array.isArray(st.tools) ? st.tools : []);
-    topbarRefs.toolsCount.textContent = list.length ? (toolsEnabledCount(list) + " enabled") : "";
+    var n = list.length ? toolsEnabledCount(list) : 0;
+    topbarRefs.toolsCount.textContent = list.length ? String(n) : "";
+    if (topbarRefs.tools) {
+      topbarRefs.tools.setAttribute("title", list.length ?
+        "Configure tools — " + n + " enabled" : "Configure tools");
+    }
   }
 
   // onToolsChanged keeps the topbar summary and an open Tools palette in step

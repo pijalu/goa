@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Copyright (C) 2026 Pierre Poissinger
+
+package webui
+
+// Title-bar controls are icon-first: every control is a native button with an
+// inline SVG child, an accessible name, a matching tooltip, and no bare text
+// label. The icons are local DOM nodes created through createElementNS — no
+// remote asset, no inline style, no inline event handler — so the strict CSP
+// stays untouched.
+
+import (
+	"strings"
+	"testing"
+)
+
+// titlebarIconControlsJS is the in-DOM assertion block shared by the icon
+// control tests: it walks the three required title-bar controls and checks the
+// icon/accessible-name/no-text-label contract on each.
+const titlebarIconControlsJS = `
+  var doc = window.document, T = window.__t;
+  var controls = [
+    { id: "gchat-sidebar-toggle", label: "Toggle sidebar" },
+    { id: "gchat-tools-btn", label: "Configure tools" },
+    { id: "gchat-diagnostics-btn", label: "Open diagnostics" }
+  ];
+  for (var i = 0; i < controls.length; i++) {
+    var want = controls[i];
+    var b = doc.getElementById(want.id);
+    if (!b) return T.fail("title bar missing #" + want.id);
+    if (b.tagName !== "BUTTON") return T.fail(want.id + " must be a native button");
+    if (b.getAttribute("type") !== "button") return T.fail(want.id + " must be type=button");
+    if (b.getAttribute("aria-label") !== want.label) {
+      return T.fail(want.id + " accessible name must be " + want.label + ", got " + b.getAttribute("aria-label"));
+    }
+    var title = String(b.getAttribute("title") || "");
+    if (title.indexOf(want.label) !== 0) {
+      return T.fail(want.id + " tooltip must start with " + want.label + ", got " + title);
+    }
+    var svg = b.querySelector("svg");
+    if (!svg) return T.fail(want.id + " must carry an inline <svg> icon child");
+    if (svg.getAttribute("aria-hidden") !== "true") return T.fail(want.id + " icon must be aria-hidden");
+    if (svg.getAttribute("viewBox") !== "0 0 24 24") return T.fail(want.id + " icon must declare a viewBox");
+    if (!svg.querySelector("path")) return T.fail(want.id + " icon must draw at least one path");
+    // No bare text label: the only allowed text is the numeric count badge.
+    if (!/^[0-9]*$/.test(String(b.textContent || ""))) {
+      return T.fail(want.id + " must not carry a bare text label, got " + b.textContent);
+    }
+  }
+`
+
+func TestTitlebarIconControlsUseInlineSVGAndAccessibleNames(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	h.bootDriver()
+	chatExpectModalJS(t, h, titlebarIconControlsJS+`
+  // Icons are real DOM nodes built through createElementNS; nothing in the
+  // title bar carries a policy-blocked inline style or event handler.
+  var bar = doc.getElementById("gchat-topbar");
+  if (!bar) return T.fail("title bar missing");
+  var svgs = bar.querySelectorAll("svg");
+  if (svgs.length < 3) return T.fail("title bar must render at least 3 icons, got " + svgs.length);
+  var all = bar.querySelectorAll("*");
+  for (var i = 0; i < all.length; i++) {
+    var attrs = all[i]._attrOrder || [];
+    for (var a = 0; a < attrs.length; a++) {
+      var an = String(attrs[a]).toLowerCase();
+      if (an.indexOf("on") === 0 || an === "style") {
+        return T.fail("title bar element has policy-blocked attribute " + an);
+      }
+      if (an === "src" || an === "href") {
+        return T.fail("title bar element must not load a resource: " + an);
+      }
+    }
+  }
+  return T.ok();
+`)
+}
+
+// TestTitlebarIconControlsCarryEnabledCountBadge proves the Tools control keeps
+// the authoritative enabled count as a numeric badge and spells it out in the
+// tooltip, never inventing a count for a catalogue the server did not send.
+func TestTitlebarIconControlsCarryEnabledCountBadge(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	h.bootDriver()
+	chatExpectModalJS(t, h, `
+  var doc = window.document, T = window.__t;
+  var btn = doc.getElementById("gchat-tools-btn");
+  var badge = btn.querySelector(".gchat-tool-count");
+  if (!badge) return T.fail("Tools control must contain the count badge");
+  if (badge.getAttribute("aria-hidden") !== "true") return T.fail("count badge must be decorative");
+  if (String(badge.textContent || "") !== "") return T.fail("empty catalogue must not show a count");
+
+  T.batch("tools.changed", { tools: [
+    { name: "read_file", label: "Read File", description: "Read a file from disk",
+      enabled: true, available: true, restart_required: false },
+    { name: "agent", label: "Agent", description: "Delegate work to a sub-agent",
+      enabled: false, available: true, restart_required: false }
+  ] });
+  if (String(badge.textContent || "") !== "1") {
+    return T.fail("badge must show the enabled count 1, got " + badge.textContent);
+  }
+  if (String(btn.getAttribute("title") || "").indexOf("1 enabled") === -1) {
+    return T.fail("tooltip must spell out 1 enabled, got " + btn.getAttribute("title"));
+  }
+  // The accessible name never changes with the count.
+  if (btn.getAttribute("aria-label") !== "Configure tools") {
+    return T.fail("accessible name must stay Configure tools, got " + btn.getAttribute("aria-label"));
+  }
+  if (!/^[0-9]*$/.test(String(btn.textContent || ""))) {
+    return T.fail("Tools control must not carry a bare text label, got " + btn.textContent);
+  }
+  return T.ok();
+`)
+}
+
+// TestTitlebarIconsAreLocalInlineSvg pins the asset contract: the icon factory
+// builds SVG nodes through createElementNS, injects no markup through
+// innerHTML/outerHTML, and references no remote asset.
+func TestTitlebarIconsAreLocalInlineSvg(t *testing.T) {
+	t.Parallel()
+	src, err := chatStaticAssets.ReadFile("assets/chat-ui.js")
+	if err != nil {
+		t.Fatalf("read embedded chat-ui.js: %v", err)
+	}
+	text := string(src)
+	for _, needle := range []string{
+		`createElementNS(ICON_NS, "svg")`,
+		`createElementNS(ICON_NS, "path")`,
+		`function svgIcon(`,
+		`function iconBtn(`,
+	} {
+		if !strings.Contains(text, needle) {
+			t.Errorf("chat-ui.js missing the inline-SVG icon factory piece %q", needle)
+		}
+	}
+	for _, bad := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("chat-ui.js must stay a local, markup-free icon builder; found %q", bad)
+		}
+	}
+	// The only URL in the file is the SVG namespace constant: icons never
+	// reference a remote asset.
+	if got := strings.Count(text, "http"); got != 1 || !strings.Contains(text, `ICON_NS = "http://www.w3.org/2000/svg"`) {
+		t.Errorf("chat-ui.js must reference no remote asset; found %d http occurrences", got)
+	}
+}

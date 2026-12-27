@@ -131,28 +131,6 @@ scrolls.
 
 ---
 
-## 11. Title bar uses text where icons fit
-
-**Observed.** Top bar shows "Tools 6 enabled", "Diagnostics" and bare selects; the
-`☰` sidebar toggle is the only icon.
-
-**Expected.** Icon-first controls with accessible names/tooltips; text only where a
-word is needed.
-
-**Review.** `buildTopbar` (`chat-ui.js:751-914`) creates `btn("Diagnostics", …)`, a
-Tools button with a text span and a text "Show reasoning" label.
-
-**Fix plan.** Add local inline-SVG icon helpers (no remote assets, no inline style
-or event attributes) for Tools, Diagnostics and the sidebar toggle; keep
-`aria-label`/`title`; show the enabled count as a badge.
-
-**Tests.** Static DOM test: icon buttons contain an `<svg>` child, keep an
-accessible name and carry no bare text label; CSP gate stays green.
-
-**Validation.** Unit + e2e CSP check + screenshot.
-
----
-
 ## 12. Session list shows the system id instead of a preview
 
 **Observed.** Sidebar rows show `1798371…` (the session file stem) with the first

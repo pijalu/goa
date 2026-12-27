@@ -41,6 +41,21 @@ const chatToolsFixtureJS = `
     f.value = v;
     f.dispatchEvent(new window.Event("input", { bubbles: true }));
   }
+  function toolsBadge() {
+    return doc.querySelector("#gchat-tools-btn .gchat-tool-count");
+  }
+  function toolsBadgeText() {
+    var b = toolsBadge();
+    return b ? String(b.textContent || "") : "";
+  }
+  function toolsTitle() {
+    var btn = doc.getElementById("gchat-tools-btn");
+    return btn ? String(btn.getAttribute("title") || "") : "";
+  }
+  function toolsBtnText() {
+    var btn = doc.getElementById("gchat-tools-btn");
+    return btn ? String(btn.textContent || "") : "";
+  }
 `
 
 func TestToolsButtonOpensToolsModal(t *testing.T) {
@@ -53,16 +68,23 @@ func TestToolsButtonOpensToolsModal(t *testing.T) {
   if (btn.tagName !== "BUTTON") return T.fail("Tools trigger must be a native button for Enter/Space activation");
   if (btn.getAttribute("type") !== "button") return T.fail("Tools trigger must be type=button");
   if (btn.getAttribute("aria-label") !== "Configure tools") return T.fail("Tools button accessible name must be Configure tools");
-  if ((btn.textContent || "").indexOf("Tools") === -1) return T.fail("Tools button must carry a visible Tools label");
+  if (!btn.querySelector("svg")) return T.fail("Tools button must carry an inline SVG icon");
+  if (!/^[0-9]*$/.test(toolsBtnText())) {
+    return T.fail("Tools button must not carry a bare text label, got " + toolsBtnText());
+  }
+  if (toolsTitle() !== "Configure tools") return T.fail("empty catalogue tooltip must stay Configure tools, got " + toolsTitle());
 
-  // Empty catalogue: no invented summary.
-  if ((btn.textContent || "").indexOf("enabled") !== -1) {
-    return T.fail("empty catalogue must not show an enabled summary, got " + btn.textContent);
+  // Empty catalogue: no invented count in the badge or the tooltip.
+  if (toolsBadgeText() !== "") {
+    return T.fail("empty catalogue must not show an enabled count, got " + toolsBadgeText());
   }
 
   installTools();
-  if ((btn.textContent || "").indexOf("2 enabled") === -1) {
-    return T.fail("Tools button must summarise 2 enabled, got " + btn.textContent);
+  if (toolsBadgeText() !== "2") {
+    return T.fail("Tools badge must show the enabled count 2, got " + toolsBadgeText());
+  }
+  if (toolsTitle().indexOf("2 enabled") === -1) {
+    return T.fail("Tools tooltip must spell out the enabled count, got " + toolsTitle());
   }
   if (T.actionsOf("tool.set").length !== 0) return T.fail("installing a catalogue must not send actions");
 
@@ -265,8 +287,8 @@ func TestToolsModalSwitchBusyAckAndAuthoritativeUpdate(t *testing.T) {
   ] });
   if (carefulChecked(rowByName("agent")) !== "true") return T.fail("authoritative tools.changed must flip the switch");
   if (rowByName("agent").getAttribute("aria-busy") === "true") return T.fail("authoritative update must clear busy");
-  if ((btn.textContent || "").indexOf("3 enabled") === -1) {
-    return T.fail("topbar summary must follow authoritative list, got " + btn.textContent);
+  if (toolsBadgeText() !== "3") {
+    return T.fail("topbar badge must follow authoritative list, got " + toolsBadgeText());
   }
 
   // Failure keeps the prior checked state and shows a non-secret inline error.
@@ -417,7 +439,7 @@ func TestToolsModalConvergesFromExternalChange(t *testing.T) {
       enabled: true, available: true, restart_required: false }
   ] });
   if (carefulChecked("agent") !== "true") return T.fail("open palette must converge on external tools.changed");
-  if ((btn.textContent || "").indexOf("3 enabled") === -1) return T.fail("topbar summary must converge too");
+  if (toolsBadgeText() !== "3") return T.fail("topbar badge must converge too, got " + toolsBadgeText());
   if (sesNoAction() !== true) return T.fail("external convergence must not enqueue actions");
 
   // A snapshot resync replaces the catalogue too.
@@ -436,8 +458,8 @@ func TestToolsModalConvergesFromExternalChange(t *testing.T) {
   });
   if (rowByName("agent")) return T.fail("snapshot resync must replace the palette rows");
   if (carefulChecked("read_file") !== "false") return T.fail("snapshot resync must converge the remaining row");
-  if ((btn.textContent || "").indexOf("0 enabled") === -1) {
-    return T.fail("snapshot resync must update the topbar summary, got " + btn.textContent);
+  if (toolsBadgeText() !== "0") {
+    return T.fail("snapshot resync must update the topbar badge, got " + toolsBadgeText());
   }
   return T.ok();
 
@@ -491,7 +513,8 @@ func TestToolsAndAppearanceStaticCSS(t *testing.T) {
 		".gchat-toggle-input {",
 		".gchat-toggle-input:focus-visible {",
 		".gchat-toggle-text {",
-		".gchat-tools-label {",
+		".gchat-icon {",
+		".gchat-icon-path {",
 		".gchat-tool-count {",
 		".gchat-tool-count:empty {",
 		".gchat-tools-count {",

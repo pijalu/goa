@@ -558,8 +558,20 @@ and running servers do not switch mid-stream.
   browser tab for another surface. Only external targets (Markdown links,
   citations) keep their hardened `target="_blank"` +
   `rel="noopener noreferrer"`.
+* **Icon-first header controls.** The title bar controls are inline **SVG
+  icons**, never bare text labels: the sidebar toggle
+  (`#gchat-sidebar-toggle`, accessible name + tooltip `Toggle sidebar`), the
+  Tools control (`#gchat-tools-btn`, `Configure tools`) and Diagnostics
+  (`#gchat-diagnostics-btn`, `Open diagnostics`). Each is a native
+  `<button type="button">` with an `aria-label`, a matching `title` tooltip and a
+  decorative `aria-hidden` icon built locally via `createElementNS` — no remote
+  asset, no inline `style` or event attribute, so the strict nonce CSP stays
+  unchanged. The enabled tool count is a numeric badge
+  (`#gchat-tools-btn .gchat-tool-count`, `aria-hidden`) and the tooltip spells it
+  out (`Configure tools — N enabled`); the accessible name never changes with the
+  count.
 * **Tools palette.** A **Tools** button in the header (accessible name
-  `Configure tools`, summary `N enabled`) opens a native modal titled **Tools**
+  `Configure tools`, numeric badge `N` of enabled tools) opens a native modal titled **Tools**
   over the shared configurable-tool catalog — the same list `/tools` and
   `/config → Tools` read (`tools.ConfigurableTools`), so always-on tools such as
   `bash` are not listed. Each row shows the humanized label (plus the raw name

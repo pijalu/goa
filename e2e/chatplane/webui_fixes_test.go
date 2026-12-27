@@ -658,17 +658,77 @@ func probeToolsState(p *page) toolsStateReport {
 	return rep
 }
 
+// topbarToolsCountExpr builds the browser predicate that the Tools control
+// carries the enabled count as a numeric badge and spells it out in the tooltip.
+func topbarToolsCountExpr(enabled int) string {
+	return fmt.Sprintf(`(function(){
+  var btn = document.getElementById('gchat-tools-btn');
+  var badge = btn ? btn.querySelector('.gchat-tool-count') : null;
+  if (!badge) return false;
+  var title = String(btn.getAttribute('title') || '');
+  return badge.textContent === '%d' && title.indexOf('%d enabled') >= 0;
+})()`, enabled, enabled)
+}
+
 // assertToolsInitialState checks the topbar enabled count and the accessible
 // name of the Tools button.
 func assertToolsInitialState(t *testing.T, p *page, initial toolsStateReport) {
 	t.Helper()
 	if err := p.waitFor("topbar tools count", 10*time.Second,
-		fmt.Sprintf(`document.querySelector('#gchat-tools-btn .gchat-tool-count').textContent === '%d enabled'`, initial.Enabled)); err != nil {
-		t.Fatalf("topbar enabled count wrong: %v (text=%q)", err,
-			p.evalStringOrEmpty(`document.querySelector('#gchat-tools-btn .gchat-tool-count').textContent`))
+		topbarToolsCountExpr(initial.Enabled)); err != nil {
+		t.Fatalf("topbar enabled count wrong: %v (text=%q title=%q)", err,
+			p.evalStringOrEmpty(`document.querySelector('#gchat-tools-btn .gchat-tool-count').textContent`),
+			p.evalStringOrEmpty(`String(document.getElementById('gchat-tools-btn').getAttribute('title') || '')`))
 	}
 	if !p.evalBool(`document.getElementById('gchat-tools-btn').getAttribute('aria-label') === 'Configure tools'`) {
 		t.Fatal("Tools button must be accessible as 'Configure tools'")
+	}
+	assertTitlebarIconsPaint(t, p)
+}
+
+// titlebarIconIds are the icon-first title-bar controls every chat tab renders.
+var titlebarIconIds = []string{"gchat-sidebar-toggle", "gchat-tools-btn", "gchat-diagnostics-btn"}
+
+// assertTitlebarIconsPaint proves the inline SVG icons are real painted nodes in
+// the browser: an <svg> child with a sized box, holding at least one <path>
+// that covers a non-empty area, and no bare text label on the button.
+func assertTitlebarIconsPaint(t *testing.T, p *page) {
+	t.Helper()
+	for _, id := range titlebarIconIds {
+		expr := fmt.Sprintf(`(function(){
+  var b = document.getElementById('%s');
+  if (!b) return 'missing';
+  var svg = b.querySelector('svg');
+  if (!svg) return 'no svg';
+  var r = svg.getBoundingClientRect();
+  if (r.width < 8 || r.height < 8) return 'icon not painted: ' + r.width + 'x' + r.height;
+  var paths = svg.querySelectorAll('path');
+  if (!paths.length) return 'no path';
+  // The union box of every path must cover a non-empty area (a single stroke
+  // path can be a pure horizontal line with zero height).
+  var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (var i = 0; i < paths.length; i++) {
+    var pb = paths[i].getBoundingClientRect();
+    if (pb.width <= 0 && pb.height <= 0) continue;
+    if (pb.left < minX) minX = pb.left;
+    if (pb.top < minY) minY = pb.top;
+    if (pb.right > maxX) maxX = pb.right;
+    if (pb.bottom > maxY) maxY = pb.bottom;
+  }
+  if (!(maxX > minX) || !(maxY > minY)) {
+    return 'icon paths not painted: ' + (maxX - minX) + 'x' + (maxY - minY);
+  }
+  if (!/^[0-9]*$/.test(String(b.textContent || ''))) return 'bare text label: ' + b.textContent;
+  if (!String(b.getAttribute('aria-label') || '')) return 'no accessible name';
+  return '';
+})()`, id)
+		msg, err := p.evalString(expr)
+		if err != nil {
+			t.Fatalf("title bar icon control #%s: %v", id, err)
+		}
+		if msg != "" {
+			t.Fatalf("title bar icon control #%s: %s", id, msg)
+		}
 	}
 }
 
@@ -788,7 +848,7 @@ func assertToolToggleFlow(t *testing.T, p *page, initial toolsStateReport) {
 		t.Fatalf("enabled count did not drop: before=%d after=%d", initial.Enabled, after.Enabled)
 	}
 	if err := p.waitFor("topbar count updated", 10*time.Second,
-		fmt.Sprintf(`document.querySelector('#gchat-tools-btn .gchat-tool-count').textContent === '%d enabled'`, after.Enabled)); err != nil {
+		topbarToolsCountExpr(after.Enabled)); err != nil {
 		t.Fatalf("topbar count did not follow tool change: %v", err)
 	}
 }

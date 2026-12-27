@@ -385,12 +385,14 @@ func TestHostileToolMetadataStaysLiteralText(t *testing.T) {
     return T.fail("hostile gate reason not literal text: " + (gateEl && gateEl.textContent));
   }
 
-  // Nothing was parsed into elements or policy-blocked attributes.
-  if (doc.querySelectorAll("script,img,svg,iframe,object,embed").length !== 0) {
+  // Nothing was parsed into elements or policy-blocked attributes. The title
+  // bar legitimately carries its own icon <svg> nodes, so the injection check is
+  // scoped to the modal root that received the hostile metadata.
+  var root = doc.getElementById("gchat-modal-root");
+  if (root.querySelectorAll("script,img,svg,iframe,object,embed").length !== 0) {
     return T.fail("hostile tool metadata created an element");
   }
   if (window.__xss !== 0) return T.fail("hostile tool metadata executed script");
-  var root = doc.getElementById("gchat-modal-root");
   var all = root.querySelectorAll("*");
   for (var j = 0; j < all.length; j++) {
     var attrs = all[j]._attrOrder || [];
@@ -442,7 +444,10 @@ func TestHostileStreamPayloadsStayLiteralText(t *testing.T) {
 	chatExpectModalJS(t, h, `
   var T = window.__t, doc = window.document;
   window.__xss = 0;
-  if (doc.querySelectorAll("script,img,svg,iframe,object,embed").length !== 0) {
+  // Scoped to the stream: the title bar carries its own decorative icon <svg>
+  // nodes, which are not created from stream payloads.
+  var streamEl = doc.getElementById("gchat-stream");
+  if (streamEl.querySelectorAll("script,img,svg,iframe,object,embed").length !== 0) {
     return T.fail("hostile stream payloads created an element");
   }
   if (window.__xss !== 0) return T.fail("hostile stream payload executed script");

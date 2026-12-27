@@ -68,7 +68,13 @@ func mtWaitTabConverged(t *testing.T, p *page, wantEnabled bool, wantCount int, 
 		t.Fatalf("%s: palette switch did not follow: %v", label, err)
 	}
 	if err := p.waitFor(label+": topbar enabled count", 10*time.Second,
-		fmt.Sprintf(`document.querySelector('#gchat-tools-btn .gchat-tool-count').textContent === '%d enabled'`, wantCount)); err != nil {
+		fmt.Sprintf(`(function(){
+  var btn = document.getElementById('gchat-tools-btn');
+  var badge = btn ? btn.querySelector('.gchat-tool-count') : null;
+  if (!badge) return false;
+  var title = String(btn.getAttribute('title') || '');
+  return badge.textContent === '%d' && title.indexOf('%d enabled') >= 0;
+})()`, wantCount, wantCount)); err != nil {
 		t.Fatalf("%s: topbar enabled count did not follow: %v (text=%q)", label, err,
 			p.evalStringOrEmpty(`document.querySelector('#gchat-tools-btn .gchat-tool-count').textContent`))
 	}

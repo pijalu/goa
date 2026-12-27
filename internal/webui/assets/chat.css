@@ -503,13 +503,34 @@ samp {
   white-space: nowrap;
 }
 
-.gchat-tools-label {
-  font-weight: 600;
+/* Inline SVG icon controls (title bar): decorative, inherit text colour. */
+.gchat-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  display: block;
+}
+
+.gchat-icon-path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .gchat-tool-count {
-  color: var(--gchat-fg-muted);
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--gchat-accent);
+  color: var(--gchat-accent-fg);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
   white-space: nowrap;
 }
 
