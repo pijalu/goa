@@ -413,3 +413,108 @@ func TestReasoningToggleLeavesToolDisclosuresIndependent(t *testing.T) {
   return T.ok();
 `)
 }
+
+// TestShowReasoningTopbarControl proves the visible topbar checkbox is the real
+// control for the local Show reasoning preference and never mutates model
+// thinking level.
+func TestShowReasoningTopbarControl(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	h.bootDriver()
+	chatExpectModalJS(t, h, `
+  var G = window.GoaChat, T = window.__t, doc = window.document;
+
+  function itemNode(id) {
+    var list = doc.querySelectorAll('#gchat-stream li[data-item-id="' + id + '"]');
+    return list.length === 1 ? list[0] : null;
+  }
+  function reasoningOf(id) {
+    var li = itemNode(id);
+    return li ? li.querySelector("details.gchat-thinking") : null;
+  }
+  function upsert(item) { T.batch("message.upsert", { item: item }); }
+
+  var chk = doc.getElementById("gchat-show-reasoning");
+  if (!chk) return T.fail("topbar must contain #gchat-show-reasoning");
+  if (chk.getAttribute("type") !== "checkbox") return T.fail("Show reasoning control must be a checkbox");
+  if (chk.getAttribute("aria-label") !== "Show reasoning") return T.fail("Show reasoning checkbox must be labelled");
+  var wrap = chk.parentNode;
+  if (!wrap || wrap.tagName !== "LABEL") return T.fail("Show reasoning checkbox must live inside a label");
+  if ((wrap.textContent || "").indexOf("Show reasoning") === -1) {
+    return T.fail("Show reasoning control must carry visible text, got " + wrap.textContent);
+  }
+  if (wrap.getAttribute("for") !== "gchat-show-reasoning") return T.fail("label must reference the checkbox id");
+  if (chk.checked !== true) return T.fail("Show reasoning must default checked");
+
+  upsert({
+    id: "s1", kind: "assistant", markdown: "partial", thinking: "live plan",
+    streaming: true, turn_id: "ts1"
+  });
+  var d = reasoningOf("s1");
+  if (!d) return T.fail("expected reasoning disclosure on first render");
+  if (d.hidden) return T.fail("reasoning must be visible while Show reasoning is on");
+
+  // User clicks the visible control off: hidden, persisted, no model mutation.
+  chk.click();
+  if (chk.checked !== false) return T.fail("clicking Show reasoning off must uncheck the control");
+  if (window.localStorage.getItem("goa.chat.showThinking") !== "0") {
+    return T.fail("Show reasoning off must persist as '0', got " + window.localStorage.getItem("goa.chat.showThinking"));
+  }
+  d = reasoningOf("s1");
+  if (!d) return T.fail("hiding reasoning must not remove the disclosure from the DOM");
+  if (!d.hidden) return T.fail("Show reasoning off must hide the reasoning disclosure");
+  if (T.actionsOf("thinking.set").length !== 0) return T.fail("Show reasoning toggle must never send thinking.set");
+
+  // A streaming update while hidden must stay hidden.
+  upsert({
+    id: "s1", kind: "assistant", markdown: "partial more", thinking: "live plan more",
+    streaming: true, turn_id: "ts1"
+  });
+  d = reasoningOf("s1");
+  if (!d || !d.hidden) return T.fail("rendering while Show reasoning is off must keep reasoning hidden");
+  if (chk.checked !== false) return T.fail("re-render must not flip the Show reasoning control on");
+
+  // Clicking back on restores visibility and the prior open state.
+  chk.click();
+  if (chk.checked !== true) return T.fail("clicking Show reasoning on must check the control");
+  if (window.localStorage.getItem("goa.chat.showThinking") !== "1") {
+    return T.fail("Show reasoning on must persist as '1', got " + window.localStorage.getItem("goa.chat.showThinking"));
+  }
+  d = reasoningOf("s1");
+  if (!d || d.hidden) return T.fail("Show reasoning on must reveal the reasoning disclosure");
+  if (d.open !== true) return T.fail("re-showing must restore active reasoning open state");
+  if (T.actionsOf("thinking.set").length !== 0) return T.fail("visibility toggles must never mutate model thinking level");
+
+  // Programmatic preference changes keep the visible control in sync.
+  G.ui.setShowThinking(false);
+  if (chk.checked !== false) return T.fail("setShowThinking(false) must uncheck the visible control");
+  G.ui.setShowThinking(true);
+  if (chk.checked !== true) return T.fail("setShowThinking(true) must check the visible control");
+  return T.ok();
+`)
+}
+
+// TestShowReasoningTopbarControlReadOnly proves the local visibility toggle is
+// operable in read-only sessions while model controls stay locked.
+func TestShowReasoningTopbarControlReadOnly(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	chatBootCustom(h, "driver", true, map[string]any{"serverReadOnly": true}, map[string]any{
+		"status": map[string]any{"read_only": true, "read_only_reason": "maintenance window"},
+	})
+	chatExpectModalJS(t, h, `
+  var G = window.GoaChat, U = G.ui, T = window.__t, doc = window.document;
+  if (!U.effectiveReadOnly(G.getState())) return T.fail("precondition: session must be read-only");
+  var chk = doc.getElementById("gchat-show-reasoning");
+  if (!chk) return T.fail("Show reasoning control must exist in read-only sessions");
+  if (chk.disabled === true) return T.fail("Show reasoning is a local preference and must stay enabled in read-only");
+  if (chk.getAttribute("aria-disabled") === "true") return T.fail("Show reasoning must not be aria-disabled in read-only");
+  var before = chk.checked;
+  chk.click();
+  if (chk.checked === before) return T.fail("Show reasoning toggle must work in read-only");
+  if (window.localStorage.getItem("goa.chat.showThinking") !== (before ? "0" : "1")) {
+    return T.fail("Show reasoning toggle in read-only must persist, got " + window.localStorage.getItem("goa.chat.showThinking"));
+  }
+  return T.ok();
+`)
+}

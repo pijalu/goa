@@ -2016,6 +2016,217 @@
     return rec;
   };
 
+  // --- Tools palette (local modal) -----------------------------------------
+  // A local, read-only-inspectable palette over the authoritative tool
+  // catalogue. It never executes a tool and never flips a switch optimistically:
+  // the checked state always comes from state.tools, which only an authoritative
+  // tools.changed (or a snapshot) replaces.
+
+  function openToolsRecord() {
+    for (var i = openRecords.length - 1; i >= 0; i--) {
+      var r = openRecords[i];
+      if (!r.closedHandled && r.kind === "local_tools" && r.dlg && r.dlg.open !== false) return r;
+    }
+    return null;
+  }
+
+  function toolsQuery(rec) {
+    var f = rec && rec.toolsEls ? rec.toolsEls.filter : null;
+    return f && typeof f.value === "string" ? f.value.trim().toLowerCase() : "";
+  }
+
+  function toolMatchesQuery(tool, q) {
+    if (!q) return true;
+    var hay = String(tool.name || "") + " " + String(tool.label || "") + " " + String(tool.description || "");
+    return hay.toLowerCase().indexOf(q) >= 0;
+  }
+
+  function toolSwitchLabel(tool) {
+    var label = cleanPlain(tool.label || tool.name || "", 80);
+    return label + " enabled";
+  }
+
+  function buildToolRow(rec, c, tool, switches) {
+    var name = cleanPlain(tool.name, 80);
+    var li = el("li", "gchat-tool-row");
+    li.setAttribute("data-tool-name", name);
+    if (rec.toolBusy[name]) li.setAttribute("aria-busy", "true");
+
+    var head = el("div", "gchat-tool-head");
+    var labelText = cleanPlain(tool.label || name, 80);
+    head.appendChild(el("span", "gchat-tool-label", labelText));
+
+    var sw = el("button", "gchat-switch");
+    sw.setAttribute("type", "button");
+    sw.setAttribute("role", "switch");
+    sw.setAttribute("data-tool-switch", name);
+    sw.setAttribute("aria-checked", tool.enabled === true ? "true" : "false");
+    sw.setAttribute("aria-label", toolSwitchLabel(tool));
+    sw.appendChild(el("span", "gchat-switch-knob"));
+    var st = getState();
+    if (isReadOnlyState(st)) {
+      sw.disabled = true;
+      sw.setAttribute("aria-disabled", "true");
+      sw.setAttribute("title", readOnlyReason(st));
+    }
+    sw.addEventListener("click", function () { requestToolToggle(rec, c, tool); });
+    head.appendChild(sw);
+    li.appendChild(head);
+    switches[name] = sw;
+
+    if (name && name !== labelText) li.appendChild(el("code", "gchat-tool-name", name));
+    if (tool.description) li.appendChild(el("p", "gchat-tool-desc", cleanPlain(tool.description, 240)));
+
+    var meta = el("div", "gchat-tool-meta");
+    meta.appendChild(el("span", "gchat-tool-avail", tool.available === true ? "Available" : "Not available"));
+    if (tool.gate_reason) {
+      meta.appendChild(el("span", "gchat-tool-gate", cleanPlain(tool.gate_reason, 240)));
+    }
+    if (tool.restart_required === true) {
+      meta.appendChild(el("span", "gchat-tool-restart", "Restart required"));
+    }
+    li.appendChild(meta);
+    return li;
+  }
+
+  function renderToolRows(rec) {
+    if (!rec || !rec.toolsEls) return;
+    var list = rec.toolsEls.list;
+    var countEl = rec.toolsEls.count;
+    var active = doc().activeElement;
+    var activeTool = active && typeof active.getAttribute === "function" ?
+      (active.getAttribute("data-tool-switch") || "") : "";
+    clearNode(list);
+    var st = getState() || {};
+    var tools = Array.isArray(st.tools) ? st.tools : [];
+    var q = toolsQuery(rec);
+    var switches = Object.create(null);
+    var shown = 0;
+    for (var i = 0; i < tools.length; i++) {
+      var tool = tools[i];
+      if (!tool || typeof tool.name !== "string" || !tool.name) continue;
+      if (!toolMatchesQuery(tool, q)) continue;
+      list.appendChild(buildToolRow(rec, rec.ctx, tool, switches));
+      shown++;
+    }
+    if (!shown) list.appendChild(el("li", "gchat-tool-empty", "No tools match"));
+    var total = tools.length;
+    countEl.textContent = q ? (shown + " of " + total + " tools") :
+      (total === 1 ? "1 tool" : total + " tools");
+    // Keep keyboard focus on the switch the user just operated.
+    if (activeTool && switches[activeTool] && typeof switches[activeTool].focus === "function") {
+      try { switches[activeTool].focus(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function clearInlineError(rec) {
+    if (rec && rec.errorEl) rec.errorEl.textContent = "";
+  }
+
+  function requestToolToggle(rec, c, tool) {
+    if (!rec || rec.closedHandled) return;
+    var name = tool && typeof tool.name === "string" ? tool.name : "";
+    if (!name || rec.toolBusy[name]) return;
+    var st = getState();
+    if (isReadOnlyState(st)) return;
+    var ctx2 = c || getCtx(null);
+    if (!ctx2 || typeof ctx2.sendAction !== "function") return;
+    clearInlineError(rec);
+    rec.toolBusy[name] = true;
+    var id = ctx2.sendAction("tool.set", { name: name, enabled: tool.enabled !== true });
+    if (!id) {
+      delete rec.toolBusy[name];
+      setInlineError(rec, "Could not send the change; the session is read-only");
+    }
+    renderToolRows(rec);
+  }
+
+  M.openTools = function (c) {
+    c = getCtx(c);
+    var existing = openToolsRecord();
+    if (existing) {
+      showDialog(existing, existing.toolsEls.filter);
+      return existing;
+    }
+    var rec = {
+      id: recSeq++,
+      kind: "local_tools",
+      isBroker: false,
+      isViewModal: false,
+      isLocal: true,
+      modalId: "",
+      opener: doc().activeElement || doc().getElementById("gchat-input"),
+      closedHandled: false,
+      userDismissed: false,
+      suppressFocusRestore: false,
+      ctx: c,
+      toolBusy: Object.create(null),
+      toolsEls: null
+    };
+    createDialogShell(rec, "Tools", true);
+
+    var filter = el("input", "gchat-field");
+    filter.setAttribute("type", "search");
+    filter.setAttribute("id", "gchat-tools-filter");
+    filter.setAttribute("aria-label", "Filter tools");
+    filter.setAttribute("placeholder", "Filter tools…");
+    filter.setAttribute("autocomplete", "off");
+    rec.bodyEl.appendChild(filter);
+
+    var countEl = el("p", "gchat-modal-hint gchat-tools-count");
+    countEl.setAttribute("id", "gchat-tools-count");
+    countEl.setAttribute("role", "status");
+    countEl.setAttribute("aria-live", "polite");
+    rec.bodyEl.appendChild(countEl);
+
+    var list = el("ul", "gchat-tool-list");
+    list.setAttribute("id", "gchat-tools-list");
+    list.setAttribute("aria-label", "Configurable tools");
+    rec.bodyEl.appendChild(list);
+
+    rec.toolsEls = { filter: filter, count: countEl, list: list };
+    filter.addEventListener("input", function () { renderToolRows(rec); });
+
+    var closeB = btn("Close", "gchat-btn gchat-btn-primary", "Close tools");
+    closeB.setAttribute("id", "gchat-tools-close");
+    closeB.addEventListener("click", function () { M.requestClose(getCtx(), rec, "button"); });
+    rec.footEl.appendChild(closeB);
+
+    renderToolRows(rec);
+    showDialog(rec, filter);
+    return rec;
+  };
+
+  // refreshTools repaints the open Tools palette from authoritative state.
+  M.refreshTools = function () {
+    var rec = openToolsRecord();
+    if (!rec) return false;
+    renderToolRows(rec);
+    return true;
+  };
+
+  // onToolSetAck resolves the per-row busy state for the tool.set action.
+  // Returns true when the palette is open and therefore already surfaces
+  // the failure inline (caller suppresses the duplicate toast).
+  M.onToolSetAck = function (c, entry, data) {
+    var rec = openToolsRecord();
+    if (!rec) return false;
+    var name = "";
+    if (entry && entry.bodyObj && typeof entry.bodyObj.name === "string") name = entry.bodyObj.name;
+    else if (entry && entry.bodyData && entry.bodyData.body && typeof entry.bodyData.body.name === "string") {
+      name = entry.bodyData.body.name;
+    }
+    if (name) delete rec.toolBusy[name];
+    if (data && data.ok === true) {
+      clearInlineError(rec);
+    } else {
+      var msg = cleanPlain((data && data.message) || "Could not change the tool setting", 300);
+      setInlineError(rec, msg || "Could not change the tool setting");
+    }
+    renderToolRows(rec);
+    return true;
+  };
+
   // Interaction ack handler: pendingAction lock, re-enable, error preserve, quiet close.
   M.onAck = function (c, entry, data) {
     c = getCtx(c);

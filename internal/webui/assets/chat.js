@@ -1353,6 +1353,7 @@
     intents.push({ type: "snapshot_applied" });
     intents.push({ type: "reconcile_interactions" });
     intents.push({ type: "theme_changed" });
+    intents.push({ type: "tools_changed" });
     intents.push({ type: "render" });
     return { state: next, intents: dedupeResyncIntents(intents) };
   }
@@ -2184,6 +2185,17 @@
         if (G.modal && G.modal.onAck) G.modal.onAck(ctx, entry, data);
         requestRender();
         return;
+      }
+
+      // tool.set owns a row-level busy state inside the Tools palette. A failure
+      // stays inline there (and falls through to the standard toast when the
+      // palette is closed, so a background failure is never silent).
+      if (entry.kind === "tool.set" && G.modal && G.modal.onToolSetAck) {
+        var handledToolAck = G.modal.onToolSetAck(ctx, entry, data) === true;
+        if (data.ok === true || handledToolAck) {
+          requestRender();
+          return;
+        }
       }
 
       if (data.ok === true) {

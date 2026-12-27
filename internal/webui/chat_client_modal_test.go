@@ -766,6 +766,10 @@ func TestViewModalDismissPersistenceAndLocalModals(t *testing.T) {
   var pRec = M.topOpenRecord();
   if (!pRec || !pRec.isLocal) return T.fail("openCommandPalette must create local modal record");
   M.requestClose(T.ctx(), pRec, "escape");
+  M.openTools(T.ctx());
+  var tRec = M.topOpenRecord();
+  if (!tRec || !tRec.isLocal) return T.fail("openTools must create local modal record");
+  M.requestClose(T.ctx(), tRec, "escape");
   M.openLocalConfirm(T.ctx(), { title: "Confirm local", message: "Really?", confirmLabel: "Yes", onConfirm: function () {} });
   var lRec = M.topOpenRecord();
   if (!lRec || !lRec.isLocal) return T.fail("openLocalConfirm must create local modal record");

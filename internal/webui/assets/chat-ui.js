@@ -355,6 +355,7 @@
     if (!root) return;
     root.dataset.themePref = p;
     root.setAttribute("data-theme-pref", p);
+    syncThemeSelect(p);
 
     detachSystemListener();
 
@@ -380,6 +381,25 @@
     root.setAttribute("data-theme", sys);
     if (styleEl) styleEl.textContent = "";
     attachSystemListener();
+  }
+
+  var THEME_VALUES = ["server", "system", "light", "dark"];
+  var THEME_LABELS = { server: "Server", system: "System", light: "Light", dark: "Dark" };
+
+  function themeOptionLabel(v) {
+    return THEME_LABELS[v] || String(v);
+  }
+
+  // syncThemeSelect mirrors the effective preference into the topbar select. It
+  // only rewrites the control when the preference actually changed so an active
+  // user interaction is never reset by an unrelated render.
+  function syncThemeSelect(pref) {
+    if (!topbarRefs || !topbarRefs.theme) return;
+    var sel = topbarRefs.theme;
+    var p = validThemePref(pref) ? pref : getThemePref();
+    if (sel.__gchatThemePref === p && sel.children && sel.children.length === THEME_VALUES.length) return;
+    sel.__gchatThemePref = p;
+    setSelectOptions(sel, THEME_VALUES, p, themeOptionLabel);
   }
 
   function setThemePreference(pref) {
@@ -764,6 +784,39 @@
     roBadge.hidden = true;
     g2.appendChild(roBadge);
 
+    var reasonWrap = el("label", "gchat-toggle");
+    reasonWrap.setAttribute("for", "gchat-show-reasoning");
+    var reasonChk = el("input", "gchat-toggle-input");
+    reasonChk.setAttribute("id", "gchat-show-reasoning");
+    reasonChk.setAttribute("type", "checkbox");
+    reasonChk.setAttribute("aria-label", "Show reasoning");
+    reasonChk.checked = getShowThinking();
+    reasonChk.addEventListener("change", function () {
+      reasonChk.checked = setShowThinking(!!reasonChk.checked);
+    });
+    reasonWrap.appendChild(reasonChk);
+    reasonWrap.appendChild(el("span", "gchat-toggle-text", "Show reasoning"));
+    g2.appendChild(reasonWrap);
+
+    var themeSel = el("select", "gchat-select");
+    themeSel.setAttribute("id", "gchat-theme-select");
+    themeSel.setAttribute("aria-label", "Theme");
+    themeSel.addEventListener("change", function () {
+      if (themeSel.value) setThemePreference(themeSel.value);
+    });
+    g2.appendChild(themeSel);
+
+    var toolsBtn = btn("", "gchat-btn", "Configure tools");
+    toolsBtn.setAttribute("id", "gchat-tools-btn");
+    toolsBtn.appendChild(el("span", "gchat-tools-label", "Tools"));
+    var toolsCount = el("span", "gchat-tool-count");
+    toolsCount.setAttribute("aria-hidden", "true");
+    toolsBtn.appendChild(toolsCount);
+    toolsBtn.addEventListener("click", function () {
+      if (G.modal) G.modal.openTools(getCtx());
+    });
+    g2.appendChild(toolsBtn);
+
     var diagBtn = btn("Diagnostics", "gchat-btn", "Open diagnostics");
     diagBtn.setAttribute("id", "gchat-diagnostics-btn");
     diagBtn.addEventListener("click", function () {
@@ -775,7 +828,8 @@
     topbarRefs = {
       model: modelSel, thinking: thinkSel, mode: modeSel, autonomy: autoSel,
       steer: steerSel, statusPill: statusPill, ctxProg: ctxProg, ctxText: ctxText,
-      roBadge: roBadge
+      roBadge: roBadge, theme: themeSel, showReasoning: reasonChk,
+      tools: toolsBtn, toolsCount: toolsCount
     };
   }
 
@@ -842,6 +896,33 @@
     topbarRefs.ctxText.textContent = curTok + " / " + (maxTok > 0 ? maxTok : "auto");
 
     topbarRefs.roBadge.hidden = !ro;
+    topbarRefs.showReasoning.checked = getShowThinking();
+    updateToolsButton();
+  }
+
+  // The Tools button carries an optional "N enabled" summary derived from the
+  // authoritative catalogue; it never counts anything the server did not send.
+  function toolsEnabledCount(tools) {
+    var list = Array.isArray(tools) ? tools : [];
+    var n = 0;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].enabled === true) n++;
+    }
+    return n;
+  }
+
+  function updateToolsButton(tools) {
+    if (!topbarRefs || !topbarRefs.toolsCount) return;
+    var st = getState() || {};
+    var list = Array.isArray(tools) ? tools : (Array.isArray(st.tools) ? st.tools : []);
+    topbarRefs.toolsCount.textContent = list.length ? (toolsEnabledCount(list) + " enabled") : "";
+  }
+
+  // onToolsChanged keeps the topbar summary and an open Tools palette in step
+  // with the authoritative tools.changed list.
+  function onToolsChanged(tools) {
+    updateToolsButton(tools);
+    if (G.modal && G.modal.refreshTools) G.modal.refreshTools();
   }
 
   // ---------------------------------------------------------------------------
@@ -3206,6 +3287,7 @@
   function setShowThinking(on) {
     var v = !!on;
     if (G.storage && G.storage.setLocal) G.storage.setLocal("goa.chat.showThinking", v ? "1" : "0");
+    if (topbarRefs && topbarRefs.showReasoning) topbarRefs.showReasoning.checked = v;
     applyShowThinkingVisibility();
     return v;
   }
@@ -4460,6 +4542,9 @@
     applyThemeVars: applyThemeVars,
     applyThemePreference: applyThemePreference,
     setThemePreference: setThemePreference,
+
+    // Tools palette summary.
+    onToolsChanged: onToolsChanged,
 
     // Announcer & toasts.
     announcePolite: announcePolite,
