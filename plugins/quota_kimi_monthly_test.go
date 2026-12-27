@@ -103,29 +103,154 @@ func TestFetcherKimi_ParsesUsagesMonthlyRatioWindows(t *testing.T) {
 	limits, raw := runKimiFetchLimits(t, "api.kimi.com", kimiLiveLikePayload(0.04, 0.209, 0.55),
 		`{ config: { apiKey: "sk-kimi-x", endpoint: "https://api.kimi.com/coding/v1" }, session: {} }`)
 
-	if len(limits) != 4 {
-		t.Fatalf("expected 4 distinct windows (5h, weekly, month total, month code), got %d: %s", len(limits), raw)
+	if len(limits) != 3 {
+		t.Fatalf("expected 3 distinct windows (5h, weekly, highest monthly), got %d: %s", len(limits), raw)
 	}
 
 	sess := findKimiWindow(t, limits, "Session (5h)")
 	if sess.Used != 4 || sess.Limit != 100 {
 		t.Fatalf("session window = %v/%v, want 4/100 from limits[] (not a duplicate ratio row)", sess.Used, sess.Limit)
 	}
-	mTotal := findKimiWindow(t, limits, "Monthly")
-	if mTotal.Limit != 100 || fmt.Sprintf("%.2f", mTotal.Used) != "20.90" {
-		t.Fatalf("monthly total = %v/%v, want 20.9/100", mTotal.Used, mTotal.Limit)
-	}
-	if mTotal.ResetsAt == nil || *mTotal.ResetsAt == "" {
-		t.Fatalf("monthly total missing reset_time from usages entry: %+v", mTotal)
-	}
-	if mTotal.PeriodMs == nil || *mTotal.PeriodMs != 30*86400000 {
-		t.Fatalf("monthly total periodMs = %v, want 30d", mTotal.PeriodMs)
-	}
 	mCode := findKimiWindow(t, limits, "Monthly code")
 	if mCode.Limit != 100 || fmt.Sprintf("%.2f", mCode.Used) != "55.00" {
 		t.Fatalf("monthly code = %v/%v, want 55/100", mCode.Used, mCode.Limit)
 	}
+	if mCode.ResetsAt == nil || *mCode.ResetsAt == "" {
+		t.Fatalf("monthly code missing reset_time from usages entry: %+v", mCode)
+	}
+	if mCode.PeriodMs == nil || *mCode.PeriodMs != 30*86400000 {
+		t.Fatalf("monthly code periodMs = %v, want 30d", mCode.PeriodMs)
+	}
+	for _, l := range limits {
+		if l.Label == "Monthly" {
+			t.Fatalf("lower-consumption Monthly window must not be emitted when Monthly code is higher: %+v", limits)
+		}
+	}
 	findKimiWindow(t, limits, "Weekly")
+}
+
+// TestFetcherKimi_ShowsOnlyHighestMonthlyWindow pins the monthly display rule:
+// between usages.limit_month_total ("Monthly") and usages.limit_month_code
+// ("Monthly code"), only the window with the highest consumption is emitted,
+// keeping that window's own label and reset_time.
+func TestFetcherKimi_ShowsOnlyHighestMonthlyWindow(t *testing.T) {
+	totalReset := "2099-01-18T00:00:00Z"
+	codeReset := "2099-01-25T00:00:00Z"
+	monthEntry := func(ratio any, reset string) map[string]any {
+		return map[string]any{"used_ratio": ratio, "reset_time": reset}
+	}
+	cases := []struct {
+		name      string
+		usages    map[string]any
+		wantLabel string
+		wantUsed  string
+		wantReset string
+	}{
+		{
+			name: "monthly total higher",
+			usages: map[string]any{
+				"limit_month_total": monthEntry(0.209, totalReset),
+				"limit_month_code":  monthEntry(0.205, codeReset),
+			},
+			wantLabel: "Monthly", wantUsed: "20.90", wantReset: totalReset,
+		},
+		{
+			name: "monthly code higher",
+			usages: map[string]any{
+				"limit_month_total": monthEntry(0.21, totalReset),
+				"limit_month_code":  monthEntry(0.55, codeReset),
+			},
+			wantLabel: "Monthly code", wantUsed: "55.00", wantReset: codeReset,
+		},
+		{
+			name: "equal consumption prefers Monthly",
+			usages: map[string]any{
+				"limit_month_total": monthEntry(0.3, totalReset),
+				"limit_month_code":  monthEntry(0.3, codeReset),
+			},
+			wantLabel: "Monthly", wantUsed: "30.00", wantReset: totalReset,
+		},
+		{
+			name: "both untouched still reports one Monthly window",
+			usages: map[string]any{
+				"limit_month_total": monthEntry(0, totalReset),
+				"limit_month_code":  monthEntry(0, codeReset),
+			},
+			wantLabel: "Monthly", wantUsed: "0.00", wantReset: totalReset,
+		},
+		{
+			name: "only limit_month_total present",
+			usages: map[string]any{
+				"limit_month_total": monthEntry(0.12, totalReset),
+			},
+			wantLabel: "Monthly", wantUsed: "12.00", wantReset: totalReset,
+		},
+		{
+			name: "only limit_month_code present",
+			usages: map[string]any{
+				"limit_month_code": monthEntry(0.34, codeReset),
+			},
+			wantLabel: "Monthly code", wantUsed: "34.00", wantReset: codeReset,
+		},
+		{
+			name: "malformed total ignored in favor of valid code",
+			usages: map[string]any{
+				"limit_month_total": monthEntry("not-a-number", totalReset),
+				"limit_month_code":  monthEntry(0.25, codeReset),
+			},
+			wantLabel: "Monthly code", wantUsed: "25.00", wantReset: codeReset,
+		},
+		{
+			name: "null code ignored in favor of valid total",
+			usages: map[string]any{
+				"limit_month_total": monthEntry(0.18, totalReset),
+				"limit_month_code":  nil,
+			},
+			wantLabel: "Monthly", wantUsed: "18.00", wantReset: totalReset,
+		},
+		{
+			name:      "no monthly windows present",
+			usages:    map[string]any{},
+			wantLabel: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bodyBytes, err := json.Marshal(map[string]any{"usages": tc.usages})
+			if err != nil {
+				t.Fatal(err)
+			}
+			limits, raw := runKimiFetchLimits(t, "api.kimi.com", string(bodyBytes),
+				`{ config: { apiKey: "k" }, session: {} }`)
+			assertKimiSingleMonthlyWindow(t, limits, raw, tc.wantLabel, tc.wantUsed, tc.wantReset)
+		})
+	}
+}
+
+func assertKimiSingleMonthlyWindow(t *testing.T, limits []kimiWindow, raw, wantLabel, wantUsed, wantReset string) {
+	t.Helper()
+	monthlyCount := 0
+	for _, l := range limits {
+		if l.Label == "Monthly" || l.Label == "Monthly code" {
+			monthlyCount++
+		}
+	}
+	if wantLabel == "" {
+		if monthlyCount != 0 {
+			t.Fatalf("expected no monthly windows, got %+v", limits)
+		}
+		return
+	}
+	if monthlyCount != 1 {
+		t.Fatalf("expected exactly 1 monthly window, got %d in %s", monthlyCount, raw)
+	}
+	w := findKimiWindow(t, limits, wantLabel)
+	if fmt.Sprintf("%.2f", w.Used) != wantUsed || w.Limit != 100 {
+		t.Fatalf("%s used/limit = %.2f/%v, want %s/100", wantLabel, w.Used, w.Limit, wantUsed)
+	}
+	if w.ResetsAt == nil || *w.ResetsAt != wantReset {
+		t.Fatalf("%s resetsAt = %v, want winner's reset_time %q", wantLabel, w.ResetsAt, wantReset)
+	}
 }
 
 func TestFetcherKimi_ParsesUsagesOnlyPayloadWithoutLegacyLimits(t *testing.T) {
@@ -141,18 +266,16 @@ func TestFetcherKimi_ParsesUsagesOnlyPayloadWithoutLegacyLimits(t *testing.T) {
 
 	limits, raw := runKimiFetchLimits(t, "api.kimi.com", body,
 		`{ config: { apiKey: "k" }, session: {} }`)
-	if len(limits) != 3 {
-		t.Fatalf("expected 3 windows from usages-only payload, got %d: %s", len(limits), raw)
+	if len(limits) != 2 {
+		t.Fatalf("expected 2 windows from usages-only payload (5h + highest monthly), got %d: %s", len(limits), raw)
 	}
 	sess := findKimiWindow(t, limits, "Session (5h)")
 	if sess.ResetsAt == nil || *sess.ResetsAt != reset5h {
 		t.Fatalf("session resetsAt = %v, want %q (snake_case reset_time)", sess.ResetsAt, reset5h)
 	}
-	// A 0% monthly window must still be present for /quota (only the compact
-	// footer segment omits untouched windows).
-	zeroMonth := findKimiWindow(t, limits, "Monthly")
-	if zeroMonth.Used != 0 || zeroMonth.Limit != 100 {
-		t.Fatalf("zero monthly window = %v/%v, want 0/100", zeroMonth.Used, zeroMonth.Limit)
+	mCode := findKimiWindow(t, limits, "Monthly code")
+	if mCode.Limit != 100 || fmt.Sprintf("%.2f", mCode.Used) != "20.50" {
+		t.Fatalf("monthly code window = %v/%v, want 20.5/100", mCode.Used, mCode.Limit)
 	}
 }
 
@@ -193,7 +316,7 @@ func TestFetcherKimi_MonthAndWeekTimeUnitLabels(t *testing.T) {
 	}
 }
 
-func TestQuota_KimiMonthlyWindowsRenderInCommandAndFooterSegment(t *testing.T) {
+func TestQuota_KimiHighestMonthlyWindowRendersInCommandAndFooterSegment(t *testing.T) {
 	env := newQuotaTestEnv(t)
 	// Mirror pluginProvidersMap (internal/app/plugins.go): provider is "" when
 	// omitted in YAML, baseUrl is "" when base_url is unset, apiKey is camelCase.
@@ -211,41 +334,48 @@ func TestQuota_KimiMonthlyWindowsRenderInCommandAndFooterSegment(t *testing.T) {
 	env.warmCache(t)
 
 	out := env.callCommand("quota")
-	if !strings.Contains(out, "| Monthly |") || !strings.Contains(out, "| Monthly code |") {
-		t.Fatalf("/quota missing monthly rows:\n%s", out)
+	if strings.Contains(out, "| Monthly |") || !strings.Contains(out, "| Monthly code |") {
+		t.Fatalf("/quota must render only the higher Monthly code window, not Monthly:\n%s", out)
 	}
-	var totalRow, codeRow string
+	var codeRow string
 	for _, ln := range strings.Split(out, "\n") {
-		if strings.Contains(ln, "| Monthly |") {
-			totalRow = ln
-		}
 		if strings.Contains(ln, "| Monthly code |") {
 			codeRow = ln
 		}
-	}
-	if !strings.Contains(totalRow, "21%") || strings.Contains(totalRow, "| — |") {
-		t.Fatalf("monthly total row missing 21%% usage or reset countdown: %s", totalRow)
 	}
 	if !strings.Contains(codeRow, "55%") || strings.Contains(codeRow, "| — |") {
 		t.Fatalf("monthly code row missing 55%% usage or reset countdown: %s", codeRow)
 	}
 
-	// Four non-zero windows exist (5h 4%, weekly 10%, month_total 21%, month_code
-	// 55%); colorizedSegment shows at most three windows, shortest-period first.
+	// Three non-zero windows exist (5h 4%, weekly 10%, month_code 55%).
 	seg := ansi.Strip(env.renderSegment())
-	if seg != "[4%|10%|21%]" {
-		t.Fatalf("footer segment with 4 non-zero windows = %q, want [4%%|10%%|21%%] (3-window cap, shortest first)", seg)
+	if seg != "[4%|10%|55%]" {
+		t.Fatalf("footer segment = %q, want [4%%|10%%|55%%]", seg)
 	}
 
 	// When legacy weekly usage is untouched (0%, as on the live account), the
-	// footer omits it and surfaces session + BOTH monthly windows.
+	// footer omits it and surfaces session + the highest monthly window.
 	payload := strings.Replace(kimiLiveLikePayload(0.04, 0.21, 0.55),
 		`"used": "10", "remaining": "90"`, `"remaining": "100"`, 1)
 	env.respond("api.kimi.com/coding/v1/usages", 200, payload)
 	env.warmCache(t)
 	seg = ansi.Strip(env.renderSegment())
-	if seg != "[4%|21%|55%]" {
-		t.Fatalf("footer segment with 0%% weekly = %q, want [4%%|21%%|55%%] (session + both monthly windows)", seg)
+	if seg != "[4%|55%]" {
+		t.Fatalf("footer segment with 0%% weekly = %q, want [4%%|55%%] (session + highest monthly)", seg)
+	}
+
+	// Flip consumption so Monthly (30%) beats Monthly code (12%).
+	flip := strings.Replace(kimiLiveLikePayload(0.04, 0.30, 0.12),
+		`"used": "10", "remaining": "90"`, `"remaining": "100"`, 1)
+	env.respond("api.kimi.com/coding/v1/usages", 200, flip)
+	env.warmCache(t)
+	out = env.callCommand("quota")
+	if !strings.Contains(out, "| Monthly |") || strings.Contains(out, "| Monthly code |") {
+		t.Fatalf("/quota must render only Monthly when its consumption is higher:\n%s", out)
+	}
+	seg = ansi.Strip(env.renderSegment())
+	if seg != "[4%|30%]" {
+		t.Fatalf("footer segment after flip = %q, want [4%%|30%%]", seg)
 	}
 }
 
@@ -280,12 +410,12 @@ func TestQuota_KimiLiveRatiosShownInCommandAndSegment(t *testing.T) {
 	if strings.Count(out, "| Kimi | Session (5h) |") != 1 {
 		t.Fatalf("/quota must render exactly one Session (5h) row (no duplicate from usages.limit_5h):\n%s", out)
 	}
-	if !strings.Contains(out, "| Monthly |") || !strings.Contains(out, "| Monthly code |") {
-		t.Fatalf("/quota missing monthly rows for live payload:\n%s", out)
+	if !strings.Contains(out, "| Monthly |") || strings.Contains(out, "| Monthly code |") {
+		t.Fatalf("/quota must render only Monthly (20.9%% > 20.5%%) for live payload:\n%s", out)
 	}
 	seg := ansi.Strip(env.renderSegment())
-	if !strings.Contains(seg, "3%") || !strings.Contains(seg, "21%") {
-		t.Fatalf("footer segment %q must include monthly 21%% alongside session 3%%", seg)
+	if seg != "[3%|21%]" {
+		t.Fatalf("footer segment = %q, want [3%%|21%%] (session + highest monthly only)", seg)
 	}
 }
 
@@ -348,8 +478,8 @@ func TestQuota_KimiProviderIdentitiesBindToUsagesEndpoint(t *testing.T) {
 			if strings.Contains(out, "error:") {
 				t.Fatalf("%s: fetch failed (wrong URL queried, expected %s):\n%s", tc.name, tc.wantURL, out)
 			}
-			if !strings.Contains(out, "| Monthly |") || !strings.Contains(out, "| Monthly code |") {
-				t.Fatalf("%s: /quota missing Kimi monthly rows for provider id %q:\n%s", tc.name, tc.configID, out)
+			if !strings.Contains(out, "| Monthly code |") || strings.Contains(out, "| Monthly |") {
+				t.Fatalf("%s: /quota missing Kimi highest monthly row for provider id %q:\n%s", tc.name, tc.configID, out)
 			}
 			if !strings.Contains(strings.ToLower(env.seenAuthHeaders()), "bearer sk-kimi-bind-test") {
 				t.Fatalf("%s: provider apiKey was not sent as Bearer token: %q", tc.name, env.seenAuthHeaders())

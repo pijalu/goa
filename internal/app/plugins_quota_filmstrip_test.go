@@ -16,6 +16,7 @@ import (
 	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/internal/agentic/provider/oauth"
 	"github.com/pijalu/goa/internal/agentic/provider/startplan"
+	"github.com/pijalu/goa/internal/ansi"
 	"github.com/pijalu/goa/internal/auth"
 	"github.com/pijalu/goa/plugins"
 	"github.com/pijalu/goa/provider"
@@ -326,16 +327,19 @@ func kimiQuotaMonthlyRowsVisible(sc *uiScenario) bool {
 			kimiRows++
 		}
 	}
-	return kimiRows >= 3 && strings.Contains(visible, "Monthly") &&
-		strings.Contains(visible, "code") && strings.Contains(visible, "21%") &&
-		strings.Contains(visible, "55%")
+	// 3 Kimi rows: Session (5h), Weekly (0%), and the higher Monthly code (55%).
+	// The lower Monthly total (21%) must not render a row. The Window column
+	// wraps "Monthly code" onto two lines ("Monthly" / "code").
+	return kimiRows == 3 && strings.Contains(visible, "Monthly") &&
+		strings.Contains(visible, "code") && strings.Contains(visible, "55%") &&
+		!strings.Contains(visible, "21%")
 }
 
 func kimiQuotaFooterHasMonthly(sc *uiScenario) bool {
 	frame := sc.engine.AgentFrame()
 	node := frame.FindNode("Footer")
-	return node != nil && strings.Contains(node.Text, "3%") &&
-		strings.Contains(node.Text, "21%") && strings.Contains(node.Text, "55%")
+	return node != nil && strings.Contains(ansi.Strip(node.Text), "[3%|") &&
+		strings.Contains(ansi.Strip(node.Text), "55%]")
 }
 
 func assertKimiMonthlyFooter(t *testing.T, sc *uiScenario, snapText string) {
@@ -345,15 +349,16 @@ func assertKimiMonthlyFooter(t *testing.T, sc *uiScenario, snapText string) {
 	if footer == nil {
 		t.Fatal("Footer node missing")
 	}
-	if !strings.Contains(footer.Text, "3%") || !strings.Contains(footer.Text, "21%") || !strings.Contains(footer.Text, "55%") {
-		t.Fatalf("footer missing Kimi session/monthly percentages: %q", footer.Text)
+	plainFooter := ansi.Strip(footer.Text)
+	if !strings.Contains(plainFooter, "[3%|") || !strings.Contains(plainFooter, "55%]") || strings.Contains(plainFooter, "21%") {
+		t.Fatalf("footer must show session 3%% and highest monthly 55%% only (not 21%%): %q", plainFooter)
 	}
-	for _, want := range []string{"Monthly", "code", "21%", "55%"} {
+	for _, want := range []string{"Monthly", "code", "55%"} {
 		if !strings.Contains(snapText, want) {
 			t.Fatalf("filmstrip snapshot missing %q", want)
 		}
 	}
-	t.Logf("Kimi monthly TUI filmstrip transcript:\n%s\nFOOTER NODE: %s", snapText, footer.Text)
+	t.Logf("Kimi monthly TUI filmstrip transcript:\n%s\nFOOTER NODE: %s", snapText, plainFooter)
 }
 
 // TestQuotaPlugin_KimiMonthlyLimitsInTUI_Filmstrip drives the real embedded

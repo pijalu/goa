@@ -26,7 +26,10 @@
 //     "limit_month_code":   { "used_ratio": 0.205,  "reset_time": "..." }
 //   }
 // Those monthly limits are the ones Kimi shows on its dashboard; ignoring
-// `usages` dropped them from /quota and the footer segment.
+// `usages` dropped them from /quota and the footer segment. Because the two
+// monthly ratios overlap closely, only the higher-consumption one of
+// `limit_month_total` ("Monthly") and `limit_month_code` ("Monthly code") is
+// emitted (ties prefer "Monthly").
 
 var hq = require("../lib/http-quota.js");
 
@@ -36,13 +39,14 @@ var WEEK_MS = 7 * 86400000;
 var MONTH_MS = 30 * 86400000;
 
 // Ratio windows reported under `usages` (in priority/tie-break order). Only
-// limit_5h duplicates limits[]'s session window when both are returned.
-// Labels fit on one line in /quota's narrow Window column ("Session (5h)" is
-// the widest at 12 chars; "Monthly code" is 12 chars too).
+// limit_5h duplicates limits[]'s session window when both are returned. The
+// `monthly` entries are mutually exclusive: only the higher-consumption one
+// is emitted. Labels fit on one line in /quota's narrow Window column
+// ("Session (5h)" is the widest at 12 chars; "Monthly code" is 12 chars too).
 var USAGES_WINDOWS = [
 	{ key: "limit_5h", label: "Session (5h)", periodMs: FIVE_H_MS, sessionSummary: true },
-	{ key: "limit_month_total", label: "Monthly", periodMs: MONTH_MS, sessionSummary: false },
-	{ key: "limit_month_code", label: "Monthly code", periodMs: MONTH_MS, sessionSummary: false }
+	{ key: "limit_month_total", label: "Monthly", periodMs: MONTH_MS, monthly: true },
+	{ key: "limit_month_code", label: "Monthly code", periodMs: MONTH_MS, monthly: true }
 ];
 
 var desc = {
@@ -94,13 +98,17 @@ function extractLimits(body) {
 }
 
 // appendUsagesWindows maps the `usages` ratio map onto out, skipping limit_5h
-// when limits[] already supplied the 5-hour session window.
+// when limits[] already supplied the 5-hour session window, and emitting at
+// most one monthly window (the highest-consumption of Monthly / Monthly code).
 function appendUsagesWindows(out, usages) {
 	if (!usages || typeof usages !== "object") {
 		return;
 	}
 	for (var i = 0; i < USAGES_WINDOWS.length; i++) {
 		var spec = USAGES_WINDOWS[i];
+		if (spec.monthly) {
+			continue;
+		}
 		var row = usages[spec.key];
 		if (!row || typeof row !== "object") {
 			continue;
@@ -108,18 +116,47 @@ function appendUsagesWindows(out, usages) {
 		if (spec.sessionSummary && hasPeriod(out, spec.periodMs)) {
 			continue;
 		}
-		var q = ratioQuota(row);
-		if (!q || sameQuotaList(out, q)) {
+		pushRatioWindow(out, spec, ratioQuota(row));
+	}
+	var best = highestMonthlyWindow(usages);
+	if (best) {
+		pushRatioWindow(out, best.spec, best.q);
+	}
+}
+
+// highestMonthlyWindow picks the valid monthly ratio window with the highest
+// consumption (ties keep the earlier descriptor, so Monthly beats Monthly code
+// on a tie). Returns {spec, q} or null when neither entry is usable.
+function highestMonthlyWindow(usages) {
+	var best = null;
+	for (var i = 0; i < USAGES_WINDOWS.length; i++) {
+		var spec = USAGES_WINDOWS[i];
+		if (!spec.monthly) {
 			continue;
 		}
-		out.push({
-			label: spec.label,
-			used: q.used,
-			limit: q.limit,
-			resetsAt: q.resetsAt,
-			periodMs: spec.periodMs
-		});
+		var row = usages[spec.key];
+		if (!row || typeof row !== "object") {
+			continue;
+		}
+		var q = ratioQuota(row);
+		if (q && (!best || q.used / q.limit > best.q.used / best.q.limit)) {
+			best = { spec: spec, q: q };
+		}
 	}
+	return best;
+}
+
+function pushRatioWindow(out, spec, q) {
+	if (!q || sameQuotaList(out, q)) {
+		return;
+	}
+	out.push({
+		label: spec.label,
+		used: q.used,
+		limit: q.limit,
+		resetsAt: q.resetsAt,
+		periodMs: spec.periodMs
+	});
 }
 
 // ratioQuota normalizes a {used_ratio, reset_time} window onto a 100-point
@@ -146,7 +183,7 @@ function hasPeriod(list, periodMs) {
 }
 
 // sortByPeriod orders windows shortest-period first with a deterministic
-// insertion-order tie-break (so monthly total stays before monthly code).
+// insertion-order tie-break for equal-length windows.
 function sortByPeriod(list) {
 	var indexed = [];
 	for (var i = 0; i < list.length; i++) {
