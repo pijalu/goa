@@ -796,61 +796,54 @@ func TestChatServerWebUIIntegration(t *testing.T) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
-	// ?ui=chat renders the chat shell when Chat is configured.
+	// The surface is a start-time parameter: ?ui=chat cannot switch this blocks
+	// server to the chat shell.
 	code, hdr, body := p3HTTPGet(t, noRedir, ts.URL+"/s/sess-1?ui=chat", nil)
 	if code != http.StatusOK {
 		t.Fatalf("GET /s/sess-1?ui=chat = %d: %s", code, body)
 	}
 	shell := string(body)
 	if hdr.Get("Content-Type") != "text/html; charset=utf-8" {
-		t.Errorf("chat page Content-Type = %q", hdr.Get("Content-Type"))
+		t.Errorf("page Content-Type = %q", hdr.Get("Content-Type"))
 	}
-	if !strings.Contains(shell, `data-plane="chat"`) || !strings.Contains(shell, `id="gchat-app"`) {
-		t.Errorf("?ui=chat did not render chat shell: %q", shell[:min(200, len(shell))])
+	if strings.Contains(shell, `id="gchat-app"`) || !strings.Contains(shell, `data-plane="blocks"`) {
+		t.Errorf("?ui=chat switched the start-time blocks surface: %q", shell[:min(200, len(shell))])
 	}
-	csp := hdr.Get("Content-Security-Policy")
-	if csp == "" {
-		t.Fatal("chat page missing Content-Security-Policy header")
-	}
-	// Inline <style>/<script> nonce matches the per-response CSP nonce.
-	m := regexp.MustCompile(`<style nonce="([^"]+)" id="gchat-theme">`).FindStringSubmatch(shell)
-	if len(m) != 2 || m[1] == "" || !strings.Contains(csp, "nonce-"+m[1]) {
-		t.Errorf("chat page style nonce does not match CSP header: m=%v csp=%q", m, csp)
+	if hdr.Get("Content-Security-Policy") == "" {
+		t.Fatal("page missing Content-Security-Policy header")
 	}
 	if strings.Contains(shell, "innerHTML") {
-		t.Error("rendered chat shell contains innerHTML")
+		t.Error("rendered shell contains innerHTML")
 	}
 
-	// ?mode=plain, /page and /text always win over ?ui=chat.
+	// ?mode=plain, /page and /text always win over the surface.
 	for _, u := range []string{
-		"/s/sess-1?ui=chat&mode=plain",
-		"/s/sess-1/page?ui=chat",
+		"/s/sess-1?mode=plain",
+		"/s/sess-1/page",
 	} {
 		code, _, b := p3HTTPGet(t, noRedir, ts.URL+u, nil)
 		if code != http.StatusOK || bytes.Contains(b, []byte(`id="gchat-app"`)) || !bytes.Contains(b, []byte("<html")) {
 			t.Errorf("plain page fallback %s: code=%d containsChatApp=%v", u, code, bytes.Contains(b, []byte(`id="gchat-app"`)))
 		}
 	}
-	code, hdrText, bText := p3HTTPGet(t, noRedir, ts.URL+"/s/sess-1/text?ui=chat", nil)
+	code, hdrText, bText := p3HTTPGet(t, noRedir, ts.URL+"/s/sess-1/text", nil)
 	if code != http.StatusOK || !strings.HasPrefix(hdrText.Get("Content-Type"), "text/plain") || bytes.Contains(bText, []byte(`id="gchat-app"`)) {
-		t.Errorf("/text?ui=chat did not return plain text: code=%d ct=%q", code, hdrText.Get("Content-Type"))
+		t.Errorf("/text did not return plain text: code=%d ct=%q", code, hdrText.Get("Content-Type"))
 	}
 
-	// DefaultUI blocks serves console shell without ?ui=, chat with ?ui=chat.
+	// DefaultUI blocks serves the console shell.
 	_, _, bDef := p3HTTPGet(t, noRedir, ts.URL+"/s/sess-1", nil)
 	if bytes.Contains(bDef, []byte(`id="gchat-app"`)) {
-		t.Error("DefaultUI=blocks without ?ui= rendered chat shell")
+		t.Error("DefaultUI=blocks rendered chat shell")
 	}
 
-	// Root 302 preserves ?ui=chat.
+	// Root 302 lands on the session and carries no ?ui= sticker along.
 	code, hdrRed, _ := p3HTTPGet(t, noRedir, ts.URL+"/?ui=chat", nil)
 	if code != http.StatusFound {
 		t.Fatalf("GET /?ui=chat = %d, want 302", code)
 	}
-	loc := hdrRed.Get("Location")
-	uLoc, err := url.Parse(loc)
-	if err != nil || uLoc.Path != "/s/sess-1" || uLoc.Query().Get("ui") != "chat" {
-		t.Fatalf("redirect Location = %q, want /s/sess-1?ui=chat", loc)
+	if loc := hdrRed.Get("Location"); loc != "/s/sess-1" {
+		t.Fatalf("redirect Location = %q, want /s/sess-1", loc)
 	}
 
 	// Static assets: 5 served with nosniff and immutable cache, chat.html never served.
@@ -1050,8 +1043,8 @@ func TestChatDisabledFallbacksInWebUI(t *testing.T) {
 		t.Errorf("Chat==nil /healthz contains chat_clients: %s", hb)
 	}
 
-	// With DefaultUI="chat" and Chat configured, bare /s/<id> serves chat shell
-	// while ?ui=blocks selects console shell.
+	// With DefaultUI="chat" and Chat configured, /s/<id> serves the chat shell
+	// and ?ui=blocks cannot switch it: the surface is fixed at start.
 	sharedHub := NewHub(4)
 	cs := newP3ChatServer(t, sharedHub, nil, t.TempDir(), sid)
 	srvChatDef := NewServer(NewVirtualTerminal(80, 24), 80, 24, ServerOptions{
@@ -1066,29 +1059,38 @@ func TestChatDisabledFallbacksInWebUI(t *testing.T) {
 	ts2 := httptest.NewServer(srvChatDef.Handler())
 	t.Cleanup(ts2.Close)
 
-	_, _, bBare := p3HTTPGet(t, client, ts2.URL+"/s/sess-1", nil)
-	if !bytes.Contains(bBare, []byte(`id="gchat-app"`)) {
-		t.Error("DefaultUI=chat with Chat configured: bare /s/sess-1 did not serve chat shell")
+	for _, path := range []string{"/s/sess-1", "/s/sess-1?ui=blocks", "/s/sess-1?ui=cells", "/s/sess-1?ui=bogus"} {
+		code, hdr, body := p3HTTPGet(t, client, ts2.URL+path, nil)
+		if code != http.StatusOK || !bytes.Contains(body, []byte(`id="gchat-app"`)) {
+			t.Errorf("DefaultUI=chat GET %s = %d: did not serve chat shell", path, code)
+			continue
+		}
+		if !bytes.Contains(body, []byte(`data-plane="chat"`)) {
+			t.Errorf("DefaultUI=chat GET %s: missing data-plane=chat", path)
+		}
+		// Inline <style>/<script> nonce matches the per-response CSP nonce.
+		csp := hdr.Get("Content-Security-Policy")
+		m := regexp.MustCompile(`<style nonce="([^"]+)" id="gchat-theme">`).FindStringSubmatch(string(body))
+		if len(m) != 2 || m[1] == "" || !strings.Contains(csp, "nonce-"+m[1]) {
+			t.Errorf("DefaultUI=chat GET %s: style nonce does not match CSP header: m=%v csp=%q", path, m, csp)
+		}
 	}
-	_, _, bBlocks := p3HTTPGet(t, client, ts2.URL+"/s/sess-1?ui=blocks", nil)
-	if bytes.Contains(bBlocks, []byte(`id="gchat-app"`)) {
-		t.Error("DefaultUI=chat with ?ui=blocks should serve console shell")
-	}
-	// ResolveUI helper matrix.
-	for _, tc := range []struct {
-		raw, def string
-		defPlane Plane
-		want     string
-	}{
-		{"?ui=chat", "blocks", PlaneBlocks, "chat"},
-		{"?ui=blocks", "chat", PlaneChat, "blocks"},
-		{"?ui=bogus", "chat", PlaneCells, "chat"},
-		{"", "", PlaneChat, "chat"},
-		{"", "bogus", PlaneBlocks, "blocks"},
-	} {
-		q, _ := url.ParseQuery(strings.TrimPrefix(tc.raw, "?"))
-		if got := ResolveUI(q, tc.def, tc.defPlane); got != tc.want {
-			t.Errorf("ResolveUI(%q, %q, %v) = %q, want %q", tc.raw, tc.def, tc.defPlane, got, tc.want)
+	// Start-time blocks stays blocks even when the query asks for chat.
+	srvBlocksDef := NewServer(NewVirtualTerminal(80, 24), 80, 24, ServerOptions{
+		SessionID: func() string { return sid },
+		DefaultUI: "blocks",
+		Plane:     PlaneBlocks,
+		Chat:      cs,
+		ChatHub:   sharedHub,
+		Logger:    discardLogger(),
+	})
+	t.Cleanup(func() { _ = srvBlocksDef.Close() })
+	ts3 := httptest.NewServer(srvBlocksDef.Handler())
+	t.Cleanup(ts3.Close)
+	for _, path := range []string{"/s/sess-1", "/s/sess-1?ui=chat"} {
+		_, _, body := p3HTTPGet(t, client, ts3.URL+path, nil)
+		if bytes.Contains(body, []byte(`id="gchat-app"`)) {
+			t.Errorf("DefaultUI=blocks GET %s rendered the chat shell", path)
 		}
 	}
 }

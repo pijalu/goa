@@ -19,8 +19,9 @@ import (
 )
 
 // TestDefaultChatAndPlaneOverrides pins the default plane of `goa server`:
-// a plain server serves the native chat shell, and ?ui=blocks / ?ui=cells
-// (plus the explicit --server-ui legacy flags) still serve the console planes.
+// a plain server serves the native chat shell, the surface is fixed at start
+// (a ?ui=blocks / ?ui=cells query cannot switch it), and the explicit
+// --server-ui legacy flags still serve the console planes.
 func TestDefaultChatAndPlaneOverrides(t *testing.T) {
 	t.Parallel()
 	srv := newTestServer(t, serverSpec{label: "chat-default"})
@@ -56,7 +57,7 @@ func TestDefaultChatAndPlaneOverrides(t *testing.T) {
 		}
 	})
 
-	t.Run("ui_blocks_override_on_chat_server_and_cross_plane_live", func(t *testing.T) {
+	t.Run("ui_query_cannot_switch_the_chat_surface", func(t *testing.T) {
 		pChat := openLiveChatPage(t, srv, sid, "")
 		if !pChat.evalBool(`document.body.dataset.plane === 'chat' && document.body.dataset.defaultUi === 'chat'`) {
 			t.Fatalf("expected chat shell with defaultUi=chat; diag=%s", pChat.diag())
@@ -70,33 +71,37 @@ func TestDefaultChatAndPlaneOverrides(t *testing.T) {
 			t.Fatalf("expected chat tab to be driver, got role=%q", role)
 		}
 
-		pBlocks := newBrowserPage(t, sessionURL(srv.baseURL, sid, "ui=blocks"))
-		if err := pBlocks.waitFor("blocks live", 30*time.Second,
-			"document.body.dataset.plane==='blocks' && document.getElementById('status') && document.getElementById('status').dataset.state==='live'"); err != nil {
-			t.Fatal(err)
+		// A ?ui=blocks query on the chat server must not leave the chat surface:
+		// the page still boots native chat and exposes no surface switching.
+		pQuery := openLiveChatPage(t, srv, sid, "ui=blocks")
+		if !pQuery.evalBool(`document.body.dataset.plane === 'chat'`) {
+			t.Fatalf("?ui=blocks switched away from the chat surface: %s", pQuery.diag())
 		}
-		if !pBlocks.evalBool(`typeof window.GoaChat === 'undefined'`) {
-			t.Fatal("blocks page unexpectedly booted GoaChat")
+		if pQuery.evalBool(`typeof window.GoaChat === 'undefined'`) {
+			t.Fatalf("?ui=blocks page did not boot GoaChat: %s", pQuery.diag())
 		}
+		assertNoSurfaceNavigation(t, pQuery)
+		assertNoNewTabAnchors(t, pQuery)
+		_ = pQuery.close()
 
 		// Send a prompt from native chat on the default server.
 		sendPromptAndWaitText(t, pChat, "hello from native chat on default server", "DEFAULT-MOCK-OK", 20*time.Second)
 
 		// Chat plane never touches console-sim routes or non-chat planes.
 		badConsole := pChat.evalBool(`(function(){
-  var f = (window.__w5 && __w5.fetches) || [];
-  for (var i = 0; i < f.length; i++) {
-    var u = new URL(f[i].url, location.href);
-    if (u.pathname === '/input' || u.pathname === '/key' || u.pathname === '/resize' || u.pathname === '/upload') return true;
-    if (u.pathname === '/events' && u.searchParams.get('plane') && u.searchParams.get('plane') !== 'chat') return true;
-  }
-  var ws = (window.__w5 && __w5.wsURLs) || [];
-  for (var j = 0; j < ws.length; j++) {
-    var w = new URL(ws[j], location.href);
-    if (w.searchParams.get('plane') !== 'chat') return true;
-  }
-  return false;
-})()`)
+   var f = (window.__w5 && __w5.fetches) || [];
+   for (var i = 0; i < f.length; i++) {
+     var u = new URL(f[i].url, location.href);
+     if (u.pathname === '/input' || u.pathname === '/key' || u.pathname === '/resize' || u.pathname === '/upload') return true;
+     if (u.pathname === '/events' && u.searchParams.get('plane') && u.searchParams.get('plane') !== 'chat') return true;
+   }
+   var ws = (window.__w5 && __w5.wsURLs) || [];
+   for (var j = 0; j < ws.length; j++) {
+     var w = new URL(ws[j], location.href);
+     if (w.searchParams.get('plane') !== 'chat') return true;
+   }
+   return false;
+ })()`)
 		if badConsole {
 			t.Fatalf("chat tab issued console-sim I/O or non-chat plane stream: diag=%s", pChat.diag())
 		}
@@ -105,32 +110,25 @@ func TestDefaultChatAndPlaneOverrides(t *testing.T) {
 			t.Fatalf("expected at least one WS connection from chat tab, got %v", wsCount)
 		}
 
-		// Blocks tab stays live on blocks plane; chat activity did not corrupt it.
-		if !pBlocks.evalBool(`document.body.dataset.plane==='blocks'`) {
-			t.Fatal("blocks tab lost blocks plane")
-		}
-		if !pBlocks.evalBool(`document.getElementById('status') && document.getElementById('status').dataset.state==='live'`) {
-			t.Fatalf("blocks tab status not live after chat turn: %s", pBlocks.diag())
-		}
-
-		// Default page for OTHER clients is still chat (no server-wide flip).
+		// A legacy blocks server of its own serves the console plane live; the
+		// chat server's default stays chat regardless of the query it was asked.
 		res, err := doHTTPRequest(srv.baseURL, "GET", sessionPath(sid), nil, nil, nil, 5*time.Second)
 		if err != nil || !strings.Contains(string(res.Body), `data-plane="chat"`) {
 			t.Fatalf("server default flipped away from chat after ?ui=blocks: err=%v", err)
 		}
 	})
 
-	t.Run("plain_and_text_win_over_ui_query", func(t *testing.T) {
+	t.Run("plain_and_text_win_over_the_surface", func(t *testing.T) {
 		for _, path := range []string{
-			"/s/" + urlPathEscape(sid) + "?ui=chat&mode=plain",
-			"/s/" + urlPathEscape(sid) + "?mode=plain&ui=chat",
+			"/s/" + urlPathEscape(sid) + "?mode=plain",
+			"/s/" + urlPathEscape(sid) + "?ui=blocks&mode=plain",
 		} {
 			res, err := doHTTPRequest(srv.baseURL, "GET", path, nil, nil, nil, 5*time.Second)
 			if err != nil || res.Status != 200 {
 				t.Fatalf("GET %s status=%d err=%v", path, res.Status, err)
 			}
 			if strings.Contains(string(res.Body), "chat-md.js") || strings.Contains(string(res.Body), `data-plane="chat"`) {
-				t.Fatalf("mode=plain did not win over ?ui=chat for %s", path)
+				t.Fatalf("mode=plain did not win over the surface for %s", path)
 			}
 		}
 		txt, err := doHTTPRequest(srv.baseURL, "GET", "/s/"+urlPathEscape(sid)+"/text", nil, nil, nil, 5*time.Second)
@@ -187,32 +185,33 @@ func TestServerUIFlagEnvYAMLAndConflictValidation(t *testing.T) {
 		return string(res.Body)
 	}
 
-	t.Run("flag_chat_default_and_overrides", func(t *testing.T) {
+	t.Run("flag_chat_default_and_query_ignored", func(t *testing.T) {
 		srv := newTestServer(t, serverSpec{label: "flag-chat", extraArgs: []string{"--server-ui", "chat"}})
 		sid := serverSessionID(srv)
 		html := sidAndHTML(srv, "")
 		if !strings.Contains(html, `data-plane="chat"`) || !strings.Contains(html, `data-default-ui="chat"`) {
 			t.Fatalf("--server-ui chat default page missing chat shell attributes")
 		}
-		// Load default URL without ?ui= in a real browser.
+		// Load default URL in a real browser.
 		p := newBrowserPage(t, sessionURL(srv.baseURL, sid, ""))
 		waitChatLive(t, p, 25*time.Second)
 		if !p.evalBool(`document.body.dataset.plane === 'chat' && document.body.dataset.defaultUi === 'chat'`) {
 			t.Fatal("default chat URL did not boot chat plane")
 		}
-		// ?ui=bogus falls back to server default chat.
-		if !strings.Contains(sidAndHTML(srv, "?ui=bogus"), `data-plane="chat"`) {
-			t.Fatal("unknown ?ui value did not fall back to server default chat")
-		}
-		// ?ui=blocks serves console blocks page; chat scripts absent.
-		htmlB := sidAndHTML(srv, "?ui=blocks")
-		if !strings.Contains(htmlB, `data-plane="blocks"`) || strings.Contains(htmlB, "chat-md.js") {
-			t.Fatal("?ui=blocks on chat server did not render blocks console")
+		// ?ui=bogus and ?ui=blocks both leave the start-time chat surface alone.
+		for _, q := range []string{"?ui=bogus", "?ui=blocks"} {
+			htmlQ := sidAndHTML(srv, q)
+			if !strings.Contains(htmlQ, `data-plane="chat"`) || !strings.Contains(htmlQ, "chat-md.js") {
+				t.Fatalf("%s on a chat server did not serve the chat shell", q)
+			}
+			if strings.Contains(htmlQ, `data-plane="blocks"`) {
+				t.Fatalf("%s on a chat server served the blocks console", q)
+			}
 		}
 		pB := newBrowserPage(t, sessionURL(srv.baseURL, sid, "ui=blocks"))
-		if err := pB.waitFor("blocks console on chat server live", 25*time.Second,
-			"document.body.dataset.plane==='blocks' && document.getElementById('status') && document.getElementById('status').dataset.state==='live'"); err != nil {
-			t.Fatal(err)
+		waitChatLive(t, pB, 25*time.Second)
+		if !pB.evalBool(`document.body.dataset.plane === 'chat'`) {
+			t.Fatalf("?ui=blocks on a chat server did not boot the chat plane: %s", pB.diag())
 		}
 		// ?ui=chat&mode=plain still plain on chat-default server.
 		if strings.Contains(sidAndHTML(srv, "?ui=chat&mode=plain"), "chat-md.js") {

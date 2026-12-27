@@ -32,9 +32,9 @@ var (
 	cspTemplateOnAttr = regexp.MustCompile(`(?i)\son[a-z]+\s*=`)
 )
 
-// newCSPTestServer builds a Chat-enabled webui server so every surface (chat,
-// blocks, cells, and the empty-session alias) can be requested over HTTP.
-func newCSPTestServer(t *testing.T) *httptest.Server {
+// newCSPTestServer builds a Chat-enabled webui server whose surface is fixed at
+// start (chat or blocks), so every served page can be requested over HTTP.
+func newCSPTestServer(t *testing.T, defaultUI string, plane Plane) *httptest.Server {
 	t.Helper()
 	sid := "sess-1"
 	root := t.TempDir()
@@ -42,8 +42,8 @@ func newCSPTestServer(t *testing.T) *httptest.Server {
 	cs := newP3ChatServer(t, hub, nil, root, sid)
 	srv := NewServer(NewVirtualTerminal(80, 24), 80, 24, ServerOptions{
 		SessionID: func() string { return sid },
-		DefaultUI: "blocks",
-		Plane:     PlaneBlocks,
+		DefaultUI: defaultUI,
+		Plane:     plane,
 		Chat:      cs,
 		ChatHub:   hub,
 		Logger:    discardLogger(),
@@ -153,57 +153,56 @@ func checkNoInlineMarkup(t *testing.T, path, html string) {
 	}
 }
 
-// checkChatReturnAnchor asserts the conditional Back to Chat anchor is a plain,
-// same-tab anchor present only when from=chat was requested.
-func checkChatReturnAnchor(t *testing.T, path, html string) {
+// checkNoRemovedNavigation asserts the removed surface navigation never comes
+// back: no Back to Chat anchor, no data flag, no new-tab target, whatever the
+// query asked for (`?ui=`, `?from=`).
+func checkNoRemovedNavigation(t *testing.T, path, html string) {
 	t.Helper()
-	if !strings.Contains(path, "from=chat") {
-		if strings.Contains(html, `id="chat-return"`) {
-			t.Errorf("%s: unexpected Back to Chat anchor without from=chat", path)
+	for _, bad := range []string{`id="chat-return"`, "data-chat-return", "Back to Chat", `target="_blank"`} {
+		if strings.Contains(html, bad) {
+			t.Errorf("%s carries removed navigation %q", path, bad)
 		}
-		return
-	}
-	m := regexp.MustCompile(`<a id="chat-return"[^>]*>`).FindString(html)
-	if m == "" {
-		t.Fatalf("%s: missing #chat-return anchor", path)
-	}
-	if strings.Contains(m, "nonce=") || strings.Contains(m, "target=") {
-		t.Errorf("%s: return anchor must be a plain same-tab anchor: %s", path, m)
-	}
-	if strings.Contains(m, " onclick") || strings.Contains(m, " style=") {
-		t.Errorf("%s: return anchor has inline handler/style: %s", path, m)
 	}
 }
 
 // TestCSPHeaderExactShapeOnChatAndTouchedLegacyURLs asserts the policy stays
-// byte-identical to cspHeader(nonce) on the chat shell and every legacy page
-// touched by surface navigation, with no inline handlers/styles or escape
-// hatches. The policy is not loosened and no new directive is silently added.
+// byte-identical to cspHeader(nonce) on the chat shell and the legacy pages,
+// with no inline handlers/styles or escape hatches, for both start-time
+// surfaces and for queries that used to switch them. The policy is not
+// loosened and no new directive is silently added.
 func TestCSPHeaderExactShapeOnChatAndTouchedLegacyURLs(t *testing.T) {
-	ts := newCSPTestServer(t)
 	noRedir := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	paths := []string{
+		"/s/sess-1",
 		"/s/sess-1?ui=chat",
 		"/s/sess-1?ui=blocks",
 		"/s/sess-1?ui=cells",
 		"/s/sess-1?ui=blocks&from=chat",
 		"/s/sess-1?ui=cells&from=chat",
-		"/s/sess-1",
 		"/s/?ui=blocks&from=chat",
 	}
-	for _, path := range paths {
-		t.Run(path, func(t *testing.T) {
-			code, hdr, body := p3HTTPGet(t, noRedir, ts.URL+path, nil)
-			if code != http.StatusOK {
-				t.Fatalf("GET %s = %d, want 200", path, code)
-			}
-			html := string(body)
-			checkCSPHeaderShape(t, path, hdr, html)
-			checkNoInlineMarkup(t, path, html)
-			checkChatReturnAnchor(t, path, html)
-		})
+	for _, surf := range []struct {
+		name, defaultUI string
+		plane           Plane
+	}{
+		{"chat", "chat", PlaneChat},
+		{"blocks", "blocks", PlaneBlocks},
+	} {
+		ts := newCSPTestServer(t, surf.defaultUI, surf.plane)
+		for _, path := range paths {
+			t.Run(surf.name+path, func(t *testing.T) {
+				code, hdr, body := p3HTTPGet(t, noRedir, ts.URL+path, nil)
+				if code != http.StatusOK {
+					t.Fatalf("GET %s = %d, want 200", path, code)
+				}
+				html := string(body)
+				checkCSPHeaderShape(t, path, hdr, html)
+				checkNoInlineMarkup(t, path, html)
+				checkNoRemovedNavigation(t, path, html)
+			})
+		}
 	}
 }
 

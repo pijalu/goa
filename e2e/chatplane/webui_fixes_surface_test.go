@@ -9,41 +9,55 @@ package chatplane
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 )
 
 // ---------------------------------------------------------------------------
-// Fix 7 — surface tabs, real new-tab navigation, Back to Chat round trip.
+// Surface choice is a start-time parameter: no in-UI switching, no new tabs.
 // ---------------------------------------------------------------------------
 
-func TestWebUIFix7SurfaceTabsNewTabAndBackToChat(t *testing.T) {
-	srv := newTestServer(t, serverSpec{label: "fix7-surface", extraArgs: []string{"--server-ui", "chat"}})
+func TestWebUISurfaceHasNoRuntimeSwitchOrNewTabLinks(t *testing.T) {
+	srv := newTestServer(t, serverSpec{label: "surface-fixed", extraArgs: []string{"--server-ui", "chat"}})
 	sid := serverSessionID(srv)
 	p := openLiveChatPage(t, srv, sid, "")
 
-	wantChat, wantConsole, wantTerminal := surfaceURLs(sid)
-	assertSurfaceNavShape(t, p, wantChat, wantConsole, wantTerminal)
+	assertNoSurfaceNavigation(t, p)
+	assertNoNewTabAnchors(t, p)
 
-	// Real click on Console opens a new tab with the blocks plane + from=chat.
-	pConsole := openSurfaceTab(t, p, "ui=blocks", "ui=blocks&from=chat")
-	assertBlocksTabHasBackToChat(t, p, pConsole, wantChat)
-
-	// The console page's Back to Chat link returns to chat in the same tab.
-	clickAndWait(t, pConsole, `document.getElementById('chat-return')`, "returned to chat", 30*time.Second,
-		`document.body.dataset.plane === 'chat' && location.search.indexOf('ui=chat') >= 0`)
-	if err := pConsole.waitFor("surface tabs after return", 15*time.Second,
-		fmt.Sprintf(`!!document.querySelector('#gchat-topbar nav.gchat-surface-nav a[href="%s"]')`, wantChat)); err != nil {
-		t.Fatalf("surface tabs missing after Back to Chat: %v", err)
+	// A ?ui=blocks query against the chat server still boots the chat shell:
+	// the surface is chosen by --server-ui, not by the URL.
+	pQuery := openLiveChatPage(t, srv, sid, "ui=blocks")
+	if !pQuery.evalBool(`document.body.dataset.plane === 'chat'`) {
+		t.Fatalf("?ui=blocks switched the start-time chat surface: %s", pQuery.diag())
 	}
-	_ = pConsole.close()
+	assertNoSurfaceNavigation(t, pQuery)
+	assertNoNewTabAnchors(t, pQuery)
+	_ = pQuery.close()
 
-	// Terminal tab opens the cells surface with the same hardened link shape.
-	assertTerminalTabHasBackToChat(t, p, wantChat)
+	// Legacy shells started with --server-ui blocks/cells carry neither a
+	// back-to-chat link nor a new-tab anchor.
+	for _, ui := range []string{"blocks", "cells"} {
+		sLeg := newTestServer(t, serverSpec{label: "surface-" + ui, extraArgs: []string{"--server-ui", ui}})
+		res, err := doHTTPRequest(sLeg.baseURL, http.MethodGet, sessionPath(serverSessionID(sLeg)), nil, nil, nil, 10*time.Second)
+		if err != nil || res.Status != http.StatusOK {
+			t.Fatalf("GET legacy %s shell status=%d err=%v", ui, res.Status, err)
+		}
+		html := string(res.Body)
+		if !strings.Contains(html, `data-plane="`+ui+`"`) {
+			t.Fatalf("--server-ui %s page is not the %s plane", ui, ui)
+		}
+		for _, bad := range []string{`id="chat-return"`, "data-chat-return", "Back to Chat", `target="_blank"`} {
+			if strings.Contains(html, bad) {
+				t.Fatalf("legacy %s shell carries removed navigation %q", ui, bad)
+			}
+		}
+	}
 
-	assertNoCSPOrErrors(t, p, "after surface navigation")
-	assertLoopbackOnly(t, p, "after surface navigation")
+	assertNoCSPOrErrors(t, p, "after surface checks")
+	assertLoopbackOnly(t, p, "after surface checks")
 }
 
 // clickAndWait clicks an element expression and waits for condExpr to hold.
@@ -57,115 +71,51 @@ func clickAndWait(t *testing.T, p *page, elemExpr, what string, timeout time.Dur
 	}
 }
 
-// surfaceURLs returns the three per-session surface hrefs the chat header emits.
-func surfaceURLs(sid string) (chatHref, consoleHref, terminalHref string) {
-	return "/s/" + sid + "?ui=chat",
-		"/s/" + sid + "?ui=blocks&from=chat",
-		"/s/" + sid + "?ui=cells&from=chat"
-}
-
-// assertSurfaceNavShape checks the header strip and the composer Console link
-// against the exact expected hrefs, rel values and accessible new-tab wording.
-func assertSurfaceNavShape(t *testing.T, p *page, wantChat, wantConsole, wantTerminal string) {
+// assertNoSurfaceNavigation checks the chat shell exposes no surface switching:
+// no header strip, no composer surface link, and no anchor pointing at another
+// surface.
+func assertNoSurfaceNavigation(t *testing.T, p *page) {
 	t.Helper()
-	nav := p.evalStringOrEmpty(`(function(){
+	got := p.evalStringOrEmpty(`(function(){
   var nav = document.querySelector('#gchat-topbar nav.gchat-surface-nav');
-  if (!nav) return '';
-  var links = nav.querySelectorAll('a.gchat-surface-tab');
-  var out = { aria: nav.getAttribute('aria-label') || '', entries: [] };
-  for (var i = 0; i < links.length; i++) {
-    out.entries.push({
-      text: links[i].textContent,
-      href: links[i].getAttribute('href') || '',
-      target: links[i].getAttribute('target') || '',
-      rel: links[i].getAttribute('rel') || '',
-      current: links[i].getAttribute('aria-current') || '',
-      ariaLabel: links[i].getAttribute('aria-label') || '',
-      title: links[i].getAttribute('title') || ''
-    });
+  var consoleLink = document.getElementById('gchat-console-link');
+  var anchors = document.querySelectorAll('a[href]');
+  var surfaceAnchors = 0;
+  for (var i = 0; i < anchors.length; i++) {
+    var href = anchors[i].getAttribute('href') || '';
+    if (href.indexOf('ui=') >= 0 || href.indexOf('from=') >= 0) surfaceAnchors++;
   }
-  return JSON.stringify(out);
+  return JSON.stringify({ nav: !!nav, consoleLink: !!consoleLink, surfaceAnchors: surfaceAnchors });
 })()`)
-	if nav == "" {
-		t.Fatal("no surface navigation strip in the chat header")
+	if got == "" {
+		t.Fatal("surface navigation probe failed")
 	}
-	for _, want := range []string{
-		`"aria":"Surfaces"`,
-		fmt.Sprintf(`"text":"Chat","href":"%s","target":"","rel":"","current":"page"`, wantChat),
-		fmt.Sprintf(`"text":"Console","href":"%s","target":"_blank","rel":"noopener noreferrer"`, wantConsole),
-		fmt.Sprintf(`"text":"Terminal","href":"%s","target":"_blank","rel":"noopener noreferrer"`, wantTerminal),
-		`Console (opens in a new tab)`,
-		`Terminal (opens in a new tab)`,
-	} {
-		if !strings.Contains(nav, want) {
-			t.Fatalf("surface nav missing %q\nnav=%s", want, nav)
-		}
+	var rep struct {
+		Nav            bool `json:"nav"`
+		ConsoleLink    bool `json:"consoleLink"`
+		SurfaceAnchors int  `json:"surfaceAnchors"`
 	}
-	// Composer Console link agrees with the header strip.
-	composer := p.evalStringOrEmpty(`(function(){
-  var a = document.getElementById('gchat-console-link');
-  if (!a) return '';
-  return JSON.stringify({ href: a.getAttribute('href'), target: a.getAttribute('target'), rel: a.getAttribute('rel') });
-})()`)
-	if !strings.Contains(composer, fmt.Sprintf(`"href":"%s"`, wantConsole)) ||
-		!strings.Contains(composer, `"target":"_blank"`) || !strings.Contains(composer, `"rel":"noopener noreferrer"`) {
-		t.Fatalf("composer Console link wrong: %s", composer)
+	if err := json.Unmarshal([]byte(got), &rep); err != nil {
+		t.Fatalf("decode surface probe: %v (%s)", err, got)
+	}
+	if rep.Nav {
+		t.Fatal("chat header still renders nav.gchat-surface-nav")
+	}
+	if rep.ConsoleLink {
+		t.Fatal("composer still renders #gchat-console-link")
+	}
+	if rep.SurfaceAnchors > 0 {
+		t.Fatalf("chat shell still links to other surfaces (%d anchors)", rep.SurfaceAnchors)
 	}
 }
 
-// openSurfaceTab clicks a surface tab in the header and returns the new page
-// handle, registering cleanup for it.
-func openSurfaceTab(t *testing.T, p *page, hrefNeedle, wantURLNeedle string) *page {
+// assertNoNewTabAnchors checks no anchor in the chat shell opens a new tab.
+func assertNoNewTabAnchors(t *testing.T, p *page) {
 	t.Helper()
-	before := env.br.knownTargetIDs()
-	linkExpr := fmt.Sprintf(`document.querySelector('#gchat-topbar nav.gchat-surface-nav a[href*="%s"]')`, hrefNeedle)
-	if err := clickExpr(p, linkExpr); err != nil {
-		t.Fatalf("click surface tab %s: %v", hrefNeedle, err)
+	if p.evalBool(`document.querySelectorAll('a[target]').length > 0`) {
+		t.Fatalf("chat shell anchor opens a new tab: %s",
+			p.evalStringOrEmpty(`(function(){ var a = document.querySelector('a[target]'); return a ? a.outerHTML : ''; })()`))
 	}
-	pg, err := env.br.waitNewPage(wantURLNeedle, before, 20*time.Second)
-	if err != nil {
-		t.Fatalf("surface tab %s did not open a new page: %v", hrefNeedle, err)
-	}
-	t.Cleanup(func() { _ = pg.close() })
-	return pg
-}
-
-// assertBlocksTabHasBackToChat verifies the Console tab loaded the legacy
-// blocks plane with the conditional return anchor and that the chat tab stayed
-// on its own plane.
-func assertBlocksTabHasBackToChat(t *testing.T, p, pConsole *page, wantChat string) {
-	t.Helper()
-	if err := pConsole.waitFor("console blocks plane live", 30*time.Second,
-		`document.body.dataset.plane === 'blocks' && document.body.dataset.chatReturn === '1' && !!document.getElementById('chat-return')`); err != nil {
-		t.Fatalf("console tab did not load blocks with Back to Chat: %v (diag=%s)", err, pConsole.diag())
-	}
-	if got := pConsole.evalStringOrEmpty(`document.getElementById('chat-return').getAttribute('href')`); got != wantChat {
-		t.Fatalf("Back to Chat href = %q, want %q", got, wantChat)
-	}
-	if !strings.Contains(pConsole.evalStringOrEmpty(`document.getElementById('chat-return').textContent`), "Back to Chat") {
-		t.Fatal("Back to Chat anchor text missing")
-	}
-	if pConsole.evalBool(`document.getElementById('chat-return').getAttribute('target') !== null`) {
-		t.Fatal("Back to Chat must be a same-tab anchor")
-	}
-	if !p.evalBool(`document.body.dataset.plane === 'chat' && location.search.indexOf('ui=chat') >= 0`) {
-		t.Fatalf("chat tab navigated away on Console click: %s", p.diag())
-	}
-}
-
-// assertTerminalTabHasBackToChat opens the Terminal tab and checks the cells
-// surface carries the same Back to Chat anchor.
-func assertTerminalTabHasBackToChat(t *testing.T, p *page, wantChat string) {
-	t.Helper()
-	pTerm := openSurfaceTab(t, p, "ui=cells", "ui=cells&from=chat")
-	if err := pTerm.waitFor("cells terminal page loaded", 30*time.Second,
-		`document.body.dataset.plane === 'cells' && !!document.getElementById('chat-return')`); err != nil {
-		t.Fatalf("terminal tab did not load cells with Back to Chat: %v (diag=%s)", err, pTerm.diag())
-	}
-	if got := pTerm.evalStringOrEmpty(`document.getElementById('chat-return').getAttribute('href')`); got != wantChat {
-		t.Fatalf("terminal Back to Chat href = %q, want %q", got, wantChat)
-	}
-	_ = pTerm.close()
 }
 
 // ---------------------------------------------------------------------------
@@ -269,17 +219,19 @@ func cspOrderStep(t *testing.T, p *page) {
 	assertNoCSPOrErrors(t, p, "after turn reorder")
 }
 
-// cspTerminalStep opens the terminal tab and asserts its report is clean too.
+// cspTerminalStep opens the legacy terminal (cells) plane on its own
+// start-time cells server and asserts its report is clean too.
 func cspTerminalStep(t *testing.T, p *page) {
 	t.Helper()
-	pTerm := openSurfaceTab(t, p, "ui=cells", "ui=cells&from=chat")
+	srvTerm := newTestServer(t, serverSpec{label: "fix6-csp-cells", extraArgs: []string{"--server-ui", "cells"}})
+	pTerm := newBrowserPage(t, sessionURL(srvTerm.baseURL, serverSessionID(srvTerm), ""))
 	if err := pTerm.waitFor("terminal loaded", 30*time.Second,
-		`document.body.dataset.plane === 'cells' && document.body.dataset.chatReturn === '1'`); err != nil {
+		`document.body.dataset.plane === 'cells' && document.getElementById('status') && document.getElementById('status').dataset.state === 'live'`); err != nil {
 		t.Fatalf("terminal page not loaded: %v", err)
 	}
-	assertNoCSPOrErrors(t, pTerm, "terminal cells tab")
+	assertNoCSPOrErrors(t, pTerm, "terminal cells page")
 	_ = pTerm.close()
-	assertNoCSPOrErrors(t, p, "after terminal tab")
+	assertNoCSPOrErrors(t, p, "after terminal page")
 }
 
 // ---------------------------------------------------------------------------
@@ -486,7 +438,7 @@ func TestWebUIFixLongMarkdownAndMobileLayout(t *testing.T) {
 		t.Fatalf("setViewport mobile: %v", err)
 	}
 	if err := p.waitFor("mobile layout applied", 10*time.Second,
-		`window.innerWidth <= 420 && !!document.querySelector('#gchat-topbar nav.gchat-surface-nav')`); err != nil {
+		`window.innerWidth <= 420 && document.querySelectorAll('#gchat-topbar select').length >= 3`); err != nil {
 		t.Fatalf("mobile viewport did not apply: %v", err)
 	}
 	assertMobileTopbarLayout(t, p)
@@ -500,37 +452,32 @@ func TestWebUIFixLongMarkdownAndMobileLayout(t *testing.T) {
 type mobileLayoutReport struct {
 	DocScrollW float64 `json:"docScrollW"`
 	WinW       float64 `json:"winW"`
-	NavRight   float64 `json:"navRight"`
-	FlexWrap   string  `json:"flexWrap"`
-	Tabs       int     `json:"tabs"`
-	TabsFit    bool    `json:"tabsFit"`
 	BarW       float64 `json:"barW"`
-	NavWithin  bool    `json:"navWithinBar"`
+	BarRight   float64 `json:"barRight"`
+	Ctrls      int     `json:"ctrls"`
+	CtrlsFit   bool    `json:"ctrlsFit"`
 }
 
-// assertMobileTopbarLayout asserts the header neither overflows the viewport
-// nor clips the surface tabs at phone width.
+// assertMobileTopbarLayout asserts the header neither overflows the viewport nor
+// clips its controls at phone width.
 func assertMobileTopbarLayout(t *testing.T, p *page) {
 	t.Helper()
 	overflow := p.evalStringOrEmpty(`(function(){
-  var nav = document.querySelector('#gchat-topbar nav.gchat-surface-nav');
-  var nr = nav.getBoundingClientRect();
-  var bar = document.getElementById('gchat-topbar').getBoundingClientRect();
-  var tabs = nav.querySelectorAll('a.gchat-surface-tab');
-  var tabsFit = tabs.length > 0;
-  for (var i = 0; i < tabs.length; i++) {
-    var tr = tabs[i].getBoundingClientRect();
-    if (tr.left < -1 || tr.right > window.innerWidth + 1) tabsFit = false;
+  var bar = document.getElementById('gchat-topbar');
+  var br = bar.getBoundingClientRect();
+  var ctrls = bar.querySelectorAll('select, button, input');
+  var ctrlsFit = ctrls.length > 0;
+  for (var i = 0; i < ctrls.length; i++) {
+    var r = ctrls[i].getBoundingClientRect();
+    if (r.width > 0 && (r.left < -1 || r.right > window.innerWidth + 1)) ctrlsFit = false;
   }
   return JSON.stringify({
     docScrollW: document.documentElement.scrollWidth,
     winW: window.innerWidth,
-    navRight: Math.round(nr.right),
-    flexWrap: getComputedStyle(nav).flexWrap,
-    tabs: tabs.length,
-    tabsFit: tabsFit,
-    barW: Math.round(bar.width),
-    navWithinBar: nr.right <= bar.right + 1
+    barW: Math.round(br.width),
+    barRight: Math.round(br.right),
+    ctrls: ctrls.length,
+    ctrlsFit: ctrlsFit
   });
 })()`)
 	if overflow == "" {
@@ -543,18 +490,11 @@ func assertMobileTopbarLayout(t *testing.T, p *page) {
 	if mo.DocScrollW > mo.WinW+1 {
 		t.Fatalf("mobile layout overflows horizontally: scrollWidth=%v innerWidth=%v", mo.DocScrollW, mo.WinW)
 	}
-	if !mo.NavWithin {
-		t.Fatalf("surface nav escapes the topbar at mobile width: %s", overflow)
+	if mo.BarRight > mo.WinW+1 {
+		t.Fatalf("topbar escapes the viewport at mobile width: %s", overflow)
 	}
-	// The narrow-width rule allows the nav to wrap; whether it actually wraps
-	// depends on how much room the tabs need at this width, so assert the rule
-	// and the outcome (tabs and nav stay inside the viewport) rather than the
-	// coincidence of a second row.
-	if mo.FlexWrap != "wrap" {
-		t.Fatalf("narrow-width rule must allow the surface nav to wrap: %s", overflow)
-	}
-	if mo.Tabs != 3 || !mo.TabsFit {
-		t.Fatalf("surface tabs clipped at mobile width: %s", overflow)
+	if mo.Ctrls == 0 || !mo.CtrlsFit {
+		t.Fatalf("topbar controls clipped at mobile width: %s", overflow)
 	}
 }
 

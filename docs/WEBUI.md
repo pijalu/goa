@@ -142,7 +142,7 @@ uploads are refused with an explicit notice rather than silently ignored.
 The plane is what a client asks to be *shipped*, and it is a per-client
 property of the session, not a server-wide mode:
 
-* **`blocks`** (console plane: `--server-ui blocks`, `?ui=blocks`) — the
+* **`blocks`** (console plane: `--server-ui blocks`) — the
   conversation ships as semantic
   HTML-ready blocks with the input line/status band as live cells. Scrolling
   and resize are the browser's own reflow.
@@ -165,8 +165,9 @@ caps across planes) but receive semantic `chat.*` envelopes from the chat
 projector instead of terminal frames.
 
 `--server-cells` only changes the *default* for clients that name no plane.
-The HTML **page** a browser gets is chosen by `--server-ui` / `server.ui` /
-`?ui=` (`blocks`, `chat`, or `cells`); see [§8 Native Chat](#8-native-chat-goa-chat)
+The HTML **page** a browser gets is chosen once at server start by
+`--server-ui` / `server.ui` / `GOA_SERVER_UI` (`blocks`, `chat`, or `cells`); it
+is not switchable afterwards — see [§8 Native Chat](#8-native-chat-goa-chat)
 for the full precedence rules and parity matrix.
 
 ---
@@ -176,8 +177,8 @@ for the full precedence rules and parity matrix.
 | Path | Purpose |
 |------|---------|
 | `/` | redirect to the current session view |
-| `/s/<id>` | the live page (JS, SSE or plain); honours `?ui=blocks\|chat\|cells` per load; `from=chat` on a `blocks`/`cells` load adds the legacy **Back to Chat** link ([§8.4](#84-chat-controls-reading-order-and-surface-tabs)) |
-| `/s/<id>?mode=plain`, `/s/<id>/page` | no-JS plain page (wins over `?ui=chat`) |
+| `/s/<id>` | the live page (JS, SSE or plain) for the server's start-time surface; a `?ui=` query is ignored |
+| `/s/<id>?mode=plain`, `/s/<id>/page` | no-JS plain page (wins over the surface) |
 | `/s/<id>/text` | plain-text mirror of the screen (curl, screen readers) |
 | `/login` | token exchange (token mode only) |
 | `/assets/…` | embedded page assets, immutable cache (`chat.html` is template-only and never served) |
@@ -458,22 +459,20 @@ For full selection rules, config merge semantics, and template validation, see
 
 Native Chat (`ui="chat"`, wire plane `PlaneChat` / `"chat"`) is the default,
 clean-room semantic chat surface for `goa server`. A plain `goa server` serves
-it; the console planes stay available per tab with `?ui=blocks` / `?ui=cells`,
-or as a server default with `--server-ui blocks`, `--server-ui cells`,
-`GOA_SERVER_UI=blocks`, or YAML `server.ui: blocks`.
+it; the console planes are chosen at start with `--server-ui blocks`,
+`--server-ui cells`, `GOA_SERVER_UI=blocks`, or YAML `server.ui: blocks`.
+The surface is a start-time parameter: no query or in-UI control switches it.
 
 ```bash
 goa server --server-ui chat
 goa server --server-ui chat --server-auth token   # non-loopback still requires auth
 GOA_SERVER_UI=chat goa server
-http://127.0.0.1:8080/s/<sessionID>?ui=chat         # per-tab override on any running goa server
+goa server --server-ui blocks                      # console (blocks) surface instead of chat
 ```
 
 ### 8.1 Enablement and precedence
 
-Resolution runs in two stages:
-
-**Stage A — server default UI** (chosen once at `goa server` startup):
+Resolution runs once, at `goa server` startup:
 
 1. `--server-ui blocks|chat|cells` (explicit flag). Combining `--server-ui chat`
    or `--server-ui blocks` with legacy `--server-cells` is a **startup error**
@@ -492,17 +491,18 @@ Setting `server.ui` via `/config:set server.ui chat` (or `goa config set
 server.ui chat`) applies to **future `goa server` starts**. Already-open tabs
 and running servers do not switch mid-stream.
 
-**Stage B — per-client override** (chosen per page load or stream):
+**No runtime override.** The surface is fixed for the life of the server:
 
-* `?ui=chat`, `?ui=blocks`, `?ui=cells` on `/s/<id>` wins for that page load
-  only. `?ui=chat` works on a `blocks` or `cells` default server because every
-  `goa server` wires the chat backend.
+* `?ui=chat`, `?ui=blocks`, `?ui=cells` on `/s/<id>` are ignored — the page
+  follows the start-time surface only. `--server-ui blocks` or `--server-ui
+  cells` is how you serve a console surface; there is no per-URL switch and no
+  in-UI surface navigation (no header tabs, no composer/modal surface links, no
+  Back to Chat link).
 * `mode=plain`, `/s/<id>/page`, and `/s/<id>/text` are orthogonal and always
-  win (`?ui=chat&mode=plain` serves the plain page).
-* Unknown `?ui=` values fall back to the server default.
+  win (`?mode=plain` serves the plain page).
 * `goa server` always runs `commandLoop`. The terminal `renderLoop` is **lazy**
   (`EnsureRenderLoop`): a `chat`-default server does not run `renderLoop`
-  until a `blocks`/`cells` console tab or a `goa attach` (`plane=cells`)
+  until a `blocks`/`cells` surface is served or a `goa attach` (`plane=cells`)
   client connects. Chat-only tabs never cause `CellGrid` renders.
 
 ### 8.2 Parity matrix: TUI, `blocks`, `cells`, and `chat`
@@ -510,8 +510,8 @@ and running servers do not switch mid-stream.
 | Capability | TUI (terminal) | `blocks` console | `cells` console | Native Chat (`chat`) |
 |---|---|---|---|---|
 | Default shell | Terminal TUI | `data-plane="blocks"` HTML blocks + live cell band | `data-plane="cells"` terminal grid | `data-plane="chat"` semantic shell (`chat.html`) — the `goa server` default |
-| Page URL | — | `/s/<id>?ui=blocks` (or `--server-ui blocks`) | `/s/<id>?ui=cells` | `/s/<id>` (default) or `?ui=chat` |
-| Surface navigation | — | `from=chat` adds **← Back to Chat** | `from=chat` adds **← Back to Chat** | Header **Chat / Console / Terminal** tabs: current marked `aria-current="page"`, others open a new tab with `rel="noopener noreferrer"` ([§8.4](#84-chat-controls-reading-order-and-surface-tabs)) |
+| Page URL | — | `/s/<id>` on a `--server-ui blocks` server | `/s/<id>` on a `--server-ui cells` server | `/s/<id>` (the `goa server` default) |
+| Surface navigation | — | none (surface fixed at start) | none (surface fixed at start) | none: no surface strip, no composer/modal surface links, no new-tab anchors |
 | Wire transport | TTY bytes | `/ws` or `/events` `plane=blocks` + `/input` | `/ws` `plane=cells` + `/input` | `/ws?plane=chat` (WS primary) or `/events?plane=chat` (SSE `fetch` stream) + `/chat/*` REST |
 | Envelope protocol | Terminal ANSI/CSI | Frame codec (`BlockOp` frames, `seq` resume) | Frame codec (row patches, `seq` resume) | `v=1` JSON `chat.hello`/`hello_ack`/`snapshot`/`events`/`action`/`ack`/`ctrl`/`session.rotated` (`ops[]`, `seq` on `events`/`snapshot` only) |
 | Prompt input | TUI editor | Terminal editor cells | Terminal grid cells | `<textarea>` composer (Enter send, Shift+Enter newline), attachment chips, context meter |
@@ -549,28 +549,15 @@ and running servers do not switch mid-stream.
   ≤ 32 MiB). Forged or unreadable IDs fail validation with
   `invalid_attachment`/`attachment_not_found` and never commit a bubble.
 
-### 8.4 Chat controls, reading order, and surface tabs
+### 8.4 Chat controls and reading order
 
-* **Surface tabs.** The chat header exposes a compact **Chat / Console /
-  Terminal** navigation strip (`nav[aria-label="Surfaces"]`). The current surface
-  is marked `aria-current="page"`; the other two are ordinary links that open a
-  new tab (`target="_blank"`, `rel="noopener noreferrer"`) and say so in their
-  accessible name and title (`Console (opens in a new tab)`). Paths come from
-  one helper that URL-encodes the session id and allowlists the plane (`chat`,
-  `blocks`, `cells`) — a URL supplied by a model or tool is never used for
-  surface navigation. The composer's console link and the pager/PTY modal links
-  are built by the same helper, so the paths cannot drift.
-* **`from=chat` and Back to Chat.** Console and Terminal links carry
-  `&from=chat`. Only that marker adds the legacy pages' **← Back to Chat** link
-  (`<a id="chat-return" href="/s/<id>?ui=chat">`, plus
-  `<body data-chat-return="1">`); default `blocks`/`cells` pages keep their
-  existing chrome, and absent or unrecognised `from` values add nothing.
-* **Tabs are navigation, not embedding.** Each tab is its own document on the
-  same live session: no iframe, no second terminal hidden inside chat, and no
-  promise of a second driver slot (the Hub's 8-driver / 16-total caps still
-  apply; an extra tab may be a viewer). Opening a surface does not rotate cache
-  ids, reset the session, or cancel a running turn, and composer drafts stay
-  governed by their per-session storage.
+* **No surface navigation.** The surface is chosen at server start
+  (`--server-ui` / `server.ui`); the chat shell ships no surface switch — no
+  header strip, no composer Console link, no pager/PTY modal surface link, no
+  `from=chat` / **← Back to Chat** return link, and no anchor that opens a new
+  browser tab for another surface. Only external targets (Markdown links,
+  citations) keep their hardened `target="_blank"` +
+  `rel="noopener noreferrer"`.
 * **Tools palette.** A **Tools** button in the header (accessible name
   `Configure tools`, summary `N enabled`) opens a native modal titled **Tools**
   over the shared configurable-tool catalog — the same list `/tools` and
@@ -798,8 +785,8 @@ with the browser). Full table in [HOTKEYS.md](HOTKEYS.md#native-chat-keys-ui-cha
   `expected_session_id` matching the live session (`409 stale_session`
   otherwise, with `current_session_id` in `result`). `session.rotated` clears
   session drafts, resets items/`lastSeq`, keeps the connection's
-  `client_token`, and updates URL `pathname` to `/s/<new_session_id>` with
-  `ui=chat` via `history.replaceState`.
+  `client_token`, and updates URL `pathname` to `/s/<new_session_id>` via
+  `history.replaceState` (dropping any `mode=`/`ui=` query).
 * **Slow consumer isolation:** each connection has a bounded data queue `q`
   (8 MiB / 512 items — overflow collapses pending deltas to a snapshot marker
   rebuilt as one consistent snapshot) and a separate control queue `ctrlQ`

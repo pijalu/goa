@@ -76,39 +76,6 @@ body {
   flex-direction: column;
 }
 
-/* Conditional Back to Chat link: legacy shell only, and only when the request
-   carried the narrow from=chat hint. It occupies its own band above the scroll
-   container, so the cell grid and blocks transcript keep their full height and
-   are neither overlapped nor cropped. */
-.chat-return {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: var(--return-h, 28px);
-  line-height: var(--return-h, 28px);
-  padding: 0 var(--pad);
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
-  color: var(--accent);
-  text-decoration: none;
-  font-size: 12px;
-  z-index: 2;
-}
-
-.chat-return:hover {
-  text-decoration: underline;
-}
-
-.chat-return:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-body[data-chat-return="1"] .screen {
-  inset: var(--return-h, 28px) 0 var(--status-h, 24px) 0;
-}
-
 /* Scrollback transcript (cells plane): rows that scrolled off the live grid.
    It is part of the scroll container's flow, so the wheel reaches it and the
    content is actually reachable. The transcript is BOUNDED (app.js drops the

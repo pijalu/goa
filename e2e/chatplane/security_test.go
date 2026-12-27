@@ -21,7 +21,7 @@ func TestCSPOriginAndHTTPAuthEnforcement(t *testing.T) {
 	srv := newTestServer(t, serverSpec{label: "csporigin", extraArgs: []string{"--server-ui", "chat"}})
 	sid := serverSessionID(srv)
 
-	res, err := doHTTPRequest(srv.baseURL, http.MethodGet, sessionPath(sid)+"?ui=chat", nil, nil, nil, 10*time.Second)
+	res, err := doHTTPRequest(srv.baseURL, http.MethodGet, sessionPath(sid), nil, nil, nil, 10*time.Second)
 	if err != nil {
 		t.Fatalf("GET chat page: %v", err)
 	}
@@ -324,7 +324,7 @@ func TestHubDriverViewerCapsAndCrossPlane(t *testing.T) {
 	conns[15] = nil
 	waitHubClientsEq(t, srv, hubBase+15, 5*time.Second)
 
-	p := newBrowserPage(t, sessionURL(srv.baseURL, sid, "ui=chat"))
+	p := newBrowserPage(t, sessionURL(srv.baseURL, sid, ""))
 	t.Cleanup(func() { _ = p.close() })
 	waitChatLive(t, p, 25*time.Second)
 	waitHubClientsEq(t, srv, hubBase+16, 5*time.Second)

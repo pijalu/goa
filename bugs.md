@@ -108,27 +108,6 @@ and its style carries `left`/`top`; it follows the input line.
 
 ---
 
-## 6. Surface links open new browser tabs
-
-**Observed.** Console/Terminal links (header strip, composer, pager/PTY modals)
-carry `target="_blank" rel="noopener noreferrer"` and announce
-"(opens in a new tab)".
-
-**Expected.** In-place navigation; no new window.
-
-**Review.** `surfaceLink` sets target/rel and the accessible suffix
-(`chat-ui.js:739-743`); the modal links reuse it (`chat-modal.js:1369,1390`).
-
-**Fix plan.** Resolved by item 8 — the in-UI surface navigation is removed, so no
-surface link opens a new tab. Any remaining same-session link must be a plain
-anchor.
-
-**Tests.** E2E/static: no anchor in the chat shell carries `target="_blank"`.
-
-**Validation.** E2E.
-
----
-
 ## 7. Terminal cannot scroll
 
 **Observed.** Probe (cells page): `#screen` scrollHeight == clientHeight (876),
@@ -149,33 +128,6 @@ scrolls.
 `scrollHeight > clientHeight`, and a `scrollTop` write sticks.
 
 **Validation.** E2E.
-
----
-
-## 8. Surface choice must be a start parameter
-
-**Observed.** `?ui=chat|blocks|cells` switches surfaces at runtime; the chat header
-carries a Chat/Console/Terminal nav strip; legacy pages show "← Back to Chat".
-
-**Expected.** The surface is chosen at server start (`--server-ui chat|blocks|cells`
-or `server.ui`); it is not switchable afterwards; no in-UI surface navigation.
-
-**Review.** `ResolveUI(r.URL.Query().Get("ui"), …)` overrides the page UI per
-request (`internal/webui/server.go:435`) even though the rendering plane is
-server-wide (`server.go:494-496`). The nav strip lives at `chat-ui.js:762-782`
-(plus `surfaceURL`/`surfaceLink` `chat-ui.js:699-745`), the back link at
-`plane.go:80-86`, `page.go:45-52`, `server.go:498-509` and `index.html:16`.
-
-**Fix plan.** Remove the runtime `ui=` override, the `from=chat` back link, the
-header surface strip, the composer Console link and the modal surface links; keep
-`--server-ui` / `server.ui` as the only selector. Update `docs/WEBUI.md` and the
-surface-navigation tests.
-
-**Tests.** HTTP: `?ui=blocks` on a chat server still serves the chat shell; legacy
-pages carry no nav/back link; unit tests updated accordingly; e2e asserts no
-`nav.gchat-surface-nav` and no `target="_blank"` anchors.
-
-**Validation.** Unit + e2e + docs.
 
 ---
 

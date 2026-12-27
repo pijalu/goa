@@ -8,8 +8,7 @@
 <link rel="stylesheet" href="/assets/app.css?v={{.AssetV}}">
   <style nonce="{{.Nonce}}">{{.CSS}}</style>
 </head>
-<body data-session="{{.SessionID}}" data-plane="{{.Plane}}"{{if .ShowChatReturn}} data-chat-return="1"{{end}}>
-{{if .ShowChatReturn}}    <a id="chat-return" class="chat-return" href="{{.ChatReturnHref}}">← Back to Chat</a>{{end}}
+<body data-session="{{.SessionID}}" data-plane="{{.Plane}}">
     <!-- #screen is the one scroll container. Two planes drive it (spec §22):
          blocks — #blocks holds the conversation as HTML flow content (native
            reflow, native history) and #grid renders only the bottom chrome

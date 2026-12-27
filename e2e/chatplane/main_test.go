@@ -216,11 +216,7 @@ func openLiveChatPage(t *testing.T, srv *chatServer, sid string, extraQuery stri
 	if sid == "" {
 		t.Fatal("server has no live session id")
 	}
-	q := "ui=chat"
-	if extraQuery != "" {
-		q += "&" + extraQuery
-	}
-	p := newBrowserPage(t, sessionURL(srv.baseURL, sid, q))
+	p := newBrowserPage(t, sessionURL(srv.baseURL, sid, extraQuery))
 	waitChatLive(t, p, 25*time.Second)
 	return p
 }

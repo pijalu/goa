@@ -42,13 +42,6 @@ type PageData struct {
 	// <script> carry it, so the served policy needs no 'unsafe-inline' and an
 	// injected tag has nothing to borrow.
 	Nonce string
-	// ShowChatReturn is true when the request carries the narrow from=chat
-	// navigation hint the Chat surface adds to its outbound links. Only the
-	// exact value "chat" is honoured; no arbitrary return URL is accepted.
-	ShowChatReturn bool
-	// ChatReturnHref is the Back to Chat link for this session, set only when
-	// ShowChatReturn is true.
-	ChatReturnHref string
 }
 
 // HTMLPage renders the embedded shell and serves its assets.

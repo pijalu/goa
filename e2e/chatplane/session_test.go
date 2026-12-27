@@ -533,8 +533,8 @@ func TestSessionPreviewNewLoadEpochRotation(t *testing.T) {
 	if gotPath := p.evalStringOrEmpty(`location.pathname`); gotPath != p.evalStringOrEmpty(`'/s/' + encodeURIComponent(GoaChat.getState().sessionId)`) {
 		t.Fatalf("replace_url did not update pathname to new session: %q", gotPath)
 	}
-	if gotUI := p.evalStringOrEmpty(`new URLSearchParams(location.search).get('ui')`); gotUI != "chat" {
-		t.Fatalf("replace_url dropped ui=chat query: ui=%q", gotUI)
+	if gotUI := p.evalStringOrEmpty(`new URLSearchParams(location.search).get('ui') || ""`); gotUI != "" {
+		t.Fatalf("replace_url must not stamp a surface query: ui=%q", gotUI)
 	}
 
 	// Session 2 content.

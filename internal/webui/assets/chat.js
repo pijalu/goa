@@ -962,13 +962,14 @@
   }
 
   // Pure session rotation URL builder (string-only; no URL constructor globals).
+  // `mode=` and `ui=` are dropped: the plain fallback and the surface are
+  // server-side choices, not per-URL state.
   function buildRotatedURL(sessionId, search, hash) {
     var pathname = "/s/" + encodeURIComponent(String(sessionId || ""));
     var raw = typeof search === "string" ? search : "";
     if (raw.charAt(0) === "?") raw = raw.slice(1);
     var parts = raw ? raw.split("&") : [];
     var kept = [];
-    var sawUI = false;
     for (var i = 0; i < parts.length; i++) {
       var p = parts[i];
       if (!p) continue;
@@ -976,14 +977,9 @@
       var rawK = eq >= 0 ? p.slice(0, eq) : p;
       var key = rawK;
       try { key = decodeURIComponent(rawK.replace(/\+/g, " ")); } catch (e) { key = rawK; }
-      if (key === "mode") continue;
-      if (key === "ui") {
-        if (!sawUI) { kept.push("ui=chat"); sawUI = true; }
-        continue;
-      }
+      if (key === "mode" || key === "ui") continue;
       kept.push(p);
     }
-    if (!sawUI) kept.push("ui=chat");
     var qs = kept.join("&");
     var h = "";
     if (typeof hash === "string" && hash) h = hash.charAt(0) === "#" ? hash : "#" + hash;

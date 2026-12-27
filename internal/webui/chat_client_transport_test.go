@@ -435,8 +435,8 @@ func checkRotationLocationAndStorage(t *testing.T, h *chatClientHarness) {
 	if h.str("window.location.pathname") != "/s/sess_NEW_2" {
 		t.Fatalf("history.replaceState pathname must be /s/<new_session_id>, got %q", h.str("window.location.pathname"))
 	}
-	if !strings.Contains(h.str("window.location.search"), "ui=chat") || strings.Contains(h.str("window.location.search"), "mode=") {
-		t.Fatalf("replaced URL query must set ui=chat and drop mode, got %q", h.str("window.location.search"))
+	if q := h.str("window.location.search"); q != "" {
+		t.Fatalf("replaced URL query must be empty (no surface sticker, no mode), got %q", q)
 	}
 	if h.intVal("window.__historyCalls.length") < 1 || h.intVal("window.__assignCalls.length") != 0 || h.intVal("window.__reloadCount") != 0 {
 		t.Fatal("session.rotated must use history.replaceState only (never location.assign or reload)")

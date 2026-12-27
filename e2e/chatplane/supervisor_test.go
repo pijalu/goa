@@ -140,9 +140,9 @@ func TestSupervisorMultiProjectChat(t *testing.T) {
 	}
 
 	// Proxied shell HTML has single nonce CSP matching inline script/style nonces.
-	shellRes, err := doHTTPRequest(srv.baseURL, http.MethodGet, sessionPath(sidA)+"?ui=chat", nil, bearerHeader(tok), nil, 15*time.Second)
+	shellRes, err := doHTTPRequest(srv.baseURL, http.MethodGet, sessionPath(sidA), nil, bearerHeader(tok), nil, 15*time.Second)
 	if err != nil || shellRes.Status != http.StatusOK {
-		t.Fatalf("proxied /s/<sidA>?ui=chat status=%d err=%v", shellRes.Status, err)
+		t.Fatalf("proxied /s/<sidA> status=%d err=%v", shellRes.Status, err)
 	}
 	if !strings.Contains(string(shellRes.Body), `data-plane="chat"`) {
 		t.Fatal("proxied chat shell missing data-plane=\"chat\"")
@@ -163,9 +163,9 @@ func TestSupervisorMultiProjectChat(t *testing.T) {
 	}
 
 	// Two isolated chat tabs in same browser context (cookie auth, WS transport).
-	pA := newBrowserPage(t, sessionURL(srv.baseURL, sidA, "ui=chat"))
+	pA := newBrowserPage(t, sessionURL(srv.baseURL, sidA, ""))
 	waitChatLive(t, pA, 30*time.Second)
-	pB := newBrowserPage(t, sessionURL(srv.baseURL, sidB, "ui=chat"))
+	pB := newBrowserPage(t, sessionURL(srv.baseURL, sidB, ""))
 	waitChatLive(t, pB, 30*time.Second)
 
 	sendPromptAndWaitText(t, pA, "W5-LAZY sup-projA-only-marker", "LAZY-REPLY-OK", 30*time.Second)
@@ -187,7 +187,7 @@ func TestSupervisorMultiProjectChat(t *testing.T) {
 	}
 
 	// SSE transport also works through the supervisor reverse proxy.
-	pASSE := newBrowserPage(t, sessionURL(srv.baseURL, sidA, "ui=chat&transport=sse"))
+	pASSE := newBrowserPage(t, sessionURL(srv.baseURL, sidA, "transport=sse"))
 	waitChatLive(t, pASSE, 30*time.Second)
 	if got := pASSE.evalStringOrEmpty(`String((window.__w5.wsURLs || []).length)`); got != "0" {
 		t.Fatalf("proxied SSE tab opened WebSocket URLs: %s", got)
@@ -253,7 +253,7 @@ func TestSupervisorChatReaperProtection(t *testing.T) {
 
 	// Attach a real chat WS browser tab to R1 via supervisor; this is the ONLY
 	// session client from here on. No HTTP to R1 during the idle window (only WS).
-	p := newBrowserPage(t, sessionURL(srv.baseURL, sidR1, "ui=chat"))
+	p := newBrowserPage(t, sessionURL(srv.baseURL, sidR1, ""))
 	waitChatLive(t, p, 30*time.Second)
 
 	code2, sidR2, raw2 := supervisorConnect(t, srv, projR2, "")

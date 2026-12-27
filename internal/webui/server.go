@@ -12,7 +12,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -103,9 +102,10 @@ type ServerOptions struct {
 	Ready <-chan struct{}
 	// Logger receives lifecycle messages; nil uses the standard logger.
 	Logger *log.Logger
-	// DefaultUI selects the default page surface ("blocks" | "chat" | "cells").
-	// Empty derives from Plane. ?ui= overrides per page; ?mode=plain, /page and
-	// /text always win.
+	// DefaultUI selects the page surface served at start ("blocks" | "chat" |
+	// "cells"). It is a start-time parameter: no request may switch it
+	// afterwards. Empty derives from Plane. `?mode=plain`, /page and /text
+	// always win over the surface.
 	DefaultUI string
 	// Chat is the native chat backend (nil = chat disabled: chat routes answer
 	// JSON 404 and chat page requests fall back to the console shell).
@@ -126,10 +126,15 @@ type ServerOptions struct {
 //	                                       │
 //	                              CellGrid (tui.TermEmulator)
 type Server struct {
-	opts     ServerOptions
-	term     *VirtualTerminal
-	hub      *Hub
-	page     *HTMLPage
+	opts ServerOptions
+	term *VirtualTerminal
+	hub  *Hub
+	page *HTMLPage
+	// ui is the page surface resolved once at start (see ResolveUI). It is a
+	// start-time parameter: ?ui= in a request URL is ignored, and the UI never
+	// offers surface navigation.
+	ui string
+	// chatPage is the native chat shell renderer.
 	chatPage *ChatHTMLPage
 	mux      *http.ServeMux
 	// guard is the shared hardening chain (security headers, body limit,
@@ -200,6 +205,7 @@ func NewServer(term *VirtualTerminal, cols, rows int, opts ServerOptions) *Serve
 		keepalive:   opts.Keepalive,
 		retired:     map[string]struct{}{},
 		lastSession: opts.SessionID(),
+		ui:          ResolveUI(opts.DefaultUI, opts.Plane),
 	}
 	term.Resize(cols, rows)
 	term.SetSink(s.hub)
@@ -395,13 +401,7 @@ func (s *Server) closeChatAndHub() {
 // handleRoot is the required 302: the bare host always lands on the current
 // session view.
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
-	target := "/s/" + s.opts.SessionID()
-	if ui := r.URL.Query().Get("ui"); ui != "" {
-		q := url.Values{}
-		q.Set("ui", ui)
-		target += "?" + q.Encode()
-	}
-	http.Redirect(w, r, target, http.StatusFound)
+	http.Redirect(w, r, "/s/"+s.opts.SessionID(), http.StatusFound)
 }
 
 // handleSession serves the session view (/s/<id>) and its plain-text mirror
@@ -432,7 +432,8 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		s.handlePlainPage(w, r, id)
 		return
 	}
-	s.renderSessionUI(w, r, id, ResolveUI(r.URL.Query(), s.opts.DefaultUI, s.opts.Plane))
+	// The surface is fixed at start: a `?ui=` query cannot switch it.
+	s.renderSessionUI(w, r, id, s.ui)
 }
 
 func (s *Server) renderSessionUI(w http.ResponseWriter, r *http.Request, id, ui string) {
@@ -495,19 +496,12 @@ func (s *Server) pageData(id string, r *http.Request) PageData {
 	// exist only when the server was started with --server-cells), so a page
 	// query cannot switch it: the rendering plane follows ServerOptions.Plane
 	// and `?mode=plain` remains the no-JS fallback.
-	showChatReturn := hasChatReturn(r.URL.Query())
-	chatReturn := ""
-	if showChatReturn {
-		chatReturn = chatReturnHref(id)
-	}
 	return PageData{
-		SessionID:      id,
-		Theme:          ThemeName(th),
-		ThemeVars:      ThemeVars(th),
-		Nonce:          nonceOf(r),
-		Plane:          s.opts.Plane.String(),
-		ShowChatReturn: showChatReturn,
-		ChatReturnHref: chatReturn,
+		SessionID: id,
+		Theme:     ThemeName(th),
+		ThemeVars: ThemeVars(th),
+		Nonce:     nonceOf(r),
+		Plane:     s.opts.Plane.String(),
 	}
 }
 

@@ -5,7 +5,6 @@
 package webui
 
 import (
-	"net/url"
 	"testing"
 )
 
@@ -64,39 +63,30 @@ func TestParseUI(t *testing.T) {
 	}
 }
 
+// TestResolveUI pins the start-time surface selector: the configured UI wins,
+// anything unparsable falls back to the server plane, and no request query is
+// consulted (the surface cannot be switched while serving).
 func TestResolveUI(t *testing.T) {
 	cases := []struct {
 		name     string
-		rawQuery string
 		defUI    string
 		defPlane Plane
 		want     string
 	}{
-		{"default blocks", "", "blocks", PlaneBlocks, "blocks"},
-		{"default chat", "", "chat", PlaneBlocks, "chat"},
-		{"default cells", "", "cells", PlaneCells, "cells"},
-		{"query chat overrides blocks default", "ui=chat", "blocks", PlaneBlocks, "chat"},
-		{"query blocks overrides chat default", "ui=blocks", "chat", PlaneBlocks, "blocks"},
-		{"query cells overrides chat default", "ui=cells", "chat", PlaneBlocks, "cells"},
-		{"query case-insensitive", "ui=CHAT", "blocks", PlaneBlocks, "chat"},
-		{"unknown query falls back to defaultUI", "ui=bogus", "chat", PlaneBlocks, "chat"},
-		{"mode=plain query without ui falls back to default", "mode=plain", "chat", PlaneBlocks, "chat"},
-		{"ui plain is not returned", "ui=plain", "blocks", PlaneBlocks, "blocks"},
-		{"empty defaultUI falls back to defPlane blocks", "", "", PlaneBlocks, "blocks"},
-		{"empty defaultUI falls back to defPlane cells", "", "", PlaneCells, "cells"},
-		{"chat defPlane fallback", "", "invalid", PlaneChat, "chat"},
+		{"default blocks", "blocks", PlaneBlocks, "blocks"},
+		{"default chat", "chat", PlaneBlocks, "chat"},
+		{"default cells", "cells", PlaneCells, "cells"},
+		{"case-insensitive", "CHAT", PlaneBlocks, "chat"},
+		{"whitespace tolerated", "  blocks ", PlaneBlocks, "blocks"},
+		{"plain is not a surface", "plain", PlaneBlocks, "blocks"},
+		{"unknown falls back to plane", "bogus", PlaneChat, "chat"},
+		{"empty defaultUI falls back to defPlane blocks", "", PlaneBlocks, "blocks"},
+		{"empty defaultUI falls back to defPlane cells", "", PlaneCells, "cells"},
+		{"empty defaultUI falls back to defPlane chat", "", PlaneChat, "chat"},
 	}
 	for _, tc := range cases {
-		q, err := url.ParseQuery(tc.rawQuery)
-		if err != nil {
-			t.Fatalf("ParseQuery(%q): %v", tc.rawQuery, err)
+		if got := ResolveUI(tc.defUI, tc.defPlane); got != tc.want {
+			t.Errorf("%s: ResolveUI(%q, %v) = %q, want %q", tc.name, tc.defUI, tc.defPlane, got, tc.want)
 		}
-		if got := ResolveUI(q, tc.defUI, tc.defPlane); got != tc.want {
-			t.Errorf("%s: ResolveUI(%q, %q, %v) = %q, want %q", tc.name, tc.rawQuery, tc.defUI, tc.defPlane, got, tc.want)
-		}
-	}
-	// nil query is safe.
-	if got := ResolveUI(nil, "chat", PlaneBlocks); got != "chat" {
-		t.Errorf("ResolveUI(nil, chat, PlaneBlocks) = %q, want chat", got)
 	}
 }

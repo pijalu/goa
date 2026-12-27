@@ -314,13 +314,6 @@
     return String(s === null || s === undefined ? "" : s).slice(0, maxLen || 100000);
   }
 
-  // surfaceLinkFor reuses the shared surface anchor builder from chat-ui.js
-  // (loaded after this file, available at call time) so modal pager/PTY links
-  // cannot drift from the header tabs in URL, target, rel, or wording.
-  function surfaceLinkFor(opts) {
-    return (G.ui && typeof G.ui.surfaceLink === "function") ? G.ui.surfaceLink(opts) : null;
-  }
-
   function isReadOnlyState(s) {
     if (!s) return true;
     return !!(s.serverReadOnly || s.connReadOnly || s.role !== "driver" || (s.status && s.status.read_only));
@@ -1365,12 +1358,6 @@
     rec.ptyPre = pre;
 
     if (entry.kind === "pager") {
-      rec.bodyEl.appendChild(el("p", "gchat-modal-hint", "Interactive hunk actions are available in Console view"));
-      var link = surfaceLinkFor({
-        plane: "blocks", className: "gchat-btn",
-        text: "Open in Console view", fromChat: true
-      });
-      if (link) rec.bodyEl.appendChild(link);
       rec.pagerOffset = 0;
       loadPagerPage(rec, 0);
       var moreB = btn("Next page", "gchat-btn", "Load next pager page");
@@ -1387,13 +1374,6 @@
         }
       });
       rec.footEl.appendChild(copyB);
-      var cellsLink = surfaceLinkFor({
-        plane: "cells", className: "gchat-btn",
-        text: "Open interactive terminal (cells view)",
-        ariaLabel: "Open interactive terminal (cells view)",
-        fromChat: true
-      });
-      if (cellsLink) rec.bodyEl.appendChild(cellsLink);
     }
     var closeB = btn("Close", "gchat-btn gchat-btn-primary", "Close view");
     closeB.addEventListener("click", function () {

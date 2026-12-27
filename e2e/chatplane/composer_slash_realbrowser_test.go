@@ -15,8 +15,10 @@ import (
 // #gchat-input with real keystrokes and submitting must dispatch command.run,
 // which opens the model selector modal (an interaction.requested selector) —
 // the text must never reach the agent as a prompt.submit.
+//
+// Not parallel: it compares the shared mock LLM's request counter before and
+// after the submit, so no other test may drive completions during its window.
 func TestComposerSlashModelRealKeysOpensSelector(t *testing.T) {
-	t.Parallel()
 	srv := newTestServer(t, serverSpec{label: "composer-slash-model", extraArgs: []string{"--server-ui", "chat"}})
 	p := openLiveChatPage(t, srv, serverSessionID(srv), "")
 	p.bringToFront()

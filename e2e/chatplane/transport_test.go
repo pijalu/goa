@@ -27,7 +27,7 @@ func TestReconnectDeltaAndSnapshotHealing(t *testing.T) {
 	}
 	t.Cleanup(proxy.close)
 
-	p := newBrowserPage(t, sessionURL(proxy.baseURL(), sid, "ui=chat"))
+	p := newBrowserPage(t, sessionURL(proxy.baseURL(), sid, ""))
 	waitChatLive(t, p, 25*time.Second)
 
 	snapBase := p.evalStringOrEmpty(`String(window.__w5.snapCount)`)

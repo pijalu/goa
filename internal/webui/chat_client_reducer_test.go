@@ -890,9 +890,10 @@ func TestChatEnvelopeTypesTable(t *testing.T) {
 				if (!ru) return "rotation missing replace_url intent";
 				if (ru.pathname !== "/s/" + encodeURIComponent("new sess/1")) return "rotation pathname wrong: " + ru.pathname;
 				var qs = ru.search.slice(1).split("&");
-				if (qs.indexOf("ui=chat") < 0) return "rotation query missing ui=chat: " + ru.search;
+				if (ru.search.indexOf("ui=") >= 0) return "rotation query must drop the surface sticker: " + ru.search;
 				if (ru.search.indexOf("mode=") >= 0) return "rotation query must delete mode=: " + ru.search;
 				if (ru.search.indexOf("foo=bar") < 0) return "rotation query must preserve other params: " + ru.search;
+				if (qs.length !== 1) return "rotation query must hold only foo=bar: " + ru.search;
 				if (ru.search.indexOf("mode=") === -1 && ru.url !== ru.pathname + ru.search + "#frag") return "rotation url concat wrong: " + ru.url;
 				var acks = r.intents.filter(function (i) { return i.type === "ack"; });
 				if (acks.length !== 2) return "expected 2 local session_rotated ack intents, got " + acks.length;

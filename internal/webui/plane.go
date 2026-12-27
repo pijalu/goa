@@ -5,7 +5,6 @@
 package webui
 
 import (
-	"net/url"
 	"strings"
 )
 
@@ -58,8 +57,8 @@ func ParsePlane(name string, def Plane) Plane {
 }
 
 // ParseUI canonicalizes a UI surface name ("blocks", "chat", or "cells") for
-// CLI flags, YAML, env, and the `ui=` page query parameter. Case and
-// surrounding whitespace are ignored; unknown names return ("", false).
+// CLI flags, YAML, env, and page-level resolution. Case and surrounding
+// whitespace are ignored; unknown names return ("", false).
 func ParseUI(v string) (string, bool) {
 	switch s := strings.ToLower(strings.TrimSpace(v)); s {
 	case "blocks", "chat", "cells":
@@ -69,52 +68,13 @@ func ParseUI(v string) (string, bool) {
 	}
 }
 
-// Chat navigation parameters. The Chat surface appends from=chat to its
-// outbound Console/Terminal links so the legacy shell can offer Back to Chat;
-// only that exact value is honoured (no arbitrary return URL).
-const (
-	ChatReturnParam = "from"
-	ChatReturnValue = "chat"
-)
-
-// hasChatReturn reports whether query carries the narrow from=chat hint.
-func hasChatReturn(query url.Values) bool {
-	return query != nil && query.Get(ChatReturnParam) == ChatReturnValue
-}
-
-// ChatSurfaceHref returns the in-app URL of a surface (chat|blocks|cells) for
-// a session id. It mirrors the browser's surfaceURL: allowlisted plane,
-// percent-encoded session id, and a query-only relative URL when there is no
-// session id yet (the current session, matching the /s/ route).
-func ChatSurfaceHref(id, plane string) string {
-	p, ok := ParseUI(plane)
-	if !ok {
-		return ""
-	}
-	base := ""
-	if id != "" {
-		base = "/s/" + url.PathEscape(id)
-	}
-	return base + "?ui=" + p
-}
-
-// chatReturnHref is the Back to Chat link for session id.
-func chatReturnHref(id string) string {
-	return ChatSurfaceHref(id, "chat")
-}
-
-// ResolveUI resolves the page-level UI surface from `?ui=` falling back to
-// defaultUI and then defPlane.String(). It never returns "plain":
-// `?mode=plain`, `/page`, and `/text` are handled before ResolveUI in
-// handleSession. Unknown `ui` values fall back to defaultUI.
-func ResolveUI(query url.Values, defaultUI string, defPlane Plane) string {
-	if query != nil {
-		if raw := query.Get("ui"); raw != "" {
-			if ui, ok := ParseUI(raw); ok {
-				return ui
-			}
-		}
-	}
+// ResolveUI resolves the WebUI surface once, at server start: defaultUI
+// (--server-ui / server.ui / GOA_SERVER_UI) falling back to defPlane.String().
+// The surface is a start-time parameter — no request may switch it afterwards,
+// so this takes no query: `?ui=`, `?from=` are ignored by the handlers.
+// It never returns "plain": `?mode=plain`, `/page`, and `/text` are handled
+// before the surface in handleSession.
+func ResolveUI(defaultUI string, defPlane Plane) string {
 	if ui, ok := ParseUI(defaultUI); ok {
 		return ui
 	}
