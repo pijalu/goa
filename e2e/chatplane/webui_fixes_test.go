@@ -445,6 +445,57 @@ func assertReasoningActiveDisclosure(t *testing.T, p *page) {
 	captureShot(t, p, "reasoning-active")
 }
 
+// probeReasoningOverflow reports the layout violations of the settled reasoning
+// card, or the empty string when its content stays inside the card and the
+// conversation column.
+func probeReasoningOverflow(p *page) string {
+	return p.evalStringOrEmpty(`(function(){
+ var d = document.querySelector('details.gchat-reasoning-settled');
+ if (!d) return 'settled reasoning card missing';
+ var li = d.closest('li');
+ if (!li) return 'reasoning card is not inside a message item';
+ var pre = d.querySelector('pre');
+ if (!pre) return 'reasoning card carries no pre block';
+ var preRect = pre.getBoundingClientRect();
+ var cardRect = li.getBoundingClientRect();
+ var col = document.getElementById('gchat-stream');
+ var colRect = col.getBoundingClientRect();
+ if (pre.scrollWidth > pre.clientWidth + 1) {
+   return 'reasoning pre overflows horizontally: scrollWidth=' + pre.scrollWidth + ' clientWidth=' + pre.clientWidth;
+ }
+ if (preRect.right > cardRect.right + 1) {
+   return 'reasoning pre escapes its card: pre.right=' + preRect.right + ' card.right=' + cardRect.right;
+ }
+ if (cardRect.right > colRect.right + 1) {
+   return 'reasoning card escapes the conversation column: card.right=' + cardRect.right + ' col.right=' + colRect.right;
+ }
+ if (col.scrollWidth > col.clientWidth + 1) {
+   return 'conversation column scrolls horizontally: scrollWidth=' + col.scrollWidth + ' clientWidth=' + col.clientWidth;
+ }
+ return '';
+})()`)
+}
+
+// probeReasoningTitle reports the duplicate-title violation of the thinking
+// card, or the empty string when exactly one title is printed.
+func probeReasoningTitle(p *page) string {
+	return p.evalStringOrEmpty(`(function(){
+ var d = document.querySelector('details.gchat-reasoning-settled');
+ if (!d) return 'settled reasoning card missing';
+ var li = d.closest('li');
+ if (!li) return 'reasoning card is not inside a message item';
+ var labels = li.querySelectorAll('.gchat-msg-kind-label');
+ if (labels.length > 0) return 'thinking card repeats its kind label: ' + labels[0].textContent;
+ var s = d.querySelector('summary');
+ if (!s || s.textContent !== 'Thinking') return 'settled summary must be Thinking, got ' + (s && s.textContent);
+ var txt = li.textContent || '';
+ var n = 0, i = 0;
+ while ((i = txt.indexOf('Thinking', i)) !== -1) { n++; i += 8; }
+ if (n !== 1) return 'thinking card prints its title ' + n + ' times';
+ return '';
+})()`)
+}
+
 // assertReasoningSettledDisclosure waits for the turn to settle, checks the
 // collapsed disclosure and expands it with a real click on its summary.
 func assertReasoningSettledDisclosure(t *testing.T, p *page) {
@@ -466,6 +517,10 @@ func assertReasoningSettledDisclosure(t *testing.T, p *page) {
 	}
 	captureShot(t, p, "reasoning-settled")
 
+	if msg := probeReasoningTitle(p); msg != "" {
+		t.Fatalf("thinking card title duplicated: %s", msg)
+	}
+
 	// Expand the settled disclosure with a real click on its summary.
 	if err := clickExpr(p, `document.querySelector('details.gchat-reasoning-settled summary')`); err != nil {
 		t.Fatalf("click reasoning summary: %v", err)
@@ -473,6 +528,11 @@ func assertReasoningSettledDisclosure(t *testing.T, p *page) {
 	if err := p.waitFor("reasoning expanded", 5*time.Second,
 		`document.querySelector('details.gchat-reasoning-settled').open === true`); err != nil {
 		t.Fatalf("reasoning summary click did not expand: %v", err)
+	}
+	// The expanded card must wrap its long unbroken reasoning token inside the
+	// card and inside the conversation column.
+	if msg := probeReasoningOverflow(p); msg != "" {
+		t.Fatalf("reasoning content escapes its card: %s", msg)
 	}
 }
 

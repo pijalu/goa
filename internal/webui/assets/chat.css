@@ -811,6 +811,16 @@ samp {
   border: 0;
 }
 
+/* Plain pre blocks (reasoning activity, modal dumps) wrap: card content must
+   never escape the card or the conversation column. */
+.gchat-pre {
+  margin: 0;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .gchat-code-wrap.is-wrapped pre code,
 .gchat-code-wrap.is-wrapped .gchat-code-scroll code,
 .gchat-pre-wrap {
@@ -878,6 +888,8 @@ samp {
   border-radius: var(--gchat-radius);
   background: var(--gchat-tool-bg);
   padding: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .gchat-reasoning > summary {
@@ -898,6 +910,8 @@ samp {
   padding: 0 10px 8px;
   font-size: 13px;
   color: var(--gchat-fg-muted);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .gchat-reasoning-active > summary {

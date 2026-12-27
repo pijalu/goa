@@ -281,9 +281,23 @@ func bigToolBashCommand() string {
 
 // reasoningProbeText is a long, non-repeating reasoning stream so the browser
 // can observe the active (streaming) and settled reasoning states. Repeating
-// filler would trip goa's stream-loop detector.
+// filler would trip goa's stream-loop detector. It also carries one long
+// whitespace-free token so the reasoning pre must wrap inside its card.
 func reasoningProbeText() string {
-	return "W5-REASON-THINK-MARKER " + nonRepeatingWords(420, 303)
+	return "W5-REASON-THINK-MARKER " + unbrokenToken(600, 505) + " " + nonRepeatingWords(420, 303)
+}
+
+// unbrokenToken builds a single whitespace-free token of n pseudo-random
+// alphanumeric characters.
+func unbrokenToken(n int, seed int64) string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	r := mrand.New(mrand.NewSource(seed))
+	var sb strings.Builder
+	sb.Grow(n)
+	for i := 0; i < n; i++ {
+		sb.WriteByte(alphabet[r.Intn(len(alphabet))])
+	}
+	return sb.String()
 }
 
 func mockScriptRules() []any {

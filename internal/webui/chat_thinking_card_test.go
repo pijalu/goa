@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Copyright (C) 2026 Pierre Poissinger
+
+package webui
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestThinkingCardPrintsOneTitle proves a standalone thinking card carries a
+// single title: the disclosure summary. The kind label of the message head is
+// suppressed because it would repeat the very same "Thinking" text.
+func TestThinkingCardPrintsOneTitle(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	h.bootDriver()
+
+	chatExpectModalJS(t, h, `
+  var T = window.__t, doc = window.document;
+
+  function itemNode(id) {
+    var list = doc.querySelectorAll('#gchat-stream li[data-item-id="' + id + '"]');
+    return list.length === 1 ? list[0] : null;
+  }
+  function countOf(hay, needle) {
+    var n = 0, i = 0;
+    while ((i = hay.indexOf(needle, i)) !== -1) { n++; i += needle.length; }
+    return n;
+  }
+  function upsert(item) { T.batch("message.upsert", { item: item }); }
+
+  // Settled standalone thinking card: exactly one "Thinking" (the summary).
+  upsert({ id: "x1", kind: "thinking", thinking: "activity text" });
+  var li = itemNode("x1");
+  if (!li) return T.fail("standalone thinking card missing");
+  if (li.querySelectorAll(".gchat-msg-kind-label").length !== 0) {
+    return T.fail("standalone thinking card must not print a kind label");
+  }
+  var summaries = li.querySelectorAll("details.gchat-thinking summary");
+  if (summaries.length !== 1) return T.fail("expected one disclosure summary, got " + summaries.length);
+  if (summaries[0].textContent !== "Thinking") {
+    return T.fail("settled thinking summary must be Thinking, got " + summaries[0].textContent);
+  }
+  var n = countOf(li.textContent || "", "Thinking");
+  if (n !== 1) return T.fail("settled thinking card prints its title " + n + " times: " + (li.textContent || ""));
+
+  // Streaming standalone thinking card: exactly one "Thinking…" and the
+  // streaming pill stays in the head.
+  upsert({ id: "x2", kind: "thinking", thinking: "live activity", streaming: true });
+  li = itemNode("x2");
+  if (!li) return T.fail("streaming thinking card missing");
+  if (li.querySelectorAll(".gchat-msg-kind-label").length !== 0) {
+    return T.fail("streaming thinking card must not print a kind label");
+  }
+  if (li.querySelectorAll(".gchat-pill").length !== 1) {
+    return T.fail("streaming thinking card must keep the streaming pill");
+  }
+  if (countOf(li.textContent || "", "Thinking") !== 1) {
+    return T.fail("streaming thinking card prints its title more than once: " + (li.textContent || ""));
+  }
+  var s2 = li.querySelector("details.gchat-thinking summary");
+  if (!s2 || s2.textContent !== "Thinking…") {
+    return T.fail("streaming thinking summary must be Thinking…, got " + (s2 && s2.textContent));
+  }
+
+  // Assistant-attached reasoning keeps its own model head label; the
+  // suppression must not spread to other kinds.
+  upsert({ id: "x3", kind: "assistant", model: "goa-test", markdown: "answer", thinking: "attached thought", turn_id: "tx3" });
+  li = itemNode("x3");
+  var labels = li.querySelectorAll(".gchat-msg-kind-label");
+  if (labels.length !== 1 || labels[0].textContent !== "goa-test") {
+    return T.fail("assistant card must keep its model kind label");
+  }
+  upsert({ id: "x4", kind: "user", markdown: "hello" });
+  labels = itemNode("x4").querySelectorAll(".gchat-msg-kind-label");
+  if (labels.length !== 1 || labels[0].textContent !== "You") {
+    return T.fail("user card must keep its You kind label");
+  }
+  return T.ok();
+`)
+}
+
+// TestThinkingCardCSSWrapsReasoningContent proves the stylesheet wraps plain
+// pre content (reasoning activity) inside its card and keeps Markdown code
+// blocks on their explicit wrap toggle.
+func TestThinkingCardCSSWrapsReasoningContent(t *testing.T) {
+	t.Parallel()
+	src, err := chatStaticAssets.ReadFile("assets/chat.css")
+	if err != nil {
+		t.Fatalf("read embedded chat.css: %v", err)
+	}
+	css := string(src)
+
+	pre := chatCSSMediaBlock(css, "\n.gchat-pre {")
+	if pre == "" {
+		t.Fatal("chat.css missing the .gchat-pre rule")
+	}
+	for _, decl := range []string{
+		"white-space: pre-wrap",
+		"overflow-wrap: anywhere",
+		"word-break: break-word",
+		"max-width: 100%",
+	} {
+		if !strings.Contains(pre, decl) {
+			t.Errorf(".gchat-pre must declare %q, got: %s", decl, pre)
+		}
+	}
+
+	reasoning := chatCSSMediaBlock(css, "\n.gchat-reasoning {")
+	if reasoning == "" {
+		t.Fatal("chat.css missing the .gchat-reasoning rule")
+	}
+	if !strings.Contains(reasoning, "min-width: 0") {
+		t.Errorf(".gchat-reasoning must allow shrinking (min-width: 0), got: %s", reasoning)
+	}
+
+	// Markdown code blocks keep their explicit unwrapped default.
+	code := chatCSSMediaBlock(css, "\n.gchat-md pre code,")
+	if code == "" {
+		t.Fatal("chat.css missing the .gchat-md pre code rule")
+	}
+	if !strings.Contains(code, "white-space: pre;") {
+		t.Errorf("Markdown code blocks must stay unwrapped (white-space: pre), got: %s", code)
+	}
+}

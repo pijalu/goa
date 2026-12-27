@@ -35,32 +35,6 @@ file:line evidence, the fix plan, the test approach and the validation step.
 
 ---
 
-## 1. Thinking card prints its title twice
-
-**Observed.** A standalone thinking card shows "Thinking" as the card header (with
-a `streaming` pill) and then "Thinking" again as the disclosure summary inside it.
-
-**Expected.** One title per card — the disclosure summary is the only
-"Thinking" / "Thinking…" label.
-
-**Review.** `kindLabelFor` maps `thinking` to "Thinking"
-(`internal/webui/assets/chat-ui.js:3755-3760`) and `renderItemHead` prints it as
-`.gchat-msg-kind-label` (`chat-ui.js:3777`), while `renderThinkingRegion` already
-renders the disclosure summary (`chat-ui.js:3413`). Assistant-attached reasoning
-does not print the kind label, so only standalone thinking items are affected.
-
-**Fix plan.** Skip the kind label for `kind === "thinking"` in `renderItemHead`
-(keep the streaming pill); the disclosure summary stays the sole title.
-
-**Tests.** Goja DOM test: a settled thinking item yields exactly one "Thinking"
-text in the card and no `.gchat-msg-kind-label`; a streaming item yields one
-"Thinking…". E2E: reasoning screenshots show a single title.
-
-**Validation.** `go test -count=1 -race -timeout 150s ./internal/webui/...` plus the
-reasoning e2e test and screenshot review.
-
----
-
 ## 2. Composer slash commands sent to the model
 
 **Observed.** Typing `/session` (or any `/…`) in the chat composer submitted a
@@ -81,33 +55,6 @@ no completion request containing the slash text, and that a plain follow-up prom
 is still submitted as a prompt.
 
 **Validation.** `go test -count=1 -tags=e2e -timeout 300s ./e2e/chatplane`.
-
----
-
-## 3. Reasoning / block content escapes its card
-
-**Observed.** Long unbroken reasoning lines render past the right border of the
-card and past the conversation column.
-
-**Expected.** Reasoning pre content wraps (or scrolls) inside the card; the
-conversation column never overflows horizontally.
-
-**Review.** The activity branch of `renderThinkingRegion` emits
-`<pre class="gchat-pre">` (`chat-ui.js:3450`). `chat.css` styles `.gchat-pre` only
-for padding/colour (`internal/webui/assets/chat.css:897`), so the user-agent
-`white-space: pre` applies with no wrap and no overflow guard. `.gchat-pre-wrap`
-exists (`chat.css:816`) but is never applied.
-
-**Fix plan.** Give `.gchat-pre` `white-space: pre-wrap; overflow-wrap: anywhere;
-word-break: break-word; max-width: 100%`, and `min-width: 0` on the reasoning
-container. Leave Markdown code blocks on their existing wrap toggle.
-
-**Tests.** Static CSS test asserting the `.gchat-pre` rule wraps; e2e: a reasoning
-item containing a 600-char unbroken token must satisfy
-`pre.scrollWidth <= pre.clientWidth` and the card's right edge stays inside the
-conversation column.
-
-**Validation.** Unit + e2e + screenshot review.
 
 ---
 

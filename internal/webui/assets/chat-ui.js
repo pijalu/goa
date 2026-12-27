@@ -3787,6 +3787,12 @@
     }
   }
 
+  // A kind label is the card's title. Kinds whose body already renders its own
+  // title (the thinking disclosure summary) must not print a second one.
+  function kindLabelSuppressed(kind) {
+    return kind === "thinking";
+  }
+
   function kindLabelFor(item) {
     switch (item.kind) {
       case "user": return "You";
@@ -3809,11 +3815,13 @@
     clearNode(li);
     var kind = item.kind || "system";
     var head = el("div", "gchat-msg-head");
-    head.appendChild(el("span", "gchat-msg-kind-label", cleanPlain(kindLabelFor(item), 120)));
+    if (!kindLabelSuppressed(kind)) {
+      head.appendChild(el("span", "gchat-msg-kind-label", cleanPlain(kindLabelFor(item), 120)));
+    }
     if (item.provider) head.appendChild(el("span", "gchat-msg-meta", cleanPlain(item.provider, 60)));
     if (kind === "user" || kind === "assistant") appendMessageTime(head, item);
     if (item.streaming) head.appendChild(el("span", "gchat-pill", "streaming"));
-    li.appendChild(head);
+    if (head.children.length > 0) li.appendChild(head);
     fillItemBody(li, item, getState());
   }
 
