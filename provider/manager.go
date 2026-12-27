@@ -48,7 +48,9 @@ type ProviderManager struct {
 	authStore *auth.Store
 
 	// selMu guards sessionSel, the SESSION-scoped provider/model selection
-	// made at runtime via /model, /provider or team switching.
+	// made at runtime via /model, /provider or team switching, and serializes
+	// Active() against applySelectionLocked's in-place ActiveProvider/ActiveModel
+	// writes on the shared cfg.
 	//
 	// Without it, the active provider/model lived ONLY inside whichever
 	// config object was current — so a hot reload (config watcher) swapped
@@ -144,6 +146,11 @@ func (pm *ProviderManager) Active() (*config.ProviderConfig, string) {
 	if pm == nil {
 		return nil, ""
 	}
+	// SetActive/SetConfig write cfg.ActiveProvider and cfg.ActiveModel in place
+	// under selMu; background readers (e.g. the quota plugin's timer resolving
+	// goa.config().activeProvider) must read them under the same lock.
+	pm.selMu.Lock()
+	defer pm.selMu.Unlock()
 	cfg := pm.cfg.Load()
 	if cfg == nil {
 		return nil, ""

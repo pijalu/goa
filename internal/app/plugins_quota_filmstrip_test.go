@@ -36,6 +36,13 @@ import (
 // Quotas tables) deterministically.
 func newQuotaFilmstripScenario(t *testing.T, extraProviders ...config.ProviderConfig) *uiScenario {
 	t.Helper()
+	return newQuotaFilmstripScenarioForActive(t, "local-llama", extraProviders...)
+}
+
+// newQuotaFilmstripScenarioForActive is newQuotaFilmstripScenario with the
+// active provider chosen BEFORE the plugin manager and plugin timers start.
+func newQuotaFilmstripScenarioForActive(t *testing.T, activeProvider string, extraProviders ...config.ProviderConfig) *uiScenario {
+	t.Helper()
 	// 100x44: the extended /quota view (Session Usage + Provider Quotas with
 	// the configured offline and Start Plan rows) must fit the viewport for
 	// the filmstrip assertions; these rows overflowed the old 30-line frame.
@@ -55,7 +62,7 @@ func newQuotaFilmstripScenario(t *testing.T, extraProviders ...config.ProviderCo
 		{ID: "local-llama", Name: "Local Llama", Provider: "lmstudio", Endpoint: "http://localhost:1234/v1"},
 	}
 	sc.app.subs.cfg.Providers = append(sc.app.subs.cfg.Providers, extraProviders...)
-	sc.app.subs.cfg.ActiveProvider = "local-llama"
+	sc.app.subs.cfg.ActiveProvider = activeProvider
 	store, err := auth.NewStore("")
 	if err != nil {
 		t.Fatalf("auth store: %v", err)
@@ -254,6 +261,128 @@ func TestQuotaPlugin_SegmentShowsCompactWhileExtendedAvailable(t *testing.T) {
 	}
 	waitFor(t, sc.engine, 3*time.Second, footerHasCompact,
 		"footer segment never showed compact quota status after cache prime")
+}
+
+func newKimiMonthlyUsagesServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/coding/v1/usages" || r.Method != http.MethodGet {
+			t.Errorf("unexpected request %s %s, want GET /coding/v1/usages", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer sk-kimi-filmstrip-test" {
+			t.Error("missing expected Bearer header on Kimi usages request")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fiveReset := time.Now().UTC().Add(4 * time.Hour).Format(time.RFC3339)
+		_, _ = w.Write([]byte(`{
+			"usage": {"limit": "100", "remaining": "100", "resetTime": "2099-01-01T00:00:00Z"},
+			"limits": [
+				{"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
+				 "detail": {"limit": "100", "used": "3", "remaining": "97", "resetTime": "` + fiveReset + `"}}
+			],
+			"usages": {
+				"limit_5h": {"used_ratio": 0.0323, "reset_time": "` + fiveReset + `"},
+				"limit_month_total": {"used_ratio": 0.209, "reset_time": "2099-01-18T00:00:00Z"},
+				"limit_month_code": {"used_ratio": 0.55, "reset_time": "2099-01-18T00:00:00Z"}
+			}
+		}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func pumpKimiQuotaUntil(t *testing.T, sc *uiScenario, cond func() bool, failMsg string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		pumpEvents(sc)
+		sc.engine.ApplySync(func() { sc.app.pushPluginSegments(sc.engine) })
+		sc.engine.ApplySync(func() {})
+		sc.engine.RenderNow()
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	frame := sc.engine.AgentFrame()
+	node := frame.FindNode("Footer")
+	footerText := "<nil>"
+	if node != nil {
+		footerText = node.Text
+	}
+	t.Fatalf("%s\nfooter=%q\n%s", failMsg, footerText, frame.Dump())
+}
+
+func kimiQuotaMonthlyRowsVisible(sc *uiScenario) bool {
+	frame := sc.engine.AgentFrame()
+	visible := strings.Join(frame.Visible, "\n")
+	kimiRows := 0
+	for _, ln := range strings.Split(visible, "\n") {
+		if strings.Contains(ln, "│ Kimi ") {
+			kimiRows++
+		}
+	}
+	return kimiRows >= 3 && strings.Contains(visible, "Monthly") &&
+		strings.Contains(visible, "code") && strings.Contains(visible, "21%") &&
+		strings.Contains(visible, "55%")
+}
+
+func kimiQuotaFooterHasMonthly(sc *uiScenario) bool {
+	frame := sc.engine.AgentFrame()
+	node := frame.FindNode("Footer")
+	return node != nil && strings.Contains(node.Text, "3%") &&
+		strings.Contains(node.Text, "21%") && strings.Contains(node.Text, "55%")
+}
+
+func assertKimiMonthlyFooter(t *testing.T, sc *uiScenario, snapText string) {
+	t.Helper()
+	frame := sc.engine.AgentFrame()
+	footer := frame.FindNode("Footer")
+	if footer == nil {
+		t.Fatal("Footer node missing")
+	}
+	if !strings.Contains(footer.Text, "3%") || !strings.Contains(footer.Text, "21%") || !strings.Contains(footer.Text, "55%") {
+		t.Fatalf("footer missing Kimi session/monthly percentages: %q", footer.Text)
+	}
+	for _, want := range []string{"Monthly", "code", "21%", "55%"} {
+		if !strings.Contains(snapText, want) {
+			t.Fatalf("filmstrip snapshot missing %q", want)
+		}
+	}
+	t.Logf("Kimi monthly TUI filmstrip transcript:\n%s\nFOOTER NODE: %s", snapText, footer.Text)
+}
+
+// TestQuotaPlugin_KimiMonthlyLimitsInTUI_Filmstrip drives the real embedded
+// provider-quota plugin (production load path, /quota slash dispatch, markdown
+// ChatViewport render, and Footer segment push) against a local 127.0.0.1
+// usages server returning Kimi's live `usages` ratio shape, and captures the
+// visible terminal frames with Filmstrip (bugs.md interactive/filmstrip rule).
+func TestQuotaPlugin_KimiMonthlyLimitsInTUI_Filmstrip(t *testing.T) {
+	usagesServer := newKimiMonthlyUsagesServer(t)
+	sc := newQuotaFilmstripScenarioForActive(t, "kimi-code", config.ProviderConfig{
+		ID: "kimi-code", Name: "Kimi Code", Provider: "kimi-code",
+		Endpoint: usagesServer.URL + "/coding/v1", APIKey: "sk-kimi-filmstrip-test",
+	})
+	subs := sc.app.subs
+	// Synchronously force-refresh through the registered plugin command so the
+	// cache is warm before the user-facing /quota slash dispatch.
+	quotaCommandOutput(t, subs, "refresh")
+
+	film := sc.filmstrip()
+	sc.engine.ApplySync(func() { sc.app.handleSlashCommand("/quota") })
+	pumpKimiQuotaUntil(t, sc, func() bool { return kimiQuotaMonthlyRowsVisible(sc) },
+		"Kimi monthly rows never reached visible /quota viewport")
+	pumpKimiQuotaUntil(t, sc, func() bool { return kimiQuotaFooterHasMonthly(sc) },
+		"Kimi monthly percentages never reached visible footer segment")
+
+	sc.engine.RenderNow()
+	snap := film.Capture("kimi-monthly-quota", sc.engine.AgentFrame(), sc.status.Text())
+	transcript := snap.Frame.Dump() + "\n" + strings.Join(snap.Frame.Visible, "\n") + "\n" + film.Render()
+	assertKimiMonthlyFooter(t, sc, transcript)
 }
 
 // compile-time guard: keeps the plugins import meaningful even if scenario
