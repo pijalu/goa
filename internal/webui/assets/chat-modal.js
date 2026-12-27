@@ -1,2 +1,2470 @@
-// Goa Native Chat modal module namespace (implemented by chat-modal.js client).
-window.GoaChat = window.GoaChat || {};
+/* Goa Native Chat — modal manager, programmatic close guard, drafts (ES2018). */
+(function () {
+  "use strict";
+
+  var G = (window.GoaChat = window.GoaChat || {});
+
+  var LOCAL_KEYS = {
+    "goa.chat.theme": true,
+    "goa.chat.sidebarCollapsed": true,
+    "goa.chat.compact": true
+  };
+  var SESSION_EXACT = {
+    "goa.chat.clientId": true,
+    "goa.chat.dismissedModals": true
+  };
+  var DRAFT_PREFIX = "goa.chat.draft.";
+  var MODAL_ID_RE = /^[0-9a-f]{16}$/;
+  var DRAFT_MAX_KEYS = 16;
+  var DRAFT_MAX_CHARS = 16384;
+  var DISMISSED_MAX = 64;
+  var SEEN_MAX = 256;
+  var QUEUE_MAX = 16;
+
+  var memLocal = Object.create(null);
+  var memSession = Object.create(null);
+  var draftOrder = [];
+  var memDraftOrder = [];
+
+  function validLocalKey(k) { return Object.prototype.hasOwnProperty.call(LOCAL_KEYS, k); }
+  function validSessionKey(k) {
+    return Object.prototype.hasOwnProperty.call(SESSION_EXACT, k) ||
+      (k.indexOf(DRAFT_PREFIX) === 0 && k.length > DRAFT_PREFIX.length);
+  }
+
+  function getStore(local) {
+    try {
+      return local ? window.localStorage : window.sessionStorage;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function getItem(local, key) {
+    if (!validLocalKey(key) && local) return null;
+    if (!local && !validSessionKey(key)) return null;
+    var store = getStore(local);
+    if (store) {
+      try {
+        var v = store.getItem(key);
+        if (v !== null && v !== undefined) {
+          if (local) memLocal[key] = String(v); else memSession[key] = String(v);
+          return String(v);
+        }
+        return null;
+      } catch (e1) { /* fall back to memory mirror */ }
+    }
+    var m = local ? memLocal : memSession;
+    return Object.prototype.hasOwnProperty.call(m, key) ? m[key] : null;
+  }
+
+  function setItem(local, key, value) {
+    if (local && !validLocalKey(key)) return false;
+    if (!local && !validSessionKey(key)) return false;
+    var v = String(value);
+    var store = getStore(local);
+    if (store) {
+      try {
+        store.setItem(key, v);
+        if (local) memLocal[key] = v; else memSession[key] = v;
+        return true;
+      } catch (e) { /* fall back to memory */ }
+    }
+    var m = local ? memLocal : memSession;
+    m[key] = v;
+    return false;
+  }
+
+  function removeItem(local, key) {
+    if (local && !validLocalKey(key)) return;
+    if (!local && !validSessionKey(key)) return;
+    if (local) delete memLocal[key]; else delete memSession[key];
+    var store = getStore(local);
+    if (!store) return;
+    try { store.removeItem(key); } catch (e) { /* ignore */ }
+  }
+
+  function sessionKeysSnapshot() {
+    var keys = [];
+    var store = getStore(false);
+    if (store) {
+      try {
+        var n = store.length || 0;
+        for (var i = 0; i < n; i++) {
+          var k = typeof store.key === "function" ? store.key(i) : null;
+          if (typeof k === "string") keys.push(k);
+        }
+        return keys;
+      } catch (e) { /* use memory keys */ }
+    }
+    for (var mk in memSession) {
+      if (Object.prototype.hasOwnProperty.call(memSession, mk)) keys.push(mk);
+    }
+    return keys;
+  }
+
+  function clearAllDrafts() {
+    draftOrder = [];
+    memDraftOrder = [];
+    var mkeys = Object.keys(memDraftMap);
+    for (var i = 0; i < mkeys.length; i++) delete memDraftMap[mkeys[i]];
+    var keys = sessionKeysSnapshot();
+    for (var j = 0; j < keys.length; j++) {
+      if (keys[j].indexOf(DRAFT_PREFIX) === 0) {
+        removeItem(false, keys[j]);
+      }
+    }
+    // Also sweep any memory-mirror draft keys that storage enumeration missed.
+    var sk = Object.keys(memSession);
+    for (var s = 0; s < sk.length; s++) {
+      if (sk[s].indexOf(DRAFT_PREFIX) === 0) delete memSession[sk[s]];
+    }
+  }
+
+  var memDraftMap = Object.create(null);
+
+  function removeFromOrder(arr, id) {
+    var i = arr.indexOf(id);
+    while (i >= 0) { arr.splice(i, 1); i = arr.indexOf(id); }
+  }
+
+  function loadDraft(requestId, sensitive) {
+    if (sensitive || !requestId || typeof requestId !== "string") return null;
+    var v = getItem(false, DRAFT_PREFIX + requestId);
+    if (v === null && Object.prototype.hasOwnProperty.call(memDraftMap, requestId)) {
+      v = memDraftMap[requestId];
+    }
+    if (v !== null) {
+      removeFromOrder(draftOrder, requestId);
+      draftOrder.push(requestId);
+      if (draftOrder.length > DRAFT_MAX_KEYS) {
+        var evicted = draftOrder.shift();
+        if (evicted !== requestId) {
+          delete memDraftMap[evicted];
+          removeItem(false, DRAFT_PREFIX + evicted);
+        }
+      }
+    }
+    return v;
+  }
+
+  function saveDraft(requestId, value, sensitive) {
+    if (sensitive || !requestId || typeof requestId !== "string") return false;
+    if (typeof value !== "string" || value.length > DRAFT_MAX_CHARS) return false;
+    removeFromOrder(draftOrder, requestId);
+    draftOrder.push(requestId);
+    while (draftOrder.length > DRAFT_MAX_KEYS) {
+      var oldest = draftOrder.shift();
+      if (oldest !== requestId) {
+        delete memDraftMap[oldest];
+        removeItem(false, DRAFT_PREFIX + oldest);
+      }
+    }
+    memDraftMap[requestId] = value;
+    // Bound memory fallback mirror by the same FIFO list.
+    removeFromOrder(memDraftOrder, requestId);
+    memDraftOrder.push(requestId);
+    while (memDraftOrder.length > DRAFT_MAX_KEYS) {
+      var mOld = memDraftOrder.shift();
+      if (mOld !== requestId) delete memDraftMap[mOld];
+    }
+    return setItem(false, DRAFT_PREFIX + requestId, value);
+  }
+
+  function clearDraft(requestId, sensitive) {
+    if (!requestId) return;
+    removeFromOrder(draftOrder, requestId);
+    removeFromOrder(memDraftOrder, requestId);
+    delete memDraftMap[requestId];
+    removeItem(false, DRAFT_PREFIX + requestId);
+    if (sensitive) removeItem(false, DRAFT_PREFIX + requestId);
+  }
+
+  function sanitizeModalIDs(arr, cap) {
+    var out = [];
+    if (Array.isArray(arr)) {
+      for (var i = 0; i < arr.length; i++) {
+        var v = arr[i];
+        if (typeof v === "string" && MODAL_ID_RE.test(v) && out.indexOf(v) < 0) out.push(v);
+      }
+    }
+    if (out.length > cap) out = out.slice(out.length - cap);
+    return out;
+  }
+
+  function loadDismissedModals() {
+    var raw = getItem(false, "goa.chat.dismissedModals");
+    if (!raw) return [];
+    try {
+      var parsed = JSON.parse(raw);
+      return sanitizeModalIDs(parsed, DISMISSED_MAX);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function persistDismissedModals(list) {
+    var clean = sanitizeModalIDs(list, DISMISSED_MAX);
+    setItem(false, "goa.chat.dismissedModals", JSON.stringify(clean));
+    return clean;
+  }
+
+  G.storage = {
+    getLocal: function (k) { return getItem(true, k); },
+    setLocal: function (k, v) { return setItem(true, k, v); },
+    removeLocal: function (k) { removeItem(true, k); },
+    getSession: function (k) { return getItem(false, k); },
+    setSession: function (k, v) { return setItem(false, k, v); },
+    removeSession: function (k) { removeItem(false, k); },
+    loadDraft: loadDraft,
+    saveDraft: saveDraft,
+    clearDraft: clearDraft,
+    clearAllDrafts: clearAllDrafts,
+    loadDismissedModals: loadDismissedModals,
+    persistDismissedModals: persistDismissedModals,
+    sanitizeModalIDs: sanitizeModalIDs
+  };
+
+  // Programmatic close guard: WeakSet by default, bounded array (<=64) fallback.
+  function createProgrammaticCloseGuard(forceFallback) {
+    var useWeakSet = !forceFallback && typeof WeakSet === "function";
+    var ws = useWeakSet ? new WeakSet() : null;
+    var arr = [];
+    return {
+      mode: useWeakSet ? "weakset" : "array",
+      add: function (dlg) {
+        if (!dlg) return;
+        if (ws) { ws.add(dlg); return; }
+        if (arr.indexOf(dlg) < 0) {
+          arr.push(dlg);
+          while (arr.length > 64) arr.shift();
+        }
+      },
+      has: function (dlg) {
+        if (!dlg) return false;
+        return ws ? ws.has(dlg) : arr.indexOf(dlg) >= 0;
+      },
+      delete: function (dlg) {
+        if (!dlg) return;
+        if (ws) { ws.delete(dlg); return; }
+        var i = arr.indexOf(dlg);
+        if (i >= 0) arr.splice(i, 1);
+      },
+      remove: function (dlg) {
+        if (!dlg) return;
+        if (ws) { ws.delete(dlg); return; }
+        var i = arr.indexOf(dlg);
+        if (i >= 0) arr.splice(i, 1);
+      },
+      size: function () { return ws ? -1 : arr.length; }
+    };
+  }
+
+  var activeGuard = createProgrammaticCloseGuard(false);
+
+  // Module state.
+  var ctxRef = null;
+  var openRecords = [];
+  var recSeq = 1;
+  var minimizedRequests = Object.create(null);
+  var pendingInteractionByActionId = Object.create(null); // actionId -> requestId
+  var savedDraftBeforePrompt = Object.create(null); // request_id -> string draft
+  var locallyClosedBroker = Object.create(null); // requestId -> version closed locally while awaiting server resolve
+  var locallyCancelledComposer = Object.create(null); // requestId -> version cancelled locally while awaiting resolve
+
+  var M = {
+    programmaticClose: activeGuard,
+    activeComposerPromptRequestID: null,
+    pendingInteractionByActionId: pendingInteractionByActionId,
+    createProgrammaticCloseGuard: createProgrammaticCloseGuard,
+    setProgrammaticGuardForTest: function (forceFallback) {
+      activeGuard = createProgrammaticCloseGuard(forceFallback);
+      M.programmaticClose = activeGuard;
+      return activeGuard;
+    },
+    isProgrammaticClose: function (dlg) { return activeGuard.has(dlg); }
+  };
+  G.modal = M;
+
+  function doc() { return window.document; }
+
+  function el(tag, className, text) {
+    var n = doc().createElement(tag);
+    if (className) n.setAttribute("class", className);
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+
+  function btn(text, className, label) {
+    var b = el("button", className || "gchat-btn", text);
+    b.setAttribute("type", "button");
+    if (label) b.setAttribute("aria-label", label);
+    return b;
+  }
+
+  function clearNode(n) {
+    if (!n) return;
+    if (typeof n.replaceChildren === "function") n.replaceChildren();
+    else { while (n.firstChild) n.removeChild(n.firstChild); }
+  }
+
+  function cleanPlain(s, maxLen) {
+    if (G.md && G.md.cleanPlain) return G.md.cleanPlain(s, maxLen);
+    return String(s === null || s === undefined ? "" : s).slice(0, maxLen || 100000);
+  }
+
+  function isReadOnlyState(s) {
+    if (!s) return true;
+    return !!(s.serverReadOnly || s.connReadOnly || s.role !== "driver" || (s.status && s.status.read_only));
+  }
+
+  function readOnlyReason(s) {
+    if (!s) return "This connection is read-only";
+    if (s.serverReadOnly || (s.status && s.status.read_only)) {
+      var base = "Server is read-only";
+      if (s.status && s.status.read_only_reason) base += ": " + cleanPlain(s.status.read_only_reason, 200);
+      return base;
+    }
+    if (s.role !== "driver") return "Viewer mode — a driver tab is controlling this session";
+    return "This connection is read-only";
+  }
+
+  function scopeVisible(iv, clientId) {
+    if (!iv) return false;
+    if (iv.scope === "session") return true;
+    if (iv.scope === "client") return !!iv.origin_client_id && iv.origin_client_id === clientId;
+    return false;
+  }
+
+  function containsNode(ancestor, node) {
+    var cur = node;
+    while (cur) {
+      if (cur === ancestor) return true;
+      cur = cur.parentNode || null;
+    }
+    return false;
+  }
+
+  function getState() {
+    return (ctxRef && ctxRef.getState) ? ctxRef.getState() : (G._activeState || null);
+  }
+
+  function getCtx(c) { return c || ctxRef; }
+
+  function walkElements(node, fn) {
+    if (!node) return;
+    var kids = node.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      fn(kids[i]);
+      walkElements(kids[i], fn);
+    }
+  }
+
+  function clearSensitiveInTree(rootNode) {
+    walkElements(rootNode, function (n) {
+      var tag = (n.tagName || "").toUpperCase();
+      if (tag !== "INPUT" && tag !== "TEXTAREA") return;
+      var type = n.getAttribute ? n.getAttribute("type") : "";
+      var sens = (n.getAttribute && n.getAttribute("data-sensitive")) === "true";
+      if (type === "password" || sens || n.__gchatSensitive) {
+        n.value = "";
+        if (n.type === "password") n.__gchatPrevDraft = "";
+      }
+    });
+  }
+
+  function focusablesIn(rootNode) {
+    var out = [];
+    if (!rootNode || typeof rootNode.querySelectorAll !== "function") return out;
+    var list = rootNode.querySelectorAll("button,input,textarea,select,a,[tabindex]");
+    for (var i = 0; i < list.length; i++) {
+      var n = list[i];
+      if (n.disabled) continue;
+      if (n.hidden) continue;
+      if (n.getAttribute && n.getAttribute("tabindex") === "-1") continue;
+      out.push(n);
+    }
+    return out;
+  }
+
+  function trapFocus(rec, ev) {
+    if (!rec || !rec.dlg) return false;
+    var f = focusablesIn(rec.dlg);
+    if (!f.length) {
+      ev.preventDefault();
+      return true;
+    }
+    var active = doc().activeElement;
+    var first = f[0], last = f[f.length - 1];
+    if (ev.shiftKey) {
+      if (active === first || !containsNode(rec.dlg, active)) {
+        ev.preventDefault();
+        last.focus();
+        return true;
+      }
+    } else if (active === last || !containsNode(rec.dlg, active)) {
+      ev.preventDefault();
+      first.focus();
+      return true;
+    }
+    return false;
+  }
+
+  function restoreFocus(rec) {
+    var target = rec && rec.opener;
+    if (target && target !== doc().body && target.disabled !== true) {
+      var attached = !("parentNode" in target) || target.parentNode || target === doc().activeElement;
+      if (attached) {
+        try { target.focus(); return; } catch (e) { /* fallback */ }
+      }
+    }
+    var input = doc().getElementById("gchat-input");
+    if (input && typeof input.focus === "function") {
+      try { input.focus(); } catch (e2) { /* ignore */ }
+    }
+  }
+
+  function removeRecordFromArrays(rec) {
+    var i = openRecords.indexOf(rec);
+    if (i >= 0) openRecords.splice(i, 1);
+  }
+
+  function setInlineError(rec, message) {
+    if (!rec) return;
+    if (!rec.errorEl || !rec.errorEl.parentNode) {
+      // Re-create error paragraph inside body container.
+      var host = rec.bodyEl || rec.dlg;
+      if (host) {
+        rec.errorEl = el("p", "gchat-modal-error");
+        rec.errorEl.setAttribute("role", "alert");
+        host.appendChild(rec.errorEl);
+      }
+    }
+    if (rec.errorEl) rec.errorEl.textContent = message || "";
+  }
+
+  function recordDismissedForViewModal(rec) {
+    if (!rec || rec.isLocal || !rec.isViewModal) return;
+    if (!rec.userDismissed) return;
+    var mid = rec.modalId;
+    if (typeof mid !== "string" || !MODAL_ID_RE.test(mid)) return;
+    var st = getState();
+    var cur = st && Array.isArray(st.dismissedModals) ? st.dismissedModals : loadDismissedModals();
+    var next = sanitizeModalIDs(cur.concat([mid]), DISMISSED_MAX);
+    persistDismissedModals(next);
+    if (ctxRef && typeof ctxRef.setDismissedModals === "function") {
+      ctxRef.setDismissedModals(next);
+    } else if (st) {
+      st.dismissedModals = next;
+    }
+  }
+
+  function handleDialogClosed(rec) {
+    if (!rec || rec.closedHandled) return;
+    rec.closedHandled = true;
+    removeRecordFromArrays(rec);
+
+    clearSensitiveInTree(rec.dlg);
+    if (rec.entry && rec.entry.sensitive) {
+      delete savedDraftBeforePrompt[rec.entry.request_id];
+    }
+    // Clean non-sensitive draft when prompt is resolved/closed (not minimized).
+    if (rec.isBroker && rec.requestId && ctxRef && ctxRef.getState) {
+      var stNow = ctxRef.getState();
+      var stillPending = stNow && stNow.pendingInteractions && stNow.pendingInteractions.has(rec.requestId);
+      if (!stillPending) {
+        clearDraft(rec.requestId, rec.entry ? !!rec.entry.sensitive : false);
+        delete minimizedRequests[rec.requestId];
+      }
+    }
+
+    recordDismissedForViewModal(rec);
+
+    if (rec.dlg && rec.dlg.parentNode) {
+      rec.dlg.parentNode.removeChild(rec.dlg);
+    }
+    if (typeof rec.onClosed === "function") {
+      var cb = rec.onClosed;
+      rec.onClosed = null;
+      try { cb(); } catch (e) { /* user close hook never breaks client */ }
+    }
+    if (!rec.suppressFocusRestore) restoreFocus(rec);
+    if (ctxRef && typeof ctxRef.requestRender === "function" && !ctxRef.inRender) {
+      ctxRef.requestRender();
+    }
+  }
+
+  function wireDialog(rec) {
+    var dlg = rec.dlg;
+    var c = getCtx();
+
+    dlg.addEventListener("cancel", function (ev) {
+      if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+      // Programmatic close never fires cancel in browsers; guard defensively anyway.
+      if (activeGuard.has(dlg)) return;
+      M.requestClose(c, rec, "cancel_event");
+    });
+
+    dlg.addEventListener("close", function () {
+      // Consume guard synchronously inside close listener — never in a microtask.
+      var wasProgrammatic = activeGuard.has(dlg);
+      if (wasProgrammatic) activeGuard.delete(dlg);
+      rec.lastCloseWasProgrammatic = wasProgrammatic;
+      handleDialogClosed(rec);
+    });
+
+    dlg.addEventListener("keydown", function (ev) {
+      if (!rec.dlg.open && rec.dlg.open !== undefined) return;
+      if (ev.key === "Tab") {
+        ev.__gchatModalHandled = true;
+        trapFocus(rec, ev);
+        return;
+      }
+      if (ev.key === "Enter" && ev.ctrlKey && rec.kind === "prompt") {
+        ev.__gchatModalHandled = true;
+        ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
+        submitPromptModal(c, rec);
+        return;
+      }
+      handleModalLocalKeydown(c, rec, ev);
+      if (ev.defaultPrevented) ev.__gchatModalHandled = true;
+    });
+
+    // View-only modals close on backdrop click (ev.target === dlg).
+    dlg.addEventListener("click", function (ev) {
+      if (rec.isViewModal && !rec.isLocal && ev && ev.target === dlg) {
+        M.requestClose(c, rec, "backdrop");
+      }
+    });
+  }
+
+  function createDialogShell(rec, titleText, showCloseX) {
+    var dlg = el("dialog", "gchat-modal");
+    dlg.setAttribute("aria-labelledby", "gchat-mtitle-" + rec.id);
+    rec.dlg = dlg;
+
+    var head = el("div", "gchat-modal-head");
+    var h = el("h2", "gchat-modal-title", titleText || "Goa Chat");
+    h.setAttribute("id", "gchat-mtitle-" + rec.id);
+    head.appendChild(h);
+    if (showCloseX) {
+      var x = btn("×", "gchat-icon-btn", "Close dialog");
+      x.addEventListener("click", function () { M.requestClose(getCtx(), rec, "button"); });
+      head.appendChild(x);
+      rec.closeXBtn = x;
+    }
+
+    var body = el("div", "gchat-modal-body");
+    var foot = el("div", "gchat-modal-foot");
+    rec.bodyEl = body;
+    rec.footEl = foot;
+
+    dlg.appendChild(head);
+    dlg.appendChild(body);
+    dlg.appendChild(foot);
+
+    var root = doc().getElementById("gchat-modal-root") || doc().body;
+    root.appendChild(dlg);
+    openRecords.push(rec);
+    wireDialog(rec);
+    return dlg;
+  }
+
+  function showDialog(rec, focusTarget) {
+    if (rec.dlg.open) return;
+    if (typeof rec.dlg.showModal === "function") rec.dlg.showModal();
+    var target = focusTarget || null;
+    if (!target) {
+      var f = focusablesIn(rec.dlg);
+      target = f.length ? f[0] : rec.dlg;
+    }
+    if (target && typeof target.focus === "function") {
+      try { target.focus(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  M.closeDialogProgrammatic = function (dlgOrRec, opts) {
+    var rec = dlgOrRec && dlgOrRec.dlg ? dlgOrRec : findRecByDialog(dlgOrRec);
+    var dlg = rec ? rec.dlg : dlgOrRec;
+    if (!dlg) return;
+    var userDismissed = !!(opts && opts.userDismissed);
+    if (rec) {
+      rec.userDismissed = userDismissed;
+    } else {
+      // Standalone dialog without manager record: still guard and close cleanly.
+      clearSensitiveInTree(dlg);
+      activeGuard.add(dlg);
+      if (dlg.open === false || typeof dlg.close !== "function") {
+        activeGuard.delete(dlg);
+        return;
+      }
+      try { dlg.close(); } catch (e) {
+        activeGuard.delete(dlg);
+      }
+      return;
+    }
+
+    if (rec.closedHandled) return;
+    clearSensitiveInTree(dlg);
+    activeGuard.add(dlg);
+    if (dlg.open === false || typeof dlg.close !== "function") {
+      // No close event will fire: clean up directly.
+      activeGuard.delete(dlg);
+      handleDialogClosed(rec);
+      return;
+    }
+    try {
+      dlg.close();
+    } catch (e2) {
+      activeGuard.delete(dlg);
+      handleDialogClosed(rec);
+    }
+  };
+  M.closeProgrammatic = M.closeDialogProgrammatic;
+
+  function findRecByDialog(dlg) {
+    if (!dlg) return null;
+    for (var i = 0; i < openRecords.length; i++) {
+      if (openRecords[i].dlg === dlg) return openRecords[i];
+    }
+    return null;
+  }
+
+  M.topOpenRecord = function () {
+    for (var i = openRecords.length - 1; i >= 0; i--) {
+      var r = openRecords[i];
+      if (!r.closedHandled && r.dlg && r.dlg.open !== false) return r;
+    }
+    return null;
+  };
+  M.topOpenDialog = function () {
+    var r = M.topOpenRecord();
+    return r ? r.dlg : null;
+  };
+  M.openDialogCount = function () {
+    var n = 0;
+    for (var i = 0; i < openRecords.length; i++) {
+      if (!openRecords[i].closedHandled && openRecords[i].dlg && openRecords[i].dlg.open !== false) n++;
+    }
+    return n;
+  };
+  M._openRecords = openRecords;
+
+  function applyControlDisabled(node, disabled, reason) {
+    if (!node) return;
+    node.disabled = !!disabled;
+    if (disabled) {
+      node.setAttribute("aria-disabled", "true");
+      if (reason) node.setAttribute("title", reason);
+    } else {
+      node.removeAttribute("aria-disabled");
+      if (reason === undefined) node.removeAttribute("title");
+    }
+  }
+
+  function applyPendingLock(rec, locked) {
+    if (!rec || !rec.dlg) return;
+    var ro = isReadOnlyState(getState());
+    var reason = ro ? readOnlyReason(getState()) : "";
+    walkElements(rec.dlg, function (n) {
+      var tag = (n.tagName || "").toUpperCase();
+      if (tag !== "BUTTON" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") return;
+      if (n.getAttribute && n.getAttribute("data-always-enabled") === "true") return;
+      if (locked || ro) {
+        applyControlDisabled(n, true, reason || (locked ? "Action in progress" : undefined));
+      } else if (n.hasAttribute && n.hasAttribute("data-opt-disabled")) {
+        applyControlDisabled(n, true);
+      } else {
+        applyControlDisabled(n, false);
+        if (n.removeAttribute) n.removeAttribute("title");
+      }
+    });
+  }
+
+  function optionDisabledOpt(opt) { return !!(opt && opt.disabled); }
+
+  function registerPending(rec, actionId, actionName) {
+    rec.pendingAction = { actionId: actionId, requestId: rec.requestId, action: actionName };
+    if (actionId) {
+      pendingInteractionByActionId[actionId] = rec.requestId;
+      rec.pendingActionIds = rec.pendingActionIds || [];
+      rec.pendingActionIds.push(actionId);
+    }
+    applyPendingLock(rec, true);
+  }
+
+  function clearPendingForAction(actionId) {
+    delete pendingInteractionByActionId[actionId];
+  }
+
+  function clearAllPendingOnRec(rec) {
+    if (rec.pendingActionIds) {
+      for (var i = 0; i < rec.pendingActionIds.length; i++) {
+        clearPendingForAction(rec.pendingActionIds[i]);
+      }
+    }
+    rec.pendingActionIds = [];
+    rec.pendingAction = null;
+    rec.cancelRequested = false;
+  }
+
+  M.respondToInteraction = function (c, requestId, bodyFields, opts) {
+    c = getCtx(c);
+    var st = getState();
+    var iv = st && st.pendingInteractions ? st.pendingInteractions.get(requestId) : null;
+    var rec = findRecByRequest(requestId);
+    if (!iv && rec) iv = rec.entry;
+    if (!iv) return null;
+    if (rec && rec.pendingAction && !(opts && opts.force)) return null;
+    if (isReadOnlyState(st)) {
+      if (c && c.addToast) c.addToast("info", readOnlyReason(st), false);
+      return null;
+    }
+
+    var body = { request_id: requestId };
+    if (iv.version > 0) body.expected_version = iv.version;
+    var keys = Object.keys(bodyFields || {});
+    for (var i = 0; i < keys.length; i++) body[keys[i]] = bodyFields[keys[i]];
+
+    var actionId = c && c.sendAction ? c.sendAction("interaction.respond", body, opts || {}) : null;
+    if (rec) {
+      if (actionId) {
+        registerPending(rec, actionId, bodyFields.action);
+        // Lock other open broker forms while a pending response is in flight? Only own modal.
+      } else {
+        rec.pendingAction = null;
+        applyPendingLock(rec, false);
+      }
+    }
+    return actionId;
+  };
+
+  function findRecByRequest(requestId) {
+    for (var i = 0; i < openRecords.length; i++) {
+      if (openRecords[i].requestId === requestId && !openRecords[i].closedHandled) {
+        return openRecords[i];
+      }
+    }
+    return null;
+  }
+
+  M.findRecByRequest = findRecByRequest;
+
+  function renderBodyContent(container, iv) {
+    clearNode(container);
+    var fmt = iv.body_format || (iv.kind === "pager" || iv.kind === "pty" ? "pre" : "markdown");
+    var text = iv.body || "";
+    if (fmt === "markdown" && G.md) {
+      container.appendChild(G.md.renderMarkdown(text, doc()));
+    } else {
+      container.appendChild(el("pre", "gchat-pre", text));
+    }
+  }
+
+  function selectorMatches(opt, query) {
+    var q = (query || "").toLowerCase();
+    if (!q) return true;
+    if (opt.search_label) return String(opt.search_label).toLowerCase().indexOf(q) >= 0;
+    var label = String(opt.label || "").toLowerCase();
+    var desc = String(opt.description || "").toLowerCase();
+    return label.indexOf(q) >= 0 || desc.indexOf(q) >= 0;
+  }
+
+  M.selectorMatches = selectorMatches;
+
+  function filteredOptions(rec) {
+    var opts = (rec.entry && Array.isArray(rec.entry.options)) ? rec.entry.options : [];
+    var out = [];
+    for (var i = 0; i < opts.length; i++) {
+      if (selectorMatches(opts[i], rec.filter)) out.push(opts[i]);
+    }
+    return out;
+  }
+
+  M.filteredOptions = filteredOptions;
+
+  function renderSelectorOptions(rec, preserveHighlight) {
+    var entry = rec.entry || {};
+    var opts = filteredOptions(rec);
+    var list = rec.optionListEl;
+    if (!list) return;
+    if (preserveHighlight) {
+      if (rec.highlight >= opts.length) rec.highlight = Math.max(0, opts.length - 1);
+      if (rec.highlight < 0) rec.highlight = 0;
+    } else {
+      rec.highlight = 0;
+      if (entry.current) {
+        for (var k = 0; k < opts.length; k++) {
+          if (opts[k].value === entry.current) { rec.highlight = k; break; }
+        }
+      }
+    }
+    clearNode(list);
+    for (var i = 0; i < opts.length; i++) {
+      (function (opt, idx) {
+        var row = el("div", "gchat-option-row" + (idx === rec.highlight ? " is-active" : ""));
+        row.setAttribute("role", "option");
+        row.setAttribute("id", "gchat-mopt-" + idx);
+        row.setAttribute("aria-selected", idx === rec.highlight ? "true" : "false");
+        if (opt.disabled) {
+          row.setAttribute("aria-disabled", "true");
+          row.setAttribute("data-opt-disabled", "1");
+        }
+        var mainBtn = btn(opt.label || opt.value, "gchat-option-main");
+        mainBtn.setAttribute("data-option-value", opt.value);
+        mainBtn.disabled = !!opt.disabled;
+        if (opt.checked || opt.value === entry.current) mainBtn.setAttribute("data-checked", "true");
+        var labelSpan = el("span", "gchat-option-label", opt.label || opt.value);
+        mainBtn.appendChild(labelSpan);
+        var descText = opt.description || opt.compact_description || "";
+        if (descText) {
+          mainBtn.appendChild(el("span", "gchat-option-desc", descText));
+        }
+        mainBtn.addEventListener("click", function () {
+          selectOptionRow(getCtx(), rec, opt);
+        });
+        row.appendChild(mainBtn);
+
+        var actions = el("div", "gchat-option-actions");
+        if (entry.can_reorder) {
+          var upB = btn("↑", "gchat-btn", "Move up " + (opt.label || opt.value));
+          upB.disabled = !!opt.disabled;
+          upB.addEventListener("click", function (ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            respondWithLock(getCtx(), rec, { action: "move_up", value: opt.value });
+          });
+          var downB = btn("↓", "gchat-btn", "Move down " + (opt.label || opt.value));
+          downB.disabled = !!opt.disabled;
+          downB.addEventListener("click", function (ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            respondWithLock(getCtx(), rec, { action: "move_down", value: opt.value });
+          });
+          actions.appendChild(upB);
+          actions.appendChild(downB);
+        }
+        if (opt.can_edit) {
+          var editB = btn("Edit", "gchat-btn", "Edit " + (opt.label || opt.value));
+          editB.disabled = !!opt.disabled;
+          editB.addEventListener("click", function (ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            respondWithLock(getCtx(), rec, { action: "edit", value: opt.value });
+          });
+          actions.appendChild(editB);
+        }
+        if (opt.can_delete) {
+          var delB = btn("Delete", "gchat-btn gchat-btn-danger", "Delete " + (opt.label || opt.value));
+          delB.disabled = !!opt.disabled;
+          delB.addEventListener("click", function (ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            // Disable immediately on click until server update/resolve (§7.2).
+            delB.disabled = true;
+            delB.setAttribute("aria-disabled", "true");
+            var aid = respondWithLock(getCtx(), rec, { action: "delete", value: opt.value });
+            if (!aid) delB.disabled = false;
+          });
+          actions.appendChild(delB);
+        }
+        if (actions.children.length) row.appendChild(actions);
+        list.appendChild(row);
+      })(opts[i], i);
+    }
+    if (rec.filterInput && rec.filterInput.getAttribute) {
+      if (opts.length) rec.filterInput.setAttribute("aria-activedescendant", "gchat-mopt-" + rec.highlight);
+      else rec.filterInput.removeAttribute("aria-activedescendant");
+    }
+  }
+
+  function selectOptionRow(c, rec, opt) {
+    if (!opt || opt.disabled || entryLoading(rec)) return;
+    var entry = rec.entry || {};
+    if (entry.sticky && !opt.close_on_select) {
+      respondWithLock(c, rec, { action: "toggle", value: opt.value });
+    } else {
+      respondWithLock(c, rec, { action: "select", value: opt.value });
+    }
+  }
+
+  function entryLoading(rec) {
+    return !!(rec.entry && rec.entry.loading);
+  }
+
+  function respondWithLock(c, rec, bodyFields) {
+    if (!rec) return null;
+    var st = getState();
+    if (isReadOnlyState(st)) {
+      if (c && c.addToast) c.addToast("info", readOnlyReason(st), false);
+      return null;
+    }
+    return M.respondToInteraction(c, rec.requestId, bodyFields);
+  }
+
+  function buildSelectorModal(rec) {
+    var entry = rec.entry;
+    var meta = el("p", "gchat-modal-meta",
+      ((entry.options || []).length) + " options" + (entry.current ? " · current: " + entry.current : ""));
+    rec.bodyEl.appendChild(meta);
+
+    var filterInput = el("input", "gchat-field");
+    filterInput.setAttribute("type", "search");
+    filterInput.setAttribute("aria-label", "Filter options");
+    filterInput.setAttribute("placeholder", "Search…");
+    filterInput.setAttribute("autocomplete", "off");
+    filterInput.setAttribute("role", "combobox");
+    filterInput.setAttribute("aria-expanded", "true");
+    filterInput.value = rec.filter || "";
+    rec.filterInput = filterInput;
+
+    var list = el("div", "gchat-option-list");
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", "Options");
+    rec.optionListEl = list;
+
+    filterInput.addEventListener("input", function () {
+      rec.filter = filterInput.value || "";
+      renderSelectorOptions(rec, true);
+    });
+
+    rec.bodyEl.appendChild(filterInput);
+    rec.bodyEl.appendChild(list);
+
+    // Toolbar: Add / Done / Close.
+    var tools = el("div", "gchat-modal-tools");
+    if (entry.can_add) {
+      var addB = btn("+ Add", "gchat-btn", "Add item");
+      addB.disabled = entryLoading(rec);
+      addB.addEventListener("click", function () {
+        respondWithLock(getCtx(), rec, { action: "add" });
+      });
+      tools.appendChild(addB);
+    }
+    var hasDone = false;
+    var opts = entry.options || [];
+    for (var i = 0; i < opts.length; i++) {
+      if (opts[i].value === "__done__") hasDone = true;
+    }
+    if (hasDone) {
+      var doneB = btn("Done", "gchat-btn gchat-btn-primary", "Done");
+      doneB.addEventListener("click", function () {
+        respondWithLock(getCtx(), rec, { action: "done" });
+      });
+      tools.appendChild(doneB);
+    }
+    rec.bodyEl.appendChild(tools);
+
+    renderSelectorOptions(rec, false);
+
+    var minB = btn("Minimize", "gchat-btn", "Minimize to dock");
+    minB.addEventListener("click", function () { M.minimizeToDock(getCtx(), rec); });
+    rec.footEl.appendChild(minB);
+    if (entry.allow_cancel !== false) {
+      var cancelB = btn(entry.sticky ? "Close" : "Cancel", "gchat-btn", "Cancel prompt");
+      cancelB.addEventListener("click", function () { M.requestClose(getCtx(), rec, "button"); });
+      rec.footEl.appendChild(cancelB);
+    }
+    var selB = btn(entry.sticky ? "Select" : "Select highlighted", "gchat-btn gchat-btn-primary", "Select highlighted");
+    selB.addEventListener("click", function () {
+      var optsNow = filteredOptions(rec);
+      var chosen = optsNow[rec.highlight];
+      if (chosen) selectOptionRow(getCtx(), rec, chosen);
+    });
+    rec.footEl.appendChild(selB);
+    showDialog(rec, filterInput);
+  }
+
+  function buildConfirmModal(rec) {
+    var entry = rec.entry;
+    var bodyWrap = el("div", "gchat-modal-content");
+    renderBodyContent(bodyWrap, entry);
+    rec.bodyEl.appendChild(bodyWrap);
+    rec.formBodyEl = bodyWrap;
+
+    if (!entry.allow_cancel) {
+      rec.bodyEl.appendChild(el("p", "gchat-modal-hint", "This decision is required to continue."));
+    }
+
+    var opts = entry.options || [];
+    for (var i = 0; i < opts.length; i++) {
+      (function (opt) {
+        var b = btn(opt.label || opt.value, "gchat-btn" + (i === 0 ? " gchat-btn-primary" : ""));
+        b.setAttribute("data-option-id", opt.value);
+        b.disabled = !!opt.disabled;
+        b.addEventListener("click", function () {
+          respondWithLock(getCtx(), rec, { action: "confirm", value: opt.value });
+        });
+        rec.footEl.appendChild(b);
+      })(opts[i]);
+    }
+    if (entry.allow_cancel) {
+      var c = btn("Cancel", "gchat-btn", "Cancel");
+      c.addEventListener("click", function () { M.requestClose(getCtx(), rec, "button"); });
+      rec.footEl.appendChild(c);
+    }
+    showDialog(rec);
+  }
+
+  function buildConfirmMultiModal(rec) {
+    var entry = rec.entry;
+    var bodyWrap = el("div", "gchat-modal-content");
+    renderBodyContent(bodyWrap, entry);
+    rec.bodyEl.appendChild(bodyWrap);
+
+    var togglesWrap = el("div", "gchat-toggles");
+    var toggles = entry.toggles || [];
+    rec.toggleInputs = [];
+    for (var i = 0; i < toggles.length; i++) {
+      (function (opt) {
+        var lbl = el("label", "gchat-toggle-row");
+        var cb = el("input");
+        cb.setAttribute("type", "checkbox");
+        cb.checked = !!opt.checked;
+        cb.value = opt.value;
+        if (opt.disabled) cb.disabled = true;
+        cb.setAttribute("data-toggle-value", opt.value);
+        lbl.appendChild(cb);
+        lbl.appendChild(el("span", "", opt.label || opt.value));
+        togglesWrap.appendChild(lbl);
+        rec.toggleInputs.push(cb);
+      })(toggles[i]);
+    }
+    rec.bodyEl.appendChild(togglesWrap);
+
+    if (!entry.allow_cancel) {
+      rec.bodyEl.appendChild(el("p", "gchat-modal-hint", "This decision is required to continue."));
+    }
+
+    var actions = entry.actions || [];
+    for (var j = 0; j < actions.length; j++) {
+      (function (opt) {
+        var b = btn(opt.label || opt.value, "gchat-btn" + (j === 0 ? " gchat-btn-primary" : ""));
+        b.setAttribute("data-action-id", opt.value);
+        b.addEventListener("click", function () {
+          var selected = [];
+          var tArr = rec.entry.toggles || [];
+          // Display order comes from server toggles array.
+          for (var k = 0; k < tArr.length; k++) {
+            var cb = rec.toggleInputs[k];
+            if (cb && cb.checked && tArr[k].value) selected.push(tArr[k].value);
+          }
+          respondWithLock(getCtx(), rec, {
+            action: "confirm_multi",
+            action_id: opt.value,
+            selected_ids: selected
+          });
+        });
+        rec.footEl.appendChild(b);
+      })(actions[j]);
+    }
+    if (entry.allow_cancel) {
+      var cancelB = btn("Cancel", "gchat-btn", "Cancel");
+      cancelB.addEventListener("click", function () { M.requestClose(getCtx(), rec, "button"); });
+      rec.footEl.appendChild(cancelB);
+    }
+    showDialog(rec);
+  }
+
+  function submitPromptModal(c, rec) {
+    var entry = rec.entry;
+    if (!entry || entry.kind !== "prompt") return;
+    var field = rec.fieldEl;
+    if (!field) return;
+    var text = field.value || "";
+    if (entry.required && text === "") {
+      setInlineError(rec, "This field is required.");
+      return;
+    }
+    if (text.length > 65536) {
+      setInlineError(rec, "Answer exceeds the 64 KiB limit.");
+      return;
+    }
+    setInlineError(rec, "");
+    respondWithLock(c, rec, { action: "submit_text", text: text });
+  }
+
+  function buildPromptModal(rec) {
+    var entry = rec.entry;
+    var form = el("form", "gchat-prompt-form");
+    form.setAttribute("novalidate", "");
+    rec.formEl = form;
+
+    var label = el("label", "", entry.title || "Input requested");
+    label.setAttribute("for", "gchat-prompt-field");
+    form.appendChild(label);
+
+    var initial = entry.initial_text || "";
+    if (!entry.sensitive) {
+      var d = loadDraft(entry.request_id, false);
+      if (d !== null) initial = d;
+    }
+    var multiline = !!entry.multiline || initial.indexOf("\n") >= 0;
+    var field;
+    if (multiline) {
+      field = el("textarea", "gchat-field");
+      field.setAttribute("rows", "6");
+    } else {
+      field = el("input", "gchat-field");
+      field.setAttribute("type", entry.sensitive ? "password" : "text");
+    }
+    field.setAttribute("id", "gchat-prompt-field");
+    field.setAttribute("autocomplete", "off");
+    field.setAttribute("maxlength", "65536");
+    if (entry.sensitive) {
+      field.setAttribute("data-sensitive", "true");
+      field.__gchatSensitive = true;
+    }
+    field.value = initial;
+
+    field.addEventListener("input", function () {
+      if (!entry.sensitive) {
+        saveDraft(entry.request_id, field.value || "", false);
+      }
+    });
+    field.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" && !multiline && !ev.isComposing && ev.keyCode !== 229) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        submitPromptModal(getCtx(), rec);
+      }
+    });
+
+    form.appendChild(field);
+    if (entry.sensitive) {
+      var showB = btn("Show", "gchat-btn", "Show secret input");
+      showB.setAttribute("data-always-enabled", "true");
+      showB.addEventListener("click", function () {
+        var t = field.getAttribute("type");
+        field.setAttribute("type", t === "password" ? "text" : "password");
+        showB.textContent = t === "password" ? "Hide" : "Show";
+      });
+      form.appendChild(showB);
+    }
+
+    form.addEventListener("submit", function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      submitPromptModal(getCtx(), rec);
+    });
+
+    rec.fieldEl = field;
+    rec.bodyEl.appendChild(form);
+    if (!entry.allow_cancel) {
+      rec.bodyEl.appendChild(el("p", "gchat-modal-hint", "This decision is required to continue."));
+    }
+
+    var cancelB = null;
+    if (entry.allow_cancel !== false) {
+      cancelB = btn("Cancel", "gchat-btn", "Cancel");
+      cancelB.addEventListener("click", function () { M.requestClose(getCtx(), rec, "button"); });
+      rec.footEl.appendChild(cancelB);
+    }
+    var submitB = btn("Submit", "gchat-btn gchat-btn-primary", "Submit prompt");
+    submitB.setAttribute("type", "submit");
+    submitB.addEventListener("click", function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      submitPromptModal(getCtx(), rec);
+    });
+    rec.footEl.appendChild(submitB);
+    rec.submitBtn = submitB;
+    showDialog(rec, field);
+  }
+
+  function clarifySelectedText(rec) {
+    if (rec.customInput && rec.customInput.value && trimNonEmpty(rec.customInput.value)) {
+      return trimNonEmpty(rec.customInput.value);
+    }
+    var radios = rec.radioInputs || [];
+    for (var i = 0; i < radios.length; i++) {
+      if (radios[i].checked) return radios[i].value;
+    }
+    return "";
+  }
+
+  function trimNonEmpty(s) {
+    return String(s).replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+  }
+
+  function submitClarifyModal(c, rec) {
+    var entry = rec.entry;
+    var text = clarifySelectedText(rec);
+    if (entry.required && text === "") {
+      setInlineError(rec, "Please choose or enter an answer.");
+      return;
+    }
+    setInlineError(rec, "");
+    respondWithLock(c, rec, { action: "submit_text", text: text });
+  }
+
+  function buildClarifyModal(rec) {
+    var entry = rec.entry;
+    if (entry.total > 1) {
+      rec.bodyEl.appendChild(el("p", "gchat-clarify-step", "Question " + (entry.step || 1) + " of " + entry.total));
+      var prog = el("progress", "gchat-progress");
+      prog.setAttribute("max", String(entry.total));
+      prog.setAttribute("value", String(entry.step || 1));
+      prog.max = entry.total;
+      prog.value = entry.step || 1;
+      rec.bodyEl.appendChild(prog);
+    }
+    if (entry.body) {
+      var summaryWrap = el("div", "gchat-modal-content");
+      renderBodyContent(summaryWrap, entry);
+      rec.bodyEl.appendChild(summaryWrap);
+    }
+    if (entry.title && entry.body) {
+      rec.bodyEl.appendChild(el("p", "gchat-clarify-question", entry.title));
+    }
+
+    var opts = entry.options || [];
+    var groupName = "gchat-clarify-" + entry.request_id;
+    rec.radioInputs = [];
+    var optWrap = el("div", "gchat-clarify-options");
+    for (var i = 0; i < opts.length; i++) {
+      (function (opt, idx) {
+        var lbl = el("label", "gchat-option-card");
+        var r = el("input");
+        r.setAttribute("type", "radio");
+        r.setAttribute("name", groupName);
+        r.value = opt.value;
+        r.setAttribute("data-clarify-index", String(idx + 1));
+        if (opt.disabled) r.disabled = true;
+        r.addEventListener("change", function () {
+          if (r.checked && rec.customInput) rec.customInput.value = "";
+        });
+        lbl.appendChild(r);
+        lbl.appendChild(el("span", "gchat-option-label", (idx + 1) + ". " + (opt.label || opt.value)));
+        if (opt.description) lbl.appendChild(el("span", "gchat-option-desc", opt.description));
+        lbl.addEventListener("dblclick", function () {
+          if (!opt.disabled && !isReadOnlyState(getState())) {
+            r.checked = true;
+            if (rec.customInput) rec.customInput.value = "";
+            respondWithLock(getCtx(), rec, { action: "submit_text", text: opt.value });
+          }
+        });
+        optWrap.appendChild(lbl);
+        rec.radioInputs.push(r);
+      })(opts[i], i);
+    }
+    rec.bodyEl.appendChild(optWrap);
+
+    if (entry.allow_free_text) {
+      var cl = el("label", "", "Type your own answer:");
+      var cid = "gchat-clarify-custom-" + entry.request_id;
+      cl.setAttribute("for", cid);
+      var ci = el("input", "gchat-field");
+      ci.setAttribute("type", "text");
+      ci.setAttribute("id", cid);
+      ci.setAttribute("aria-label", "Type your own answer");
+      ci.setAttribute("autocomplete", "off");
+      ci.addEventListener("input", function () {
+        if (ci.value) {
+          for (var k = 0; k < rec.radioInputs.length; k++) rec.radioInputs[k].checked = false;
+        }
+      });
+      ci.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          submitClarifyModal(getCtx(), rec);
+        }
+      });
+      rec.customInput = ci;
+      rec.bodyEl.appendChild(cl);
+      rec.bodyEl.appendChild(ci);
+    }
+
+    var footerBtns = [];
+    if (entry.required) {
+      if (entry.allow_cancel) {
+        var cancelB = btn("Cancel", "gchat-btn", "Cancel question");
+        cancelB.addEventListener("click", function () {
+          respondWithLock(getCtx(), rec, { action: "cancel" });
+        });
+        rec.footEl.appendChild(cancelB);
+        footerBtns.push(cancelB);
+      } else {
+        rec.bodyEl.appendChild(el("p", "gchat-modal-hint", "This decision is required to continue."));
+      }
+    } else {
+      var skipB = btn("Skip", "gchat-btn", "Skip question");
+      skipB.addEventListener("click", function () {
+        // Canonical §9.4 non-required clarify Skip: submit_text with text "".
+        respondWithLock(getCtx(), rec, { action: "submit_text", text: "" });
+      });
+      rec.footEl.appendChild(skipB);
+      footerBtns.push(skipB);
+    }
+    var subB = btn("Submit answer", "gchat-btn gchat-btn-primary", "Submit answer");
+    subB.addEventListener("click", function () { submitClarifyModal(getCtx(), rec); });
+    rec.footEl.appendChild(subB);
+    footerBtns.push(subB);
+
+    var minB = btn("Minimize", "gchat-btn", "Minimize to dock");
+    minB.addEventListener("click", function () { M.minimizeToDock(getCtx(), rec); });
+    rec.footEl.appendChild(minB);
+
+    var firstFocus = rec.filterInput || rec.radioInputs[0] || rec.customInput || subB;
+    showDialog(rec, firstFocus);
+  }
+
+  function handleModalLocalKeydown(c, rec, ev) {
+    if (ev.defaultPrevented) return;
+    var entry = rec.entry;
+    if (!entry || isReadOnlyState(getState())) return;
+    if (entry.kind === "selector") {
+      var opts = filteredOptions(rec);
+      if (ev.key === "ArrowDown" && opts.length) {
+        ev.preventDefault();
+        rec.highlight = (rec.highlight + 1) % opts.length;
+        renderSelectorOptions(rec, true);
+      } else if (ev.key === "ArrowUp" && opts.length) {
+        ev.preventDefault();
+        rec.highlight = (rec.highlight - 1 + opts.length) % opts.length;
+        renderSelectorOptions(rec, true);
+      } else if (ev.key === "Enter" && !ev.shiftKey) {
+        // Avoid double-handling clicks on buttons that natively fire click on Enter.
+        var tag = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : "";
+        if (tag !== "BUTTON") {
+          ev.preventDefault();
+          if (opts[rec.highlight]) selectOptionRow(c, rec, opts[rec.highlight]);
+        }
+      } else if ((ev.key === "+" || ev.key === "=") && !ev.ctrlKey && !ev.metaKey && !ev.altKey && entry.can_add) {
+        var tag2 = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : "";
+        if (tag2 !== "INPUT" && tag2 !== "TEXTAREA") {
+          ev.preventDefault();
+          respondWithLock(c, rec, { action: "add" });
+        }
+      }
+    } else if (entry.kind === "clarify") {
+      var tag3 = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : "";
+      var inText = tag3 === "TEXTAREA" || (tag3 === "INPUT" && rec.customInput === ev.target);
+      if (!inText && ev.key && ev.key.length === 1 && ev.key >= "1" && ev.key <= "6" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        var idx = parseInt(ev.key, 10) - 1;
+        var ropts = entry.options || [];
+        if (ropts[idx] && !ropts[idx].disabled && rec.radioInputs[idx]) {
+          ev.preventDefault();
+          rec.radioInputs[idx].checked = true;
+          if (rec.customInput) rec.customInput.value = "";
+          if (c && c.announcePolite) c.announcePolite("Selected " + (ropts[idx].label || ropts[idx].value));
+        }
+      }
+    }
+  }
+
+  function buildPagerOrPtyModal(rec) {
+    var entry = rec.entry;
+    var pre = el("pre", "gchat-tool-pre");
+    pre.textContent = entry.body || "";
+    rec.bodyEl.appendChild(pre);
+    rec.ptyPre = pre;
+
+    if (entry.kind === "pager") {
+      rec.bodyEl.appendChild(el("p", "gchat-modal-hint", "Interactive hunk actions are available in Console view"));
+      var link = el("a", "gchat-btn", "Open in Console view");
+      var sid = getState() ? getState().sessionId : "";
+      link.setAttribute("href", (sid ? "/s/" + encodeURIComponent(sid) : "") + "?ui=blocks");
+      link.setAttribute("target", "_blank");
+      link.setAttribute("rel", "noopener noreferrer");
+      rec.bodyEl.appendChild(link);
+      rec.pagerOffset = 0;
+      loadPagerPage(rec, 0);
+      var moreB = btn("Next page", "gchat-btn", "Load next pager page");
+      moreB.addEventListener("click", function () {
+        loadPagerPage(rec, rec.pagerOffset || 0);
+      });
+      rec.footEl.appendChild(moreB);
+    } else {
+      var copyB = btn("Copy output", "gchat-btn", "Copy output");
+      copyB.addEventListener("click", function () {
+        var t = pre.textContent || "";
+        if (window.navigator && window.navigator.clipboard && window.navigator.clipboard.writeText) {
+          try { window.navigator.clipboard.writeText(t); } catch (e) { /* ignore */ }
+        }
+      });
+      rec.footEl.appendChild(copyB);
+      var sid2 = getState() ? getState().sessionId : "";
+      var cellsLink = el("a", "gchat-btn", "Open interactive terminal (cells view) ↗");
+      cellsLink.setAttribute("href", (sid2 ? "/s/" + encodeURIComponent(sid2) : "") + "?ui=cells");
+      cellsLink.setAttribute("target", "_blank");
+      cellsLink.setAttribute("rel", "noopener noreferrer");
+      rec.bodyEl.appendChild(cellsLink);
+    }
+    var closeB = btn("Close", "gchat-btn gchat-btn-primary", "Close view");
+    closeB.addEventListener("click", function () {
+      // pager/pty close via interaction.respond cancel when allowed (server closes scope).
+      if (entry.allow_cancel && !isReadOnlyState(getState())) {
+        respondWithLock(getCtx(), rec, { action: "cancel" });
+      } else {
+        M.closeDialogProgrammatic(rec.dlg);
+      }
+    });
+    rec.footEl.appendChild(closeB);
+    showDialog(rec, closeB);
+  }
+
+  function loadPagerPage(rec, offset) {
+    var c = getCtx();
+    if (!c || typeof G._requestJSON !== "function") return;
+    var reqId = rec.requestId;
+    var url = c.apiURL("/chat/pager/" + encodeURIComponent(reqId) + "?offset=" + offset + "&limit=200");
+    G._requestJSON(url, { method: "GET" }).then(function (res) {
+      if (rec.closedHandled) return;
+      if (res && res.ok && res.data && Array.isArray(res.data.lines)) {
+        rec.pagerOffset = typeof res.data.next_offset === "number" ? res.data.next_offset :
+          ((rec.pagerOffset || 0) + (res.data.lines.length || 0));
+        rec.ptyPre.textContent = res.data.lines.join("\n");
+      }
+    }, function () { /* leave current body */ });
+  }
+
+  function updateSelectorInPlace(rec, iv, mode) {
+    rec.entry = iv;
+    if (mode === "set") {
+      rec.filter = "";
+      if (rec.filterInput) rec.filterInput.value = "";
+      renderSelectorOptions(rec, false);
+    } else {
+      renderSelectorOptions(rec, true);
+    }
+  }
+
+  function updateOpenRecord(rec, iv, mode) {
+    if (!rec || rec.closedHandled) return;
+    rec.entry = iv;
+    if (rec.kind === "selector" && iv.kind === "selector" && rec.optionListEl) {
+      updateSelectorInPlace(rec, iv, mode);
+      applyReadOnlyToBrokerRec(rec);
+      return;
+    }
+    // For forms other than selector, preserve typed input values unless mode === "set".
+    if (mode !== "set" && rec.kind === "prompt" && rec.fieldEl) {
+      rec.entry = iv;
+      applyReadOnlyToBrokerRec(rec);
+      return;
+    }
+    if (rec.kind !== iv.kind) {
+      M.closeDialogProgrammatic(rec.dlg);
+      M.openInteraction(getCtx(), iv, { mode: mode });
+    }
+  }
+
+  function applyReadOnlyToBrokerRec(rec) {
+    if (!rec || rec.closedHandled || !rec.dlg) return;
+    var st = getState();
+    var ro = isReadOnlyState(st);
+    if (ro) {
+      if (!rec.roBanner) {
+        rec.roBanner = el("p", "gchat-banner gchat-banner-warning", "Cannot answer in read-only mode");
+        rec.dlg.insertBefore(rec.roBanner, rec.bodyEl || null);
+      }
+      applyPendingLock(rec, true);
+      // Keep Close X locally usable for read-only dismissal.
+      if (rec.closeXBtn) {
+        rec.closeXBtn.disabled = false;
+        rec.closeXBtn.removeAttribute("aria-disabled");
+      }
+    } else {
+      if (rec.roBanner && rec.roBanner.parentNode) rec.roBanner.parentNode.removeChild(rec.roBanner);
+      rec.roBanner = null;
+      applyPendingLock(rec, false);
+    }
+  }
+
+  M.openInteraction = function (c, iv, opts) {
+    c = getCtx(c);
+    if (!iv || typeof iv.request_id !== "string" || !iv.request_id) return null;
+    if (iv.kind === "composer_prompt") {
+      M.reconcile(c);
+      return null;
+    }
+    var st = getState();
+    if (!scopeVisible(iv, st ? st.clientId : "")) return null;
+
+    delete locallyClosedBroker[iv.request_id];
+    var existing = findRecByRequest(iv.request_id);
+    if (existing) {
+      updateOpenRecord(existing, iv, (opts && opts.mode) || "update");
+      return existing;
+    }
+
+    // Swap any other open broker dialog to the dock before opening a different one.
+    var top = M.topOpenRecord();
+    if (top && top.isBroker && top.requestId !== iv.request_id) {
+      top.suppressFocusRestore = true;
+      minimizedRequests[top.requestId] = true; // park swapped-out prompt in dock instead of re-opening
+      M.closeDialogProgrammatic(top.dlg);
+    }
+
+    var mode = (opts && opts.mode) || "update";
+    var titleText = cleanPlain(iv.title || defaultTitleForKind(iv.kind), 300);
+    var showCloseX = iv.allow_cancel !== false && iv.kind !== "pager" && iv.kind !== "pty";
+    var rec = {
+      id: recSeq++,
+      kind: iv.kind,
+      entry: iv,
+      requestId: iv.request_id,
+      isBroker: true,
+      isViewModal: false,
+      isLocal: false,
+      modalId: "",
+      opener: doc().activeElement || doc().getElementById("gchat-input"),
+      pendingAction: null,
+      cancelRequested: false,
+      filter: "",
+      highlight: 0,
+      closedHandled: false,
+      userDismissed: false,
+      suppressFocusRestore: false
+    };
+    createDialogShell(rec, titleText, showCloseX);
+
+    switch (iv.kind) {
+      case "selector": buildSelectorModal(rec); break;
+      case "confirm": buildConfirmModal(rec); break;
+      case "confirm_multi": buildConfirmMultiModal(rec); break;
+      case "prompt": buildPromptModal(rec); break;
+      case "clarify": buildClarifyModal(rec); break;
+      case "pager":
+      case "pty": buildPagerOrPtyModal(rec); break;
+      default: buildConfirmModal(rec); break;
+    }
+    if (iv.allow_cancel === false && rec.closeXBtn) {
+      rec.closeXBtn.disabled = true;
+      rec.closeXBtn.hidden = true;
+    }
+    applyReadOnlyToBrokerRec(rec);
+    delete minimizedRequests[iv.request_id];
+    return rec;
+  };
+
+  function defaultTitleForKind(kind) {
+    switch (kind) {
+      case "selector": return "Select an option";
+      case "confirm": return "Confirm";
+      case "confirm_multi": return "Confirm selection";
+      case "prompt": return "Input requested";
+      case "clarify": return "Clarifications needed";
+      case "pager": return "Pager";
+      case "pty": return "Terminal output";
+      default: return "Prompt";
+    }
+  }
+
+  function pruneClosedTracking(st) {
+    if (!st || !st.pendingInteractions) return;
+    for (var k in locallyClosedBroker) {
+      if (Object.prototype.hasOwnProperty.call(locallyClosedBroker, k) && !st.pendingInteractions.has(k)) {
+        delete locallyClosedBroker[k];
+      }
+    }
+    for (var c in locallyCancelledComposer) {
+      if (Object.prototype.hasOwnProperty.call(locallyCancelledComposer, c) && !st.pendingInteractions.has(c)) {
+        delete locallyCancelledComposer[c];
+      }
+    }
+  }
+
+  function markBrokerLocallyClosed(rec) {
+    if (!rec || !rec.isBroker || !rec.requestId) return;
+    var st = getState();
+    var iv = st && st.pendingInteractions ? st.pendingInteractions.get(rec.requestId) : null;
+    locallyClosedBroker[rec.requestId] = (iv && iv.version) || (rec.entry && rec.entry.version) || 1;
+    delete minimizedRequests[rec.requestId];
+  }
+
+  function isBrokerLocallyClosed(iv) {
+    if (!iv || !iv.request_id) return false;
+    var rid = iv.request_id;
+    if (!Object.prototype.hasOwnProperty.call(locallyClosedBroker, rid)) return false;
+    if ((iv.version || 1) > locallyClosedBroker[rid]) {
+      delete locallyClosedBroker[rid]; // server bumped version: new content supersedes local close
+      return false;
+    }
+    return true;
+  }
+
+  function isComposerLocallyCancelled(iv) {
+    if (!iv || !iv.request_id) return false;
+    var rid = iv.request_id;
+    if (!Object.prototype.hasOwnProperty.call(locallyCancelledComposer, rid)) return false;
+    if ((iv.version || 1) > locallyCancelledComposer[rid]) {
+      delete locallyCancelledComposer[rid]; // server bumped version: prompt re-issued
+      return false;
+    }
+    return true;
+  }
+
+  M.minimizeToDock = function (c, recOrDlg) {
+    var rec = recOrDlg && recOrDlg.dlg ? recOrDlg : (recOrDlg ? findRecByDialog(recOrDlg) : M.topOpenRecord());
+    if (!rec || !rec.isBroker) return;
+    if (rec.requestId) minimizedRequests[rec.requestId] = true;
+    rec.suppressFocusRestore = false;
+    M.closeDialogProgrammatic(rec.dlg);
+    if (c && c.requestRender) c.requestRender();
+  };
+
+  M.requestClose = function (c, recOrDlg, cause) {
+    c = getCtx(c);
+    var rec = null;
+    if (recOrDlg && recOrDlg.dlg) rec = recOrDlg;
+    else if (recOrDlg) rec = findRecByDialog(recOrDlg);
+    else rec = M.topOpenRecord();
+    if (!rec || rec.closedHandled) return false;
+
+    // View-only ui.modal and purely local modals close locally.
+    if (!rec.isBroker) {
+      M.closeDialogProgrammatic(rec.dlg, { userDismissed: true });
+      return true;
+    }
+
+    var st = getState();
+    var entry = (st && st.pendingInteractions && st.pendingInteractions.get(rec.requestId)) || rec.entry || {};
+    if (isReadOnlyState(st)) {
+      M.minimizeToDock(c, rec); // dismiss locally into dock card; never re-open automatically
+      return true;
+    }
+    if (entry.allow_cancel === false) {
+      setInlineError(rec, "This decision is required to continue.");
+      return false;
+    }
+    if (rec.cancelRequested) return false; // single requestClose in flight
+    rec.cancelRequested = true;
+    var aid = respondWithLock(c, rec, { action: "cancel" });
+    if (!aid) {
+      rec.cancelRequested = false;
+      rec.pendingAction = null;
+      applyPendingLock(rec, false);
+      applyReadOnlyToBrokerRec(rec);
+      return false;
+    }
+    return true;
+  };
+
+  M.requestCloseTop = function (c) {
+    var top = M.topOpenRecord();
+    if (!top) return false;
+    return M.requestClose(getCtx(c), top, "escape");
+  };
+
+  M.closeAllBrokerDialogs = function (opts) {
+    var snapshot = openRecords.slice();
+    for (var i = 0; i < snapshot.length; i++) {
+      var r = snapshot[i];
+      if (r.isBroker) {
+        r.suppressFocusRestore = !!(opts && opts.suppressFocusRestore);
+        M.closeDialogProgrammatic(r.dlg);
+      }
+    }
+    if (opts && opts.clearSecretsOnly) clearSensitiveInTree(doc().body);
+  };
+
+  M.closeAllDialogs = function () {
+    var snapshot = openRecords.slice();
+    for (var i = 0; i < snapshot.length; i++) {
+      M.closeDialogProgrammatic(snapshot[i].dlg);
+    }
+  };
+
+  // View-only ui.modal rendering.
+  M.openViewModal = function (c, m) {
+    c = getCtx(c);
+    if (!m || typeof m !== "object") return null;
+    if (typeof m.modal_id !== "string" || !MODAL_ID_RE.test(m.modal_id)) return null;
+    var st = getState();
+    var dismissed = st && Array.isArray(st.dismissedModals) ? st.dismissedModals : loadDismissedModals();
+    if (dismissed.indexOf(m.modal_id) >= 0) return null;
+
+    var top = M.topOpenRecord();
+    if (top) {
+      // Queue behind any open modal without interrupting it.
+      var q = getState() && getState().uiModalQueue;
+      if (Array.isArray(q) && q.indexOf(m) < 0) {
+        var already = false;
+        for (var i = 0; i < q.length; i++) {
+          if (q[i] && q[i].modal_id === m.modal_id) already = true;
+        }
+        if (!already && q.length < QUEUE_MAX) q.push(m);
+      }
+      return null;
+    }
+
+    var title = cleanPlain(m.title || "Output", 300);
+    var rec = {
+      id: recSeq++,
+      kind: m.kind || "info",
+      entry: null,
+      requestId: "",
+      isBroker: false,
+      isViewModal: true,
+      isLocal: false,
+      modalId: m.modal_id,
+      opener: doc().activeElement || doc().getElementById("gchat-input"),
+      pendingAction: null,
+      closedHandled: false,
+      userDismissed: false,
+      suppressFocusRestore: false
+    };
+    createDialogShell(rec, title, true);
+
+    var contentWrap = el("div", "gchat-modal-content");
+    var content = typeof m.content === "string" ? m.content : "";
+    if (m.format === "markdown") {
+      contentWrap.appendChild(G.md.renderMarkdown(content, doc()));
+    } else {
+      contentWrap.appendChild(el("pre", "gchat-pre", content));
+    }
+    rec.bodyEl.appendChild(contentWrap);
+
+    var copyB = btn("Copy", "gchat-btn", "Copy modal content");
+    copyB.addEventListener("click", function () {
+      if (window.navigator && window.navigator.clipboard && window.navigator.clipboard.writeText) {
+        try {
+          var r = window.navigator.clipboard.writeText(content);
+          if (r && typeof r.then === "function") {
+            r.then(function () { if (c && c.announcePolite) c.announcePolite("Copied to clipboard"); }, function () {});
+          } else if (c && c.announcePolite) {
+            c.announcePolite("Copied to clipboard");
+          }
+        } catch (e) { /* ignore */ }
+      }
+    });
+    var closeB = btn("Close", "gchat-btn gchat-btn-primary", "Close dialog");
+    closeB.addEventListener("click", function () { M.requestClose(getCtx(), rec, "button"); });
+    rec.footEl.appendChild(copyB);
+    rec.footEl.appendChild(closeB);
+    showDialog(rec, closeB);
+    return rec;
+  };
+
+  M.enqueueViewModal = function (c, m) {
+    var st = getState();
+    if (!st) return false;
+    return M.openViewModal(c, m) !== null;
+  };
+
+  // Local modals (never recorded in dismissedModals).
+  M.openLocalConfirm = function (c, opts) {
+    c = getCtx(c);
+    opts = opts || {};
+    var rec = {
+      id: recSeq++,
+      kind: "local_confirm",
+      entry: null,
+      requestId: "",
+      isBroker: false,
+      isViewModal: false,
+      isLocal: true,
+      modalId: "",
+      opener: doc().activeElement || doc().getElementById("gchat-input"),
+      pendingAction: null,
+      closedHandled: false,
+      userDismissed: false,
+      suppressFocusRestore: false,
+      confirmed: false,
+      onClosed: opts.onCancel || null
+    };
+    createDialogShell(rec, cleanPlain(opts.title || "Please confirm", 300), true);
+    rec.bodyEl.appendChild(el("p", "", cleanPlain(opts.body || "", 4096)));
+    if (opts.hint) rec.bodyEl.appendChild(el("p", "gchat-modal-hint", cleanPlain(opts.hint, 1024)));
+
+    var cancelB = btn(opts.cancelLabel || "Cancel", "gchat-btn", "Cancel");
+    cancelB.addEventListener("click", function () {
+      rec.onClosed = null;
+      if (opts.onCancel) { try { opts.onCancel(); } catch (e) {} }
+      M.closeDialogProgrammatic(rec.dlg);
+    });
+    var okB = btn(opts.confirmLabel || "Confirm", "gchat-btn gchat-btn-primary", opts.confirmLabel || "Confirm");
+    okB.addEventListener("click", function () {
+      if (rec.confirmed) return;
+      rec.confirmed = true;
+      rec.onClosed = null;
+      M.closeDialogProgrammatic(rec.dlg);
+      if (opts.onConfirm) {
+        try { opts.onConfirm(); } catch (e) { /* ignore */ }
+      }
+    });
+    rec.footEl.appendChild(cancelB);
+    rec.footEl.appendChild(okB);
+    showDialog(rec, okB);
+    return rec;
+  };
+
+  M.openShortcuts = function (c) {
+    c = getCtx(c);
+    var top = M.topOpenRecord();
+    if (top && top.isLocal && top.kind === "local_shortcuts") {
+      showDialog(top);
+      return top;
+    }
+    var rec = {
+      id: recSeq++,
+      kind: "local_shortcuts",
+      isBroker: false,
+      isViewModal: false,
+      isLocal: true,
+      modalId: "",
+      opener: doc().activeElement || doc().getElementById("gchat-input"),
+      closedHandled: false,
+      userDismissed: false,
+      suppressFocusRestore: false
+    };
+    createDialogShell(rec, "Keyboard shortcuts", true);
+    var rows = [
+      "Ctrl+Shift+O — New session",
+      "Ctrl+. or Ctrl+Space — Complete command or file",
+      "/ — Focus composer with slash completion",
+      "? — Show keyboard shortcuts",
+      "Esc — Close popup/dialog or cancel prompt banner; stop turn only from focused composer",
+      "Alt+K — Command palette",
+      "Ctrl+\\ — Toggle sidebar",
+      "Alt+C — Copy last assistant message",
+      "Alt+Shift+C — Copy last code block",
+      "Alt+D — Toggle dark/light theme",
+      "Alt+ArrowUp / Alt+ArrowDown — Recall prompt history"
+    ];
+    var ul = el("div", "gchat-shortcut-list");
+    for (var i = 0; i < rows.length; i++) ul.appendChild(el("p", "", rows[i]));
+    rec.bodyEl.appendChild(ul);
+    var closeB = btn("Close", "gchat-btn gchat-btn-primary", "Close shortcuts");
+    closeB.addEventListener("click", function () { M.closeDialogProgrammatic(rec.dlg); });
+    rec.footEl.appendChild(closeB);
+    showDialog(rec, closeB);
+    return rec;
+  };
+
+  M.openDiagnostics = function (c) {
+    c = getCtx(c);
+    var st = getState() || {};
+    var rec = {
+      id: recSeq++,
+      kind: "local_diagnostics",
+      isBroker: false,
+      isViewModal: false,
+      isLocal: true,
+      modalId: "",
+      opener: doc().activeElement || doc().getElementById("gchat-input"),
+      closedHandled: false,
+      userDismissed: false,
+      suppressFocusRestore: false
+    };
+    createDialogShell(rec, "Diagnostics", true);
+    var pre = el("pre", "gchat-pre");
+    function renderDiag() {
+      var s = getState() || {};
+      var diagRows = Array.isArray(s.diagnostics) ? s.diagnostics.slice(-20) : [];
+      var summary = {
+        sessionId: s.sessionId || "",
+        epoch: s.epoch || "",
+        lastSeq: s.lastSeq || 0,
+        snapshotLoaded: !!s.snapshotLoaded,
+        role: s.role || "",
+        effectiveReadOnly: isReadOnlyState(s),
+        hasClientToken: typeof s.clientToken === "string" && s.clientToken.length > 0,
+        outboxSize: s.outbox ? s.outbox.size : 0,
+        pendingInteractions: s.pendingInteractions ? s.pendingInteractions.size : 0,
+        unknownOps: s.unknownOps || 0,
+        unknownOpNames: s.unknownOpNames || [],
+        resyncAttempts: s.resyncAttempts || 0,
+        gapBuffered: s.gapBuf ? s.gapBuf.size : 0,
+        fatalCode: s.fatalCode || "",
+        recentDiagnostics: diagRows.map(function (d) { return { t: d.t, code: d.code, seq: d.seq }; })
+      };
+      pre.textContent = JSON.stringify(summary, null, 2);
+    }
+    renderDiag();
+    rec.bodyEl.appendChild(pre);
+
+    var pingB = btn("Ping", "gchat-btn", "Send ping");
+    pingB.addEventListener("click", function () {
+      if (c && c.sendAction) {
+        c.sendAction("ping", { client_time_ms: G._clock.now() });
+        pingB.textContent = "Ping sent";
+      }
+    });
+    var refreshB = btn("Refresh", "gchat-btn", "Refresh diagnostics");
+    refreshB.addEventListener("click", renderDiag);
+    var closeB = btn("Close", "gchat-btn gchat-btn-primary", "Close diagnostics");
+    closeB.addEventListener("click", function () { M.closeDialogProgrammatic(rec.dlg); });
+    rec.footEl.appendChild(pingB);
+    rec.footEl.appendChild(refreshB);
+    rec.footEl.appendChild(closeB);
+    showDialog(rec, refreshB);
+    return rec;
+  };
+
+  M.openCommandPalette = function (c) {
+    c = getCtx(c);
+    var rec = {
+      id: recSeq++,
+      kind: "local_palette",
+      isBroker: false,
+      isViewModal: false,
+      isLocal: true,
+      modalId: "",
+      opener: doc().activeElement || doc().getElementById("gchat-input"),
+      closedHandled: false,
+      userDismissed: false,
+      suppressFocusRestore: false
+    };
+    createDialogShell(rec, "Run command", true);
+
+    var input = el("input", "gchat-field");
+    input.setAttribute("type", "search");
+    input.setAttribute("aria-label", "Filter commands");
+    input.setAttribute("placeholder", "Type command name…");
+    input.setAttribute("autocomplete", "off");
+    rec.bodyEl.appendChild(input);
+
+    var list = el("ul", "gchat-option-list");
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", "Matching commands");
+    rec.bodyEl.appendChild(list);
+
+    var hint = el("p", "gchat-modal-hint", "Review and press Enter to run");
+    rec.bodyEl.appendChild(hint);
+
+    var paletteSeq = 0;
+    var timerId = null;
+    var items = [];
+
+    function insertChoice(value) {
+      if (G.ui && typeof G.ui.insertCommandFromPalette === "function") {
+        G.ui.insertCommandFromPalette(getCtx(), value);
+      }
+      M.closeDialogProgrammatic(rec.dlg);
+    }
+
+    function renderPaletteItems() {
+      clearNode(list);
+      for (var i = 0; i < items.length; i++) {
+        (function (it) {
+          var li = el("li", "gchat-complete-item");
+          li.setAttribute("role", "option");
+          li.setAttribute("aria-selected", "false");
+          var disp = el("span", "gchat-option-label", it.display || it.value || "");
+          li.appendChild(disp);
+          if (it.description) li.appendChild(el("span", "gchat-complete-desc", it.description));
+          li.addEventListener("mousedown", function (ev) { if (ev && ev.preventDefault) ev.preventDefault(); });
+          li.addEventListener("click", function () { insertChoice(it.value || ""); });
+          list.appendChild(li);
+        })(items[i]);
+      }
+      // Plugin hotkeys section (explicit buttons only).
+      var st = getState() || {};
+      var hk = Array.isArray(st.pluginHotkeys) ? st.pluginHotkeys : [];
+      if (hk.length) {
+        list.appendChild(el("li", "gchat-comp-group", "Plugin hotkeys"));
+        for (var j = 0; j < hk.length; j++) {
+          (function (name) {
+            var row = el("li", "gchat-complete-item");
+            var pb = btn(name, "gchat-btn", "Plugin hotkey " + name);
+            pb.disabled = isReadOnlyState(getState());
+            pb.addEventListener("click", function () {
+              if (c && c.sendAction && !isReadOnlyState(getState())) {
+                c.sendAction("plugin.hotkey", { key_name: name });
+              }
+              M.closeDialogProgrammatic(rec.dlg);
+            });
+            row.appendChild(pb);
+            list.appendChild(row);
+          })(hk[j]);
+        }
+      }
+    }
+
+    function queryServer() {
+      if (rec.closedHandled) return;
+      var q = input.value || "";
+      var text = "/" + q;
+      var seq = ++paletteSeq;
+      var st = getState() || {};
+      var gen = st.completionGeneration || 0;
+      var apiUrl = c && c.apiURL ? c.apiURL("/chat/complete") : "/chat/complete";
+      if (typeof G._requestJSON !== "function") return;
+      G._requestJSON(apiUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: text, cursor_utf16: text.length, client_seq: seq, generation: gen })
+      }).then(function (res) {
+        if (rec.closedHandled) return;
+        if (res && res.ok && res.data && Array.isArray(res.data.items) &&
+            res.data.client_seq === seq && res.data.generation === (getState() || {}).completionGeneration) {
+          items = res.data.items;
+          renderPaletteItems();
+        }
+      }, function () {});
+    }
+
+    input.addEventListener("input", function () {
+      if (timerId !== null) G._clock.clearTimeout(timerId);
+      timerId = G._clock.setTimeout(function () {
+        timerId = null;
+        queryServer();
+      }, 40);
+    });
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" && items.length) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        insertChoice(items[0].value || "");
+      }
+    });
+    rec.onClosed = function () {
+      if (timerId !== null) { G._clock.clearTimeout(timerId); timerId = null; }
+    };
+    showDialog(rec, input);
+    queryServer();
+    return rec;
+  };
+
+  // Interaction ack handler: pendingAction lock, re-enable, error preserve, quiet close.
+  M.onAck = function (c, entry, data) {
+    c = getCtx(c);
+    if (!entry || entry.kind !== "interaction.respond") return false;
+    var requestId = null;
+    var rec = null;
+    if (entry.id && Object.prototype.hasOwnProperty.call(pendingInteractionByActionId, entry.id)) {
+      requestId = pendingInteractionByActionId[entry.id];
+      clearPendingForAction(entry.id);
+      rec = findRecByRequest(requestId);
+    }
+    if (!rec) {
+      var bodyReq = entry.bodyData && entry.bodyData.body ? entry.bodyData.body.request_id :
+        (entry.env && entry.env.data && entry.env.data.body ? entry.env.data.body.request_id : "");
+      if (bodyReq) {
+        requestId = bodyReq;
+        rec = findRecByRequest(bodyReq);
+      }
+    }
+    if (rec && rec.pendingActionIds) {
+      for (var i = 0; i < rec.pendingActionIds.length; i++) {
+        if (entry.id) clearPendingForAction(rec.pendingActionIds[i]);
+      }
+    }
+
+    var code = (data && data.code) ? String(data.code) : "";
+    var ok = !!(data && data.ok === true);
+    var result = data && data.result;
+
+    if (ok) {
+      if (rec) {
+        rec.cancelRequested = false;
+        rec.pendingAction = null;
+        setInlineError(rec, "");
+      }
+      if (result && (result.open === true || result.resolved === false)) {
+        if (rec) {
+          applyPendingLock(rec, false);
+          applyReadOnlyToBrokerRec(rec);
+        }
+        return true;
+      }
+      // Closing transition: close locally (fast path); server interaction.resolved is idempotent.
+      if (rec) {
+        clearAllPendingOnRec(rec);
+        markBrokerLocallyClosed(rec);
+        M.closeDialogProgrammatic(rec.dlg);
+      }
+      if (requestId) {
+        clearDraft(requestId, false);
+        if (M.activeComposerPromptRequestID === requestId) {
+          var draftSaved = savedDraftBeforePrompt[requestId];
+          // For composer_prompt, restoring draft on interaction.resolved handles it;
+          // on submit ack the server restores draft via restore_draft event, not prompt input.
+          if (requestId && draftSaved !== undefined) delete savedDraftBeforePrompt[requestId];
+        }
+      }
+      return true;
+    }
+
+    // Failure acks (data.ok === false).
+    if (code === "already_resolved") {
+      if (rec) {
+        clearAllPendingOnRec(rec);
+        markBrokerLocallyClosed(rec);
+        M.closeDialogProgrammatic(rec.dlg);
+      }
+      if (c && c.addToast) c.addToast("info", "Already answered", false);
+      else if (c && c.announcePolite) c.announcePolite("Already answered");
+      return true;
+    }
+    if (code === "interaction_expired") {
+      if (rec) {
+        clearAllPendingOnRec(rec);
+        markBrokerLocallyClosed(rec);
+        M.closeDialogProgrammatic(rec.dlg);
+      }
+      if (c && c.addToast) c.addToast("info", "Prompt timed out", false);
+      return true;
+    }
+    if (code === "interaction_not_found") {
+      if (rec) {
+        clearAllPendingOnRec(rec);
+        markBrokerLocallyClosed(rec);
+        M.closeDialogProgrammatic(rec.dlg);
+      }
+      if (c && c.addToast) c.addToast("info", "Prompt no longer active", false);
+      return true;
+    }
+    if (code === "forbidden_interaction") {
+      if (rec) {
+        clearAllPendingOnRec(rec);
+        markBrokerLocallyClosed(rec);
+        M.closeDialogProgrammatic(rec.dlg);
+      }
+      if (c && c.addToast) c.addToast("info", "Prompt belongs to another tab", false);
+      return true;
+    }
+
+    // Non-closing errors: keep modal open, re-enable controls, preserve inputs.
+    if (rec) {
+      rec.pendingAction = null;
+      rec.cancelRequested = false;
+      applyPendingLock(rec, false);
+      applyReadOnlyToBrokerRec(rec);
+      if (code === "cancel_not_allowed") {
+        setInlineError(rec, "This decision is required to continue.");
+      } else if (code === "stale_version") {
+        var st = getState();
+        var fresh = st && st.pendingInteractions ? st.pendingInteractions.get(rec.requestId) : null;
+        if (fresh && rec.kind !== "prompt") updateOpenRecord(rec, fresh, "update");
+        setInlineError(rec, cleanPlain((data && data.message) || "Options changed — review and try again", 300));
+      } else {
+        setInlineError(rec, cleanPlain((data && data.message) || "Could not submit response", 300));
+      }
+    }
+    return true;
+  };
+
+  M.handleInteractionResolved = function (c, data) {
+    c = getCtx(c);
+    if (!data || !data.request_id) return;
+    var requestId = data.request_id;
+    clearDraft(requestId, false);
+    var existing = findRecByRequest(requestId);
+    if (existing) {
+      clearAllPendingOnRec(existing);
+      M.closeDialogProgrammatic(existing.dlg);
+    }
+    delete minimizedRequests[requestId];
+    delete locallyClosedBroker[requestId];
+    delete locallyCancelledComposer[requestId];
+
+    if (M.activeComposerPromptRequestID === requestId) {
+      if (data.restore_draft && Object.prototype.hasOwnProperty.call(savedDraftBeforePrompt, requestId)) {
+        var input = doc().getElementById("gchat-input");
+        if (input) {
+          input.value = savedDraftBeforePrompt[requestId];
+          if (input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
+          if (G.ui && G.ui.syncComposerMetrics) G.ui.syncComposerMetrics(c, input);
+        }
+      }
+      delete savedDraftBeforePrompt[requestId];
+      M.activeComposerPromptRequestID = null;
+    } else {
+      delete savedDraftBeforePrompt[requestId];
+    }
+
+    // Polite non-error status toasts per §9.3 row 19.
+    var reason = data.reason || "";
+    var answeredBy = typeof data.answered_by === "string" ? data.answered_by : "";
+    var st = getState() || {};
+    var toastText = "";
+    if (reason === "resolved_elsewhere") toastText = "Answered in another tab";
+    else if (answeredBy.indexOf("tui:") === 0) toastText = "Answered on console";
+    else if (reason === "answered" && answeredBy && answeredBy !== st.clientId) toastText = "Answered in another tab";
+    else if (reason === "timeout") toastText = "Prompt timed out";
+
+    if (toastText && c && c.addToast) c.addToast("info", toastText, false);
+  };
+
+  // Composer prompt inline banner (kind === "composer_prompt").
+  function ensureComposerBanner() {
+    var region = doc().getElementById("gchat-composer-region");
+    if (!region) return null;
+    var banner = doc().getElementById("gchat-composer-banner");
+    if (!banner) {
+      banner = el("div", "gchat-banner gchat-banner-info gchat-composer-banner");
+      banner.setAttribute("id", "gchat-composer-banner");
+      banner.setAttribute("role", "region");
+      banner.setAttribute("aria-label", "Composer prompt");
+      // Insert above textarea.
+      region.insertBefore(banner, region.firstChild);
+    }
+    return banner;
+  }
+
+  function renderComposerPromptBanner(c, iv) {
+    var banner = ensureComposerBanner();
+    if (!banner) return;
+    var input = doc().getElementById("gchat-input");
+    var isNew = M.activeComposerPromptRequestID !== iv.request_id || !banner.__gchatForRequest;
+    if (isNew) {
+      M.activeComposerPromptRequestID = iv.request_id;
+      if (input && !Object.prototype.hasOwnProperty.call(savedDraftBeforePrompt, iv.request_id)) {
+        savedDraftBeforePrompt[iv.request_id] = input.value || "";
+      }
+      banner.__gchatForRequest = iv.request_id;
+      clearNode(banner);
+      banner.__gchatLabel = el("span", "gchat-composer-banner-label", cleanPlain(iv.title || "Input requested", 300));
+      banner.appendChild(banner.__gchatLabel);
+      var submitB = btn("Submit", "gchat-btn gchat-btn-primary", "Submit composer prompt");
+      submitB.setAttribute("id", "gchat-composer-banner-submit");
+      submitB.addEventListener("click", function () { submitComposerPrompt(getCtx()); });
+      banner.appendChild(submitB);
+      var cancelB = btn("Cancel", "gchat-btn", "Cancel composer prompt");
+      cancelB.setAttribute("id", "gchat-composer-banner-cancel");
+      cancelB.disabled = iv.allow_cancel === false;
+      cancelB.addEventListener("click", function () { M.cancelComposerPrompt(getCtx()); });
+      banner.appendChild(cancelB);
+      banner.__gchatSubmitBtn = submitB;
+      banner.__gchatCancelBtn = cancelB;
+
+      if (input && typeof input.focus === "function") {
+        try {
+          input.focus();
+          if (input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
+        } catch (e) { /* ignore */ }
+      }
+    } else if (banner.__gchatLabel) {
+      banner.__gchatLabel.textContent = cleanPlain(iv.title || "Input requested", 300);
+      if (banner.__gchatCancelBtn) banner.__gchatCancelBtn.disabled = iv.allow_cancel === false;
+    }
+
+    var ro = isReadOnlyState(getState());
+    if (banner.__gchatSubmitBtn) banner.__gchatSubmitBtn.disabled = ro;
+    if (banner.__gchatCancelBtn) banner.__gchatCancelBtn.disabled = ro || iv.allow_cancel === false;
+    banner.setAttribute("data-request-id", iv.request_id);
+  }
+
+  function removeComposerPromptBanner(restoreDraftForReq) {
+    var activeId = M.activeComposerPromptRequestID;
+    var banner = doc().getElementById("gchat-composer-banner");
+    if (banner && banner.parentNode) banner.parentNode.removeChild(banner);
+    M.activeComposerPromptRequestID = null;
+    if (activeId) {
+      if (restoreDraftForReq === activeId && Object.prototype.hasOwnProperty.call(savedDraftBeforePrompt, activeId)) {
+        var input = doc().getElementById("gchat-input");
+        if (input) {
+          input.value = savedDraftBeforePrompt[activeId];
+          if (input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
+          if (G.ui && G.ui.syncComposerMetrics) G.ui.syncComposerMetrics(getCtx(), input);
+        }
+      }
+      var stNow = getState();
+      var stillPending = !!(stNow && stNow.pendingInteractions && stNow.pendingInteractions.has(activeId));
+      if (restoreDraftForReq === activeId || !stillPending) delete savedDraftBeforePrompt[activeId];
+    }
+  }
+
+  function submitComposerPrompt(c) {
+    var reqId = M.activeComposerPromptRequestID;
+    if (!reqId || isReadOnlyState(getState())) return null;
+    var input = doc().getElementById("gchat-input");
+    var text = input ? (input.value || "") : "";
+    return c && c.sendAction ? c.sendAction("interaction.respond", {
+      request_id: reqId,
+      action: "submit_text",
+      text: text
+    }) : null;
+  }
+
+  M.submitComposerPrompt = submitComposerPrompt;
+
+  M.cancelComposerPrompt = function (c) {
+    c = getCtx(c);
+    var reqId = M.activeComposerPromptRequestID;
+    if (!reqId) return false;
+    var st = getState();
+    var iv = st && st.pendingInteractions ? st.pendingInteractions.get(reqId) : null;
+    if (isReadOnlyState(st)) {
+      locallyCancelledComposer[reqId] = (iv && iv.version) || 1;
+      removeComposerPromptBanner(reqId);
+      return true;
+    }
+    if (iv && iv.allow_cancel === false) {
+      if (c && c.announcePolite) c.announcePolite("This prompt requires an answer");
+      return false;
+    }
+    var aid = c && c.sendAction ? c.sendAction("interaction.respond", {
+      request_id: reqId,
+      action: "cancel"
+    }) : null;
+    if (aid) {
+      locallyCancelledComposer[reqId] = (iv && iv.version) || 1;
+      // Restore local draft now; server's restore_draft event is idempotent.
+      removeComposerPromptBanner(reqId);
+      return true;
+    }
+    return false;
+  };
+
+  M.reconcileComposerPrompt = function (c) {
+    var st = getState();
+    if (!st || !st.pendingInteractions) {
+      removeComposerPromptBanner();
+      return;
+    }
+    pruneClosedTracking(st);
+    var chosen = null;
+    // Prefer currently active composer_prompt if still pending and visible.
+    if (M.activeComposerPromptRequestID) {
+      var cur = st.pendingInteractions.get(M.activeComposerPromptRequestID);
+      if (cur && cur.kind === "composer_prompt" && scopeVisible(cur, st.clientId) && !isComposerLocallyCancelled(cur)) {
+        chosen = cur;
+      }
+    }
+    if (!chosen) {
+      st.pendingInteractions.forEach(function (iv) {
+        if (!chosen && iv && iv.kind === "composer_prompt" && scopeVisible(iv, st.clientId) && !isComposerLocallyCancelled(iv)) {
+          chosen = iv;
+        }
+      });
+    }
+    if (chosen) renderComposerPromptBanner(c, chosen);
+    else removeComposerPromptBanner();
+  };
+
+  function renderDock(c, items) {
+    var dock = doc().getElementById("gchat-interactions-dock");
+    if (!dock) return;
+    clearNode(dock);
+    var st = getState() || {};
+    var ro = isReadOnlyState(st);
+    for (var i = 0; i < items.length; i++) {
+      (function (iv) {
+        var card = el("div", "gchat-dock-card");
+        card.setAttribute("data-request-id", iv.request_id);
+        card.setAttribute("data-kind", iv.kind || "");
+        card.appendChild(el("div", "gchat-card-summary", cleanPlain(iv.title || defaultTitleForKind(iv.kind), 200)));
+        if (ro) {
+          card.appendChild(el("div", "gchat-modal-hint", "Prompt pending (read-only)"));
+        }
+        var openB = btn(ro ? "View" : "Open", "gchat-btn", "Open prompt " + (iv.title || ""));
+        openB.addEventListener("click", function () {
+          delete locallyClosedBroker[iv.request_id];
+          delete minimizedRequests[iv.request_id];
+          var top = M.topOpenRecord();
+          if (top) {
+            top.suppressFocusRestore = true;
+            if (top.isBroker && top.requestId !== iv.request_id) minimizedRequests[top.requestId] = true;
+            M.closeDialogProgrammatic(top.dlg);
+          }
+          M.openInteraction(getCtx(), iv, { mode: "update" });
+        });
+        card.appendChild(openB);
+        dock.appendChild(card);
+      })(items[i]);
+    }
+  }
+
+  M.reconcile = function (c) {
+    c = getCtx(c);
+    var st = getState();
+    if (!st) return;
+    pruneClosedTracking(st);
+
+    // 1. Close open broker dialogs that are resolved or no longer visible to this client.
+    var snapshot = openRecords.slice();
+    for (var i = 0; i < snapshot.length; i++) {
+      var rec = snapshot[i];
+      if (!rec.isBroker || rec.closedHandled) continue;
+      var liveIv = st.pendingInteractions ? st.pendingInteractions.get(rec.requestId) : null;
+      if (!liveIv || !scopeVisible(liveIv, st.clientId)) {
+        M.closeDialogProgrammatic(rec.dlg);
+      } else {
+        // Version/scope refresh.
+        if (rec.entry && rec.entry.version !== liveIv.version) {
+          updateOpenRecord(rec, liveIv, "update");
+        } else {
+          rec.entry = liveIv;
+          applyReadOnlyToBrokerRec(rec);
+        }
+      }
+    }
+
+    // 2. Composer prompt banner (inline, not a dialog).
+    M.reconcileComposerPrompt(c);
+
+    // 3. Pick at most one non-composer_prompt broker dialog to be open.
+    var currentOpen = null;
+    for (var j = 0; j < openRecords.length; j++) {
+      var r = openRecords[j];
+      if (r.isBroker && !r.closedHandled && r.dlg && r.dlg.open !== false) currentOpen = r;
+    }
+
+    var visibleModalCandidates = [];
+    var dockItems = [];
+    if (st.pendingInteractions && typeof st.pendingInteractions.forEach === "function") {
+      st.pendingInteractions.forEach(function (iv) {
+        if (!iv || iv.kind === "composer_prompt") return;
+        if (!scopeVisible(iv, st.clientId)) return; // ScopeClient for another tab: state only, no UI!
+        if (isBrokerLocallyClosed(iv)) return; // Already answered/closed locally: wait for interaction.resolved
+        visibleModalCandidates.push(iv);
+        if (currentOpen && currentOpen.requestId === iv.request_id) return;
+        if (minimizedRequests[iv.request_id]) dockItems.push(iv);
+        else dockItems.push(iv);
+      });
+    }
+
+    var topAny = M.topOpenRecord();
+    if (!currentOpen && (!topAny || topAny.isBroker)) {
+      for (var k = 0; k < visibleModalCandidates.length; k++) {
+        var cand = visibleModalCandidates[k];
+        if (minimizedRequests[cand.request_id]) continue;
+        var opened = M.openInteraction(c, cand, { mode: "update" });
+        if (opened) {
+          currentOpen = opened;
+          break;
+        }
+      }
+    }
+
+    // Recompute dock items: all visible pending non-composer_prompt not in open dialog.
+    dockItems = [];
+    for (var d = 0; d < visibleModalCandidates.length; d++) {
+      var v = visibleModalCandidates[d];
+      if (currentOpen && currentOpen.requestId === v.request_id) continue;
+      dockItems.push(v);
+    }
+    renderDock(c, dockItems);
+
+    // 4. Drain queued view-only ui.modal dialogs when nothing modal is open.
+    if (!M.topOpenRecord() && Array.isArray(st.uiModalQueue) && st.uiModalQueue.length) {
+      while (st.uiModalQueue.length && !M.topOpenRecord()) {
+        var nextM = st.uiModalQueue[0];
+        st.uiModalQueue = st.uiModalQueue.slice(1);
+        var openedVM = M.openViewModal(c, nextM);
+        if (!openedVM) break;
+      }
+    }
+  };
+
+  M.trapFocusOnTop = function (ev) {
+    var top = M.topOpenRecord();
+    return top ? trapFocus(top, ev) : false;
+  };
+
+  M.submitPromptForTop = function (c) {
+    var top = M.topOpenRecord();
+    if (top && top.kind === "prompt") {
+      submitPromptModal(getCtx(c), top);
+      return true;
+    }
+    return false;
+  };
+
+  M.init = function (c) {
+    ctxRef = c || ctxRef;
+    return M;
+  };
+
+  M.resetForTest = function () {
+    M.closeAllDialogs();
+    openRecords.length = 0;
+    for (var k in minimizedRequests) delete minimizedRequests[k];
+    for (var a in pendingInteractionByActionId) delete pendingInteractionByActionId[a];
+    for (var s in savedDraftBeforePrompt) delete savedDraftBeforePrompt[s];
+    for (var lc in locallyClosedBroker) delete locallyClosedBroker[lc];
+    for (var cc in locallyCancelledComposer) delete locallyCancelledComposer[cc];
+    M.activeComposerPromptRequestID = null;
+  };
+})();

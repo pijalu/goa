@@ -1,2 +1,4205 @@
-// Goa Native Chat UI module namespace (implemented by chat-ui.js client).
-window.GoaChat = window.GoaChat || {};
+/* Goa Native Chat — UI controller (composer, completion, stream, sidebar, theme). */
+(function () {
+  "use strict";
+
+  var G = (window.GoaChat = window.GoaChat || {});
+
+  var ctxRef = null;
+  var initialized = false;
+
+  var promptHistory = [];
+  var promptHistoryIdx = -1;
+  var promptHistoryStash = "";
+
+  var pendingFilesByLocalID = Object.create(null);
+  var chipTokenRetry = Object.create(null);
+  var uploadsInFlight = 0;
+  var lastUploadStartAt = -100000;
+  var burstCount = 0;
+  var uploadPumpTimer = null;
+
+  var recentAppendPrefills = [];
+  var lastRemovedSteer = null;
+  var pendingRemoveSteerByActionID = Object.create(null);
+
+  var announcedReqIDs = [];
+  var lastAnnounceAt = -100000;
+  var announcePendingTimer = null;
+  var announcePendingText = "";
+
+  var fullToolTextByItemID = Object.create(null);
+  var loadingFullOutput = Object.create(null);
+  var expiredToolOutput = Object.create(null);
+  var outputLoadError = Object.create(null);
+
+  var loadingOlder = false;
+  var stickMode = true;
+  var unreadCount = 0;
+  var prevItemKeys = Object.create(null);
+
+  var activeMenu = null;
+  var activeMenuTrigger = null;
+  var sidebarCollapsed = false;
+  var sidebarNarrowOpen = false;
+
+  var themeMql = null;
+  var themeMqlHandler = null;
+
+  var compDebounceTimer = null;
+  var completionRetryForSeq = -1;
+  var selectedSteerTarget = "main";
+
+  var toastTimers = Object.create(null);
+  var toastActions = Object.create(null);
+
+  var sessionRendered = false;
+  var sidebarSearchInput = null;
+  var sessionListEl = null;
+  var branchesPanelEl = null;
+  var lastBranchesSig = "";
+  var topbarRefs = null;
+  var composerRefs = null;
+  var drawerEl = null;
+  var drawerTitleEl = null;
+  var drawerBodyEl = null;
+  var drawerBuilt = false;
+  var composerBuilt = false;
+
+  function doc() { return window.document; }
+
+  function el(tag, className, text) {
+    var n = doc().createElement(tag);
+    if (className) n.setAttribute("class", className);
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+
+  function btn(text, className, label) {
+    var b = el("button", className || "gchat-btn", text);
+    b.setAttribute("type", "button");
+    if (label) b.setAttribute("aria-label", label);
+    return b;
+  }
+
+  function clearNode(n) {
+    if (!n) return;
+    if (typeof n.replaceChildren === "function") n.replaceChildren();
+    else { while (n.firstChild) n.removeChild(n.firstChild); }
+  }
+
+  function cleanPlain(s, maxLen) {
+    if (G.md && G.md.cleanPlain) return G.md.cleanPlain(s, maxLen);
+    return String(s === null || s === undefined ? "" : s).slice(0, maxLen || 100000);
+  }
+
+  function getState() {
+    return ctxRef && ctxRef.getState ? ctxRef.getState() : (G._activeState || null);
+  }
+
+  function getCtx(c) { return c || ctxRef; }
+
+  function effectiveReadOnly(st) {
+    st = st || getState();
+    if (!st) return true;
+    return !!(st.serverReadOnly || st.connReadOnly || st.role !== "driver" || (st.status && st.status.read_only));
+  }
+
+  function readOnlyReason(st) {
+    st = st || getState();
+    if (!st) return "This connection is read-only";
+    if (st.serverReadOnly || (st.status && st.status.read_only)) {
+      var base = "Server is read-only";
+      if (sReason(st)) base += ": " + cleanPlain(st.status.read_only_reason, 200);
+      return base;
+    }
+    if (st.role !== "driver") return "Viewer mode — a driver tab is controlling this session";
+    return "This connection is read-only";
+  }
+
+  function sReason(st) {
+    return st.status && typeof st.status.read_only_reason === "string" && st.status.read_only_reason.length > 0;
+  }
+
+  function apiUrl(path) {
+    if (ctxRef && ctxRef.apiURL) return ctxRef.apiURL(path);
+    if (G.apiURL) return G.apiURL(path);
+    var st = getState();
+    var sid = st && st.sessionId ? st.sessionId : "";
+    return sid ? path + (path.indexOf("?") >= 0 ? "&" : "?") + "s=" + encodeURIComponent(sid) : path;
+  }
+
+  function walkElements(node, fn) {
+    if (!node) return;
+    var kids = node.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      fn(kids[i]);
+      walkElements(kids[i], fn);
+    }
+  }
+
+  function collectByTag(node, tag, out) {
+    var want = tag.toUpperCase();
+    walkElements(node, function (n) {
+      if ((n.tagName || "").toUpperCase() === want) out.push(n);
+    });
+    return out;
+  }
+
+  function containsNode(ancestor, node) {
+    var cur = node;
+    while (cur) {
+      if (cur === ancestor) return true;
+      cur = cur.parentNode || null;
+    }
+    return false;
+  }
+
+  function setDisabledCtrl(node, disabled, reason) {
+    if (!node) return;
+    node.disabled = !!disabled;
+    if (disabled) {
+      node.setAttribute("aria-disabled", "true");
+      if (reason) node.setAttribute("title", reason);
+    } else {
+      node.removeAttribute("aria-disabled");
+      if (node.removeAttribute) node.removeAttribute("title");
+    }
+  }
+
+  function utf8ByteLen(s) {
+    var bytes = 0;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0x80) bytes += 1;
+      else if (c < 0x800) bytes += 2;
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+        var c2 = s.charCodeAt(i + 1);
+        if (c2 >= 0xdc00 && c2 <= 0xdfff) { bytes += 4; i++; }
+        else bytes += 3;
+      } else bytes += 3;
+    }
+    return bytes;
+  }
+
+  function formatBytes(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + " B";
+    if (n < 1048576) {
+      var k = n / 1024;
+      return (k < 10 ? k.toFixed(1) : Math.round(k)) + " KiB";
+    }
+    var m = n / 1048576;
+    return (m < 10 ? m.toFixed(1) : Math.round(m)) + " MiB";
+  }
+
+  function setSelectOptions(sel, values, current, labelsFn) {
+    if (!sel) return;
+    var sig = JSON.stringify(values) + "|" + (labelsFn ? labelsFn.length : 0);
+    var curVal = sel.value;
+    if (sel.__gchatOptSig !== sig) {
+      sel.__gchatOptSig = sig;
+      clearNode(sel);
+      for (var i = 0; i < values.length; i++) {
+        var opt = doc().createElement("option");
+        opt.setAttribute("value", String(values[i]));
+        opt.value = String(values[i]);
+        opt.textContent = labelsFn ? labelsFn(values[i], i) : String(values[i]);
+        sel.appendChild(opt);
+      }
+    }
+    var want = current !== undefined && current !== null ? String(current) : "";
+    var found = false;
+    for (var j = 0; j < sel.children.length; j++) {
+      if (sel.children[j].value === want) { found = true; break; }
+    }
+    if (found) {
+      sel.value = want;
+      sel.__setSelectIndex ? sel.__setSelectIndex(want) : null;
+      for (var k = 0; k < sel.children.length; k++) {
+        sel.children[k].selected = sel.children[k].value === want;
+      }
+    } else if (values.length && (!curVal || values.indexOf(curVal) < 0)) {
+      sel.value = String(values[0]);
+      for (var m = 0; m < sel.children.length; m++) {
+        sel.children[m].selected = m === 0;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Theme vars and preference controller (§12.2 / locked CSS & Markdown rules).
+  // ---------------------------------------------------------------------------
+
+  function validThemePref(p) {
+    return p === "server" || p === "dark" || p === "light" || p === "system";
+  }
+
+  function getThemePref() {
+    var stored = G.storage ? G.storage.getLocal("goa.chat.theme") : null;
+    if (stored && validThemePref(stored)) return stored;
+    var root = doc().documentElement;
+    var ds = root && root.dataset ? root.dataset.themePref : "";
+    if (ds && validThemePref(ds)) return ds;
+    return "server";
+  }
+
+  function normalizeHexColor(v) {
+    if (typeof v !== "string") return "";
+    if (!/^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(v)) return "";
+    if (v.length === 4) {
+      var r = v.charAt(1), g = v.charAt(2), b = v.charAt(3);
+      return ("#" + r + r + g + g + b + b).toLowerCase();
+    }
+    return v.toLowerCase();
+  }
+
+  function buildThemeCSS(vars) {
+    if (!vars || typeof vars !== "object" || Array.isArray(vars)) return "";
+    var keys = Object.keys(vars).filter(function (k) {
+      return /^--gchat-[a-z0-9-]+$/.test(k) && typeof vars[k] === "string" && /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(vars[k]);
+    }).sort();
+    if (!keys.length) return "";
+    var parts = [":root{"];
+    for (var i = 0; i < keys.length; i++) {
+      parts.push(keys[i] + ":" + normalizeHexColor(vars[keys[i]]) + ";");
+    }
+    parts.push("}");
+    return parts.join("");
+  }
+
+  function applyThemeVars(vars) {
+    // Only applies while local preference is "server"; never touches localStorage.
+    if (getThemePref() !== "server") return false;
+    var css = buildThemeCSS(vars);
+    if (!css) return false; // leave existing stylesheet unchanged
+    var styleEl = doc().getElementById("gchat-theme");
+    if (!styleEl) return false;
+    styleEl.textContent = css;
+    return true;
+  }
+
+  function systemTheme() {
+    try {
+      if (typeof window.matchMedia === "function") {
+        return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      }
+    } catch (e) { /* ignore */ }
+    return "dark";
+  }
+
+  function detachSystemListener() {
+    if (themeMql && themeMqlHandler) {
+      try {
+        if (typeof themeMql.removeEventListener === "function") {
+          themeMql.removeEventListener("change", themeMqlHandler);
+        } else if (typeof themeMql.removeListener === "function") {
+          themeMql.removeListener(themeMqlHandler);
+        }
+      } catch (e) { /* ignore */ }
+    }
+    themeMql = null;
+    themeMqlHandler = null;
+  }
+
+  function attachSystemListener() {
+    detachSystemListener();
+    try {
+      if (typeof window.matchMedia !== "function") return;
+      var mql = window.matchMedia("(prefers-color-scheme: light)");
+      themeMql = mql;
+      themeMqlHandler = function (ev) {
+        var root = doc().documentElement;
+        if (!root || !root.dataset || root.dataset.themePref !== "system") return;
+        var isLight = ev && typeof ev.matches === "boolean" ? ev.matches : systemTheme() === "light";
+        root.dataset.theme = isLight ? "light" : "dark";
+        root.setAttribute("data-theme", root.dataset.theme);
+      };
+      if (typeof mql.addEventListener === "function") mql.addEventListener("change", themeMqlHandler);
+      else if (typeof mql.addListener === "function") mql.addListener(themeMqlHandler);
+    } catch (e) { /* ignore */ }
+  }
+
+  function applyThemePreference(pref, st) {
+    var p = validThemePref(pref) ? pref : "server";
+    st = st || getState();
+    var root = doc().documentElement;
+    if (!root) return;
+    root.dataset.themePref = p;
+    root.setAttribute("data-theme-pref", p);
+
+    detachSystemListener();
+
+    var styleEl = doc().getElementById("gchat-theme");
+    if (p === "server") {
+      var tmode = st && st.theme && st.theme.mode;
+      var resolved = tmode === "light" ? "light" : (tmode === "dark" ? "dark" :
+        (tmode === "system" ? systemTheme() : (root.dataset.theme === "light" ? "light" : "dark")));
+      root.dataset.theme = resolved;
+      root.setAttribute("data-theme", resolved);
+      if (st && st.theme && st.theme.vars) applyThemeVars(st.theme.vars);
+      return;
+    }
+    if (p === "dark" || p === "light") {
+      root.dataset.theme = p;
+      root.setAttribute("data-theme", p);
+      if (styleEl) styleEl.textContent = "";
+      return;
+    }
+    // system
+    var sys = systemTheme();
+    root.dataset.theme = sys;
+    root.setAttribute("data-theme", sys);
+    if (styleEl) styleEl.textContent = "";
+    attachSystemListener();
+  }
+
+  function setThemePreference(pref) {
+    var p = validThemePref(pref) ? pref : "server";
+    if (G.storage) G.storage.setLocal("goa.chat.theme", p);
+    applyThemePreference(p, getState());
+    return p;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Polite announcer (1500 ms throttle, clear-then-set, 200-char cap).
+  // ---------------------------------------------------------------------------
+
+  function announcePolite(text) {
+    var cleaned = cleanPlain(text || "", 200);
+    if (!cleaned) return;
+    var now = G._clock.now();
+    var announcer = doc().getElementById("gchat-announcer");
+    function write(textToWrite) {
+      var a = doc().getElementById("gchat-announcer") || announcer;
+      if (!a) return;
+      a.textContent = "";
+      a.textContent = cleanPlain(textToWrite, 200).slice(0, 200);
+    }
+    if (now - lastAnnounceAt >= 1500) {
+      if (announcePendingTimer !== null) {
+        G._clock.clearTimeout(announcePendingTimer);
+        announcePendingTimer = null;
+      }
+      lastAnnounceAt = now;
+      announcePendingText = "";
+      write(cleaned);
+      return;
+    }
+    announcePendingText = cleaned;
+    if (announcePendingTimer === null) {
+      var wait = Math.max(10, 1500 - (now - lastAnnounceAt));
+      announcePendingTimer = G._clock.setTimeout(function () {
+        announcePendingTimer = null;
+        lastAnnounceAt = G._clock.now();
+        var t = announcePendingText;
+        announcePendingText = "";
+        if (t) write(t);
+      }, wait);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Toasts (max 4 in state.toasts, 4s/8s timers paused on hover/focus, no live role).
+  // ---------------------------------------------------------------------------
+
+  function toastDuration(level) { return level === "error" ? 8000 : 4000; }
+
+  function clearToastTimer(tid) {
+    var rec = toastTimers[tid];
+    if (rec && rec.timerId !== null) G._clock.clearTimeout(rec.timerId);
+    delete toastTimers[tid];
+  }
+
+  function removeToastByTid(tid) {
+    var st = getState();
+    if (st && Array.isArray(st.toasts)) {
+      var next = [];
+      for (var i = 0; i < st.toasts.length; i++) {
+        if (st.toasts[i] && st.toasts[i].tid !== tid) next.push(st.toasts[i]);
+      }
+      st.toasts = next;
+    }
+    clearToastTimer(tid);
+    delete toastActions[tid];
+    renderToasts();
+  }
+
+  function armToastTimer(tid, ms) {
+    clearToastTimer(tid);
+    var duration = ms !== undefined ? ms : toastDurationFromState(tid);
+    var now = G._clock.now();
+    var timerId = G._clock.setTimeout(function () {
+      delete toastTimers[tid];
+      removeToastByTid(tid);
+    }, duration);
+    toastTimers[tid] = { timerId: timerId, dueAt: now + duration, remaining: duration, paused: false };
+  }
+
+  function toastDurationFromState(tid) {
+    var st = getState();
+    var list = st && Array.isArray(st.toasts) ? st.toasts : [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].tid === tid) return toastDuration(list[i].level);
+    }
+    return 4000;
+  }
+
+  function pauseToastTimer(tid) {
+    var rec = toastTimers[tid];
+    if (!rec || rec.paused) return;
+    if (rec.timerId !== null) G._clock.clearTimeout(rec.timerId);
+    rec.timerId = null;
+    rec.remaining = Math.max(0, rec.dueAt - G._clock.now());
+    rec.paused = true;
+  }
+
+  function resumeToastTimer(tid) {
+    var rec = toastTimers[tid];
+    if (!rec || !rec.paused) return;
+    var ms = Math.max(50, rec.remaining || 0);
+    var now = G._clock.now();
+    rec.dueAt = now + ms;
+    rec.remaining = ms;
+    rec.paused = false;
+    rec.timerId = G._clock.setTimeout(function () {
+      delete toastTimers[tid];
+      removeToastByTid(tid);
+    }, ms);
+  }
+
+  function normalizeToastLevel(level) {
+    return level === "warning" || level === "error" ? level : "info";
+  }
+
+  function trimToastsList(arr) {
+    var out = arr.slice();
+    while (out.length > 4) {
+      var idx = -1;
+      for (var i = 0; i < out.length; i++) {
+        if (!out[i].sticky) { idx = i; break; }
+      }
+      if (idx < 0) idx = 0;
+      var removed = out.splice(idx, 1)[0];
+      if (removed && removed.tid !== undefined) {
+        clearToastTimer(removed.tid);
+        delete toastActions[removed.tid];
+      }
+    }
+    return out;
+  }
+
+  function addLocalToast(level, text, sticky, actionLabel, actionFn) {
+    var st = getState();
+    if (!st) return null;
+    if (!Array.isArray(st.toasts)) st.toasts = [];
+    st.toastSeq = (st.toastSeq || 0) + 1;
+    var lv = normalizeToastLevel(level);
+    var toast = {
+      level: lv,
+      text: cleanPlain(text || "", 512),
+      sticky: !!sticky,
+      createdAtMS: G._clock.now(),
+      tid: st.toastSeq
+    };
+    if (actionLabel) toast.actionLabel = String(actionLabel);
+    st.toasts = trimToastsList(st.toasts.concat([toast]));
+    if (actionFn) toastActions[toast.tid] = actionFn;
+    if (!toast.sticky) armToastTimer(toast.tid, toastDuration(lv));
+    renderToasts();
+    return toast;
+  }
+
+  function renderToasts() {
+    var body = doc().body;
+    if (!body) return;
+    var box = doc().getElementById("gchat-toasts");
+    if (!box) {
+      box = el("div", "gchat-toasts");
+      box.setAttribute("id", "gchat-toasts");
+      body.appendChild(box);
+    }
+    // Ensure no alert or live-region semantics on toasts.
+    box.removeAttribute("aria-live");
+    box.removeAttribute("role");
+
+    var st = getState();
+    var list = st && Array.isArray(st.toasts) ? st.toasts : [];
+    var activeTids = Object.create(null);
+
+    for (var i = 0; i < list.length; i++) {
+      (function (t) {
+        if (!t) return;
+        var tid = t.tid !== undefined ? t.tid : i;
+        activeTids[tid] = true;
+        var node = null;
+        for (var c = 0; c < box.children.length; c++) {
+          if (box.children[c].getAttribute("data-toast-tid") === String(tid)) node = box.children[c];
+        }
+        if (!node) {
+          node = el("div", "gchat-toast gchat-toast-" + normalizeToastLevel(t.level));
+          node.setAttribute("data-toast-tid", String(tid));
+          var bodySpan = el("span", "gchat-toast-body", t.text || "");
+          node.appendChild(bodySpan);
+          if (t.actionLabel) {
+            var actB = btn(t.actionLabel, "gchat-btn gchat-toast-action");
+            actB.addEventListener("click", function () {
+              var fn = toastActions[tid];
+              if (fn) { try { fn(); } catch (e) {} }
+            });
+            node.appendChild(actB);
+          }
+          var disB = btn("×", "gchat-toast-dismiss", "Dismiss notification");
+          disB.addEventListener("click", function () { removeToastByTid(tid); });
+          node.appendChild(disB);
+
+          node.addEventListener("mouseenter", function () { pauseToastTimer(tid); });
+          node.addEventListener("focusin", function () { pauseToastTimer(tid); });
+          node.addEventListener("mouseleave", function () { resumeToastTimer(tid); });
+          node.addEventListener("focusout", function (ev) {
+            if (ev && ev.relatedTarget && containsNode(node, ev.relatedTarget)) return;
+            resumeToastTimer(tid);
+          });
+          box.appendChild(node);
+          if (!t.sticky && !toastTimers[tid]) armToastTimer(tid, toastDuration(t.level));
+        } else {
+          var bs = node.children[0];
+          if (bs && bs.textContent !== (t.text || "")) bs.textContent = t.text || "";
+        }
+      })(list[i]);
+    }
+
+    for (var k = box.children.length - 1; k >= 0; k--) {
+      var ch = box.children[k];
+      var key = ch.getAttribute("data-toast-tid");
+      if (!key || !activeTids[key]) {
+        if (key) clearToastTimer(key);
+        box.removeChild(ch);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sidebar drawer / narrow viewport / collapse helpers.
+  // ---------------------------------------------------------------------------
+
+  function isNarrowViewport() {
+    if (typeof window.innerWidth === "number" && window.innerWidth > 0) return window.innerWidth < 960;
+    try {
+      if (typeof window.matchMedia === "function" && window.matchMedia("(max-width: 959px)").matches) return true;
+    } catch (e) { /* ignore */ }
+    return false;
+  }
+
+  function applySidebarClasses() {
+    var app = doc().getElementById("gchat-app");
+    var sidebar = doc().getElementById("gchat-sidebar");
+    var backdrop = doc().getElementById("gchat-backdrop");
+    var body = doc().body;
+    var mainCol = doc().querySelector ? doc().querySelector(".gchat-main") : null;
+    var narrowOpen = sidebarNarrowOpen;
+
+    if (app && app.classList) {
+      app.classList.toggle("gchat-sidebar-collapsed", !narrowOpen && sidebarCollapsed);
+      app.classList.toggle("gchat-sidebar-open", narrowOpen);
+    }
+    if (sidebar && sidebar.classList) {
+      sidebar.classList.toggle("gchat-sidebar-open", narrowOpen);
+      sidebar.classList.toggle("gchat-sidebar-closed", !narrowOpen && sidebarCollapsed);
+    }
+    if (body && body.classList) {
+      body.classList.toggle("gchat-sidebar-open", narrowOpen);
+      body.classList.toggle("gchat-sidebar-collapsed", !narrowOpen && sidebarCollapsed);
+    }
+    if (backdrop) backdrop.hidden = !narrowOpen;
+    if (mainCol) {
+      if (narrowOpen) mainCol.setAttribute("inert", "");
+      else mainCol.removeAttribute("inert");
+    }
+  }
+
+  function closeSidebarDrawer() {
+    sidebarNarrowOpen = false;
+    applySidebarClasses();
+    var tog = doc().getElementById("gchat-sidebar-toggle");
+    if (tog && typeof tog.focus === "function") {
+      try { tog.focus(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function toggleSidebar() {
+    if (isNarrowViewport()) {
+      sidebarNarrowOpen = !sidebarNarrowOpen;
+      applySidebarClasses();
+      return;
+    }
+    sidebarCollapsed = !sidebarCollapsed;
+    if (G.storage) G.storage.setLocal("goa.chat.sidebarCollapsed", sidebarCollapsed ? "1" : "0");
+    applySidebarClasses();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Topbar rendering.
+  // ---------------------------------------------------------------------------
+
+  function buildTopbar() {
+    var bar = doc().getElementById("gchat-topbar");
+    if (!bar) return;
+    clearNode(bar);
+    var g1 = el("div", "gchat-topbar-group");
+
+    var sbBtn = btn("☰", "gchat-icon-btn", "Toggle sidebar");
+    sbBtn.setAttribute("id", "gchat-sidebar-toggle");
+    sbBtn.addEventListener("click", function () { toggleSidebar(); });
+    g1.appendChild(sbBtn);
+
+    var modelSel = el("select", "gchat-select");
+    modelSel.setAttribute("id", "gchat-model-select");
+    modelSel.setAttribute("aria-label", "Model");
+    modelSel.addEventListener("change", function () {
+      var st = getState() || {};
+      if (effectiveReadOnly(st)) return;
+      var val = modelSel.value;
+      var prov = "";
+      for (var i = 0; i < modelSel.children.length; i++) {
+        if (modelSel.children[i].value === val) prov = modelSel.children[i].getAttribute("data-provider") || "";
+      }
+      if (!prov && Array.isArray(st.availableModels)) {
+        for (var j = 0; j < st.availableModels.length; j++) {
+          if (st.availableModels[j].model === val) prov = st.availableModels[j].provider || "";
+        }
+      }
+      var body = { model: val };
+      if (prov) body.provider = prov;
+      if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("model.select", body);
+    });
+    g1.appendChild(modelSel);
+
+    var thinkSel = el("select", "gchat-select");
+    thinkSel.setAttribute("id", "gchat-thinking-select");
+    thinkSel.setAttribute("aria-label", "Thinking level");
+    thinkSel.addEventListener("change", function () {
+      if (effectiveReadOnly(getState())) return;
+      if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("thinking.set", { level: thinkSel.value });
+    });
+    g1.appendChild(thinkSel);
+
+    var modeSel = el("select", "gchat-select");
+    modeSel.setAttribute("id", "gchat-mode-select");
+    modeSel.setAttribute("aria-label", "Mode");
+    modeSel.addEventListener("change", function () {
+      if (effectiveReadOnly(getState())) return;
+      if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("mode.set", { mode: modeSel.value });
+    });
+    g1.appendChild(modeSel);
+
+    var autoSel = el("select", "gchat-select");
+    autoSel.setAttribute("id", "gchat-autonomy-select");
+    autoSel.setAttribute("aria-label", "Autonomy");
+    autoSel.addEventListener("change", function () {
+      if (effectiveReadOnly(getState())) return;
+      var st = getState() || {};
+      if (ctxRef && ctxRef.sendAction) {
+        ctxRef.sendAction("mode.set", { mode: st.mode || "normal", autonomy: autoSel.value });
+      }
+    });
+    g1.appendChild(autoSel);
+
+    var steerSel = el("select", "gchat-select");
+    steerSel.setAttribute("id", "gchat-steer-target");
+    steerSel.setAttribute("aria-label", "Steering target");
+    steerSel.addEventListener("change", function () {
+      selectedSteerTarget = steerSel.value || "main";
+    });
+    g1.appendChild(steerSel);
+
+    bar.appendChild(g1);
+
+    var g2 = el("div", "gchat-topbar-group gchat-topbar-spacer");
+    var statusPill = el("span", "gchat-pill");
+    statusPill.setAttribute("id", "gchat-status-pill");
+    g2.appendChild(statusPill);
+
+    var ctxProg = el("progress", "gchat-context-meter");
+    ctxProg.setAttribute("id", "gchat-context-progress");
+    ctxProg.setAttribute("max", "100");
+    ctxProg.setAttribute("value", "0");
+    ctxProg.max = 100;
+    ctxProg.value = 0;
+    g2.appendChild(ctxProg);
+    var ctxText = el("span", "gchat-composer-hint");
+    ctxText.setAttribute("id", "gchat-context-text");
+    g2.appendChild(ctxText);
+
+    var roBadge = el("span", "gchat-badge-readonly", "Read-only");
+    roBadge.setAttribute("id", "gchat-readonly-badge");
+    roBadge.hidden = true;
+    g2.appendChild(roBadge);
+
+    var diagBtn = btn("Diagnostics", "gchat-btn", "Open diagnostics");
+    diagBtn.setAttribute("id", "gchat-diagnostics-btn");
+    diagBtn.addEventListener("click", function () {
+      if (G.modal) G.modal.openDiagnostics(getCtx());
+    });
+    g2.appendChild(diagBtn);
+
+    bar.appendChild(g2);
+    topbarRefs = {
+      model: modelSel, thinking: thinkSel, mode: modeSel, autonomy: autoSel,
+      steer: steerSel, statusPill: statusPill, ctxProg: ctxProg, ctxText: ctxText,
+      roBadge: roBadge
+    };
+  }
+
+  function renderTopbar() {
+    var st = getState();
+    if (!st || !topbarRefs) return;
+    var ro = effectiveReadOnly(st);
+    var reason = readOnlyReason(st);
+    var status = st.status || {};
+
+    var avail = Array.isArray(st.availableModels) ? st.availableModels : [];
+    var mVals = [];
+    for (var i = 0; i < avail.length; i++) mVals.push(String(avail[i].model || ""));
+    if (!mVals.length && st.model && st.model.model) mVals.push(String(st.model.model));
+    setSelectOptions(topbarRefs.model, mVals, st.model && st.model.model, function (v, idx) {
+      var m = avail[idx];
+      return m && m.label ? m.label : v;
+    });
+    for (var p = 0; p < topbarRefs.model.children.length; p++) {
+      var pv = "";
+      for (var q = 0; q < avail.length; q++) {
+        if (String(avail[q].model || "") === topbarRefs.model.children[p].value) { pv = avail[q].provider || ""; break; }
+      }
+      if (pv) topbarRefs.model.children[p].setAttribute("data-provider", pv);
+    }
+    setDisabledCtrl(topbarRefs.model, ro, ro ? reason : undefined);
+
+    var tl = Array.isArray(st.thinkingLevels) ? st.thinkingLevels.slice() : [];
+    var curT = status.thinking_level || "";
+    if (curT && tl.indexOf(curT) < 0) tl.unshift(curT);
+    if (!tl.length) tl = [curT || "off"];
+    setSelectOptions(topbarRefs.thinking, tl, curT || tl[0]);
+    setDisabledCtrl(topbarRefs.thinking, ro, ro ? reason : undefined);
+
+    var modes = ["normal", "plan", "auto", "orchestrator"];
+    if (st.mode && modes.indexOf(st.mode) < 0) modes.push(st.mode);
+    setSelectOptions(topbarRefs.mode, modes, st.mode || "normal");
+    setDisabledCtrl(topbarRefs.mode, ro, ro ? reason : undefined);
+
+    var autos = ["manual", "supervised", "autonomous"];
+    setSelectOptions(topbarRefs.autonomy, autos, st.autonomy || "manual");
+    setDisabledCtrl(topbarRefs.autonomy, ro, ro ? reason : undefined);
+
+    var targets = Array.isArray(st.steerTargets) && st.steerTargets.length ?
+      st.steerTargets : [{ name: "main", role: "main", status: "main" }];
+    var tVals = [];
+    for (var t = 0; t < targets.length; t++) tVals.push(targets[t].name || "main");
+    var stVal = selectedSteerTarget && tVals.indexOf(selectedSteerTarget) >= 0 ? selectedSteerTarget : "main";
+    selectedSteerTarget = stVal;
+    setSelectOptions(topbarRefs.steer, tVals, stVal);
+    setDisabledCtrl(topbarRefs.steer, ro || tVals.length <= 1, ro ? reason : undefined);
+
+    var busy = !!(status.busy || status.command_busy || status.commandBusy);
+    topbarRefs.statusPill.textContent = status.stopping ? "Stopping…" : (busy ? "Busy" : (status.command_busy_label || "Idle"));
+
+    var maxTok = Number(status.context_max_tokens) || 0;
+    var curTok = Number(status.context_tokens) || 0;
+    var pMax = maxTok > 0 ? maxTok : 100;
+    var pVal = Math.max(0, Math.min(pMax, curTok));
+    topbarRefs.ctxProg.max = pMax;
+    topbarRefs.ctxProg.value = pVal;
+    topbarRefs.ctxProg.setAttribute("max", String(pMax));
+    topbarRefs.ctxProg.setAttribute("value", String(pVal));
+    topbarRefs.ctxText.textContent = curTok + " / " + (maxTok > 0 ? maxTok : "auto");
+
+    topbarRefs.roBadge.hidden = !ro;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sidebar: sessions + branches + preview drawer.
+  // ---------------------------------------------------------------------------
+
+  function buildSidebar() {
+    var sb = doc().getElementById("gchat-sidebar");
+    if (!sb) return;
+    clearNode(sb);
+    var head = el("div", "gchat-sidebar-header");
+    head.appendChild(el("span", "gchat-sidebar-title", "Goa Chat"));
+    var newB = btn("+ New", "gchat-btn gchat-btn-primary", "New session");
+    newB.setAttribute("id", "gchat-new-session-btn");
+    newB.addEventListener("click", function () { requestNewSession(); });
+    head.appendChild(newB);
+    var brB = btn("Branches", "gchat-btn", "Show branches");
+    brB.setAttribute("id", "gchat-branches-btn");
+    brB.addEventListener("click", function () {
+      if (!branchesPanelEl) return;
+      branchesPanelEl.hidden = !branchesPanelEl.hidden;
+      if (!branchesPanelEl.hidden) renderBranches();
+    });
+    head.appendChild(brB);
+    sb.appendChild(head);
+
+    var search = el("input", "gchat-sidebar-search");
+    search.setAttribute("type", "search");
+    search.setAttribute("id", "gchat-session-search");
+    search.setAttribute("placeholder", "Search sessions");
+    search.setAttribute("aria-label", "Search sessions");
+    search.setAttribute("autocomplete", "off");
+    search.addEventListener("input", function () { renderSessionList(); });
+    sb.appendChild(search);
+    sidebarSearchInput = search;
+
+    var list = el("ul", "gchat-session-list");
+    list.setAttribute("id", "gchat-session-list");
+    list.setAttribute("aria-label", "Saved sessions");
+    sb.appendChild(list);
+    sessionListEl = list;
+
+    var bp = el("div", "gchat-branches");
+    bp.setAttribute("id", "gchat-branches-panel");
+    bp.hidden = true;
+    sb.appendChild(bp);
+    branchesPanelEl = bp;
+    sessionRendered = true;
+  }
+
+  function closeActiveMenu(restoreFocus) {
+    if (activeMenu && activeMenu.parentNode) activeMenu.parentNode.removeChild(activeMenu);
+    activeMenu = null;
+    if (restoreFocus && activeMenuTrigger && typeof activeMenuTrigger.focus === "function") {
+      try { activeMenuTrigger.focus(); } catch (e) { /* ignore */ }
+    }
+    activeMenuTrigger = null;
+  }
+
+  function openSessionMenu(triggerBtn, s) {
+    closeActiveMenu(false);
+    var menu = el("div", "gchat-menu");
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("data-menu-for", s.name);
+
+    var st = getState() || {};
+    var ro = effectiveReadOnly(st);
+    var reason = readOnlyReason(st);
+
+    function item(label, disabled, fn) {
+      var b = btn(label, "", label);
+      b.setAttribute("role", "menuitem");
+      setDisabledCtrl(b, disabled, disabled && ro ? reason : undefined);
+      b.addEventListener("click", function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        if (b.disabled) return;
+        closeActiveMenu(false);
+        fn();
+      });
+      menu.appendChild(b);
+      return b;
+    }
+
+    var isActive = s.name === st.sessionId;
+    item("Resume into live session…", ro, function () { requestLoadSession(s.name); });
+    item("Preview session", false, function () { openSessionPreview(s.name); });
+    item("Delete session", ro || isActive, function () { requestDeleteSession(s.name, s.first_message); });
+
+    triggerBtn.parentNode.appendChild(menu);
+    activeMenu = menu;
+    activeMenuTrigger = triggerBtn;
+
+    var items = menu.querySelectorAll("button");
+    for (var i = 0; i < items.length; i++) {
+      if (!items[i].disabled) { try { items[i].focus(); } catch (e) {} break; }
+    }
+  }
+
+  function renderSessionList() {
+    if (!sessionListEl) return;
+    var st = getState() || {};
+    var listEl = sessionListEl;
+    var savedScrollTop = listEl.scrollTop || 0;
+    var ae = doc().activeElement;
+    var focusedName = null;
+    if (ae && containsNode(listEl, ae)) {
+      var cur = ae;
+      while (cur && cur !== listEl) {
+        if (cur.getAttribute && cur.getAttribute("data-session-name")) {
+          focusedName = cur.getAttribute("data-session-name");
+          break;
+        }
+        cur = cur.parentNode;
+      }
+    }
+
+    var q = sidebarSearchInput ? (sidebarSearchInput.value || "").toLowerCase() : "";
+    var sessions = Array.isArray(st.sessions) ? st.sessions : [];
+
+    clearNode(listEl);
+    for (var i = 0; i < sessions.length; i++) {
+      (function (s) {
+        if (!s || typeof s.name !== "string") return;
+        if (q) {
+          var hay1 = s.name.toLowerCase();
+          var hay2 = (s.first_message || "").toLowerCase();
+          if (hay1.indexOf(q) < 0 && hay2.indexOf(q) < 0) return;
+        }
+        var active = s.name === st.sessionId || (s.active !== undefined ? !!s.active : false);
+        var li = el("li", "gchat-session-item" + (active ? " is-active" : ""));
+        li.setAttribute("data-session-name", s.name);
+
+        var openB = btn(s.name, "gchat-session-open");
+        openB.setAttribute("data-session-name", s.name);
+        openB.setAttribute("aria-label", "Session " + s.name);
+        openB.addEventListener("click", function () { openSessionPreview(s.name); });
+        li.appendChild(openB);
+
+        if (active) li.appendChild(el("span", "gchat-session-badge", "Active"));
+        if (s.first_message) {
+          li.appendChild(el("div", "gchat-session-meta", cleanPlain(s.first_message, 80)));
+        }
+
+        var menuB = btn("⋯", "gchat-icon-btn gchat-session-menu-btn", "Session actions for " + s.name);
+        menuB.addEventListener("click", function (ev) {
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          if (activeMenu && activeMenuTrigger === menuB) closeActiveMenu(true);
+          else openSessionMenu(menuB, s);
+        });
+        li.appendChild(menuB);
+        listEl.appendChild(li);
+      })(sessions[i]);
+    }
+
+    listEl.scrollTop = savedScrollTop;
+
+    if (focusedName !== null) {
+      var nodes = listEl.querySelectorAll("button");
+      for (var n = 0; n < nodes.length; n++) {
+        if (nodes[n].getAttribute("data-session-name") === focusedName) {
+          try { nodes[n].focus(); } catch (e) { /* ignore */ }
+          break;
+        }
+      }
+    }
+  }
+
+  function buildBranchTree(branches) {
+    var byId = Object.create(null);
+    var childrenByParent = Object.create(null);
+    var order = [];
+    var i, b, id, pid;
+    var list = Array.isArray(branches) ? branches : [];
+
+    for (i = 0; i < list.length; i++) {
+      b = list[i];
+      if (!b || typeof b !== "object" || typeof b.id !== "string" || !b.id) continue;
+      if (Object.prototype.hasOwnProperty.call(byId, b.id)) continue;
+      byId[b.id] = b;
+      pid = (typeof b.parent_id === "string" && b.parent_id) ? b.parent_id : "";
+      if (!childrenByParent[pid]) childrenByParent[pid] = [];
+      childrenByParent[pid].push(b);
+      order.push(b.id);
+    }
+
+    var visited = Object.create(null);
+    function makeNode(bn, depth) {
+      if (visited[bn.id]) return null;
+      visited[bn.id] = true;
+      var kidsRaw = childrenByParent[bn.id] || [];
+      var kids = [];
+      for (var k = 0; k < kidsRaw.length; k++) {
+        var kn = makeNode(kidsRaw[k], depth + 1);
+        if (kn) kids.push(kn);
+      }
+      return { node: bn, id: bn.id, depth: depth, children: kids };
+    }
+
+    var roots = [];
+    for (i = 0; i < order.length; i++) {
+      var cur = byId[order[i]];
+      var p = (typeof cur.parent_id === "string" && cur.parent_id) ? cur.parent_id : "";
+      // Missing non-empty parent_id nodes are placed at root level.
+      if (!p || !Object.prototype.hasOwnProperty.call(byId, p)) {
+        var rn = makeNode(cur, 0);
+        if (rn) roots.push(rn);
+      }
+    }
+    // Any nodes still unvisited belong to cycles: place them at root level with visited guard.
+    for (i = 0; i < order.length; i++) {
+      if (!visited[order[i]]) {
+        var cn = makeNode(byId[order[i]], 0);
+        if (cn) roots.push(cn);
+      }
+    }
+    return roots;
+  }
+
+  function renderBranchNodes(parentEl, nodes) {
+    for (var i = 0; i < nodes.length; i++) {
+      (function (n) {
+        var depth = Math.max(0, Math.min(5, n.depth));
+        var row = el("div", "gchat-branch-item gchat-branch-depth-" + depth);
+        row.setAttribute("data-branch-id", n.id);
+        row.setAttribute("data-depth", String(depth));
+        row.appendChild(el("span", "gchat-branch-label", n.node.label || n.id));
+        if (n.node.active) row.appendChild(el("span", "gchat-session-badge", "Active"));
+        var fb = btn("Branch", "gchat-btn", "Branch from " + (n.node.label || n.id));
+        var ro = effectiveReadOnly(getState());
+        setDisabledCtrl(fb, ro);
+        fb.addEventListener("click", function () {
+          var st = getState();
+          if (effectiveReadOnly(st) || !ctxRef) return;
+          ctxRef.sendAction("command.run", { command: "/fork:" + n.id, args: "" });
+        });
+        row.appendChild(fb);
+        parentEl.appendChild(row);
+        if (n.children.length) renderBranchNodes(parentEl, n.children);
+      })(nodes[i]);
+    }
+  }
+
+  function renderBranches(force) {
+    if (!branchesPanelEl) return;
+    var st = getState() || {};
+    var br = Array.isArray(st.branches) ? st.branches : [];
+    var sig = JSON.stringify(br) + "|" + (effectiveReadOnly(st) ? "1" : "0");
+    if (!force && sig === lastBranchesSig) return;
+    lastBranchesSig = sig;
+    clearNode(branchesPanelEl);
+    if (!br.length) {
+      branchesPanelEl.appendChild(el("p", "gchat-composer-hint", "No branches yet"));
+      return;
+    }
+    var tree = buildBranchTree(br);
+    renderBranchNodes(branchesPanelEl, tree);
+  }
+
+  function requestNewSession(c) {
+    c = getCtx(c);
+    var st = getState() || {};
+    if (effectiveReadOnly(st)) {
+      addLocalToast("info", readOnlyReason(st), false);
+      return null;
+    }
+    var sendNew = function () {
+      if (effectiveReadOnly(getState()) || !c) return;
+      c.sendAction("session.new", {
+        confirm: true,
+        expected_session_id: (getState() || {}).sessionId || ""
+      });
+    };
+    var status = st.status || {};
+    if (status.busy || status.command_busy || status.commandBusy) {
+      return G.modal.openLocalConfirm(c, {
+        title: "Start a new session?",
+        body: "A turn is running. Starting a new session will cancel it.",
+        confirmLabel: "Start new session",
+        onConfirm: sendNew
+      });
+    }
+    sendNew();
+    return null;
+  }
+
+  function requestLoadSession(name, c) {
+    c = getCtx(c);
+    var st = getState() || {};
+    if (effectiveReadOnly(st)) {
+      addLocalToast("info", readOnlyReason(st), false);
+      return null;
+    }
+    if (!name || typeof name !== "string") return null;
+    var msg = "Resume '" + cleanPlain(name, 120) + "' into this server's live session? " +
+      "This replaces the current live conversation (saved on disk first per existing session rules). " +
+      "This server runs one live session at a time.";
+    var status = st.status || {};
+    if (status.busy || status.command_busy || status.commandBusy) {
+      msg += " A turn is currently running and will be stopped.";
+    }
+    return G.modal.openLocalConfirm(c, {
+      title: "Resume into live session?",
+      body: msg,
+      confirmLabel: "Resume into live session",
+      onConfirm: function () {
+        if (effectiveReadOnly(getState())) return;
+        c.sendAction("session.load", {
+          name: name,
+          expected_session_id: (getState() || {}).sessionId || "",
+          confirm: true
+        });
+      }
+    });
+  }
+
+  function requestDeleteSession(name, firstMessage, c) {
+    c = getCtx(c);
+    var st = getState() || {};
+    if (effectiveReadOnly(st)) {
+      addLocalToast("info", readOnlyReason(st), false);
+      return null;
+    }
+    if (!name || name === st.sessionId) {
+      addLocalToast("info", "Start a new session before deleting the active session file", false);
+      return null;
+    }
+    var bodyText = "Delete saved session '" + cleanPlain(name, 120) + "'?";
+    if (firstMessage) bodyText += "\n" + cleanPlain(firstMessage, 120);
+    return G.modal.openLocalConfirm(c, {
+      title: "Delete session file?",
+      body: bodyText,
+      confirmLabel: "Delete session",
+      onConfirm: function () {
+        if (effectiveReadOnly(getState())) return;
+        c.sendAction("session.delete", { name: name });
+      }
+    });
+  }
+
+  // Right-side non-modal drawer (#gchat-drawer) for file/session previews.
+  function ensureDrawer() {
+    if (drawerBuilt && drawerEl) return drawerEl;
+    drawerEl = doc().getElementById("gchat-drawer");
+    if (!drawerEl) {
+      var bar = doc().getElementById("gchat-topbar");
+      var mainCol = (bar && bar.parentNode) || (doc().querySelector ? doc().querySelector(".gchat-main") : null) || doc().body;
+      drawerEl = el("aside", "gchat-drawer");
+      drawerEl.setAttribute("id", "gchat-drawer");
+      drawerEl.setAttribute("role", "complementary");
+      drawerEl.setAttribute("aria-label", "Details");
+      drawerEl.hidden = true;
+
+      var head = el("div", "gchat-modal-head");
+      drawerTitleEl = el("span", "gchat-modal-title");
+      drawerTitleEl.setAttribute("id", "gchat-drawer-title");
+      head.appendChild(drawerTitleEl);
+      var closeB = btn("✕", "gchat-icon-btn", "Close preview drawer");
+      closeB.setAttribute("id", "gchat-drawer-close");
+      closeB.addEventListener("click", function () { closeDrawer(); });
+      head.appendChild(closeB);
+
+      drawerBodyEl = el("div", "gchat-drawer-body");
+      drawerBodyEl.setAttribute("id", "gchat-drawer-body");
+
+      drawerEl.appendChild(head);
+      drawerEl.appendChild(drawerBodyEl);
+      mainCol.appendChild(drawerEl);
+    } else {
+      drawerTitleEl = doc().getElementById("gchat-drawer-title");
+      drawerBodyEl = doc().getElementById("gchat-drawer-body");
+    }
+    drawerBuilt = true;
+    return drawerEl;
+  }
+
+  function closeDrawer() {
+    var d = ensureDrawer();
+    d.hidden = true;
+  }
+
+  function drawerIsOpen() {
+    var d = doc().getElementById("gchat-drawer");
+    return !!(d && !d.hidden);
+  }
+
+  function copyPlainText(text, c) {
+    c = getCtx(c);
+    function okCb() { announcePolite("Copied to clipboard"); }
+    function errCb() { addLocalToast("warning", "Clipboard unavailable — select text to copy", false); }
+    var nav = window.navigator;
+    if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+      try {
+        var r = nav.clipboard.writeText(String(text || ""));
+        if (r && typeof r.then === "function") {
+          r.then(function () { okCb(); }, function () { errCb(); });
+        } else {
+          okCb();
+        }
+        return;
+      } catch (e) {
+        errCb();
+        return;
+      }
+    }
+    errCb();
+  }
+
+  function openSessionPreview(name) {
+    ensureDrawer();
+    var st = getState() || {};
+    var sidAtReq = st.sessionId || "";
+    drawerEl.hidden = false;
+    drawerEl.setAttribute("aria-label", "Session preview");
+    drawerTitleEl.textContent = "Session preview · " + cleanPlain(name, 120);
+    clearNode(drawerBodyEl);
+    drawerBodyEl.appendChild(el("p", "", "Loading session preview…"));
+
+    var body = JSON.stringify({ name: name, limit: 50 });
+    G._requestJSON(apiUrl("/chat/session-preview"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: body
+    }).then(function (res) {
+      if (!drawerEl || drawerEl.hidden) return;
+      if (((getState() || {}).sessionId || "") !== sidAtReq) return;
+      clearNode(drawerBodyEl);
+      if (!res || !res.ok || !res.data || typeof res.data !== "object") {
+        var code = res && res.data && res.data.error ? res.data.error.code : "";
+        drawerBodyEl.appendChild(el("p", "gchat-modal-error",
+          (res && res.status === 404 || code === "session_not_found") ? "Session not found" : "Could not preview session"));
+        return;
+      }
+      var d = res.data;
+      var title = cleanPlain(d.title || d.name || name, 160);
+      drawerTitleEl.textContent = title;
+      drawerBodyEl.appendChild(el("p", "gchat-session-meta",
+        "Events: " + (d.event_count || 0) + " · Tokens: " + (d.token_total || 0) + (d.date_ms ? " · " + d.date_ms : "")));
+
+      var stNow = getState() || {};
+      var ro = effectiveReadOnly(stNow);
+      var resumeB = btn("Resume into live session…", "gchat-btn gchat-btn-primary", "Resume into live session");
+      resumeB.setAttribute("id", "gchat-preview-resume");
+      setDisabledCtrl(resumeB, ro, ro ? readOnlyReason(stNow) : undefined);
+      resumeB.addEventListener("click", function () {
+        requestLoadSession(typeof d.name === "string" && d.name ? d.name : name);
+      });
+      drawerBodyEl.appendChild(resumeB);
+
+      var items = Array.isArray(d.items) ? d.items : [];
+      var wrap = el("div", "gchat-preview-items");
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        if (!it || typeof it !== "object") continue;
+        var card = el("div", "gchat-msg gchat-msg-" + safeKindClass(it.kind));
+        fillItemBody(card, it);
+        wrap.appendChild(card);
+      }
+      drawerBodyEl.appendChild(wrap);
+      // Never switch state.sessionId or state.items here.
+    }, function () {
+      clearNode(drawerBodyEl);
+      drawerBodyEl.appendChild(el("p", "gchat-modal-error", "Could not preview session"));
+    });
+  }
+
+  function openFilePreview(path, line) {
+    ensureDrawer();
+    var st = getState() || {};
+    var sidAtReq = st.sessionId || "";
+    drawerEl.hidden = false;
+    drawerEl.setAttribute("aria-label", "File preview");
+    drawerTitleEl.textContent = "File preview";
+    clearNode(drawerBodyEl);
+    drawerBodyEl.appendChild(el("p", "", "Loading file preview…"));
+
+    var qs = "/chat/file-preview?path=" + encodeURIComponent(String(path || ""));
+    if (typeof line === "number" && isFinite(line) && line >= 1) qs += "&line=" + Math.floor(line);
+    G._requestJSON(apiUrl(qs), { method: "GET" }).then(function (res) {
+      if (!drawerEl || drawerEl.hidden) return;
+      if (((getState() || {}).sessionId || "") !== sidAtReq) return;
+      clearNode(drawerBodyEl);
+      if (!res || !res.ok || !res.data || typeof res.data.content !== "string") {
+        var code = res && res.data && res.data.error ? res.data.error.code : "";
+        var msg = "File preview unavailable";
+        if (code === "binary_file" || (res && res.status === 415)) msg = "Binary or non-UTF-8 file cannot be previewed";
+        else if (code === "path_outside_workspace" || (res && res.status === 403)) msg = "File preview unavailable outside workspace";
+        else if (code === "not_found" || (res && res.status === 404)) msg = "File not found";
+        // Static message only — never interpolate target path into security error text.
+        drawerBodyEl.appendChild(el("p", "gchat-modal-error", msg));
+        addLocalToast("info", msg, false);
+        return;
+      }
+      var d = res.data;
+      var relPath = typeof d.path === "string" ? d.path : String(path || "");
+      drawerTitleEl.textContent = "File preview · " + cleanPlain(relPath, 200);
+      drawerEl.setAttribute("aria-label", "File preview");
+
+      var infoBar = el("div", "gchat-drawer-info");
+      infoBar.appendChild(el("span", "gchat-drawer-range",
+        relPath + ":" + (d.start_line || 1) + "-" + (d.end_line || 0) + " / " + (d.total_lines || 0) + " lines"));
+      var copyPathB = btn("Copy path", "gchat-btn", "Copy path");
+      copyPathB.addEventListener("click", function () { copyPlainText(relPath); });
+      infoBar.appendChild(copyPathB);
+      drawerBodyEl.appendChild(infoBar);
+
+      var pre = el("pre", "gchat-pre");
+      var codeEl = el("code");
+      codeEl.textContent = d.content; // plain textContent only — never HTML-parsed
+      pre.appendChild(codeEl);
+      drawerBodyEl.appendChild(pre);
+
+      if (d.truncated) drawerBodyEl.appendChild(el("p", "gchat-modal-hint", "Preview truncated at 512 KiB"));
+      drawerBodyEl.appendChild(el("p", "gchat-modal-hint", "Confined to project root · read-only preview"));
+    }, function () {
+      clearNode(drawerBodyEl);
+      drawerBodyEl.appendChild(el("p", "gchat-modal-error", "File preview unavailable"));
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Composer: DOM build, auto-grow buckets, attachments, Send/Stop, steering.
+  // ---------------------------------------------------------------------------
+
+  function buildComposer() {
+    if (composerBuilt) return;
+    var region = doc().getElementById("gchat-composer-region");
+    if (!region) return;
+    clearNode(region);
+
+    // Inline banner for composer_prompt is created/managed by chat-modal.js above wrapper.
+    var wrap = el("div", "gchat-composer gchat-composer-wrap");
+    region.appendChild(wrap);
+
+    var popup = el("div", "gchat-complete-popup");
+    popup.setAttribute("id", "gchat-complete-popup");
+    popup.hidden = true;
+    var compList = el("ul", "gchat-complete-list");
+    compList.setAttribute("id", "gchat-complete-list");
+    compList.setAttribute("role", "listbox");
+    compList.setAttribute("aria-label", "Completions");
+    popup.appendChild(compList);
+    wrap.appendChild(popup);
+
+    var roBanner = el("div", "gchat-readonly-banner");
+    roBanner.setAttribute("id", "gchat-readonly-banner");
+    roBanner.hidden = true;
+    var roText = el("span", "gchat-banner-sub");
+    roText.setAttribute("id", "gchat-readonly-reason");
+    roBanner.appendChild(roText);
+    var reconnectB = btn("Reconnect stream", "gchat-btn", "Reconnect stream");
+    reconnectB.setAttribute("id", "gchat-reconnect-btn");
+    reconnectB.addEventListener("click", function () {
+      if (ctxRef && ctxRef.reconnectTransport) ctxRef.reconnectTransport();
+    });
+    roBanner.appendChild(reconnectB);
+    var consoleLink = el("a", "gchat-btn", "Open Console view");
+    consoleLink.setAttribute("id", "gchat-console-link");
+    consoleLink.setAttribute("target", "_blank");
+    consoleLink.setAttribute("rel", "noopener noreferrer");
+    consoleLink.setAttribute("title", "Console view also requires a driver slot to interact");
+    roBanner.appendChild(consoleLink);
+    wrap.appendChild(roBanner);
+
+    var steerStrip = el("div", "gchat-queue-strip");
+    steerStrip.setAttribute("id", "gchat-steering-strip");
+    steerStrip.hidden = true;
+    wrap.appendChild(steerStrip);
+
+    var followStrip = el("div", "gchat-queue-strip");
+    followStrip.setAttribute("id", "gchat-followups-strip");
+    followStrip.hidden = true;
+    wrap.appendChild(followStrip);
+
+    var chips = el("div", "gchat-attachments");
+    chips.setAttribute("id", "gchat-attachments");
+    chips.setAttribute("role", "list");
+    chips.setAttribute("aria-label", "Attached images");
+    wrap.appendChild(chips);
+
+    var input = el("textarea", "gchat-composer-input gchat-rows-1");
+    input.setAttribute("id", "gchat-input");
+    input.setAttribute("rows", "1");
+    input.setAttribute("placeholder", "Ask Goa anything — / for commands, @ for files");
+    input.setAttribute("aria-label", "Message Goa");
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", "gchat-complete-list");
+    input.setAttribute("aria-expanded", "false");
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("spellcheck", "true");
+    input.setAttribute("enterkeyhint", "enter");
+    input.rows = 1;
+    wrap.appendChild(input);
+
+    var byteCount = el("span", "gchat-composer-hint");
+    byteCount.setAttribute("id", "gchat-byte-count");
+    byteCount.hidden = true;
+    wrap.appendChild(byteCount);
+
+    var fileInput = el("input", "gchat-sr-only");
+    fileInput.setAttribute("type", "file");
+    fileInput.setAttribute("id", "gchat-file-input");
+    fileInput.setAttribute("accept", "image/png,image/jpeg,image/gif,image/webp");
+    fileInput.setAttribute("multiple", "");
+    fileInput.multiple = true;
+    wrap.appendChild(fileInput);
+
+    var toolbar = el("div", "gchat-composer-toolbar");
+    var left = el("div", "gchat-topbar-group");
+    var plusB = btn("+", "gchat-btn gchat-icon-btn", "Attach image");
+    plusB.setAttribute("id", "gchat-attach-btn");
+    plusB.addEventListener("click", function () {
+      if (effectiveReadOnly(getState())) return;
+      fileInput.click();
+    });
+    left.appendChild(plusB);
+
+    var atB = btn("@", "gchat-btn gchat-icon-btn", "Insert file reference");
+    atB.setAttribute("id", "gchat-at-btn");
+    atB.addEventListener("click", function () {
+      if (effectiveReadOnly(getState())) return;
+      insertTextAtCaret(input, "@");
+      syncComposerMetrics();
+      openCompletionImmediate(false);
+    });
+    left.appendChild(atB);
+
+    var cmdB = btn("Command…", "gchat-btn", "Run command");
+    cmdB.setAttribute("id", "gchat-command-btn");
+    cmdB.addEventListener("click", function () {
+      if (G.modal) G.modal.openCommandPalette(getCtx());
+    });
+    left.appendChild(cmdB);
+    toolbar.appendChild(left);
+
+    var right = el("div", "gchat-topbar-group");
+    var busyMode = el("select", "gchat-select");
+    busyMode.setAttribute("id", "gchat-busy-mode");
+    busyMode.setAttribute("aria-label", "When busy");
+    var busyOpts = [
+      ["auto", "Steer (default)"],
+      ["steer", "Steer"],
+      ["queue", "Queue follow-up"]
+    ];
+    for (var bo = 0; bo < busyOpts.length; bo++) {
+      var ob = el("option", "", busyOpts[bo][1]);
+      ob.setAttribute("value", busyOpts[bo][0]);
+      ob.value = busyOpts[bo][0];
+      busyMode.appendChild(ob);
+    }
+    busyMode.value = "auto";
+    right.appendChild(busyMode);
+
+    var sendB = btn("Send", "gchat-btn gchat-btn-primary gchat-send", "Send message");
+    sendB.setAttribute("id", "gchat-send");
+    sendB.addEventListener("click", function () { submitComposer(); });
+    right.appendChild(sendB);
+
+    var stopB = btn("Stop", "gchat-btn gchat-stop", "Stop generation");
+    stopB.setAttribute("id", "gchat-stop");
+    stopB.hidden = true;
+    stopB.addEventListener("click", function () { requestStopTurn(); });
+    right.appendChild(stopB);
+
+    toolbar.appendChild(right);
+    wrap.appendChild(toolbar);
+
+    // Jump latest button is in shell (#gchat-jump-latest); bind click.
+    var jump = doc().getElementById("gchat-jump-latest");
+    if (jump) {
+      jump.addEventListener("click", function () {
+        stickMode = true;
+        unreadCount = 0;
+        scrollToBottomNow();
+        jump.hidden = true;
+        var uc = doc().getElementById("gchat-unread-count");
+        if (uc) uc.textContent = "";
+      });
+    }
+
+    var scroller = doc().getElementById("gchat-scroll");
+    if (scroller) {
+      scroller.addEventListener("scroll", function () {
+        stickMode = distanceFromBottom(scroller) < 80;
+        if (stickMode) {
+          unreadCount = 0;
+          if (jump) jump.hidden = true;
+          var uc = doc().getElementById("gchat-unread-count");
+          if (uc) uc.textContent = "";
+        }
+      });
+    }
+
+    // Insert Load older button as first child of #gchat-scroll before #gchat-stream.
+    if (scroller) {
+      var olderB = doc().getElementById("gchat-load-older");
+      if (!olderB) {
+        olderB = btn("Load older messages", "gchat-btn gchat-load-older-btn", "Load older messages");
+        olderB.setAttribute("id", "gchat-load-older");
+        olderB.addEventListener("click", function () { loadOlderHistory(); });
+      }
+      var streamEl = doc().getElementById("gchat-stream");
+      if (olderB.parentNode !== scroller) scroller.insertBefore(olderB, streamEl || null);
+
+      var goalSlot = doc().getElementById("gchat-goal-slot");
+      if (!goalSlot) {
+        goalSlot = el("div", "gchat-goal-slot");
+        goalSlot.setAttribute("id", "gchat-goal-slot");
+        scroller.insertBefore(goalSlot, streamEl || null);
+      }
+    }
+
+    input.addEventListener("input", function (ev) {
+      onComposerInput(ev);
+    });
+    input.addEventListener("keydown", function (ev) {
+      onComposerKeydown(ev);
+    });
+    input.addEventListener("paste", function (ev) {
+      onComposerPaste(ev);
+    });
+
+    fileInput.addEventListener("change", function () {
+      addAttachmentFiles(fileInput.files || []);
+      fileInput.value = "";
+    });
+
+    wrap.addEventListener("dragover", function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      wrap.classList.add("gchat-drag-over");
+      wrap.classList.add("gchat-drop-active");
+    });
+    wrap.addEventListener("dragenter", function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      wrap.classList.add("gchat-drag-over");
+      wrap.classList.add("gchat-drop-active");
+    });
+    wrap.addEventListener("dragleave", function () {
+      wrap.classList.remove("gchat-drag-over");
+      wrap.classList.remove("gchat-drop-active");
+    });
+    wrap.addEventListener("drop", function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      wrap.classList.remove("gchat-drag-over");
+      wrap.classList.remove("gchat-drop-active");
+      if (!effectiveReadOnly(getState()) && ev && ev.dataTransfer) {
+        addAttachmentFiles(ev.dataTransfer.files || []);
+      }
+    });
+
+    composerRefs = {
+      wrap: wrap, input: input, chips: chips, busyMode: busyMode, sendBtn: sendB,
+      stopBtn: stopB, fileInput: fileInput, popup: popup, compList: compList,
+      byteCount: byteCount, roBanner: roBanner, roText: roText, steerStrip: steerStrip,
+      followStrip: followStrip, plusBtn: plusB, atBtn: atB, consoleLink: consoleLink,
+      olderBtn: olderB
+    };
+    composerBuilt = true;
+  }
+
+  function insertTextAtCaret(input, text) {
+    if (!input) return;
+    var cur = input.value || "";
+    var s = typeof input.selectionStart === "number" ? input.selectionStart : cur.length;
+    var e = typeof input.selectionEnd === "number" ? input.selectionEnd : cur.length;
+    if (s < 0 || s > cur.length) s = cur.length;
+    if (e < s || e > cur.length) e = s;
+    var next = cur.slice(0, s) + text + cur.slice(e);
+    input.value = next;
+    var caret = s + text.length;
+    if (typeof input.setSelectionRange === "function") input.setSelectionRange(caret, caret);
+  }
+
+  function syncComposerMetrics(c, inputEl) {
+    var input = inputEl || (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!input) return;
+    var val = input.value || "";
+    var lineCount = val.split("\n").length;
+    var wrapEstimate = Math.floor(val.length / 80);
+    var rows = Math.max(1, Math.min(12, lineCount + wrapEstimate));
+    if (input.classList) {
+      for (var r = 1; r <= 12; r++) input.classList.remove("gchat-rows-" + r);
+      input.classList.add("gchat-rows-" + rows);
+    }
+    input.__gchatRows = rows;
+    var bc = doc().getElementById("gchat-byte-count");
+    var bytes = utf8ByteLen(val);
+    if (bc) {
+      if (bytes > 200 * 1024) {
+        bc.hidden = false;
+        bc.textContent = bytes + " bytes (limit 262144)";
+      } else {
+        bc.hidden = true;
+        bc.textContent = "";
+      }
+    }
+    syncSendButtonState();
+  }
+
+  function onComposerInput(ev) {
+    syncComposerMetrics();
+    var input = composerRefs ? composerRefs.input : doc().getElementById("gchat-input");
+    if (!input) return;
+    if (compDebounceTimer !== null) {
+      G._clock.clearTimeout(compDebounceTimer);
+      compDebounceTimer = null;
+    }
+    var st = getState();
+    if (effectiveReadOnly(st)) {
+      closeCompletion();
+      return;
+    }
+    if (typeof ev.inputType === "string" && ev.inputType.indexOf("insert") !== 0) return;
+    if (input.selectionStart !== input.selectionEnd) return;
+
+    var span = completionSpanAtCursor(input.value || "", input.selectionStart);
+    if (span.trigger === "none") {
+      if (st && st.completionOpen) closeCompletion();
+      return;
+    }
+    var delay = span.trigger === "at" ? 120 : 40;
+    compDebounceTimer = G._clock.setTimeout(function () {
+      compDebounceTimer = null;
+      var stNow = getState();
+      if (effectiveReadOnly(stNow)) return;
+      if (doc().activeElement !== input) return;
+      if (input.selectionStart !== input.selectionEnd) return;
+      sendCompletionRequest(false);
+    }, delay);
+  }
+
+  function onComposerKeydown(ev) {
+    var st = getState();
+    if (ev.isComposing || ev.keyCode === 229) return;
+
+    // Popup keys while popup is open.
+    if (st && st.completionOpen) {
+      var consumed = false;
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault(); ev.stopPropagation();
+        moveCompletionHighlight(1);
+        consumed = true;
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault(); ev.stopPropagation();
+        moveCompletionHighlight(-1);
+        consumed = true;
+      } else if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault(); ev.stopPropagation();
+        acceptCompletionItem(st.completionItems[st.completionIndex]);
+        consumed = true;
+      } else if (ev.key === "Tab") {
+        ev.preventDefault(); ev.stopPropagation();
+        acceptCompletionItem(st.completionItems[st.completionIndex]);
+        consumed = true;
+      } else if (ev.key === "Escape") {
+        ev.preventDefault(); ev.stopPropagation();
+        closeCompletion();
+        consumed = true;
+      }
+      if (consumed) { ev.__gchatModalHandled = true; return; }
+    }
+
+    // Manual completion Ctrl+. or Ctrl+Space.
+    if (isManualCompKey(ev)) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.__gchatModalHandled = true;
+      openCompletionManual();
+      return;
+    }
+
+    // Plain Enter submits composer; Shift+Enter newline untouched.
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.__gchatModalHandled = true;
+      submitComposer();
+    }
+  }
+
+  function isManualCompKey(ev) {
+    if (!ev.ctrlKey || ev.altKey || ev.metaKey) return false;
+    if (ev.key === ".") return true;
+    return ev.key === " " || ev.code === "Space";
+  }
+
+  function onComposerPaste(ev) {
+    if (effectiveReadOnly(getState())) return;
+    var cd = ev && ev.clipboardData;
+    var items = cd && cd.items;
+    if (!items || typeof items.length !== "number") return;
+    var files = [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it && it.kind === "file" && typeof it.type === "string" && it.type.indexOf("image/") === 0 &&
+          typeof it.getAsFile === "function") {
+        var f = it.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      ev.preventDefault();
+      addAttachmentFiles(files);
+    }
+  }
+
+  // Attachment chips & upload scheduler.
+  var localIdSeq = 0;
+
+  function makeLocalId() {
+    localIdSeq++;
+    return "att_" + G._randHex(4) + localIdSeq.toString(16);
+  }
+
+  function addAttachmentFiles(files) {
+    var st = getState();
+    if (!st) return;
+    if (effectiveReadOnly(st)) {
+      addLocalToast("info", readOnlyReason(st), false);
+      return;
+    }
+    if (!st.pendingAttachments) st.pendingAttachments = [];
+    var list = st.pendingAttachments;
+    var filesArr = [];
+    if (files && typeof files.length === "number") {
+      for (var i = 0; i < files.length; i++) filesArr.push(files[i]);
+    }
+    var capWarned = false;
+    for (var j = 0; j < filesArr.length; j++) {
+      var f = filesArr[j];
+      if (list.length >= 10) {
+        if (!capWarned) {
+          addLocalToast("warning", "At most 10 images per message", false);
+          capWarned = true;
+        }
+        break;
+      }
+      var size = f && typeof f.size === "number" ? f.size : -1;
+      if (!f || size <= 0 || size > (16 * 1024 * 1024) - 65536) {
+        addLocalToast("warning", "Image must be between 1 byte and 16 MiB", false);
+        continue;
+      }
+      var localId = makeLocalId();
+      var name = (typeof f.name === "string" && f.name) ? cleanPlain(f.name, 120) : "image";
+      list.push({
+        localId: localId,
+        name: name,
+        sizeBytes: size,
+        status: "queued",
+        ref: null,
+        error: "",
+        retryCount: 0
+      });
+      pendingFilesByLocalID[localId] = f;
+    }
+    renderAttachmentChips();
+    syncSendButtonState();
+    pumpUploads();
+  }
+
+  function removeAttachmentChip(localId) {
+    var st = getState();
+    if (!st || !Array.isArray(st.pendingAttachments)) return;
+    var next = [];
+    for (var i = 0; i < st.pendingAttachments.length; i++) {
+      if (st.pendingAttachments[i].localId !== localId) next.push(st.pendingAttachments[i]);
+    }
+    st.pendingAttachments = next;
+    delete pendingFilesByLocalID[localId];
+    delete chipTokenRetry[localId];
+    renderAttachmentChips();
+    syncSendButtonState();
+    pumpUploads();
+  }
+
+  function hasPendingUnfinishedUploads() {
+    var st = getState();
+    var list = st && Array.isArray(st.pendingAttachments) ? st.pendingAttachments : [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && (list[i].status === "queued" || list[i].status === "uploading")) return true;
+    }
+    return false;
+  }
+
+  function readyChips() {
+    var st = getState();
+    var list = st && Array.isArray(st.pendingAttachments) ? st.pendingAttachments : [];
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      if (c && c.status === "ready" && c.ref && /^[0-9a-f]{32}$/.test(c.ref.attachment_id || "")) out.push(c);
+    }
+    return out;
+  }
+
+  function readyChipCount() { return readyChips().length; }
+
+  function validAttachmentRef(ref) {
+    return !!(ref && typeof ref === "object" &&
+      typeof ref.attachment_id === "string" && /^[0-9a-f]{32}$/.test(ref.attachment_id) &&
+      typeof ref.url === "string" && /^\/chat\/attachments\/[0-9a-f]{32}\?s=/.test(ref.url));
+  }
+
+  function schedulePumpAfter(ms) {
+    if (uploadPumpTimer !== null) return;
+    uploadPumpTimer = G._clock.setTimeout(function () {
+      uploadPumpTimer = null;
+      pumpUploads();
+    }, Math.max(1, ms));
+  }
+
+  function pumpUploads() {
+    if (uploadPumpTimer !== null) {
+      // Called from timer fire clears handle before calling; direct call while timer pending leaves timer.
+    }
+    var st = getState();
+    if (!st || !Array.isArray(st.pendingAttachments)) return;
+    if (!st.clientToken || st.clientToken.length === 0) {
+      renderAttachmentChips();
+      return;
+    }
+    var chips = st.pendingAttachments;
+    var now = G._clock.now();
+
+    // Reset burst window once idle gap elapsed.
+    if (uploadsInFlight === 0 && now - lastUploadStartAt >= 2100) burstCount = 0;
+
+    for (var i = 0; i < chips.length; i++) {
+      var chip = chips[i];
+      if (!chip || chip.status !== "queued") continue;
+
+      if (uploadsInFlight >= 4) {
+        var waitCap = Math.max(50, 2100 - (now - lastUploadStartAt));
+        schedulePumpAfter(waitCap);
+        return;
+      }
+      if (burstCount >= 4 && now - lastUploadStartAt < 2100) {
+        schedulePumpAfter(2100 - (now - lastUploadStartAt));
+        return;
+      }
+
+      var fileObj = pendingFilesByLocalID[chip.localId];
+      if (!fileObj) {
+        chip.status = "error";
+        chip.error = "Upload failed";
+        continue;
+      }
+
+      chip.status = "uploading";
+      uploadsInFlight++;
+      lastUploadStartAt = now;
+      burstCount++;
+      startUploadChip(chip.localId, chip.name, fileObj);
+    }
+    renderAttachmentChips();
+    syncSendButtonState();
+  }
+
+  function startUploadChip(localId, name, fileObj) {
+    var st = getState() || {};
+    var fd = typeof G._createFormData === "function" ? G._createFormData() : new window.FormData();
+    fd.append("file", fileObj, name || "image");
+    var url = apiUrl("/chat/attachments");
+    var tokenAtSend = st.clientToken || "";
+    G._requestJSON(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "X-Goa-Client-Token": tokenAtSend },
+      body: fd,
+      rawBody: true
+    }).then(function (res) {
+      settleUploadChip(localId, res);
+    }, function () {
+      settleUploadChip(localId, { ok: false, status: 0, data: null });
+    });
+  }
+
+  function settleUploadChip(localId, res) {
+    uploadsInFlight = Math.max(0, uploadsInFlight - 1);
+    var st = getState() || {};
+    var chips = Array.isArray(st.pendingAttachments) ? st.pendingAttachments : [];
+    var chip = null;
+    for (var i = 0; i < chips.length; i++) {
+      if (chips[i] && chips[i].localId === localId) { chip = chips[i]; break; }
+    }
+    if (!chip) {
+      // Removed by user mid-flight: do nothing else, continue pump.
+      pumpUploads();
+      return;
+    }
+
+    var code = res && res.data && res.data.error ? res.data.error.code : "";
+    var status = res ? res.status : 0;
+
+    if (res && res.ok && validAttachmentRef(res.data)) {
+      chip.status = "ready";
+      chip.ref = res.data;
+      chip.error = "";
+      renderAttachmentChips();
+      syncSendButtonState();
+      pumpUploads();
+      return;
+    }
+
+    if ((status === 429 || code === "rate_limited") && chip.retryCount < 1) {
+      chip.retryCount += 1;
+      chip.status = "queued";
+      renderAttachmentChips();
+      syncSendButtonState();
+      schedulePumpAfter(Math.max((res && res.retryAfterMS) || 1000, 1000));
+      return;
+    }
+
+    if (status === 401 || code === "client_token_invalid" || code === "client_token_required") {
+      if (ctxRef && ctxRef.sendResync) ctxRef.sendResync({});
+      if (!chipTokenRetry[localId]) {
+        chipTokenRetry[localId] = true;
+        chip.status = "queued";
+        renderAttachmentChips();
+        schedulePumpAfter(500);
+        syncSendButtonState();
+        return;
+      }
+    }
+
+    chip.status = "error";
+    if (status === 415 || code === "unsupported_media_type") {
+      chip.error = "Unsupported image format";
+      addLocalToast("warning", "Only PNG, JPEG, GIF, and WebP images are supported", false);
+    } else if (status === 413 || code === "attachment_too_large") {
+      chip.error = "Image too large (max 16 MiB)";
+    } else if (status === 403 || code === "read_only") {
+      chip.error = "Session is read-only";
+    } else {
+      chip.error = "Upload failed";
+    }
+    renderAttachmentChips();
+    syncSendButtonState();
+    pumpUploads();
+  }
+
+  function renderAttachmentChips() {
+    var host = doc().getElementById("gchat-attachments");
+    if (!host) return;
+    clearNode(host);
+    var st = getState() || {};
+    var list = Array.isArray(st.pendingAttachments) ? st.pendingAttachments : [];
+    var hasToken = !!(st.clientToken && st.clientToken.length);
+
+    for (var i = 0; i < list.length; i++) {
+      (function (chip) {
+        if (!chip) return;
+        var item = el("div", "gchat-attachment-chip");
+        item.setAttribute("role", "listitem");
+        item.setAttribute("data-local-id", chip.localId);
+
+        if (chip.status === "ready" && validAttachmentRef(chip.ref)) {
+          var img = el("img", "gchat-attachment-thumb");
+          img.setAttribute("src", chip.ref.url);
+          img.src = chip.ref.url;
+          img.setAttribute("alt", chip.ref.name || chip.name);
+          img.alt = chip.ref.name || chip.name;
+          img.setAttribute("loading", "lazy");
+          img.addEventListener("error", function () {
+            var fallback = el("span", "gchat-file-chip", "Image unavailable: " + chip.name);
+            if (img.parentNode) img.parentNode.replaceChild(fallback, img);
+            else if (typeof img.replaceWith === "function") img.replaceWith(fallback);
+          });
+          item.appendChild(img);
+          item.appendChild(el("span", "gchat-session-meta", cleanPlain(chip.name, 60)));
+        } else if (chip.status === "queued" || chip.status === "uploading") {
+          item.setAttribute("aria-busy", "true");
+          var label = chip.status === "uploading" ? "Uploading…" : (hasToken ? "Queued…" : "Waiting for connection…");
+          item.appendChild(el("span", "gchat-chip-status", label));
+          item.appendChild(el("span", "gchat-session-meta", cleanPlain(chip.name, 60)));
+        } else {
+          item.appendChild(el("span", "gchat-chip-error", chip.error || "Upload failed"));
+          var retryB = btn("Retry", "gchat-btn", "Retry upload " + chip.name);
+          retryB.disabled = effectiveReadOnly(st) || !pendingFilesByLocalID[chip.localId];
+          retryB.addEventListener("click", function () {
+            if (!pendingFilesByLocalID[chip.localId]) return;
+            chip.status = "queued";
+            chip.retryCount = 0;
+            chip.error = "";
+            delete chipTokenRetry[chip.localId];
+            renderAttachmentChips();
+            syncSendButtonState();
+            pumpUploads();
+          });
+          item.appendChild(retryB);
+        }
+
+        var rmB = btn("×", "gchat-chip-remove", "Remove attachment " + chip.name);
+        rmB.setAttribute("aria-label", "Remove attachment " + chip.name);
+        rmB.addEventListener("click", function () { removeAttachmentChip(chip.localId); });
+        item.appendChild(rmB);
+        host.appendChild(item);
+      })(list[i]);
+    }
+  }
+
+  function currentModeOrAuto() {
+    var sel = doc().getElementById("gchat-busy-mode");
+    var v = sel ? sel.value : "auto";
+    return v === "steer" || v === "queue" || v === "auto" ? v : "auto";
+  }
+
+  function requestStopTurn() {
+    var st = getState();
+    if (effectiveReadOnly(st) || !ctxRef) return null;
+    var aid = ctxRef.sendAction("turn.cancel", { reason: "user_stop" });
+    if (aid) {
+      st.stoppingLocal = true;
+      syncSendButtonState();
+    }
+    return aid;
+  }
+
+  function syncSendButtonState() {
+    var st = getState() || {};
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!input) return;
+    var ro = effectiveReadOnly(st);
+    var reason = readOnlyReason(st);
+    var status = st.status || {};
+
+    input.readOnly = !!ro;
+    if (ro) input.setAttribute("readonly", "");
+    else input.removeAttribute("readonly");
+    input.setAttribute("placeholder", ro ? "Read-only session" : "Ask Goa anything — / for commands, @ for files");
+
+    if (composerRefs) {
+      setDisabledCtrl(composerRefs.plusBtn, ro, ro ? reason : undefined);
+      setDisabledCtrl(composerRefs.atBtn, ro, ro ? reason : undefined);
+      setDisabledCtrl(composerRefs.busyMode, ro, ro ? reason : undefined);
+      var busy = !!(status.busy || status.command_busy || status.commandBusy);
+      if (stoppingShouldClear(st)) st.stoppingLocal = false;
+      var stopping = busy && (st.stoppingLocal || status.stopping);
+      composerRefs.stopBtn.hidden = !busy;
+      composerRefs.stopBtn.textContent = stopping ? "Stopping…" : "Stop";
+      setDisabledCtrl(composerRefs.stopBtn, ro || stopping, ro ? reason : undefined);
+
+      var unfinished = hasPendingUnfinishedUploads();
+      var textEmpty = (input.value || "").trim() === "";
+      var sendDisabled = ro || unfinished || (textEmpty && readyChipCount() === 0);
+      setDisabledCtrl(composerRefs.sendBtn, sendDisabled,
+        ro ? reason : (unfinished ? "Wait for uploads to finish" : undefined));
+      composerRefs.sendBtn.textContent = busy ? "Steer" : "Send";
+
+      if (composerRefs.roBanner) {
+        composerRefs.roBanner.hidden = !ro;
+        if (composerRefs.roText) {
+          var sub = (ro && st.role !== "driver" && !st.serverReadOnly && !(st.status && st.status.read_only)) ?
+            " Waiting for a driver slot — reconnect when a driver tab closes" : "";
+          composerRefs.roText.textContent = (ro ? readOnlyReason(st) : "") + sub;
+        }
+      }
+      if (composerRefs.consoleLink) {
+        var sid = st.sessionId || "";
+        composerRefs.consoleLink.setAttribute("href", (sid ? "/s/" + encodeURIComponent(sid) : "") + "?ui=blocks");
+      }
+    }
+    renderSteeringStrips();
+  }
+
+  function stoppingShouldClear(st) {
+    var status = st.status || {};
+    return st.stoppingLocal && !status.busy && !status.stopping && !status.command_busy;
+  }
+
+  function renderSteeringStrips() {
+    var st = getState() || {};
+    var ro = effectiveReadOnly(st);
+    renderQueueStrip(composerRefs ? composerRefs.steerStrip : doc().getElementById("gchat-steering-strip"),
+      st.steering || [], false, ro);
+    renderQueueStrip(composerRefs ? composerRefs.followupsStrip || doc().getElementById("gchat-followups-strip") :
+      doc().getElementById("gchat-followups-strip"), st.followups || [], true, ro);
+  }
+
+  function renderQueueStrip(host, items, isFollowup, ro) {
+    if (!host) return;
+    items = Array.isArray(items) ? items : [];
+    host.hidden = items.length === 0;
+    clearNode(host);
+    if (!items.length) return;
+    host.appendChild(el("div", "gchat-queue-title",
+      (isFollowup ? "Follow-up queue (" : "Queued steering (") + items.length + ")"));
+    for (var i = 0; i < items.length; i++) {
+      (function (item) {
+        if (!item) return;
+        var row = el("div", "gchat-queue-row");
+        row.setAttribute("data-index", String(item.index));
+        var txt = el("span", "gchat-queue-text", (i + 1) + ". " + cleanPlain(item.text, 300));
+        row.appendChild(txt);
+
+        var sendNowB = btn("Send now", "gchat-btn", "Send steering now");
+        setDisabledCtrl(sendNowB, ro);
+        sendNowB.addEventListener("click", function () {
+          if (effectiveReadOnly(getState()) || !ctxRef) return;
+          ctxRef.sendAction(isFollowup ? "followup.send_now" : "steering.send_now", { index: item.index });
+        });
+        row.appendChild(sendNowB);
+
+        if (!isFollowup) {
+          var editB = btn("Edit", "gchat-btn", "Edit steering item");
+          setDisabledCtrl(editB, ro);
+          editB.addEventListener("click", function () { sendSteerEditToComposer(item); });
+          row.appendChild(editB);
+        }
+
+        var rmB = btn("Remove", "gchat-btn", "Remove item");
+        setDisabledCtrl(rmB, ro);
+        rmB.addEventListener("click", function () {
+          if (effectiveReadOnly(getState()) || !ctxRef) return;
+          if (isFollowup) ctxRef.sendAction("followup.remove", { index: item.index, return_to_composer: false });
+          else ctxRef.sendAction("steering.remove", { index: item.index, return_to_composer: false });
+        });
+        row.appendChild(rmB);
+
+        host.appendChild(row);
+      })(items[i]);
+    }
+  }
+
+  function sendSteerEditToComposer(item) {
+    var st = getState();
+    if (effectiveReadOnly(st) || !ctxRef || !item) return null;
+    var textForAction = String(item.text || "");
+    var body = { index: item.index, return_to_composer: true };
+    var actId = ctxRef.sendAction("steering.remove", body, null);
+    if (actId) {
+      noteSteerRemoveSent(actId, textForAction);
+    }
+    return actId;
+  }
+
+  function submitComposer() {
+    var c = getCtx();
+    var st = getState();
+    if (!st || !c) return null;
+    if (effectiveReadOnly(st)) {
+      addLocalToast("info", readOnlyReason(st), false);
+      return null;
+    }
+    // When composer_prompt banner is active, composer submit answers that prompt.
+    if (G.modal && G.modal.activeComposerPromptRequestID) {
+      return G.modal.submitComposerPrompt(c);
+    }
+
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!input) return null;
+
+    var errChips = 0;
+    var pa = Array.isArray(st.pendingAttachments) ? st.pendingAttachments : [];
+    for (var i = 0; i < pa.length; i++) {
+      if (pa[i] && pa[i].status === "error") errChips++;
+    }
+
+    var text = input.value || "";
+    var ready = readyChips();
+    if (text.trim() === "" && ready.length === 0) return null;
+
+    if (hasPendingUnfinishedUploads()) {
+      addLocalToast("info", "Wait for uploads to finish", false);
+      return null;
+    }
+    if (st.outbox && st.outbox.size >= 128) {
+      addLocalToast("warning", "Too many pending actions; wait for acknowledgements", false);
+      return null;
+    }
+    if (Array.isArray(st.optimisticItems) && st.optimisticItems.length >= 50) {
+      addLocalToast("warning", "Too many unsent messages — wait for acknowledgements", false);
+      return null;
+    }
+
+    if (errChips > 0) {
+      addLocalToast("info", errChips + " failed upload(s) skipped — retry or remove them", false);
+    }
+
+    var attachmentIDs = [];
+    var attachmentSnap = [];
+    var submittedLocalIDs = [];
+    for (var r = 0; r < ready.length; r++) {
+      attachmentIDs.push(ready[r].ref.attachment_id);
+      attachmentSnap.push({
+        attachment_id: ready[r].ref.attachment_id,
+        url: ready[r].ref.url,
+        name: ready[r].ref.name || "",
+        mime: ready[r].ref.mime || "",
+        size_bytes: ready[r].ref.size_bytes || 0
+      });
+      submittedLocalIDs.push(ready[r].localId);
+    }
+
+    var mode = currentModeOrAuto();
+    var envId = "act_" + G._randHex(16);
+    var crid = "crq_" + G._randHex(16);
+    var body = {
+      text: text,
+      mode: mode,
+      attachment_ids: attachmentIDs,
+      steer_target: selectedSteerTarget || "main",
+      expected_session_id: st.sessionId || ""
+    };
+
+    var opt = {
+      client_request_id: crid,
+      action_id: envId,
+      text: text,
+      attachments: attachmentSnap,
+      submitted_local_ids: submittedLocalIDs,
+      status: "sending",
+      error: "",
+      error_code: "",
+      mode: mode,
+      created_at_ms: G._clock.now(),
+      optimisticID: "opt_" + crid
+    };
+
+    var aid = c.sendAction("prompt.submit", body, {
+      id: envId,
+      clientRequestId: crid,
+      optimistic: opt
+    });
+    if (!aid) return null;
+
+    // Push prompt to local recall ring (max 100 sent prompts).
+    if (text.trim() !== "") {
+      if (promptHistory[promptHistory.length - 1] !== text) {
+        promptHistory.push(text);
+        if (promptHistory.length > 100) promptHistory.shift();
+      }
+    }
+    promptHistoryIdx = -1;
+    promptHistoryStash = "";
+
+    // Remove submitted chips and clear textarea only after successful enqueue.
+    if (Array.isArray(st.pendingAttachments)) {
+      var submittedMap = Object.create(null);
+      for (var s = 0; s < submittedLocalIDs.length; s++) {
+        submittedMap[submittedLocalIDs[s]] = true;
+        delete pendingFilesByLocalID[submittedLocalIDs[s]];
+      }
+      var keptChips = [];
+      for (var k = 0; k < st.pendingAttachments.length; k++) {
+        var ch = st.pendingAttachments[k];
+        if (ch && !submittedMap[ch.localId]) keptChips.push(ch);
+      }
+      st.pendingAttachments = keptChips;
+    }
+
+    input.value = "";
+    syncComposerMetrics();
+    closeCompletion();
+    renderAttachmentChips();
+    syncSendButtonState();
+    if (typeof renderStream === "function") renderStream();
+    return aid;
+  }
+
+  function resendOptimistic(opt, modeOverride) {
+    var c = getCtx();
+    var st = getState();
+    if (!st || !c || !opt) return null;
+    if (effectiveReadOnly(st)) {
+      addLocalToast("info", readOnlyReason(st), false);
+      return null;
+    }
+    if (st.outbox && st.outbox.size >= 128) {
+      addLocalToast("warning", "Too many pending actions; wait for acknowledgements", false);
+      return null;
+    }
+    var attachmentIDs = [];
+    var refs = Array.isArray(opt.attachments) ? opt.attachments : [];
+    for (var i = 0; i < refs.length; i++) {
+      if (refs[i] && refs[i].attachment_id) attachmentIDs.push(refs[i].attachment_id);
+    }
+    var mode = modeOverride || opt.mode || "auto";
+    var newEnvId = "act_" + G._randHex(16);
+    var body = {
+      text: opt.text || "",
+      mode: mode,
+      attachment_ids: attachmentIDs,
+      steer_target: selectedSteerTarget || "main",
+      expected_session_id: st.sessionId || ""
+    };
+
+    var list = Array.isArray(st.optimisticItems) ? st.optimisticItems : [];
+    var idx = -1;
+    for (var j = 0; j < list.length; j++) {
+      if (list[j] === opt || (list[j] && list[j].client_request_id === opt.client_request_id && list[j].action_id === opt.action_id)) {
+        idx = j;
+        break;
+      }
+    }
+    var updatedOpt = Object.assign({}, opt, {
+      action_id: newEnvId,
+      status: "sending",
+      error: "",
+      error_code: "",
+      mode: mode,
+      failed: false
+    });
+    if (idx >= 0) {
+      var nextList = list.slice();
+      nextList[idx] = updatedOpt;
+      st.optimisticItems = nextList;
+    } else {
+      st.optimisticItems = list.concat([updatedOpt]);
+    }
+    renderStream();
+    syncSendButtonState();
+
+    var aid = c.sendAction("prompt.submit", body, {
+      id: newEnvId,
+      clientRequestId: opt.client_request_id,
+      noOptimistic: true
+    });
+    if (!aid) {
+      // Restore failed status on updated entry.
+      st.optimisticItems = (st.optimisticItems || []).map(function (o) {
+        return o && o.action_id === newEnvId ? opt : o;
+      });
+      renderStream();
+      return null;
+    }
+    return aid;
+  }
+
+  // Prompt history recall (Alt+ArrowUp / Alt+ArrowDown).
+  function recallPromptHistory(delta) {
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!input) return;
+    if (!promptHistory.length) return;
+    if (promptHistoryIdx === -1) {
+      if (delta > 0) return;
+      promptHistoryStash = input.value || "";
+      promptHistoryIdx = promptHistory.length - 1;
+    } else {
+      var next = promptHistoryIdx + delta;
+      if (next < 0) next = 0;
+      if (next >= promptHistory.length) {
+        promptHistoryIdx = -1;
+        input.value = promptHistoryStash;
+        if (input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
+        syncComposerMetrics();
+        return;
+      }
+      promptHistoryIdx = next;
+    }
+    input.value = promptHistory[promptHistoryIdx] || "";
+    if (input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
+    syncComposerMetrics();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Steering Remove Undo state machine (exact 500 ms / 1500 ms / 5000 ms rules).
+  // ---------------------------------------------------------------------------
+
+  function clearSteerSlotTimers(slot) {
+    var s = slot || lastRemovedSteer;
+    if (!s) return;
+    if (s.timerId !== null && s.timerId !== undefined) {
+      G._clock.clearTimeout(s.timerId);
+      s.timerId = null;
+    }
+    if (s.cleanupTimerId !== null && s.cleanupTimerId !== undefined) {
+      G._clock.clearTimeout(s.cleanupTimerId);
+      s.cleanupTimerId = null;
+    }
+  }
+
+  function removeUndoToastDOM() {
+    var t = doc().getElementById("gchat-undo-toast");
+    if (t && t.parentNode) t.parentNode.removeChild(t);
+  }
+
+  function trimRecentPrefills(now) {
+    var next = [];
+    for (var i = 0; i < recentAppendPrefills.length; i++) {
+      if (now - recentAppendPrefills[i].atMS <= 1500) next.push(recentAppendPrefills[i]);
+    }
+    while (next.length > 16) next.shift();
+    recentAppendPrefills = next;
+  }
+
+  function noteSteerRemoveSent(actId, textForAction) {
+    if (!actId) return;
+    pendingRemoveSteerByActionID[actId] = String(textForAction || "");
+    var keys = Object.keys(pendingRemoveSteerByActionID);
+    while (keys.length > 128) {
+      delete pendingRemoveSteerByActionID[keys.shift()];
+    }
+  }
+
+  function appendMergeRow20(cur, text) {
+    return cur === "" ? text : (cur.slice(-1) === "\n" ? cur + text : cur + "\n" + text);
+  }
+
+  function shouldFocusComposer() {
+    var top = G.modal && G.modal.topOpenRecord ? G.modal.topOpenRecord() : null;
+    return !top;
+  }
+
+  function onSteerUndoWindowExpired() {
+    if (!lastRemovedSteer) return;
+    lastRemovedSteer.timerId = null;
+    if (effectiveReadOnly(getState())) {
+      clearSteerSlotTimers(lastRemovedSteer);
+      lastRemovedSteer = null;
+      removeUndoToastDOM();
+      return;
+    }
+    var notices = doc().getElementById("gchat-notices");
+    if (!notices) return;
+    removeUndoToastDOM();
+    var box = el("div", "gchat-toast gchat-undo-toast");
+    box.setAttribute("id", "gchat-undo-toast");
+    box.appendChild(el("span", "gchat-toast-body", "Steering item removed from queue"));
+    var undoB = btn("Undo — restore to composer", "gchat-btn gchat-btn-primary", "Undo — restore to composer");
+    undoB.addEventListener("click", function () {
+      var st = getState();
+      if (!lastRemovedSteer || lastRemovedSteer.undoUsed || effectiveReadOnly(st)) return;
+      var slot = lastRemovedSteer;
+      var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+      if (input) {
+        input.value = appendMergeRow20(input.value || "", slot.text);
+        if (input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
+        syncComposerMetrics();
+      }
+      slot.undoUsed = true;
+      if (slot.timerId !== null && slot.timerId !== undefined) {
+        G._clock.clearTimeout(slot.timerId);
+        slot.timerId = null;
+      }
+      slot.cleanupTimerId = G._clock.setTimeout(function () {
+        if (lastRemovedSteer === slot) lastRemovedSteer = null;
+      }, 5000);
+      removeUndoToastDOM();
+    });
+    var disB = btn("×", "gchat-toast-dismiss", "Dismiss undo notification");
+    disB.addEventListener("click", function () {
+      clearSteerSlotTimers(lastRemovedSteer);
+      lastRemovedSteer = null;
+      removeUndoToastDOM();
+    });
+    box.appendChild(undoB);
+    box.appendChild(disB);
+    notices.appendChild(box);
+  }
+
+  function onSteerRemoveAck(c, entry, data) {
+    if (!entry || entry.kind !== "steering.remove") return;
+    var actId = entry.id;
+    if (!Object.prototype.hasOwnProperty.call(pendingRemoveSteerByActionID, actId)) return;
+    var textForAction = pendingRemoveSteerByActionID[actId];
+    delete pendingRemoveSteerByActionID[actId];
+
+    if (!data || !data.ok || effectiveReadOnly(getState())) return;
+
+    var now = G._clock.now();
+    trimRecentPrefills(now);
+
+    var found = false;
+    for (var i = 0; i < recentAppendPrefills.length; i++) {
+      if (recentAppendPrefills[i].text === textForAction && now - recentAppendPrefills[i].atMS <= 1500) {
+        found = true;
+        break;
+      }
+    }
+    clearSteerSlotTimers(lastRemovedSteer);
+    removeUndoToastDOM();
+    if (found) {
+      lastRemovedSteer = null;
+      return;
+    }
+    lastRemovedSteer = {
+      text: textForAction,
+      actionId: actId,
+      undoUsed: false,
+      timerId: null,
+      cleanupTimerId: null
+    };
+    lastRemovedSteer.timerId = G._clock.setTimeout(onSteerUndoWindowExpired, 500);
+  }
+
+  // Reducer intent for composer.prefill — Undo pre-merge gate runs BEFORE textarea merge.
+  function applyComposerPrefillIntent(c, text, mode) {
+    if (typeof text !== "string") return;
+    var st = getState();
+    if (effectiveReadOnly(st)) return;
+    var normalizedMode = mode === "append" ? "append" : "replace";
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!input) return;
+
+    if (normalizedMode === "append") {
+      var now = G._clock.now();
+      trimRecentPrefills(now);
+      recentAppendPrefills.push({ text: text, atMS: now });
+      if (recentAppendPrefills.length > 16) recentAppendPrefills = recentAppendPrefills.slice(-16);
+
+      if (lastRemovedSteer && lastRemovedSteer.undoUsed && lastRemovedSteer.text === text) {
+        clearSteerSlotTimers(lastRemovedSteer);
+        lastRemovedSteer = null;
+        removeUndoToastDOM();
+        return; // Suppress duplicate of local Undo merge.
+      }
+
+      input.value = appendMergeRow20(input.value || "", text);
+      if (input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
+      syncComposerMetrics();
+
+      if (lastRemovedSteer && !lastRemovedSteer.undoUsed && lastRemovedSteer.text === text) {
+        clearSteerSlotTimers(lastRemovedSteer);
+        lastRemovedSteer = null;
+        removeUndoToastDOM();
+      }
+    } else {
+      input.value = text;
+      if (input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
+      syncComposerMetrics();
+      announcePolite("Draft filled from command");
+    }
+
+    if (shouldFocusComposer() && typeof input.focus === "function") {
+      try { input.focus(); } catch (e) { /* ignore */ }
+    }
+    if (!st.completionOpen) closeCompletion();
+  }
+
+  function applyRestoreSteeringMerge(c, text) {
+    if (typeof text !== "string" || !text) return;
+    if (effectiveReadOnly(getState())) return;
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!input) return;
+    var cur = input.value || "";
+    var nextVal = cur === "" ? text : (text + "\n" + cur);
+    input.value = nextVal;
+    var caret = Math.min(text.length, input.value.length);
+    if (input.setSelectionRange) input.setSelectionRange(caret, caret);
+    syncComposerMetrics();
+    if (typeof input.focus === "function") {
+      try { input.focus(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Slash / @file completion controller (§10.2 lines 3206–3223).
+  // ---------------------------------------------------------------------------
+
+  function completionSpanAtCursor(text, cursorUTF16) {
+    text = typeof text === "string" ? text : String(text || "");
+    var cursor = typeof cursorUTF16 === "number" ? cursorUTF16 : 0;
+    if (cursor < 0) cursor = 0;
+    if (cursor > text.length) cursor = text.length;
+    var before = text.slice(0, cursor);
+
+    if (cursor > 0 && text.charAt(0) === "/" && before.indexOf("\n") === -1) {
+      var trig = before.indexOf(":") !== -1 ? "arg" : "slash";
+      return { trigger: trig, replace_from: 0, replace_to: cursor, from: 0, to: cursor, start: 0, end: cursor };
+    }
+
+    var atIdx = before.lastIndexOf("@");
+    if (atIdx >= 0) {
+      var prevCh = atIdx === 0 ? "" : text.charAt(atIdx - 1);
+      var tokenStart = atIdx === 0 || [" ", "\t", "\n", "\"", "'", "=", "(", "["].indexOf(prevCh) >= 0;
+      if (tokenStart) {
+        var s = before.slice(atIdx + 1);
+        var valid = false;
+        if (s.charAt(0) === "\"") {
+          var restQ = s.slice(1);
+          valid = restQ.indexOf("\"") === -1 && restQ.indexOf("\n") === -1;
+        } else {
+          valid = s.indexOf(" ") === -1 && s.indexOf("\t") === -1 &&
+            s.indexOf("\n") === -1 && s.indexOf("\"") === -1;
+        }
+        if (valid) {
+          return { trigger: "at", replace_from: atIdx, replace_to: cursor, from: atIdx, to: cursor, start: atIdx, end: cursor };
+        }
+      }
+    }
+    return { trigger: "none", replace_from: cursor, replace_to: cursor, from: cursor, to: cursor, start: cursor, end: cursor };
+  }
+
+  function keepOpenForValue(ins) {
+    if (typeof ins !== "string" || !ins) return false;
+    return ins.slice(-1) === "/" || ins.slice(-1) === ":" ||
+      (ins.indexOf("@\"") === 0 && ins.slice(2).indexOf("\"") < 0);
+  }
+
+  function categoryLabel(cat) {
+    switch (cat) {
+      case "most_used": return "Most used";
+      case "command": return "Commands";
+      case "modifier": return "Modifiers";
+      case "history": return "History";
+      case "file": return "Files";
+      default: return "Suggestions";
+    }
+  }
+
+  function setCompInputAttrs(openFlag) {
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!input) return;
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", "gchat-complete-list");
+    input.setAttribute("aria-expanded", openFlag ? "true" : "false");
+    if (openFlag) {
+      var st = getState() || {};
+      input.setAttribute("aria-activedescendant", "gchat-opt-" + (st.completionIndex || 0));
+    } else {
+      input.removeAttribute("aria-activedescendant");
+    }
+  }
+
+  function closeCompletion() {
+    if (compDebounceTimer !== null) {
+      G._clock.clearTimeout(compDebounceTimer);
+      compDebounceTimer = null;
+    }
+    var st = getState();
+    if (st) {
+      st.completionOpen = false;
+      st.completionItems = [];
+      st.completionIndex = 0;
+      st.completionTrigger = "none";
+    }
+    var popup = doc().getElementById("gchat-complete-popup");
+    if (popup) popup.hidden = true;
+    var list = doc().getElementById("gchat-complete-list");
+    if (list) {
+      list.hidden = true;
+      clearNode(list);
+    }
+    setCompInputAttrs(false);
+  }
+
+  function renderCompletionPopup() {
+    var st = getState();
+    if (!st) return;
+    var popup = doc().getElementById("gchat-complete-popup");
+    var list = doc().getElementById("gchat-complete-list");
+    if (!popup || !list) return;
+
+    if (!st.completionOpen || !Array.isArray(st.completionItems) || !st.completionItems.length) {
+      closeCompletion();
+      return;
+    }
+
+    clearNode(list);
+    var items = st.completionItems;
+    var prevCat = null;
+    for (var i = 0; i < items.length; i++) {
+      (function (item, idx) {
+        var cat = item && item.category ? String(item.category) : "other";
+        if (cat !== prevCat) {
+          prevCat = cat;
+          var header = el("li", "gchat-comp-group", categoryLabel(cat));
+          header.setAttribute("role", "presentation");
+          list.appendChild(header);
+        }
+        var li = el("li", "gchat-complete-item" + (idx === st.completionIndex ? " is-active" : ""));
+        li.setAttribute("id", "gchat-opt-" + idx);
+        li.id = "gchat-opt-" + idx;
+        li.setAttribute("role", "option");
+        li.setAttribute("aria-selected", idx === st.completionIndex ? "true" : "false");
+        var valSpan = el("span", "gchat-complete-val", (item && (item.display || item.value)) || "");
+        li.appendChild(valSpan);
+        if (item && item.description) {
+          li.appendChild(el("span", "gchat-complete-desc", item.description));
+        }
+        li.addEventListener("mousedown", function (ev) {
+          if (ev && ev.preventDefault) ev.preventDefault();
+        });
+        li.addEventListener("mousemove", function () {
+          if (st.completionIndex !== idx) {
+            st.completionIndex = idx;
+            updateCompletionSelectionDOM();
+          }
+        });
+        li.addEventListener("click", function () {
+          acceptCompletionItem(item);
+        });
+        list.appendChild(li);
+      })(items[i], i);
+    }
+
+    list.hidden = false;
+    popup.hidden = false;
+    setCompInputAttrs(true);
+  }
+
+  function updateCompletionSelectionDOM() {
+    var st = getState();
+    var list = doc().getElementById("gchat-complete-list");
+    if (!st || !list) return;
+    var opts = [];
+    for (var i = 0; i < list.children.length; i++) {
+      var ch = list.children[i];
+      if (ch.getAttribute("role") === "option") opts.push(ch);
+    }
+    for (var j = 0; j < opts.length; j++) {
+      var sel = j === st.completionIndex;
+      opts[j].setAttribute("aria-selected", sel ? "true" : "false");
+      if (opts[j].classList) opts[j].classList.toggle("is-active", sel);
+      if (sel && typeof opts[j].scrollIntoView === "function") {
+        try { opts[j].scrollIntoView({ block: "nearest" }); } catch (e) { /* ignore */ }
+      }
+    }
+    setCompInputAttrs(true);
+  }
+
+  function moveCompletionHighlight(delta) {
+    var st = getState();
+    if (!st || !st.completionOpen || !st.completionItems.length) return;
+    var n = st.completionItems.length;
+    st.completionIndex = ((st.completionIndex + delta) % n + n) % n;
+    updateCompletionSelectionDOM();
+  }
+
+  function sendCompletionRequest(manual) {
+    var st = getState();
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!st || !input) return;
+    st.completionClientSeqCounter = (st.completionClientSeqCounter || 0) + 1;
+    st.lastCompletionSeqSent = st.completionClientSeqCounter;
+    st.completionManual = !!manual;
+    var seq = st.lastCompletionSeqSent;
+    var generation = st.completionGeneration || 0;
+
+    var payload = JSON.stringify({
+      text: input.value || "",
+      cursor_utf16: input.selectionStart,
+      client_seq: seq,
+      generation: generation
+    });
+
+    G._requestJSON(apiUrl("/chat/complete"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload
+    }).then(function (res) {
+      handleCompletionResult(res, seq, generation, !!manual);
+    }, function () {
+      handleCompletionResult({ ok: false, status: 0, data: null, retryAfterMS: 0 }, seq, generation, !!manual);
+    });
+  }
+
+  function handleCompletionResult(res, seq, generation, manual) {
+    var st = getState();
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!st || !input) return;
+
+    var data = res && res.data;
+    var validShape = !!(res && res.ok === true && data && typeof data === "object" && Array.isArray(data.items));
+
+    if (!validShape) {
+      handleCompletionError(res || { ok: false, status: 0 }, seq, generation, manual);
+      return;
+    }
+
+    var seqMatch = data.client_seq === st.lastCompletionSeqSent && data.client_seq === seq;
+    var genMatch = data.generation === st.completionGeneration && data.generation === generation;
+
+    // Empty / none manual result announcement (when seq/gen match and still focused).
+    if ((manual || st.completionManual) && seqMatch && genMatch &&
+        (data.trigger === "none" || data.items.length === 0) &&
+        doc().activeElement === input && input.selectionStart === input.selectionEnd) {
+      closeCompletion();
+      announcePolite("No completion here — type / at start or @path");
+      return;
+    }
+
+    // Four-part acceptance gate — all four must hold.
+    if (!seqMatch || !genMatch) return; // stale response: drop silently without touching UI.
+    if (!(doc().activeElement === input && input.selectionStart === input.selectionEnd &&
+          input.selectionStart === data.replace_to)) {
+      return;
+    }
+
+    st.completionItems = data.items.slice();
+    st.completionOpen = st.completionItems.length > 0;
+    st.completionIndex = 0;
+    st.completionReplaceFrom = data.replace_from;
+    st.completionReplaceTo = data.replace_to;
+    st.completionTrigger = data.trigger || "none";
+
+    if (!st.completionOpen) {
+      closeCompletion();
+      return;
+    }
+    renderCompletionPopup();
+  }
+
+  function handleCompletionError(res, seq, generation, manual) {
+    var st = getState();
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!st || !input) return;
+
+    var code = res && res.data && res.data.error && res.data.error.code ? String(res.data.error.code) :
+      (res && res.data && res.data.code ? String(res.data.code) : "");
+    var status = res ? res.status : 0;
+
+    if (status === 409 || code === "stale_session") {
+      closeCompletion();
+      if (ctxRef && ctxRef.sendResync) ctxRef.sendResync({});
+      return;
+    }
+
+    if (status === 429 || code === "rate_limited") {
+      if ((st.completionOpen || st.completionManual) && completionRetryForSeq !== seq) {
+        completionRetryForSeq = seq;
+        var wait429 = Math.max((res && res.retryAfterMS) || 1000, 1000);
+        G._clock.setTimeout(function () {
+          if (doc().activeElement === input && input.selectionStart === input.selectionEnd &&
+              st.completionGeneration === generation) {
+            sendCompletionRequest(false);
+          }
+        }, wait429);
+        return;
+      }
+      closeCompletion();
+      return;
+    }
+
+    if (status === 503 || code === "command_loop_busy") {
+      if (completionRetryForSeq !== seq) {
+        completionRetryForSeq = seq;
+        G._clock.setTimeout(function () {
+          if (doc().activeElement === input && input.selectionStart === input.selectionEnd &&
+              st.completionGeneration === generation) {
+            sendCompletionRequest(false);
+          }
+        }, 250);
+        return;
+      }
+      closeCompletion();
+      return;
+    }
+
+    closeCompletion();
+  }
+
+  function acceptCompletionItem(item) {
+    var st = getState();
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!st || !input) return;
+    if (!item || typeof item.value !== "string") { closeCompletion(); return; }
+
+    var cur = input.value || "";
+    var from = st.completionReplaceFrom;
+    var to = st.completionReplaceTo;
+    if (typeof from !== "number" || typeof to !== "number" || !(from >= 0 && from <= to && to <= cur.length)) {
+      closeCompletion();
+      return;
+    }
+    var ins = item.value;
+    var before = cur.slice(0, from);
+    var after = cur.slice(to);
+    input.value = before + ins + after;
+    var caret = before.length + ins.length; // UTF-16 units by JS string length.
+    if (typeof input.setSelectionRange === "function") input.setSelectionRange(caret, caret);
+    syncComposerMetrics(); // Direct call — never dispatch synthetic input event.
+
+    closeCompletion();
+    if (keepOpenForValue(ins) && !effectiveReadOnly(st)) {
+      openCompletionImmediate(false); // directory drill-down or ":" prefix continuation
+    } else {
+      input.focus();
+    }
+  }
+
+  function openCompletionImmediate(manualFlag) {
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!input) return;
+    if (compDebounceTimer !== null) {
+      G._clock.clearTimeout(compDebounceTimer);
+      compDebounceTimer = null;
+    }
+    sendCompletionRequest(manualFlag === undefined ? true : !!manualFlag);
+  }
+
+  function openCompletionManual() {
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!input || effectiveReadOnly(getState())) return;
+    if (input.selectionStart !== input.selectionEnd) {
+      var end = input.selectionEnd;
+      input.setSelectionRange(end, end);
+    }
+    openCompletionImmediate(true);
+  }
+
+  function insertCommandFromPalette(c, value) {
+    var st = getState();
+    if (effectiveReadOnly(st)) return;
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!input || typeof value !== "string") return;
+    var cur = input.value || "";
+    var trimmed = cur.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+    if (trimmed === "" || cur.indexOf("/") === 0) {
+      input.value = value;
+    } else {
+      input.value = appendMergeRow20(cur, value);
+    }
+    if (input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
+    syncComposerMetrics();
+    input.focus();
+    announcePolite("Review and press Enter to run");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Stream rendering: keyed <li data-item-id> reconciliation.
+  // ---------------------------------------------------------------------------
+
+  function safeKindClass(kind) {
+    var k = String(kind || "system");
+    return /^[a-z_]{1,24}$/.test(k) ? k : "system";
+  }
+
+  function addMarkdownInto(parent, text) {
+    var body = el("div", "gchat-body gchat-md");
+    if (G.md) body.appendChild(G.md.renderMarkdown(text || "", doc()));
+    else body.textContent = cleanPlain(text || "");
+    parent.appendChild(body);
+    return body;
+  }
+
+  function renderAttachmentsInto(parent, attachments) {
+    if (!Array.isArray(attachments) || !attachments.length) return;
+    var strip = el("div", "gchat-chip-strip");
+    for (var i = 0; i < attachments.length; i++) {
+      var ref = attachments[i];
+      if (!ref || typeof ref !== "object") continue;
+      if (typeof ref.url === "string" && /^\/chat\/attachments\/[0-9a-f]{32}\?s=/.test(ref.url)) {
+        var img = el("img", "gchat-attachment-thumb-small");
+        img.setAttribute("src", ref.url);
+        img.src = ref.url;
+        img.setAttribute("alt", ref.name || "Image");
+        img.alt = ref.name || "Image";
+        strip.appendChild(img);
+      } else {
+        strip.appendChild(el("span", "gchat-file-chip", cleanPlain(ref.name || "attachment", 120)));
+      }
+    }
+    parent.appendChild(strip);
+  }
+
+  function renderCitationsInto(parent, citations) {
+    if (!Array.isArray(citations) || !citations.length) return;
+    var strip = el("div", "gchat-citations");
+    for (var i = 0; i < citations.length; i++) {
+      var c = citations[i];
+      if (!c || typeof c !== "object") continue;
+      var u = G.md ? G.md.safeURL(c.url || "") : null;
+      var label = "[" + (c.index || (i + 1)) + "] " + cleanPlain(c.title || c.url || "", 120);
+      if (u) {
+        var a = el("a", "gchat-citation-chip", label);
+        a.setAttribute("href", u);
+        a.setAttribute("target", "_blank");
+        a.setAttribute("rel", "noopener noreferrer");
+        a.setAttribute("title", u);
+        strip.appendChild(a);
+      } else {
+        strip.appendChild(el("span", "gchat-citation-chip", label));
+      }
+    }
+    parent.appendChild(strip);
+  }
+
+  function renderLinksInto(parent, links) {
+    if (!Array.isArray(links) || !links.length) return;
+    for (var i = 0; i < links.length; i++) {
+      var u = G.md ? G.md.safeURL(links[i]) : null;
+      if (!u) continue;
+      var card = el("div", "gchat-link-card");
+      var a = el("a", "gchat-btn", "Open login page ↗");
+      a.setAttribute("href", u);
+      a.setAttribute("target", "_blank");
+      a.setAttribute("rel", "noopener noreferrer");
+      card.appendChild(a);
+      (function (urlVal) {
+        var cp = btn("Copy URL", "gchat-btn", "Copy URL");
+        cp.addEventListener("click", function () { copyPlainText(urlVal); });
+        card.appendChild(cp);
+      })(u);
+      parent.appendChild(card);
+    }
+  }
+
+  function renderGoalCard(parent, goal) {
+    if (!goal || typeof goal !== "object") return;
+    var card = el("div", "gchat-goal-card");
+    card.setAttribute("data-goal-id", goal.goal_id || "");
+    card.appendChild(el("div", "gchat-card-summary", cleanPlain(goal.title || "Goal", 200)));
+    card.appendChild(el("span", "gchat-pill", String(goal.status || "")));
+    if (goal.objective) card.appendChild(el("p", "gchat-modal-hint", cleanPlain(goal.objective, 400)));
+    var todos = Array.isArray(goal.todos) ? goal.todos : [];
+    if (todos.length) {
+      var ul = el("ul", "gchat-goal-todos");
+      for (var i = 0; i < todos.length; i++) {
+        var t = todos[i] || {};
+        ul.appendChild(el("li", "gchat-goal-todo", (t.done ? "[x] " : "[ ] ") + cleanPlain(t.title || "", 200)));
+      }
+      card.appendChild(ul);
+    }
+    parent.appendChild(card);
+  }
+
+  function renderOrchestrationCard(parent, card) {
+    if (!card || typeof card !== "object") return;
+    var box = el("div", "gchat-orch-card");
+    box.setAttribute("data-run-id", card.run_id || "");
+    box.appendChild(el("div", "gchat-card-summary", cleanPlain(card.title || card.kind || "Orchestration", 200)));
+    box.appendChild(el("span", "gchat-pill", String(card.status || "")));
+    var agents = Array.isArray(card.agents) ? card.agents : [];
+    for (var i = 0; i < agents.length; i++) {
+      var a = agents[i] || {};
+      var row = el("div", "gchat-card-rows");
+      row.appendChild(el("strong", "", cleanPlain(a.name || a.agent_id || "agent", 80) + " (" + (a.status || "") + ") "));
+      if (a.task) row.appendChild(el("span", "", cleanPlain(a.task, 200)));
+      if (a.last_output) row.appendChild(el("p", "gchat-modal-hint", cleanPlain(a.last_output, 512)));
+      box.appendChild(row);
+    }
+    if (card.status === "running" && card.run_id) {
+      var cancelB = btn("Cancel run", "gchat-btn", "Cancel orchestration run");
+      var ro = effectiveReadOnly(getState());
+      setDisabledCtrl(cancelB, ro);
+      (function (rid) {
+        cancelB.addEventListener("click", function () {
+          if (effectiveReadOnly(getState()) || !ctxRef) return;
+          ctxRef.sendAction("orchestration.cancel", { run_id: rid });
+        });
+      })(card.run_id);
+      box.appendChild(cancelB);
+    }
+    parent.appendChild(box);
+  }
+
+  function loadFullToolOutput(itemID, onDone) {
+    var id = String(itemID);
+    if (loadingFullOutput[id]) return;
+    loadingFullOutput[id] = true;
+    delete outputLoadError[id];
+    delete expiredToolOutput[id];
+    renderStream();
+
+    var offset = 0;
+    var parts = [];
+    var pages = 0;
+    var c = getCtx();
+
+    function finishErr(res) {
+      delete loadingFullOutput[id];
+      var status = res ? res.status : 0;
+      var code = res && res.data && res.data.error && res.data.error.code ? res.data.error.code : "";
+      if (status === 409 || code === "stale_session") {
+        if (c && c.sendResync) c.sendResync({});
+      } else if (status === 404 || code === "not_found") {
+        expiredToolOutput[id] = true;
+      } else {
+        outputLoadError[id] = true;
+      }
+      renderStream();
+      if (onDone) { try { onDone(false, ""); } catch (e) {} }
+    }
+
+    function step(off) {
+      var url = itemOutputURL(id, off, 65536);
+      G._requestJSON(url, { method: "GET" }).then(function (res) {
+        var d = res && res.data;
+        var epochMismatch = d && typeof d.epoch === "string" && d.epoch && d.epoch !== (getState() || {}).epoch;
+        if (!res || !res.ok || !d || d.item_id !== id || typeof d.text !== "string" ||
+            typeof d.next_offset !== "number" || epochMismatch) {
+          finishErr(epochMismatch ? { ok: false, status: 409 } : res);
+          return;
+        }
+        parts.push(d.text);
+        if (d.eof === true) {
+          var fullText = concatToolChunks(parts);
+          fullToolTextByItemID[id] = fullText;
+          delete loadingFullOutput[id];
+          // Update matching <pre><code> in one assignment and remove button via reconcile.
+          renderStream();
+          if (onDone) { try { onDone(true, fullText); } catch (e) {} }
+          return;
+        }
+        if (!(d.next_offset > off) || pages >= 4095) {
+          finishErr({ ok: false, status: 500 });
+          return;
+        }
+        pages++;
+        offset = d.next_offset;
+        step(offset);
+      }, function () {
+        finishErr({ ok: false, status: 0 });
+      });
+    }
+
+    step(offset);
+  }
+
+  function concatToolChunks(pages) {
+    if (!Array.isArray(pages)) return "";
+    var parts = [];
+    for (var i = 0; i < pages.length; i++) {
+      var p = pages[i];
+      if (typeof p === "string") parts.push(p);
+      else if (p && typeof p.text === "string") parts.push(p.text);
+    }
+    return parts.join("");
+  }
+
+  function itemOutputURL(itemID, offset, limit) {
+    var off = typeof offset === "number" && offset >= 0 ? Math.floor(offset) : 0;
+    var lim = typeof limit === "number" && limit >= 1 ? Math.floor(limit) : 65536;
+    return apiUrl("/chat/items/" + encodeURIComponent(String(itemID)) + "/output?offset=" + off + "&limit=" + lim);
+  }
+
+  function fillToolItemContent(li, item, tool) {
+    var details = el("details", "gchat-tool");
+    details.open = true;
+    var summary = el("summary", "gchat-tool-summary");
+    summary.appendChild(el("span", "gchat-tool-name", cleanPlain(tool.name || "tool", 120)));
+    var stStr = String(tool.status || "pending");
+    var stClass = /^[a-z_]{1,20}$/.test(stStr) ? stStr : "pending";
+    summary.appendChild(el("span", "gchat-tool-status gchat-tool-status-" + stClass, stStr));
+    if (tool.summary) summary.appendChild(el("span", "gchat-tool-summary-text", " " + cleanPlain(tool.summary, 200)));
+    details.appendChild(summary);
+
+    var body = el("div", "gchat-tool-body");
+    if (tool.args) {
+      body.appendChild(el("div", "gchat-composer-hint", "Arguments"));
+      var argsPre = el("pre", "gchat-tool-pre gchat-tool-args");
+      argsPre.textContent = tool.args;
+      body.appendChild(argsPre);
+    }
+
+    if (Array.isArray(tool.diff) && tool.diff.length) {
+      var diffBox = el("div", "gchat-diff");
+      for (var d = 0; d < tool.diff.length; d++) {
+        var dl = tool.diff[d] || {};
+        var kind = dl.kind === "add" || dl.kind === "del" || dl.kind === "ctx" ? dl.kind : "ctx";
+        var cls = kind === "add" ? "gchat-diff-add" : (kind === "del" ? "gchat-diff-del" : "gchat-diff-ctx");
+        var prefix = kind === "add" ? "+ " : (kind === "del" ? "- " : "  ");
+        diffBox.appendChild(el("div", "gchat-diff-line " + cls, prefix + (dl.text || "")));
+      }
+      body.appendChild(diffBox);
+    }
+
+    var outPre = el("pre", "gchat-tool-pre gchat-tool-output");
+    var outCode = el("code");
+    var id = String(item.id);
+    if (loadingFullOutput[id]) outPre.setAttribute("aria-busy", "true");
+    var cached = fullToolTextByItemID[id];
+    outCode.textContent = cached !== undefined ? cleanPlain(cached) : (tool.output || "");
+    outPre.appendChild(outCode);
+    body.appendChild(outPre);
+
+    if (tool.output_truncated === true && cached === undefined && !expiredToolOutput[id]) {
+      var loadB = btn("Load full output (" + formatBytes(tool.output_total_bytes || 0) + ")",
+        "gchat-load-output", "Load full output");
+      setDisabledCtrl(loadB, !!loadingFullOutput[id]);
+      loadB.addEventListener("click", function () {
+        loadFullToolOutput(id);
+      });
+      body.appendChild(loadB);
+    }
+    if (expiredToolOutput[id]) {
+      body.appendChild(el("span", "gchat-load-output-expired", "Item expired from history"));
+    }
+    if (outputLoadError[id]) {
+      body.appendChild(el("span", "gchat-load-output-retry", "Could not load full output — click to retry"));
+    }
+
+    details.appendChild(body);
+    li.appendChild(details);
+    if (tool.citations) renderCitationsInto(li, tool.citations);
+  }
+
+  function fillItemBody(container, item) {
+    var kind = item.kind || "system";
+    switch (kind) {
+      case "assistant":
+        if (item.thinking) {
+          var dth = el("details", "gchat-thinking");
+          dth.open = !!item.streaming;
+          dth.appendChild(el("summary", "gchat-thinking-toggle", "Thinking"));
+          var thBody = el("div", "gchat-md");
+          if (G.md) thBody.appendChild(G.md.renderMarkdown(item.thinking, doc()));
+          else thBody.textContent = item.thinking;
+          dth.appendChild(thBody);
+          container.appendChild(dth);
+        }
+        addMarkdownInto(container, item.markdown || "");
+        break;
+      case "thinking": {
+        var dth2 = el("details", "gchat-thinking");
+        dth2.open = true;
+        dth2.appendChild(el("summary", "gchat-thinking-toggle", item.streaming ? "Thinking…" : "Thinking"));
+        var preTh = el("pre", "gchat-pre");
+        preTh.textContent = item.thinking || item.markdown || "";
+        dth2.appendChild(preTh);
+        container.appendChild(dth2);
+        break;
+      }
+      case "tool":
+        if (item.tool) fillToolItemContent(container, item, item.tool);
+        else addMarkdownInto(container, item.markdown || "");
+        break;
+      case "goal":
+        renderGoalCard(container, item.goal);
+        if (item.markdown) addMarkdownInto(container, item.markdown);
+        break;
+      case "orchestration":
+        renderOrchestrationCard(container, item.orchestration);
+        if (item.markdown) addMarkdownInto(container, item.markdown);
+        break;
+      case "agent":
+        container.appendChild(el("p", "", item.agent ?
+          cleanPlain((item.agent.name || "") + " — " + (item.agent.status || ""), 200) : cleanPlain(item.markdown || "", 200)));
+        break;
+      default:
+        addMarkdownInto(container, item.markdown || (kind === "thinking" ? (item.thinking || "") : ""));
+        break;
+    }
+
+    if (item.error_text) container.appendChild(el("p", "gchat-banner gchat-banner-error", cleanPlain(item.error_text, 512)));
+    renderAttachmentsInto(container, item.attachments);
+    renderCitationsInto(container, item.citations);
+    renderLinksInto(container, item.links);
+
+    if (kind === "assistant" || kind === "user") {
+      var foot = el("div", "gchat-msg-foot");
+      var copyB = btn("Copy", "gchat-btn", "Copy message");
+      (function (txt) {
+        copyB.addEventListener("click", function () { copyPlainText(txt); });
+      })(item.markdown || "");
+      foot.appendChild(copyB);
+      container.appendChild(foot);
+    }
+  }
+
+  function fillOptimisticContent(li, opt) {
+    var head = el("div", "gchat-msg-head");
+    head.appendChild(el("span", "gchat-msg-kind-label", "You"));
+    var stLabel = opt.status === "failed" ? "Not delivered" : (opt.status === "sending" ? "Sending…" : "Sending");
+    head.appendChild(el("span", "gchat-opt-status", stLabel));
+    li.appendChild(head);
+
+    var body = el("div", "gchat-body gchat-user-body");
+    body.textContent = opt.text || "";
+    li.appendChild(body);
+    renderAttachmentsInto(li, opt.attachments);
+
+    if (opt.status === "failed" || opt.failed) {
+      li.setAttribute("class", "gchat-msg gchat-msg-user gchat-opt gchat-opt-failed");
+      li.appendChild(el("p", "gchat-opt-error", "Not delivered: " + (opt.error || "Message could not be sent")));
+      var actions = el("div", "gchat-opt-actions");
+
+      if (opt.error_code !== "session_rotated") {
+        var retryB = btn("Retry", "gchat-btn gchat-btn-primary", "Retry prompt");
+        (function (o) {
+          retryB.addEventListener("click", function () {
+            resendOptimistic(o, o.error_code === "turn_busy" ? currentModeOrAuto() : (o.mode || "auto"));
+          });
+        })(opt);
+        actions.appendChild(retryB);
+      }
+
+      if (opt.error_code === "turn_busy") {
+        var queueB = btn("Queue after turn", "gchat-btn", "Queue after turn");
+        (function (o) {
+          queueB.addEventListener("click", function () { resendOptimistic(o, "queue"); });
+        })(opt);
+        actions.appendChild(queueB);
+      }
+
+      var disB = btn("Dismiss", "gchat-btn", "Dismiss failed prompt");
+      (function (o) {
+        disB.addEventListener("click", function () {
+          var st = getState();
+          if (!st || !Array.isArray(st.optimisticItems)) return;
+          st.optimisticItems = st.optimisticItems.filter(function (x) { return x !== o; });
+          renderStream();
+          syncSendButtonState();
+        });
+      })(opt);
+      actions.appendChild(disB);
+
+      if (!effectiveReadOnly(getState())) {
+        var copyCompB = btn("Copy to composer", "gchat-btn", "Copy to composer");
+        (function (o) {
+          copyCompB.addEventListener("click", function () {
+            applyComposerPrefillIntent(getCtx(), o.text || "", "append");
+          });
+        })(opt);
+        actions.appendChild(copyCompB);
+      }
+
+      li.appendChild(actions);
+    }
+  }
+
+  function kindLabelFor(item) {
+    switch (item.kind) {
+      case "user": return "You";
+      case "assistant": return (item.model || "Goa");
+      case "thinking": return "Thinking";
+      case "tool": return item.tool && item.tool.name ? item.tool.name : "Tool";
+      case "command": return "Command";
+      case "notice": return "Notice";
+      case "system": return "System";
+      case "compaction": return "Compaction";
+      case "goal": return "Goal";
+      case "orchestration": return "Orchestration";
+      case "clarify": return "Clarify";
+      case "agent": return "Agent";
+      default: return "Message";
+    }
+  }
+
+  function renderItemInto(li, item) {
+    clearNode(li);
+    var head = el("div", "gchat-msg-head");
+    head.appendChild(el("span", "gchat-msg-kind-label", cleanPlain(kindLabelFor(item), 120)));
+    if (item.provider) head.appendChild(el("span", "gchat-msg-meta", cleanPlain(item.provider, 60)));
+    if (item.streaming) head.appendChild(el("span", "gchat-pill", "streaming"));
+    li.appendChild(head);
+    fillItemBody(li, item);
+  }
+
+  function collectDetailsOpen(rootNode) {
+    var arr = [];
+    var list = [];
+    collectByTag(rootNode, "details", list);
+    for (var i = 0; i < list.length; i++) arr.push(!!list[i].open);
+    return arr;
+  }
+
+  function restoreDetailsOpen(rootNode, flags) {
+    if (!flags || !flags.length) return;
+    var list = [];
+    collectByTag(rootNode, "details", list);
+    for (var i = 0; i < list.length && i < flags.length; i++) list[i].open = flags[i];
+  }
+
+  function classForKind(item) {
+    var k = safeKindClass(item.kind);
+    var cls = "gchat-msg";
+    if (k === "user") cls += " gchat-msg-user";
+    else if (k === "assistant") cls += " gchat-msg-assistant";
+    else if (k === "thinking") cls += " gchat-msg-thinking";
+    else if (k === "system" || k === "command" || k === "compaction") cls += " gchat-msg-system";
+    else if (k === "notice") cls += " gchat-msg-notice";
+    return cls;
+  }
+
+  function scrollToBottomNow() {
+    var scroller = doc().getElementById("gchat-scroll");
+    if (!scroller) return;
+    var maxTop = Math.max(0, (scroller.scrollHeight || 0) - (scroller.clientHeight || 0));
+    scroller.scrollTop = maxTop;
+  }
+
+  function stickToBottom(scrollerOrId) {
+    var scroller = scrollerOrId || doc().getElementById("gchat-scroll");
+    if (typeof scroller === "string") scroller = doc().getElementById(scroller);
+    if (!scroller) return;
+    var maxTop = Math.max(0, (scroller.scrollHeight || 0) - (scroller.clientHeight || 0));
+    scroller.scrollTop = maxTop;
+  }
+
+  function distanceFromBottom(scroller) {
+    if (!scroller) return 0;
+    return (scroller.scrollHeight || 0) - (scroller.clientHeight || 0) - (scroller.scrollTop || 0);
+  }
+
+  function fullOutputStateSig(id) {
+    if (!loadingFullOutput[id] && fullToolTextByItemID[id] === undefined && !expiredToolOutput[id] && !outputLoadError[id]) return "";
+    return "|fo:" + (loadingFullOutput[id] ? "1" : "0") +
+      (expiredToolOutput[id] ? "1" : "0") + (outputLoadError[id] ? "1" : "0") + ":" +
+      (fullToolTextByItemID[id] !== undefined ? fullToolTextByItemID[id] : "");
+  }
+
+  function reconcileStream(ctxArg, opts) {
+    var st = getState();
+    var ol = doc().getElementById("gchat-stream");
+    if (!st || !ol) return;
+    ol.removeAttribute("aria-live");
+
+    var desired = [];
+    var items = Array.isArray(st.items) ? st.items : [];
+    var i;
+    for (i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it || it.id === undefined || it.id === null) continue;
+      var key = String(it.id);
+      desired.push({ key: key, opt: false, obj: it });
+    }
+    var optsArr = Array.isArray(st.optimisticItems) ? st.optimisticItems : [];
+    for (i = 0; i < optsArr.length; i++) {
+      var o = optsArr[i];
+      if (!o) continue;
+      var crid = o.client_request_id || ("idx" + i);
+      desired.push({ key: "opt_" + crid, opt: true, obj: o });
+    }
+
+    // Map existing <li> children by data-item-id.
+    var existingByKey = Object.create(null);
+    var nonLi = [];
+    for (i = 0; i < ol.children.length; i++) {
+      var ch = ol.children[i];
+      if ((ch.tagName || "").toUpperCase() !== "LI") {
+        nonLi.push(ch);
+        continue;
+      }
+      var k = ch.getAttribute("data-item-id");
+      if (k !== null && !Object.prototype.hasOwnProperty.call(existingByKey, k)) {
+        existingByKey[k] = ch;
+      }
+    }
+    for (i = 0; i < nonLi.length; i++) {
+      if (nonLi[i].parentNode === ol) ol.removeChild(nonLi[i]);
+    }
+
+    var desiredNodes = [];
+    var currentKeys = Object.create(null);
+    var newItemCount = 0;
+
+    for (i = 0; i < desired.length; i++) {
+      var d = desired[i];
+      var keyStr = d.key;
+      currentKeys[keyStr] = true;
+      if (!Object.prototype.hasOwnProperty.call(prevItemKeys, keyStr)) {
+        if (!d.opt) newItemCount++;
+      }
+      var li = existingByKey[keyStr] || null;
+      if (li) delete existingByKey[keyStr];
+
+      var sig = (d.opt ? "O:" : "I:") + JSON.stringify(d.obj) + (d.opt ? "" : fullOutputStateSig(keyStr));
+      if (!li) {
+        li = el("li", d.opt ? "gchat-msg gchat-msg-user gchat-opt" : classForKind(d.obj));
+        li.setAttribute("data-item-id", keyStr);
+        if (d.opt) {
+          li.setAttribute("data-client-request-id", d.obj.client_request_id || "");
+          fillOptimisticContent(li, d.obj);
+        } else {
+          renderItemInto(li, d.obj);
+        }
+        li.__gchatSig = sig;
+      } else if (li.__gchatSig !== sig) {
+        var openFlags = collectDetailsOpen(li);
+        if (d.opt) {
+          fillOptimisticContent(li, d.obj);
+        } else {
+          renderItemInto(li, d.obj);
+          li.setAttribute("class", classForKind(d.obj));
+        }
+        restoreDetailsOpen(li, openFlags);
+        li.__gchatSig = sig;
+      } else if (!d.opt) {
+        li.setAttribute("class", classForKind(d.obj));
+      }
+      desiredNodes.push(li);
+    }
+
+    // Keyed insert/move so existing nodes (and details state/selection) stay intact.
+    for (i = 0; i < desiredNodes.length; i++) {
+      if (ol.children[i] !== desiredNodes[i]) {
+        ol.insertBefore(desiredNodes[i], ol.children[i] || null);
+      }
+    }
+
+    // Remove any leftovers.
+    var leftoverKeys = Object.keys(existingByKey);
+    for (i = 0; i < leftoverKeys.length; i++) {
+      var node = existingByKey[leftoverKeys[i]];
+      if (node && node.parentNode === ol) ol.removeChild(node);
+    }
+    while (ol.children.length > desiredNodes.length) {
+      ol.removeChild(ol.lastChild);
+    }
+
+    prevItemKeys = currentKeys;
+    var scroller = doc().getElementById("gchat-scroll");
+    var noStick = !!(opts && opts.noStick);
+    var jump = doc().getElementById("gchat-jump-latest");
+    var uc = doc().getElementById("gchat-unread-count");
+
+    if (!noStick) {
+      if (stickMode) {
+        stickToBottom(scroller);
+        unreadCount = 0;
+        if (jump) jump.hidden = true;
+        if (uc) uc.textContent = "";
+      } else {
+        unreadCount += newItemCount;
+        if (scroller && distanceFromBottom(scroller) < 80) {
+          stickMode = true;
+          unreadCount = 0;
+          if (jump) jump.hidden = true;
+          if (uc) uc.textContent = "";
+        } else if (jump) {
+          jump.hidden = false;
+          if (uc) uc.textContent = unreadCount > 0 ? String(unreadCount) : "";
+        }
+      }
+    }
+  }
+
+  function renderStream() {
+    reconcileStream(ctxRef, {});
+  }
+
+  // Anchor preservation for history.reset.
+  var pendingHistoryAnchor = null;
+
+  function captureHistoryResetAnchor() {
+    var scroller = doc().getElementById("gchat-scroll");
+    var ol = doc().getElementById("gchat-stream");
+    var topId = null;
+    if (ol) {
+      var top = scroller ? (scroller.scrollTop || 0) : 0;
+      for (var i = 0; i < ol.children.length; i++) {
+        var li = ol.children[i];
+        if (typeof li.offsetTop === "number" && li.offsetTop + 40 > top) {
+          topId = li.getAttribute("data-item-id");
+          break;
+        }
+      }
+      if (topId === null && ol.children.length) topId = ol.children[0].getAttribute("data-item-id");
+    }
+    return { topId: topId };
+  }
+
+  function applyHistoryResetAnchor(reason, anchorInfo) {
+    var st = getState() || {};
+    var scroller = doc().getElementById("gchat-scroll");
+    if (!scroller) return;
+    var topId = anchorInfo && anchorInfo.topId;
+    var found = false;
+    if (topId !== null && topId !== undefined && Array.isArray(st.items)) {
+      for (var i = 0; i < st.items.length; i++) {
+        if (st.items[i] && String(st.items[i].id) === String(topId)) { found = true; break; }
+      }
+    }
+    if (found) {
+      var ol = doc().getElementById("gchat-stream");
+      if (ol) {
+        for (var j = 0; j < ol.children.length; j++) {
+          if (ol.children[j].getAttribute("data-item-id") === String(topId)) {
+            var node = ol.children[j];
+            if (typeof node.offsetTop === "number") {
+              scroller.scrollTop = node.offsetTop;
+            } else {
+              scroller.scrollTop = j * 40;
+            }
+            break;
+          }
+        }
+      }
+      stickMode = distanceFromBottom(scroller) < 80;
+    } else if (reason === "clear" || reason === "new_session" || reason === "restore") {
+      stickMode = true;
+      stickToBottom(scroller);
+    } else {
+      stickMode = true;
+      stickToBottom(scroller);
+    }
+  }
+
+  // History paging loader + prepend merge.
+  function mergeHistoryItems(existingItems, incomingItems) {
+    var existingIDs = Object.create(null);
+    var ex = Array.isArray(existingItems) ? existingItems : [];
+    var i;
+    for (i = 0; i < ex.length; i++) {
+      if (ex[i] && ex[i].id !== undefined && ex[i].id !== null) existingIDs["i:" + String(ex[i].id)] = true;
+    }
+    var incoming = Array.isArray(incomingItems) ? incomingItems : [];
+    var kept = [];
+    for (i = 0; i < incoming.length; i++) {
+      var it = incoming[i];
+      if (!it || typeof it !== "object" || typeof it.id !== "string") continue;
+      var k = "i:" + it.id;
+      if (Object.prototype.hasOwnProperty.call(existingIDs, k)) continue;
+      existingIDs[k] = true;
+      kept.push(it);
+    }
+    return kept;
+  }
+
+  function rebuildItemMapsOnState(st) {
+    var byID = new Map();
+    var byTool = new Map();
+    var items = Array.isArray(st.items) ? st.items : [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it || it.id === undefined || it.id === null) continue;
+      byID.set(String(it.id), it);
+      if (it.kind === "tool" && it.tool && it.tool.tool_call_id) {
+        byTool.set(it.tool.tool_call_id, String(it.id));
+      }
+    }
+    st.itemsByID = byID;
+    st.toolByCallID = byTool;
+  }
+
+  function syncLoadOlderButton() {
+    var st = getState() || {};
+    var btnEl = doc().getElementById("gchat-load-older");
+    if (!btnEl) return;
+    var hasCursor = typeof st.oldestCursor === "string" && st.oldestCursor.length > 0;
+    btnEl.hidden = !hasCursor;
+    btnEl.disabled = !!loadingOlder;
+    if (loadingOlder) btnEl.setAttribute("aria-busy", "true");
+    else btnEl.removeAttribute("aria-busy");
+  }
+
+  function loadOlderHistory() {
+    var st = getState();
+    if (!st || loadingOlder || !st.oldestCursor) return;
+    loadingOlder = true;
+    syncLoadOlderButton();
+    var cursorAtRequest = st.oldestCursor;
+    var epochAtRequest = st.epoch;
+
+    G._requestJSON(apiUrl("/chat/history"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ before_cursor: cursorAtRequest, limit: 100 })
+    }).then(function (res) {
+      loadingOlder = false; // Always cleared first.
+      var stNow = getState() || {};
+      if (!res || !res.ok) {
+        var code = res && res.data && res.data.error ? res.data.error.code : "";
+        if (res && (res.status === 400 || res.status === 409) || code === "invalid_cursor" || code === "stale_session") {
+          if (ctxRef && ctxRef.sendResync) ctxRef.sendResync({});
+        } else if (res && res.status === 429 || code === "rate_limited") {
+          addLocalToast("info", "History temporarily throttled — try again shortly", false);
+        } else {
+          addLocalToast("warning", "Could not load older messages — retry", false);
+        }
+        syncLoadOlderButton();
+        return;
+      }
+
+      var epochMismatch = !res.data || res.data.epoch !== stNow.epoch || epochAtRequest !== stNow.epoch;
+      if (epochMismatch) {
+        if (ctxRef && ctxRef.sendResync) ctxRef.sendResync({});
+        syncLoadOlderButton();
+        return;
+      }
+      prependHistoryPage(res.data);
+    }, function () {
+      loadingOlder = false;
+      addLocalToast("warning", "Could not load older messages — retry", false);
+      syncLoadOlderButton();
+    });
+  }
+
+  function prependHistoryPage(pageData) {
+    var st = getState();
+    if (!st || !pageData || typeof pageData !== "object") return;
+    var scroller = doc().getElementById("gchat-scroll");
+    var prevHeight = scroller ? (scroller.scrollHeight || 0) : 0;
+    var prevTop = scroller ? (scroller.scrollTop || 0) : 0;
+
+    var incoming = Array.isArray(pageData.items) ? pageData.items : [];
+    var deduped = mergeHistoryItems(st.items, incoming);
+    st.items = deduped.concat(Array.isArray(st.items) ? st.items : []);
+    rebuildItemMapsOnState(st);
+    st.oldestCursor = typeof pageData.oldest_cursor === "string" ? pageData.oldest_cursor : "";
+    // Never modify state.lastSeq, state.gapBuf, or state.snapshotLoaded here.
+
+    var prevStick = stickMode;
+    stickMode = false;
+    reconcileStream(ctxRef, { noStick: true });
+
+    if (scroller) {
+      var newHeight = scroller.scrollHeight || 0;
+      scroller.scrollTop = prevTop + (newHeight - prevHeight);
+      stickMode = distanceFromBottom(scroller) < 80;
+    } else {
+      stickMode = prevStick;
+    }
+    syncLoadOlderButton();
+  }
+
+  function renderGoalSlot() {
+    var slot = doc().getElementById("gchat-goal-slot");
+    if (!slot) return;
+    var st = getState() || {};
+    var sig = JSON.stringify(st.activeGoal || null);
+    if (slot.__gchatGoalSig === sig) return;
+    slot.__gchatGoalSig = sig;
+    clearNode(slot);
+    if (st.activeGoal) renderGoalCard(slot, st.activeGoal);
+  }
+
+  function syncOrphanedDraftCards() {
+    var notices = doc().getElementById("gchat-notices");
+    if (!notices) return;
+    var st = getState() || {};
+    var drafts = Array.isArray(st.orphanedDrafts) ? st.orphanedDrafts : [];
+    var existing = doc().getElementById("gchat-orphaned-drafts");
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+    if (!drafts.length) return;
+
+    var wrap = el("div", "gchat-orphaned-drafts");
+    wrap.setAttribute("id", "gchat-orphaned-drafts");
+    for (var i = 0; i < drafts.length; i++) {
+      (function (entryDraft, idx) {
+        var txt = entryDraft && typeof entryDraft === "object" ? (entryDraft.text || "") : String(entryDraft || "");
+        var card = el("div", "gchat-banner gchat-banner-warning gchat-orphan-card");
+        card.appendChild(el("p", "", "Unsent prompt from previous session was cancelled"));
+        card.appendChild(el("p", "gchat-modal-hint", cleanPlain(txt, 80)));
+        var cpB = btn("Copy to composer", "gchat-btn", "Copy unsent prompt to composer");
+        setDisabledCtrl(cpB, effectiveReadOnly(st));
+        cpB.addEventListener("click", function () {
+          if (effectiveReadOnly(getState())) return;
+          applyComposerPrefillIntent(getCtx(), txt, "append");
+        });
+        card.appendChild(cpB);
+        wrap.appendChild(card);
+      })(drafts[i], i);
+    }
+    notices.appendChild(wrap);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Read-only lockdown + full render.
+  // ---------------------------------------------------------------------------
+
+  function applyReadOnlyLockdown() {
+    syncSendButtonState();
+    var st = getState();
+    if (!topbarRefs) return;
+    var ro = effectiveReadOnly(st);
+    var reason = readOnlyReason(st);
+    setDisabledCtrl(topbarRefs.model, ro, ro ? reason : undefined);
+    setDisabledCtrl(topbarRefs.thinking, ro, ro ? reason : undefined);
+    setDisabledCtrl(topbarRefs.mode, ro, ro ? reason : undefined);
+    setDisabledCtrl(topbarRefs.autonomy, ro, ro ? reason : undefined);
+    setDisabledCtrl(topbarRefs.steer, ro, ro ? reason : undefined);
+  }
+
+  function render(c) {
+    ctxRef = c || ctxRef;
+    var st = getState();
+    if (!st) return;
+    applyReadOnlyLockdown();
+    renderTopbar();
+    renderSessionList();
+    renderBranches(false);
+    renderGoalSlot();
+    syncComposerMetrics();
+    reconcileStream(ctxRef, {});
+    renderToasts();
+    syncLoadOlderButton();
+    syncOrphanedDraftCards();
+    if (G.modal) G.modal.reconcile(ctxRef);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Global keyboard router (locked priority steps 0 → 1 → 1.5 → 2 → 3 → 4).
+  // ---------------------------------------------------------------------------
+
+  function isEditableTarget(target) {
+    if (!target) return false;
+    var tag = (target.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (target.isContentEditable) return true;
+    if (target.getAttribute && target.getAttribute("contenteditable") === "true") return true;
+    return false;
+  }
+
+  function findAncestorWithRole(node, role) {
+    var cur = node;
+    while (cur) {
+      if (cur.getAttribute && cur.getAttribute("role") === role) return cur;
+      cur = cur.parentNode || null;
+    }
+    return null;
+  }
+
+  function insertSlashAndOpenCompletion(c) {
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (!input) return;
+    if (typeof input.focus === "function") input.focus();
+    insertTextAtCaret(input, "/");
+    syncComposerMetrics();
+    openCompletionImmediate(false);
+  }
+
+  function handleGlobalKeydown(ev, c) {
+    if (!ev || ev.__gchatModalHandled) return;
+    c = getCtx(c);
+    var st = getState() || {};
+
+    // Step 0: IME composition.
+    if (ev.isComposing || ev.keyCode === 229) return;
+
+    // Step 1: completion popup open.
+    if (st.completionOpen) {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
+        moveCompletionHighlight(1);
+        return;
+      }
+      if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
+        moveCompletionHighlight(-1);
+        return;
+      }
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
+        acceptCompletionItem(st.completionItems[st.completionIndex]);
+        return;
+      }
+      if (ev.key === "Tab") {
+        ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
+        acceptCompletionItem(st.completionItems[st.completionIndex]);
+        return;
+      }
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
+        closeCompletion();
+        return;
+      }
+    }
+
+    var input = (composerRefs && composerRefs.input) || doc().getElementById("gchat-input");
+    if (input && isManualCompKey(ev) && (ev.target === input || doc().activeElement === input)) {
+      ev.preventDefault();
+      if (ev.stopPropagation) ev.stopPropagation();
+      openCompletionManual();
+      return;
+    }
+
+    var modalOpen = !!(G.modal && G.modal.topOpenRecord && G.modal.topOpenRecord());
+
+    // Step 1.5: composer_prompt active + popup closed + no modal + Escape.
+    if (ev.key === "Escape" && !modalOpen) {
+      var cpId = G.modal ? G.modal.activeComposerPromptRequestID : null;
+      if (!cpId && st.pendingInteractions && st.pendingInteractions.forEach) {
+        st.pendingInteractions.forEach(function (iv) {
+          if (!cpId && iv && iv.kind === "composer_prompt" &&
+              (iv.scope === "session" || (iv.scope === "client" && iv.origin_client_id === st.clientId))) {
+            cpId = iv.request_id;
+          }
+        });
+      }
+      if (cpId && G.modal && G.modal.cancelComposerPrompt) {
+        ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
+        if (!G.modal.activeComposerPromptRequestID) G.modal.activeComposerPromptRequestID = cpId;
+        G.modal.cancelComposerPrompt(c);
+        return;
+      }
+    }
+
+    // Step 2: modal open — Escape requestClose, Tab trap, Ctrl+Enter prompt submit.
+    if (modalOpen) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
+        G.modal.requestCloseTop(c);
+        return;
+      }
+      if (ev.key === "Tab") {
+        G.modal.trapFocusOnTop(ev);
+        return;
+      }
+      if (ev.key === "Enter" && ev.ctrlKey) {
+        if (G.modal.submitPromptForTop(c)) {
+          ev.preventDefault();
+          if (ev.stopPropagation) ev.stopPropagation();
+        }
+        return;
+      }
+      return; // Suppress global shortcuts while modal open.
+    }
+
+    // Step 3: role="menu" roving focus / Escape.
+    var menu = activeMenu || findAncestorWithRole(ev.target, "menu");
+    if (menu) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
+        closeActiveMenu(true);
+        return;
+      }
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        var items = [];
+        var btns = menu.querySelectorAll("button");
+        for (var bi = 0; bi < btns.length; bi++) {
+          if (btns[bi].getAttribute("role") === "menuitem" && !btns[bi].disabled) items.push(btns[bi]);
+        }
+        if (items.length) {
+          ev.preventDefault();
+          var idx = items.indexOf(doc().activeElement);
+          if (idx < 0) idx = 0;
+          else idx = (idx + (ev.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+          items[idx].focus();
+        }
+        return;
+      }
+      if (ev.key === "Tab") {
+        closeActiveMenu(false);
+        return;
+      }
+    }
+
+    // Narrow sidebar drawer open + Escape closes drawer only (never stops turn).
+    if (ev.key === "Escape" && sidebarNarrowOpen) {
+      ev.preventDefault();
+      closeSidebarDrawer();
+      return;
+    }
+    // Detail drawer open + Escape closes drawer only (never cancels turn).
+    if (ev.key === "Escape" && drawerIsOpen()) {
+      ev.preventDefault();
+      closeDrawer();
+      return;
+    }
+
+    // Step 4: shortcuts — no metaKey, never browser-owned chords.
+    if (ev.metaKey) return;
+    var key = ev.key || "";
+    var kLower = key.toLowerCase();
+    if (ev.ctrlKey && !ev.altKey && !ev.shiftKey &&
+        (kLower === "w" || kLower === "q" || kLower === "r" || kLower === "l" || kLower === "t")) return;
+    if (key === "F5" || ev.code === "F5") return;
+    if (ev.ctrlKey && ev.shiftKey && (kLower === "p" || ev.code === "KeyP")) return;
+
+    // Ctrl+Shift+O → new session.
+    if (ev.ctrlKey && ev.shiftKey && !ev.altKey && (ev.code === "KeyO" || kLower === "o")) {
+      ev.preventDefault();
+      requestNewSession(c);
+      return;
+    }
+
+    // "/" outside editable → focus composer, insert "/", open completion.
+    if (key === "/" && !ev.ctrlKey && !ev.altKey && !isEditableTarget(ev.target)) {
+      ev.preventDefault();
+      insertSlashAndOpenCompletion(c);
+      return;
+    }
+
+    // "?" outside editable → shortcuts modal (never added to dismissedModals).
+    if (key === "?" && !ev.ctrlKey && !ev.altKey && !isEditableTarget(ev.target)) {
+      ev.preventDefault();
+      if (G.modal) G.modal.openShortcuts(c);
+      return;
+    }
+
+    // Escape → turn.cancel ONLY when busy, not stopping, focused composer, not read-only.
+    if (key === "Escape") {
+      var status = st.status || {};
+      if (status.busy && !status.stopping && doc().activeElement === input && !effectiveReadOnly(st)) {
+        ev.preventDefault();
+        if (c) {
+          var aid = c.sendAction("turn.cancel", { reason: "user_stop" });
+          if (aid) { st.stoppingLocal = true; syncSendButtonState(); }
+        }
+      }
+      return;
+    }
+
+    // Alt+K → command palette.
+    if (ev.code === "KeyK" && ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) {
+      ev.preventDefault();
+      if (G.modal) G.modal.openCommandPalette(c);
+      return;
+    }
+
+    // Ctrl+\ → toggle sidebar (persisted localStorage whitelist key).
+    if (ev.ctrlKey && !ev.altKey && !ev.metaKey && (key === "\\" || ev.code === "Backslash")) {
+      ev.preventDefault();
+      toggleSidebar();
+      return;
+    }
+
+    // Alt+C (copy last assistant markdown) / Alt+Shift+C (copy last code block).
+    if (ev.code === "KeyC" && ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      ev.preventDefault();
+      if (ev.shiftKey) {
+        var ol = doc().getElementById("gchat-stream");
+        var pres = ol ? collectByTag(ol, "pre", []) : [];
+        var codeText = "";
+        if (pres.length) {
+          var lastPre = pres[pres.length - 1];
+          var codes = collectByTag(lastPre, "code", []);
+          codeText = codes.length ? codes[codes.length - 1].textContent : lastPre.textContent;
+        }
+        copyPlainText(codeText, c);
+      } else {
+        var lastMd = "";
+        var arr = Array.isArray(st.items) ? st.items : [];
+        for (var mi = arr.length - 1; mi >= 0; mi--) {
+          if (arr[mi] && arr[mi].kind === "assistant") { lastMd = arr[mi].markdown || ""; break; }
+        }
+        copyPlainText(lastMd, c);
+      }
+      return;
+    }
+
+    // Alt+D → toggle explicit light/dark theme pref.
+    if (ev.code === "KeyD" && ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      ev.preventDefault();
+      var curTheme = doc().documentElement.dataset.theme;
+      setThemePreference(curTheme === "dark" ? "light" : "dark");
+      return;
+    }
+
+    // Alt+ArrowUp / Alt+ArrowDown on composer input → prompt history ring.
+    if (ev.altKey && (key === "ArrowUp" || key === "ArrowDown") && doc().activeElement === input) {
+      ev.preventDefault();
+      recallPromptHistory(key === "ArrowUp" ? -1 : 1);
+    }
+  }
+
+  // Announcer event helpers called by chat.js on state transitions.
+  function onConnectionStatusChange(prevStatus, nextStatus) {
+    if (prevStatus === nextStatus) return;
+    if (prevStatus === "reconnecting" && nextStatus === "live") announcePolite("Connected");
+    else if (prevStatus === "live" && nextStatus === "reconnecting") announcePolite("Reconnecting…");
+  }
+
+  function onInteractionRequestedNotice(iv, visible) {
+    if (!iv || !visible || !iv.request_id) return;
+    if (announcedReqIDs.indexOf(iv.request_id) >= 0) return;
+    announcedReqIDs.push(iv.request_id);
+    if (announcedReqIDs.length > 256) announcedReqIDs = announcedReqIDs.slice(-256);
+    announcePolite(iv.title || "Question from Goa");
+  }
+
+  function init(c) {
+    ctxRef = c || ctxRef;
+    if (initialized) return ui;
+    initialized = true;
+    sidebarCollapsed = G.storage ? G.storage.getLocal("goa.chat.sidebarCollapsed") === "1" : false;
+    applySidebarClasses();
+    buildSidebar();
+    buildTopbar();
+    buildComposer();
+    ensureDrawer();
+    applyThemePreference(getThemePref(), getState());
+
+    var backdrop = doc().getElementById("gchat-backdrop");
+    if (backdrop) backdrop.addEventListener("click", function () { closeSidebarDrawer(); });
+
+    if (doc() && typeof doc().addEventListener === "function") {
+      doc().addEventListener("keydown", function (ev) { handleGlobalKeydown(ev, getCtx()); });
+      doc().addEventListener("pointerdown", function (ev) {
+        if (stCompletionOpen() && composerRefs && composerRefs.wrap &&
+            !containsNode(composerRefs.wrap, ev && ev.target)) {
+          closeCompletion();
+        }
+      });
+    }
+    render(ctxRef);
+    return ui;
+  }
+
+  function stCompletionOpen() {
+    var st = getState();
+    return !!(st && st.completionOpen);
+  }
+
+  function resetForTest() {
+    initialized = false;
+    composerBuilt = false;
+    drawerBuilt = false;
+    sessionRendered = false;
+    topbarRefs = null;
+    composerRefs = null;
+    drawerEl = null;
+    sessionListEl = null;
+    branchesPanelEl = null;
+    sidebarSearchInput = null;
+    lastBranchesSig = "";
+    stickMode = true;
+    unreadCount = 0;
+    prevItemKeys = Object.create(null);
+    recentAppendPrefills = [];
+    clearSteerSlotTimers(lastRemovedSteer);
+    lastRemovedSteer = null;
+    pendingRemoveSteerByActionID = Object.create(null);
+    for (var tid in toastTimers) clearToastTimer(tid);
+    toastActions = Object.create(null);
+    fullToolTextByItemID = Object.create(null);
+    loadingFullOutput = Object.create(null);
+    expiredToolOutput = Object.create(null);
+    outputLoadError = Object.create(null);
+  }
+
+  var ui = {
+    init: init,
+    render: render,
+    resetForTest: resetForTest,
+    cleanPlain: cleanPlain,
+    formatBytes: formatBytes,
+    effectiveReadOnly: function (st) { return effectiveReadOnly(st || getState()); },
+    readOnlyReason: function (st) { return readOnlyReason(st || getState()); },
+
+    // Theme.
+    getThemePref: getThemePref,
+    buildThemeCSS: buildThemeCSS,
+    applyThemeVars: applyThemeVars,
+    applyThemePreference: applyThemePreference,
+    setThemePreference: setThemePreference,
+
+    // Announcer & toasts.
+    announcePolite: announcePolite,
+    addLocalToast: addLocalToast,
+    addToast: addLocalToast,
+    renderToasts: renderToasts,
+    onConnectionStatusChange: onConnectionStatusChange,
+    onInteractionRequestedNotice: onInteractionRequestedNotice,
+
+    // Completion.
+    completionSpanAtCursor: completionSpanAtCursor,
+    keepOpenForValue: keepOpenForValue,
+    closeCompletion: closeCompletion,
+    acceptCompletionItem: acceptCompletionItem,
+    sendCompletionRequest: sendCompletionRequest,
+    openCompletionImmediate: openCompletionImmediate,
+    openCompletionManual: openCompletionManual,
+    insertCommandFromPalette: insertCommandFromPalette,
+    insertTextAtCaret: insertTextAtCaret,
+
+    // Composer, attachments, steering.
+    syncComposerMetrics: syncComposerMetrics,
+    syncSendButtonState: syncSendButtonState,
+    submitComposer: submitComposer,
+    requestStopTurn: requestStopTurn,
+    resendOptimistic: resendOptimistic,
+    addAttachmentFiles: addAttachmentFiles,
+    pumpUploads: pumpUploads,
+    renderAttachmentChips: renderAttachmentChips,
+    hasPendingUnfinishedUploads: hasPendingUnfinishedUploads,
+    applyComposerPrefillIntent: applyComposerPrefillIntent,
+    applyRestoreSteeringMerge: applyRestoreSteeringMerge,
+    onSteerRemoveAck: onSteerRemoveAck,
+    noteSteerRemoveSent: noteSteerRemoveSent,
+    sendSteerEditToComposer: sendSteerEditToComposer,
+    onSteerUndoWindowExpired: onSteerUndoWindowExpired,
+    _getSteerUndo: function () { return lastRemovedSteer; },
+    _getRecentAppendPrefills: function () { return recentAppendPrefills.slice(); },
+
+    // Stream, history, output, drawers, sidebar.
+    reconcileStream: reconcileStream,
+    renderStream: renderStream,
+    renderItemInto: renderItemInto,
+    stickToBottom: stickToBottom,
+    distanceFromBottom: distanceFromBottom,
+    isStickToBottom: function () { return stickMode; },
+    setStickToBottom: function (v) { stickMode = !!v; },
+    captureHistoryResetAnchor: captureHistoryResetAnchor,
+    applyHistoryResetAnchor: applyHistoryResetAnchor,
+    mergeHistoryItems: mergeHistoryItems,
+    prependHistoryPage: prependHistoryPage,
+    loadOlderHistory: loadOlderHistory,
+    concatToolChunks: concatToolChunks,
+    itemOutputURL: itemOutputURL,
+    loadFullToolOutput: loadFullToolOutput,
+    openFilePreview: openFilePreview,
+    openSessionPreview: openSessionPreview,
+    closeDrawer: closeDrawer,
+    buildBranchTree: buildBranchTree,
+    renderBranches: renderBranches,
+    renderSessionList: renderSessionList,
+    requestNewSession: requestNewSession,
+    requestLoadSession: requestLoadSession,
+    requestDeleteSession: requestDeleteSession,
+    closeSidebarDrawer: closeSidebarDrawer,
+    toggleSidebar: toggleSidebar,
+    handleGlobalKeydown: handleGlobalKeydown
+  };
+
+  G.ui = ui;
+})();
