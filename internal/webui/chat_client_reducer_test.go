@@ -518,17 +518,49 @@ func TestReducer25OpsTable(t *testing.T) {
 				return "";
 			`,
 		},
+		{
+			op:   "tools.changed",
+			name: "26 tools.changed replaces complete catalogue and copies the list",
+			script: `
+				var s = base();
+				s.tools = [{ name: "agent", label: "Agent", enabled: false }];
+				var before = canon(s);
+				var rawTools = [
+					{ name: "agent", label: "Agent", description: "Spawn a sub-agent", enabled: true, available: true, restart_required: false },
+					{ name: "generate_image", label: "Generate Image", enabled: true, available: false, gate_reason: "no provider", restart_required: false }
+				];
+				var r = P.reduceEnvelope(s, evBatch(1, [{ op: "tools.changed", data: { tools: rawTools } }]), { nowMs: 40 });
+				if (canon(s) !== before) return "input state mutated";
+				if (r.state.tools === rawTools) return "tools.changed must copy the array, not alias op data";
+				if (r.state.tools.length !== 2 || r.state.tools[1].name !== "generate_image" || r.state.tools[1].gate_reason !== "no provider") {
+					return "tools.changed did not replace the catalogue: " + J(r.state.tools);
+				}
+				if (r.state.model !== null || r.state.sessions.length !== 0) return "tools.changed must not disturb other state";
+				if (!hasIntent(r.intents, "tools_changed")) return "tools_changed intent missing";
+				// A second op is a complete replacement, never an append.
+				var r2 = P.reduceEnvelope(r.state, evBatch(2, [{ op: "tools.changed", data: { tools: [{ name: "mcp", label: "MCP", enabled: true, available: true }] } }]), { nowMs: 41 });
+				if (r2.state.tools.length !== 1 || r2.state.tools[0].name !== "mcp") return "second tools.changed must replace completely: " + J(r2.state.tools);
+				// Absent/null list means "no tools", and stays an array.
+				var r3 = P.reduceEnvelope(r2.state, evBatch(3, [{ op: "tools.changed", data: {} }]), { nowMs: 42 });
+				if (!Array.isArray(r3.state.tools) || r3.state.tools.length !== 0) return "absent tools list must yield empty array";
+				// Viewers still see the read model (not a mutation).
+				var sRO = base(); sRO.role = "viewer"; sRO.connReadOnly = true;
+				var r4 = P.reduceEnvelope(sRO, evBatch(1, [{ op: "tools.changed", data: { tools: r.state.tools } }]), { nowMs: 43 });
+				if (r4.state.tools.length !== 2) return "read-only viewer must still receive tools.changed";
+				return "";
+			`,
+		},
 	}
 
-	// Verify all 25 catalog op names are covered (some have extra sub-case rows).
+	// Verify all 26 catalog op names are covered (some have extra sub-case rows).
 	covered := make(map[string]bool)
 	for _, row := range table {
 		covered[row.op] = true
 	}
 	var opNames []string
 	h.jsonInto("window.GoaChat.protocol.OP_NAMES", &opNames)
-	if len(opNames) != 25 || len(covered) != 25 {
-		t.Fatalf("expected coverage of all 25 distinct ops (catalog=%d covered=%d)", len(opNames), len(covered))
+	if len(opNames) != 26 || len(covered) != 26 {
+		t.Fatalf("expected coverage of all 26 distinct ops (catalog=%d covered=%d)", len(opNames), len(covered))
 	}
 	for _, name := range opNames {
 		if !covered[name] {
@@ -975,11 +1007,11 @@ func TestChatEnvelopeTypesTable(t *testing.T) {
 
 func TestReducer25OpsTableCoversEveryCatalogName(t *testing.T) {
 	t.Parallel()
-	// Verify OP_NAMES closed set is exactly 25 distinct entries with no duplicates.
+	// Verify OP_NAMES closed set is exactly 26 distinct entries with no duplicates.
 	h := newChatHarness(t)
 	n := h.intVal("(function(){ var a = window.GoaChat.protocol.OP_NAMES; var m = {}; for (var i=0;i<a.length;i++) m[a[i]] = true; return Object.keys(m).length; })()")
-	if n != 25 {
-		t.Fatalf("OP_NAMES must contain 25 distinct op names, got %d", n)
+	if n != 26 {
+		t.Fatalf("OP_NAMES must contain 26 distinct op names, got %d", n)
 	}
 }
 

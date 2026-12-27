@@ -18,18 +18,18 @@ func TestChatTapTurnFinishedRefreshesSessionsCatalog(t *testing.T) {
 	}
 	ca.workerStarted.Store(true)
 	tap := &chatTap{
-		app:     &App{chatActions: ca},
+		app:      &App{chatActions: ca},
 		turnBusy: true,
 	}
 
 	// Mid-turn flush (turnFinished=false) must not trigger a refresh.
-	tap.finishFlushCommon(chat.StatusView{}, chat.ModelView{}, "normal", "manual", false, true)
+	tap.finishFlushCommon(chat.StatusView{}, chat.ModelView{}, "normal", "manual", nil, false, true)
 	if n := len(ca.sessionsReqCh); n != 0 {
 		t.Fatalf("mid-turn flush enqueued %d session refreshes, want 0", n)
 	}
 
 	// Turn completion must enqueue exactly one coalesced session refresh.
-	tap.finishFlushCommon(chat.StatusView{}, chat.ModelView{}, "normal", "manual", true, false)
+	tap.finishFlushCommon(chat.StatusView{}, chat.ModelView{}, "normal", "manual", nil, true, false)
 	if n := len(ca.sessionsReqCh); n != 1 {
 		t.Fatalf("turn finish enqueued %d session refreshes, want 1", n)
 	}

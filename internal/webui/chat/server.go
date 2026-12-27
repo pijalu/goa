@@ -54,6 +54,7 @@ type RotationSeed struct {
 	Status          StatusView
 	Model           ModelView
 	AvailableModels []ModelOption
+	Tools           []ToolOption
 	ThinkingLevels  []string
 	Mode            string
 	Autonomy        string
@@ -811,6 +812,7 @@ func (s *Server) buildRotationSeed() RotationSeed {
 		Status:          st.Status,
 		Model:           st.Model,
 		AvailableModels: st.AvailableModels,
+		Tools:           st.Tools,
 		ThinkingLevels:  st.ThinkingLevels,
 		Mode:            st.Mode,
 		Autonomy:        st.Autonomy,
@@ -840,6 +842,7 @@ func (s *Server) applyRotationLocked(hintReason, liveSID string, theme ThemePayl
 	p.state.Status = st
 	p.state.Model = seed.Model
 	p.state.AvailableModels = nonNilSlice(seed.AvailableModels)
+	p.state.Tools = NormalizeToolOptions(seed.Tools)
 	p.state.ThinkingLevels = nonNilSlice(seed.ThinkingLevels)
 	p.state.Mode = seed.Mode
 	if p.state.Mode == "" {

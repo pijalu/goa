@@ -28,7 +28,7 @@ const (
 	TypeChatBye        = "chat.bye"
 )
 
-// Canonical 25 chat.events op names.
+// Canonical 26 chat.events op names.
 const (
 	OpMessageUpsert        = "message.upsert"
 	OpMessageAppend        = "message.append"
@@ -53,6 +53,7 @@ const (
 	OpComposerRestoreSteer = "composer.restore_steering"
 	OpCompletionInvalidate = "completion.invalidate"
 	OpSessionsChanged      = "sessions.changed"
+	OpToolsChanged         = "tools.changed"
 	OpUIModal              = "ui.modal"
 	OpNotice               = "notice"
 )

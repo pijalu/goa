@@ -47,6 +47,14 @@ type ModeRequest struct {
 	Autonomy string `json:"autonomy,omitempty"`
 }
 
+// ToolSetRequest is the tool.set body: the configurable tool name and the
+// requested enabled state. Enabled is a pointer so a missing/!boolean field is
+// distinguishable from an explicit false and can be rejected as malformed.
+type ToolSetRequest struct {
+	Name    string `json:"name"`
+	Enabled *bool  `json:"enabled"`
+}
+
 type SessionNewRequest struct {
 	ExpectedSessionID string `json:"expected_session_id"`
 	Confirm           bool   `json:"confirm"`
@@ -224,7 +232,7 @@ func simpleExec[T any](call func(SessionActions, context.Context, T) error) func
 	}
 }
 
-// actionKindTable is the closed 17-kind Processor dispatch table (built once).
+// actionKindTable is the closed 18-kind Processor dispatch table (built once).
 var actionKindTable = map[string]actionKindSpec{
 	"prompt.submit": {
 		kind: "prompt.submit", burst: 10, refill: 2,
@@ -255,6 +263,10 @@ var actionKindTable = map[string]actionKindSpec{
 	"mode.set": {
 		kind: "mode.set", burst: 10, refill: 2,
 		exec: simpleExec(func(a SessionActions, ctx context.Context, r ModeRequest) error { return a.SetMode(ctx, r) }),
+	},
+	"tool.set": {
+		kind: "tool.set", burst: 10, refill: 2,
+		exec: simpleExec(func(a SessionActions, ctx context.Context, r ToolSetRequest) error { return a.SetTool(ctx, r) }),
 	},
 	"session.new": {
 		kind: "session.new", burst: 3, refill: 0.5,
@@ -303,7 +315,7 @@ var actionKindTable = map[string]actionKindSpec{
 	},
 }
 
-// AllowedActionKinds returns the 17 closed action kinds sorted alphabetically.
+// AllowedActionKinds returns the 18 closed action kinds sorted alphabetically.
 func AllowedActionKinds() []string {
 	out := make([]string, 0, len(actionKindTable))
 	for k := range actionKindTable {

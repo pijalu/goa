@@ -5,7 +5,7 @@ import (
 	"strconv"
 )
 
-// projectorOpHandlers is the closed 25-op dispatch table for p.state mirror
+// projectorOpHandlers is the closed 26-op dispatch table for p.state mirror
 // updates. Targeted ops are filtered out before dispatch by EmitWithToolOutputs.
 var projectorOpHandlers = map[string]func(*Projector, json.RawMessage){
 	OpMessageUpsert:        applyOpMessageUpsert,
@@ -31,6 +31,7 @@ var projectorOpHandlers = map[string]func(*Projector, json.RawMessage){
 	OpComposerRestoreSteer: applyOpNoStateMirror,
 	OpCompletionInvalidate: applyOpNoStateMirror,
 	OpSessionsChanged:      applyOpSessionsChanged,
+	OpToolsChanged:         applyOpToolsChanged,
 	OpUIModal:              applyOpUIModal,
 	OpNotice:               applyOpNoStateMirror,
 }
@@ -442,6 +443,22 @@ func applyOpSessionsChanged(p *Projector, raw json.RawMessage) {
 		return
 	}
 	p.state.Sessions = nonNilSlice(d.Sessions)
+}
+
+// applyOpToolsChanged mirrors the authoritative configurable-tool catalogue.
+// The op always carries the COMPLETE list (never a delta), so a client that
+// missed an earlier tools.changed converges from the next one; a missing or
+// null list therefore means "no tools", not "unchanged". Malformed JSON leaves
+// the previous catalogue untouched. Text bounds are enforced here as well as at
+// the adapter, so a wire op can never widen the snapshot.
+func applyOpToolsChanged(p *Projector, raw json.RawMessage) {
+	var d struct {
+		Tools []ToolOption `json:"tools"`
+	}
+	if json.Unmarshal(raw, &d) != nil {
+		return
+	}
+	p.state.Tools = NormalizeToolOptions(d.Tools)
 }
 
 func applyOpUIModal(p *Projector, raw json.RawMessage) {

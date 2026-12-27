@@ -166,8 +166,8 @@ func checkMetricsEmptyFamilyShape(t *testing.T) {
 	assertUnlabelledSeriesOnly(t, p)
 
 	kinds := AllowedActionKinds()
-	if len(kinds) != 17 || !sort.StringsAreSorted(kinds) {
-		t.Fatalf("AllowedActionKinds must be 17 sorted kinds, got %v", kinds)
+	if len(kinds) != 18 || !sort.StringsAreSorted(kinds) {
+		t.Fatalf("AllowedActionKinds must be 18 sorted kinds, got %v", kinds)
 	}
 	for _, k := range kinds {
 		leLabels := `{kind="` + k + `",le="0.001"}`
@@ -183,10 +183,10 @@ func checkMetricsEmptyFamilyShape(t *testing.T) {
 func assertExpectedSeriesCounts(t *testing.T, p *parsedProm) {
 	t.Helper()
 	wantSeries := map[string]int{
-		metricsPrefix + "action_duration_seconds_bucket": 17 * 13,
-		metricsPrefix + "action_duration_seconds_count":  17,
-		metricsPrefix + "action_duration_seconds_sum":    17,
-		metricsPrefix + "actions_total":                  34,
+		metricsPrefix + "action_duration_seconds_bucket": 18 * 13,
+		metricsPrefix + "action_duration_seconds_count":  18,
+		metricsPrefix + "action_duration_seconds_sum":    18,
+		metricsPrefix + "actions_total":                  36,
 		metricsPrefix + "connections_total":              3,
 		metricsPrefix + "snapshots_total":                4,
 		metricsPrefix + "disconnects_total":              15,

@@ -56,6 +56,7 @@ func NewProjector(clock Clock) *Projector {
 			Autonomy:            "manual",
 			Items:               []ChatItem{},
 			AvailableModels:     []ModelOption{},
+			Tools:               []ToolOption{},
 			ThinkingLevels:      []string{},
 			Steering:            []SteeringItem{},
 			Followups:           []SteeringItem{},

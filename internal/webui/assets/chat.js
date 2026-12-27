@@ -30,7 +30,7 @@
 
   var ACTION_KINDS = [
     "prompt.submit", "turn.cancel", "command.run", "interaction.respond",
-    "model.select", "thinking.set", "mode.set", "session.new",
+    "model.select", "thinking.set", "mode.set", "tool.set", "session.new",
     "session.load", "session.delete", "steering.remove", "steering.send_now",
     "followup.remove", "followup.send_now", "orchestration.cancel",
     "plugin.hotkey", "ping"
@@ -45,7 +45,7 @@
     "model.changed", "mode.changed", "status.changed", "theme.changed",
     "interaction.requested", "interaction.updated", "interaction.resolved",
     "composer.prefill", "composer.restore_steering", "completion.invalidate",
-    "sessions.changed", "ui.modal", "notice"
+    "sessions.changed", "tools.changed", "ui.modal", "notice"
   ];
 
   var CTRL_OP_ALLOWLIST = {
@@ -220,6 +220,7 @@
       steering: [],
       followups: [],
       sessions: [],
+      tools: [],
       branches: [],
       goalCardsByID: Object.create(null),
       orchestrationCards: Object.create(null),
@@ -299,6 +300,7 @@
     next.steering = Array.isArray(s.steering) ? s.steering.slice() : [];
     next.followups = Array.isArray(s.followups) ? s.followups.slice() : [];
     next.sessions = Array.isArray(s.sessions) ? s.sessions.slice() : [];
+    next.tools = Array.isArray(s.tools) ? s.tools.slice() : [];
     next.branches = Array.isArray(s.branches) ? s.branches.slice() : [];
     next.goalCardsByID = Object.assign(Object.create(null), s.goalCardsByID || {});
     next.orchestrationCards = Object.assign(Object.create(null), s.orchestrationCards || {});
@@ -884,6 +886,14 @@
         return true;
       }
 
+      case "tools.changed": {
+        // Complete catalogue replacement (never a delta): a client that missed
+        // an earlier op converges from this one; an absent list means no tools.
+        draft.tools = Array.isArray(d.tools) ? d.tools.slice() : [];
+        intents.push({ type: "tools_changed" });
+        return true;
+      }
+
       case "ui.modal": {
         var m = isPlainObj(d.modal) ? d.modal : d;
         return enqueueUIModal(draft, m, intents, nowMs, false);
@@ -1266,6 +1276,7 @@
     next.followups = Array.isArray(d.followups) ? d.followups.slice() : [];
     next.steerTargets = Array.isArray(d.steer_targets) && d.steer_targets.length ? d.steer_targets.slice() : defaultSteerTargets();
     next.sessions = Array.isArray(d.sessions) ? d.sessions.slice() : [];
+    next.tools = Array.isArray(d.tools) ? d.tools.slice() : [];
     next.branches = Array.isArray(d.branches) ? d.branches.slice() : [];
     next.theme = d.theme;
     next.pluginHotkeys = Array.isArray(d.plugin_hotkeys) ? d.plugin_hotkeys.slice() : [];
@@ -2317,6 +2328,9 @@
           break;
         case "interaction_resolved":
           if (G.modal && G.modal.handleInteractionResolved) G.modal.handleInteractionResolved(ctx, inIt.data || inIt);
+          break;
+        case "tools_changed":
+          if (G.ui && G.ui.onToolsChanged) G.ui.onToolsChanged(state.tools);
           break;
         case "theme_changed":
           if (G.ui && G.ui.applyThemePreference) G.ui.applyThemePreference(G.ui.getThemePref(), state);

@@ -55,7 +55,12 @@ type ModelView struct {
 	Label         string `json:"label"`
 	ContextWindow int    `json:"context_window"`
 	Vision        bool   `json:"vision"`
-	Tools         bool   `json:"tools"`
+	// Tools is an advisory model-capability hint. No trustworthy per-model
+	// source exists today (provider.ModelDetails carries none, and the
+	// generated catalog only filters on tool support without exposing it), so
+	// it stays nil = UNKNOWN and must never be rendered as "unsupported". The
+	// authoritative tool catalogue is Snapshot.Tools.
+	Tools *bool `json:"tools,omitempty"`
 }
 
 type ModelOption struct {
@@ -64,7 +69,28 @@ type ModelOption struct {
 	Label         string `json:"label"`
 	ContextWindow int    `json:"context_window"`
 	Vision        bool   `json:"vision"`
-	Tools         bool   `json:"tools"`
+	// Tools is advisory and unknown (see ModelView.Tools).
+	Tools *bool `json:"tools,omitempty"`
+}
+
+// ToolOption is one row of the authoritative configurable-tool catalogue that
+// every chat surface renders (snapshot + tools.changed op). It is a read model:
+// enabling or disabling a tool is a tool.set action, never a field write.
+//
+// Enabled is the configured switch. Available is whether the live registry
+// currently offers the tool. GateReason explains an enabled-but-gated tool that
+// a restart cannot fix (generate_image without an image-capable provider).
+// RestartRequired marks an enabled tool the live runtime cannot build and no
+// gate explains. Every text field is bounded server-side before it reaches the
+// wire (NormalizeToolOptions).
+type ToolOption struct {
+	Name            string `json:"name"`
+	Label           string `json:"label"`
+	Description     string `json:"description"`
+	Enabled         bool   `json:"enabled"`
+	Available       bool   `json:"available"`
+	GateReason      string `json:"gate_reason,omitempty"`
+	RestartRequired bool   `json:"restart_required"`
 }
 
 type UsageStats struct {
@@ -275,6 +301,7 @@ type Snapshot struct {
 	Status              StatusView         `json:"status"`
 	Model               ModelView          `json:"model"`
 	AvailableModels     []ModelOption      `json:"available_models"`
+	Tools               []ToolOption       `json:"tools"` // authoritative configurable-tool catalogue, non-nil
 	ThinkingLevels      []string           `json:"thinking_levels"`
 	Mode                string             `json:"mode"`     // normal | plan | auto | orchestrator (active Goa mode label)
 	Autonomy            string             `json:"autonomy"` // manual | supervised | autonomous (mapped from session mode flags)

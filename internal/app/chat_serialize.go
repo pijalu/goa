@@ -140,8 +140,12 @@ func thinkingLevelsStrings() []string {
 	return out
 }
 
+// modelViewForApp projects the session's active model. Tools is deliberately
+// left nil: no trustworthy per-model tool capability exists (provider.ModelDetails
+// carries none), so the chat must render "unknown", never "unsupported". The
+// authoritative tool catalogue is Snapshot.Tools.
 func modelViewForApp(subs *subsystems) chat.ModelView {
-	mv := chat.ModelView{Tools: true}
+	mv := chat.ModelView{}
 	if subs == nil {
 		return mv
 	}
@@ -155,7 +159,6 @@ func modelViewForApp(subs *subsystems) chat.ModelView {
 		}
 		mv.ContextWindow = mdl.ContextWindow
 		mv.Vision = mdl.IsVisionModel || containsString(mdl.InputTypes, "image")
-		mv.Tools = true
 		return mv
 	}
 	mv.Model = modelID
@@ -228,7 +231,6 @@ func availableModelsForApp(subs *subsystems) []chat.ModelOption {
 			Label:         mc.Name,
 			ContextWindow: mc.ContextWindow,
 			Vision:        containsString(mc.InputTypes, "image"),
-			Tools:         true,
 		}
 		if opt.Model == "" {
 			opt.Model = mc.Model

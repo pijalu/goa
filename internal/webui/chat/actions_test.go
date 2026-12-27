@@ -138,7 +138,8 @@ func retryAfterMSFromAck(t *testing.T, ack AckData) int {
 func TestProcessorIgnoresClientOpField(t *testing.T) {
 	t.Run("steer-op-forced-for-all-4-kinds", checkSteerOpForcedAllKinds)
 	t.Run("steer-body-type-error-validation", checkSteerBodyValidation)
-	t.Run("all-16-mutating-kinds-dispatch-exact-dtos", checkAllMutatingKindsDispatch)
+	t.Run("all-17-mutating-kinds-dispatch-exact-dtos", checkAllMutatingKindsDispatch)
+	t.Run("tool-set-body-validation-and-read-only", checkToolSetBodyValidation)
 	t.Run("action-result-sink-and-context-helpers", checkActionResultAndContextHelpers)
 }
 
@@ -170,6 +171,67 @@ func checkSteerOpForcedAllKinds(t *testing.T) {
 		if !ok || !reflect.DeepEqual(got, tc.wantReq) {
 			t.Fatalf("%s SteerRequest = %+v, want %+v", tc.kind, got, tc.wantReq)
 		}
+	}
+}
+
+func checkToolSetBodyValidation(t *testing.T) {
+	fa := &fakeActions{}
+	p := NewProcessor(ProcessorConfig{Clock: newFakeClock(), Actions: fa})
+	caller := goodDriverCaller(testClientID(12))
+
+	// Body decode failures and type errors are validation_error and must never
+	// reach SessionActions.SetTool.
+	badBodies := []string{
+		`{"name":123,"enabled":true}`,
+		`{"name":"verify","enabled":"yes"}`,
+	}
+	for i, body := range badBodies {
+		env := makeActionEnv(t, testActionID(100+i), "tool.set", "", body)
+		ack, send := p.Execute(context.Background(), env, caller)
+		assertAckFailure(t, ack, send, "validation_error")
+		if actionStatusOf(ack.Code) != 400 {
+			t.Fatalf("tool.set validation_error status = %d, want 400", actionStatusOf(ack.Code))
+		}
+	}
+	if fa.count("SetTool") != 0 {
+		t.Fatalf("SetTool must not be called for undecodable bodies, calls=%d", fa.count("SetTool"))
+	}
+
+	// A body without enabled decodes to a nil pointer; the action surface owns
+	// the "enabled is required" rejection, so the DTO must arrive nil.
+	envMissing := makeActionEnv(t, testActionID(110), "tool.set", "", `{"name":"verify"}`)
+	ackMissing, sendMissing := p.Execute(context.Background(), envMissing, caller)
+	mustAckOK(t, ackMissing, sendMissing)
+	got, ok := fa.lastCall("SetTool").(ToolSetRequest)
+	if !ok || got.Name != "verify" || got.Enabled != nil {
+		t.Fatalf("tool.set DTO for missing enabled = %+v, want {Name:verify Enabled:nil}", fa.lastCall("SetTool"))
+	}
+
+	// Explicit false must survive decoding as a non-nil false pointer.
+	envFalse := makeActionEnv(t, testActionID(111), "tool.set", "", `{"name":"verify","enabled":false}`)
+	ackFalse, sendFalse := p.Execute(context.Background(), envFalse, caller)
+	mustAckOK(t, ackFalse, sendFalse)
+	gotFalse, _ := fa.lastCall("SetTool").(ToolSetRequest)
+	if gotFalse.Enabled == nil || *gotFalse.Enabled {
+		t.Fatalf("tool.set DTO for enabled=false = %+v, want non-nil false pointer", gotFalse)
+	}
+
+	// Read-only and viewer callers are refused by the generic gate with
+	// read_only (403) and never reach SetTool.
+	before := fa.count("SetTool")
+	for _, rc := range []ActionCaller{
+		{ClientID: testClientID(13), IsDriver: true, ReadOnly: true},
+		{ClientID: testClientID(14), IsDriver: false, ReadOnly: false},
+	} {
+		env := makeActionEnv(t, testActionID(120), "tool.set", "", `{"name":"verify","enabled":true}`)
+		ack, send := p.Execute(context.Background(), env, rc)
+		assertAckFailure(t, ack, send, "read_only")
+		if actionStatusOf(ack.Code) != 403 {
+			t.Fatalf("tool.set read_only status = %d, want 403", actionStatusOf(ack.Code))
+		}
+	}
+	if fa.count("SetTool") != before {
+		t.Fatalf("read-only callers must not reach SetTool, calls=%d want %d", fa.count("SetTool"), before)
 	}
 }
 
@@ -211,6 +273,7 @@ func mutatingDispatchTable(live string) []dispatchCase {
 		{"model.select", "SelectModel", "", ModelSelectRequest{Provider: "anthropic", Model: "claude-x"}, ModelSelectRequest{Provider: "anthropic", Model: "claude-x"}},
 		{"thinking.set", "SetThinking", "", ThinkingRequest{Level: "high"}, ThinkingRequest{Level: "high"}},
 		{"mode.set", "SetMode", "", ModeRequest{Mode: "plan", Autonomy: "auto"}, ModeRequest{Mode: "plan", Autonomy: "auto"}},
+		{"tool.set", "SetTool", "", ToolSetRequest{Name: "verify", Enabled: ptr(true)}, ToolSetRequest{Name: "verify", Enabled: ptr(true)}},
 		{"session.new", "NewSession", "", SessionNewRequest{ExpectedSessionID: live, Confirm: true}, SessionNewRequest{ExpectedSessionID: live, Confirm: true}},
 		{"session.load", "LoadSession", "", SessionLoadRequest{Name: "mysess", ExpectedSessionID: live, Confirm: true}, SessionLoadRequest{Name: "mysess", ExpectedSessionID: live, Confirm: true}},
 		{"session.delete", "DeleteSession", "", SessionDeleteRequest{Name: "old-sess"}, SessionDeleteRequest{Name: "old-sess"}},
@@ -226,16 +289,16 @@ func mutatingDispatchTable(live string) []dispatchCase {
 func checkAllMutatingKindsDispatch(t *testing.T) {
 	live := "sess-live-dispatch"
 	cases := mutatingDispatchTable(live)
-	if len(cases) != 16 {
-		t.Fatalf("expected 16 mutating kinds in table, got %d", len(cases))
+	if len(cases) != 17 {
+		t.Fatalf("expected 17 mutating kinds in table, got %d", len(cases))
 	}
 	seenKinds := map[string]bool{}
 	for i, tc := range cases {
 		seenKinds[tc.kind] = true
 		assertOneDispatchCase(t, live, i, tc)
 	}
-	if len(seenKinds) != 16 || len(AllowedActionKinds()) != 17 {
-		t.Fatalf("expected 16 distinct mutating kinds + ping = 17: seen=%d allowed=%d", len(seenKinds), len(AllowedActionKinds()))
+	if len(seenKinds) != 17 || len(AllowedActionKinds()) != 18 {
+		t.Fatalf("expected 17 distinct mutating kinds + ping = 18: seen=%d allowed=%d", len(seenKinds), len(AllowedActionKinds()))
 	}
 	if !containsString(AllowedActionKinds(), "ping") {
 		t.Fatal("AllowedActionKinds must include ping")
@@ -1181,7 +1244,7 @@ func checkIDempGlobalClientPrune(t *testing.T) {
 }
 
 func checkProcessorTokenBuckets(t *testing.T) {
-	t.Run("exact-17-kind-burst-refill-table", checkBucketSpecTableExact)
+	t.Run("exact-18-kind-burst-refill-table", checkBucketSpecTableExact)
 	t.Run("prompt-submit-refill-and-retry-after-ms", checkPromptSubmitBucketRefill)
 	t.Run("session-new-and-bucket-isolation-and-rate-before-idem", checkSessionBucketAndIsolation)
 	t.Run("stale-buckets-pruned-over-256-clients", checkStaleBucketsPruned)
@@ -1203,6 +1266,7 @@ func checkBucketSpecTableExact(t *testing.T) {
 		"model.select":         {10, 2},
 		"thinking.set":         {10, 2},
 		"mode.set":             {10, 2},
+		"tool.set":             {10, 2},
 		"session.new":          {3, 0.5},
 		"session.load":         {3, 0.5},
 		"session.delete":       {5, 1},

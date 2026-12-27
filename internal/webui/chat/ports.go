@@ -69,7 +69,7 @@ type AttachmentResolver interface {
 	RefForStoredImagePath(path string) (AttachmentRef, bool)
 }
 
-// SessionActions is implemented by internal/app chatActions. 13 methods return
+// SessionActions is implemented by internal/app chatActions. 14 methods return
 // error only (populating results via SetActionResult) and PageHistory/Complete
 // serve REST reads.
 type SessionActions interface {
@@ -82,6 +82,7 @@ type SessionActions interface {
 	SelectModel(ctx context.Context, req ModelSelectRequest) error
 	SetThinking(ctx context.Context, req ThinkingRequest) error
 	SetMode(ctx context.Context, req ModeRequest) error
+	SetTool(ctx context.Context, req ToolSetRequest) error
 	NewSession(ctx context.Context, req SessionNewRequest) error
 	LoadSession(ctx context.Context, req SessionLoadRequest) error
 	DeleteSession(ctx context.Context, req SessionDeleteRequest) error

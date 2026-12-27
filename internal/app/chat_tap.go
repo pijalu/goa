@@ -6,6 +6,7 @@ package app
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,6 +70,7 @@ type chatTap struct {
 	lastModel          chat.ModelView
 	lastMode           string
 	lastAutonomy       string
+	lastTools          []chat.ToolOption
 	activeGoal         *chat.GoalCard
 	lastGen            int
 	fallbackTotal      int
@@ -250,6 +252,10 @@ func (t *chatTap) seedNonItemMirrorsOnLoop(_ []chat.ChatItem) {
 	ops = append(ops, chat.Op{Op: chat.OpSessionsChanged, Data: mustRawJSON(map[string]any{
 		"sessions": sessionsForApp(t.app),
 	})})
+	toolList := toolOptionsForApp(subs)
+	ops = append(ops, chat.Op{Op: chat.OpToolsChanged, Data: mustRawJSON(map[string]any{
+		"tools": toolList,
+	})})
 	t.proj.Emit(ops)
 	t.proj.SetBranches(branchNodesForApp(subs))
 	t.proj.SetPluginHotkeys(pluginHotkeysForApp(subs))
@@ -259,6 +265,7 @@ func (t *chatTap) seedNonItemMirrorsOnLoop(_ []chat.ChatItem) {
 	t.lastModel = mv
 	t.lastMode = modeW
 	t.lastAutonomy = autoW
+	t.lastTools = toolList
 }
 
 func (t *chatTap) recordProjectedState(items []chat.ChatItem) {
@@ -282,7 +289,7 @@ func (t *chatTap) rotationSeedOnLoop() chat.RotationSeed {
 			Items: []chat.ChatItem{}, Steering: []chat.SteeringItem{}, Followups: []chat.SteeringItem{},
 			SteerTargets: []chat.AgentInfo{{Name: "main", Role: "main", Status: "main"}},
 			Sessions:     []chat.SessionEntryMeta{}, Branches: []chat.BranchNode{}, ThinkingLevels: thinkingLevelsStrings(),
-			AvailableModels: []chat.ModelOption{}, PluginHotkeys: []string{},
+			AvailableModels: []chat.ModelOption{}, Tools: []chat.ToolOption{}, PluginHotkeys: []string{},
 		}
 	}
 	t.resetSessionScopedMaps()
@@ -305,11 +312,14 @@ func (t *chatTap) rotationSeedOnLoop() chat.RotationSeed {
 	t.turnBusy = subs.agentMgr != nil && subs.agentMgr.IsBusy()
 
 	theme := webui.ChatThemePayload(tui.TheTheme)
+	toolList := toolOptionsForApp(subs)
+	t.lastTools = toolList
 	return chat.RotationSeed{
 		Items:           items,
 		Status:          st,
 		Model:           mv,
 		AvailableModels: availableModelsForApp(subs),
+		Tools:           toolList,
 		ThinkingLevels:  thinkingLevelsStrings(),
 		Mode:            modeW,
 		Autonomy:        autoW,
@@ -505,6 +515,7 @@ type flushViewSnapshot struct {
 	mv           chat.ModelView
 	modeW        string
 	autoW        string
+	tools        []chat.ToolOption
 	turnOps      []chat.Op
 	mirrorOps    []chat.Op
 	turnFinished bool
@@ -541,7 +552,7 @@ func (t *chatTap) flushHistoryResetOnLoop(snap flushViewSnapshot) {
 		t.proj.Emit(tailOps)
 	}
 	t.recordProjectedState(snap.items)
-	t.finishFlushCommon(snap.st, snap.mv, snap.modeW, snap.autoW, snap.turnFinished, snap.busy)
+	t.finishFlushCommon(snap.st, snap.mv, snap.modeW, snap.autoW, snap.tools, snap.turnFinished, snap.busy)
 }
 
 func (t *chatTap) flushIncrementalOnLoop(snap flushViewSnapshot) {
@@ -561,7 +572,7 @@ func (t *chatTap) flushIncrementalOnLoop(snap flushViewSnapshot) {
 	}
 	t.recordProjectedState(snap.items)
 	t.pruneSideMaps(snap.items)
-	t.finishFlushCommon(snap.st, snap.mv, snap.modeW, snap.autoW, snap.turnFinished, snap.busy)
+	t.finishFlushCommon(snap.st, snap.mv, snap.modeW, snap.autoW, snap.tools, snap.turnFinished, snap.busy)
 }
 
 func (t *chatTap) flushOnLoop() {
@@ -582,9 +593,10 @@ func (t *chatTap) flushOnLoop() {
 	st := buildStatusView(t.app)
 	mv := modelViewForApp(subs)
 	modeW, autoW := modeAndAutonomyForApp(subs)
+	tools := toolOptionsForApp(subs)
 	snap := flushViewSnapshot{
-		items: items, st: st, mv: mv, modeW: modeW, autoW: autoW,
-		turnOps: turnOps, mirrorOps: t.buildMirrorOps(st, mv, modeW, autoW),
+		items: items, st: st, mv: mv, modeW: modeW, autoW: autoW, tools: tools,
+		turnOps: turnOps, mirrorOps: t.buildMirrorOps(st, mv, modeW, autoW, tools),
 		turnFinished: turnFinished, busy: busy,
 	}
 	if t.needsHistoryReset(items) {
@@ -594,10 +606,11 @@ func (t *chatTap) flushOnLoop() {
 	t.flushIncrementalOnLoop(snap)
 }
 
-func (t *chatTap) finishFlushCommon(st chat.StatusView, mv chat.ModelView, modeW, autoW string, turnFinished, busy bool) {
+func (t *chatTap) finishFlushCommon(st chat.StatusView, mv chat.ModelView, modeW, autoW string, tools []chat.ToolOption, turnFinished, busy bool) {
 	t.lastStatus = st
 	t.lastModel = mv
 	t.lastMode, t.lastAutonomy = modeW, autoW
+	t.lastTools = tools
 	t.turnBusy = busy
 	if turnFinished {
 		t.activeTurnID = ""
@@ -677,7 +690,7 @@ func (t *chatTap) turnFinishedOp() chat.Op {
 	})}
 }
 
-func (t *chatTap) buildMirrorOps(st chat.StatusView, mv chat.ModelView, modeW, autoW string) []chat.Op {
+func (t *chatTap) buildMirrorOps(st chat.StatusView, mv chat.ModelView, modeW, autoW string, tools []chat.ToolOption) []chat.Op {
 	var ops []chat.Op
 	if patch, changed := statusPatchDiff(t.lastStatus, st); changed {
 		ops = append(ops, chat.Op{Op: chat.OpStatusChanged, Data: mustRawJSON(patch)})
@@ -697,6 +710,13 @@ func (t *chatTap) buildMirrorOps(st chat.StatusView, mv chat.ModelView, modeW, a
 		t.lastSteerSig = sig
 		ops = append(ops, chat.Op{Op: chat.OpSteeringChanged, Data: mustRawJSON(map[string]any{
 			"items": curSteer, "followups": followupsForApp(t.app),
+		})})
+	}
+	// The catalogue is mirrored for changes that did not go through tool.set:
+	// /tools, /config → Tools and a config reload all land here.
+	if !slices.Equal(tools, t.lastTools) {
+		ops = append(ops, chat.Op{Op: chat.OpToolsChanged, Data: mustRawJSON(map[string]any{
+			"tools": tools,
 		})})
 	}
 	return ops

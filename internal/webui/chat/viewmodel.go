@@ -1,5 +1,46 @@
 package chat
 
+// Bounds for the configurable-tool catalogue on the wire. The catalogue is
+// server-derived (core/commands.ConfigurableToolStates), so these caps are a
+// defense-in-depth limit rather than a UI constraint: no snapshot can be widened
+// by a long tool description, a huge gate reason, or a hostile row list.
+const (
+	toolsCatalogMaxEntries = 256
+	toolNameMaxRunes       = 64
+	toolLabelMaxRunes      = 80
+	toolDescMaxRunes       = 240
+	toolGateReasonMaxRunes = 240
+)
+
+// NormalizeToolOptions returns a bounded, non-nil copy of a tool catalogue:
+// every text field is stripped of ANSI/control runes and truncated, empty-name
+// rows are dropped, and the list is capped at toolsCatalogMaxEntries rows.
+//
+// Adapters run it before the wire and the projector runs it when applying
+// tools.changed (and a rotation seed), so both sides agree on one shape.
+func NormalizeToolOptions(in []ToolOption) []ToolOption {
+	out := make([]ToolOption, 0, min(len(in), toolsCatalogMaxEntries))
+	for _, t := range in {
+		if len(out) >= toolsCatalogMaxEntries {
+			break
+		}
+		name := cleanPlainText(t.Name, toolNameMaxRunes)
+		if name == "" {
+			continue
+		}
+		out = append(out, ToolOption{
+			Name:            name,
+			Label:           cleanPlainText(t.Label, toolLabelMaxRunes),
+			Description:     cleanPlainText(t.Description, toolDescMaxRunes),
+			Enabled:         t.Enabled,
+			Available:       t.Available,
+			GateReason:      cleanPlainText(t.GateReason, toolGateReasonMaxRunes),
+			RestartRequired: t.RestartRequired,
+		})
+	}
+	return out
+}
+
 func cloneSlice[T any](s []T) []T {
 	if s == nil {
 		return nil
@@ -131,6 +172,7 @@ func (s Snapshot) DeepCopy() Snapshot {
 	c := s
 	c.Items = cloneChatItems(s.Items)
 	c.AvailableModels = nonNilSlice(s.AvailableModels)
+	c.Tools = nonNilSlice(s.Tools)
 	c.ThinkingLevels = nonNilSlice(s.ThinkingLevels)
 	c.ActiveGoal = cloneGoalPtr(s.ActiveGoal)
 	c.Steering = nonNilSlice(s.Steering)

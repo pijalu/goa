@@ -77,7 +77,7 @@ func (g MetricsGauges) MetricPendingInteractions() int {
 // No mutex is ever acquired on observe or scrape paths.
 type Metrics struct {
 	connections [3]atomic.Uint64  // outcome sorted: driver, refused, viewer
-	actions     [34]atomic.Uint64 // kind sorted * 2 + result (error=0, ok=1)
+	actions     [36]atomic.Uint64 // kind sorted * 2 + result (error=0, ok=1)
 	snapshots   [4]atomic.Uint64  // reason sorted: initial, queue_overflow, resync, session_rotated
 	disconnects [15]atomic.Uint64 // 15 sorted labels
 	inboundRate [2]atomic.Uint64  // transport sorted: http, ws
@@ -88,10 +88,10 @@ type Metrics struct {
 	slowClients       atomic.Uint64
 	projectorFallback atomic.Uint64
 
-	histBuckets  [17][13]atomic.Uint64 // non-cumulative internal buckets (12 bounds + +Inf overflow)
-	histSumMicro [17]atomic.Int64
+	histBuckets  [18][13]atomic.Uint64 // non-cumulative internal buckets (12 bounds + +Inf overflow)
+	histSumMicro [18]atomic.Int64
 
-	kinds           []string // 17 sorted action kinds
+	kinds           []string // 18 sorted action kinds
 	kindIdx         map[string]int
 	connOutcomes    []string // sorted
 	snapshotReasons []string // sorted

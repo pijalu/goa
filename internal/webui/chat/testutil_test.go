@@ -164,6 +164,7 @@ type fakeActions struct {
 	selectModel         func(context.Context, ModelSelectRequest) error
 	setThinking         func(context.Context, ThinkingRequest) error
 	setMode             func(context.Context, ModeRequest) error
+	setTool             func(context.Context, ToolSetRequest) error
 	newSession          func(context.Context, SessionNewRequest) error
 	loadSession         func(context.Context, SessionLoadRequest) error
 	deleteSession       func(context.Context, SessionDeleteRequest) error
@@ -267,6 +268,14 @@ func (f *fakeActions) SetMode(ctx context.Context, req ModeRequest) error {
 	f.record("SetMode", req)
 	if f.setMode != nil {
 		return f.setMode(ctx, req)
+	}
+	return nil
+}
+
+func (f *fakeActions) SetTool(ctx context.Context, req ToolSetRequest) error {
+	f.record("SetTool", req)
+	if f.setTool != nil {
+		return f.setTool(ctx, req)
 	}
 	return nil
 }
