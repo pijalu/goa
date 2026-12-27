@@ -69,6 +69,40 @@ func ParseUI(v string) (string, bool) {
 	}
 }
 
+// Chat navigation parameters. The Chat surface appends from=chat to its
+// outbound Console/Terminal links so the legacy shell can offer Back to Chat;
+// only that exact value is honoured (no arbitrary return URL).
+const (
+	ChatReturnParam = "from"
+	ChatReturnValue = "chat"
+)
+
+// hasChatReturn reports whether query carries the narrow from=chat hint.
+func hasChatReturn(query url.Values) bool {
+	return query != nil && query.Get(ChatReturnParam) == ChatReturnValue
+}
+
+// ChatSurfaceHref returns the in-app URL of a surface (chat|blocks|cells) for
+// a session id. It mirrors the browser's surfaceURL: allowlisted plane,
+// percent-encoded session id, and a query-only relative URL when there is no
+// session id yet (the current session, matching the /s/ route).
+func ChatSurfaceHref(id, plane string) string {
+	p, ok := ParseUI(plane)
+	if !ok {
+		return ""
+	}
+	base := ""
+	if id != "" {
+		base = "/s/" + url.PathEscape(id)
+	}
+	return base + "?ui=" + p
+}
+
+// chatReturnHref is the Back to Chat link for session id.
+func chatReturnHref(id string) string {
+	return ChatSurfaceHref(id, "chat")
+}
+
 // ResolveUI resolves the page-level UI surface from `?ui=` falling back to
 // defaultUI and then defPlane.String(). It never returns "plain":
 // `?mode=plain`, `/page`, and `/text` are handled before ResolveUI in

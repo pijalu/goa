@@ -495,12 +495,19 @@ func (s *Server) pageData(id string, r *http.Request) PageData {
 	// exist only when the server was started with --server-cells), so a page
 	// query cannot switch it: the rendering plane follows ServerOptions.Plane
 	// and `?mode=plain` remains the no-JS fallback.
+	showChatReturn := hasChatReturn(r.URL.Query())
+	chatReturn := ""
+	if showChatReturn {
+		chatReturn = chatReturnHref(id)
+	}
 	return PageData{
-		SessionID: id,
-		Theme:     ThemeName(th),
-		ThemeVars: ThemeVars(th),
-		Nonce:     nonceOf(r),
-		Plane:     s.opts.Plane.String(),
+		SessionID:      id,
+		Theme:          ThemeName(th),
+		ThemeVars:      ThemeVars(th),
+		Nonce:          nonceOf(r),
+		Plane:          s.opts.Plane.String(),
+		ShowChatReturn: showChatReturn,
+		ChatReturnHref: chatReturn,
 	}
 }
 

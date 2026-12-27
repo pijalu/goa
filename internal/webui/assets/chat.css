@@ -500,6 +500,52 @@ samp {
   display: none;
 }
 
+/* Surface tabs: Chat / Console / Terminal. Ordinary links, not buttons; the
+   current surface carries aria-current="page". Console and Terminal open the
+   same session in a new tab so active chat streaming and scroll survive. */
+.gchat-surface-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--gchat-radius-sm);
+  border: 1px solid var(--gchat-border);
+  background: var(--gchat-panel-bg);
+}
+
+.gchat-surface-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: var(--gchat-radius-sm);
+  color: var(--gchat-fg);
+  text-decoration: none;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.gchat-surface-link:hover {
+  background: var(--gchat-hover-bg);
+  color: var(--gchat-fg);
+}
+
+.gchat-surface-link:focus-visible {
+  outline: 2px solid var(--gchat-accent);
+  outline-offset: 2px;
+}
+
+.gchat-surface-tab[aria-current="page"] {
+  background: var(--gchat-accent);
+  color: var(--gchat-accent-fg);
+  cursor: default;
+}
+
+.gchat-surface-tab[aria-current="page"]:hover {
+  background: var(--gchat-accent);
+}
+
 /* Notices, banners, toasts */
 .gchat-notices {
   flex: 0 0 auto;
@@ -1527,6 +1573,11 @@ dialog.gchat-modal::backdrop {
     min-width: 0;
     max-width: 100%;
     flex: 0 1 auto;
+  }
+
+  .gchat-surface-nav {
+    flex-wrap: wrap;
+    max-width: 100%;
   }
 
   .gchat-toggle-text {

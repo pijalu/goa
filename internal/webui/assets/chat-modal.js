@@ -314,6 +314,13 @@
     return String(s === null || s === undefined ? "" : s).slice(0, maxLen || 100000);
   }
 
+  // surfaceLinkFor reuses the shared surface anchor builder from chat-ui.js
+  // (loaded after this file, available at call time) so modal pager/PTY links
+  // cannot drift from the header tabs in URL, target, rel, or wording.
+  function surfaceLinkFor(opts) {
+    return (G.ui && typeof G.ui.surfaceLink === "function") ? G.ui.surfaceLink(opts) : null;
+  }
+
   function isReadOnlyState(s) {
     if (!s) return true;
     return !!(s.serverReadOnly || s.connReadOnly || s.role !== "driver" || (s.status && s.status.read_only));
@@ -1359,12 +1366,11 @@
 
     if (entry.kind === "pager") {
       rec.bodyEl.appendChild(el("p", "gchat-modal-hint", "Interactive hunk actions are available in Console view"));
-      var link = el("a", "gchat-btn", "Open in Console view");
-      var sid = getState() ? getState().sessionId : "";
-      link.setAttribute("href", (sid ? "/s/" + encodeURIComponent(sid) : "") + "?ui=blocks");
-      link.setAttribute("target", "_blank");
-      link.setAttribute("rel", "noopener noreferrer");
-      rec.bodyEl.appendChild(link);
+      var link = surfaceLinkFor({
+        plane: "blocks", className: "gchat-btn",
+        text: "Open in Console view", fromChat: true
+      });
+      if (link) rec.bodyEl.appendChild(link);
       rec.pagerOffset = 0;
       loadPagerPage(rec, 0);
       var moreB = btn("Next page", "gchat-btn", "Load next pager page");
@@ -1381,12 +1387,13 @@
         }
       });
       rec.footEl.appendChild(copyB);
-      var sid2 = getState() ? getState().sessionId : "";
-      var cellsLink = el("a", "gchat-btn", "Open interactive terminal (cells view) ↗");
-      cellsLink.setAttribute("href", (sid2 ? "/s/" + encodeURIComponent(sid2) : "") + "?ui=cells");
-      cellsLink.setAttribute("target", "_blank");
-      cellsLink.setAttribute("rel", "noopener noreferrer");
-      rec.bodyEl.appendChild(cellsLink);
+      var cellsLink = surfaceLinkFor({
+        plane: "cells", className: "gchat-btn",
+        text: "Open interactive terminal (cells view)",
+        ariaLabel: "Open interactive terminal (cells view)",
+        fromChat: true
+      });
+      if (cellsLink) rec.bodyEl.appendChild(cellsLink);
     }
     var closeB = btn("Close", "gchat-btn gchat-btn-primary", "Close view");
     closeB.addEventListener("click", function () {

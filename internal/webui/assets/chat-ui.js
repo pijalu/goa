@@ -687,6 +687,64 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Surface navigation: Chat / Console (blocks) / Terminal (cells).
+  //
+  // Each surface is a separate page of the same session — there is no iframe
+  // embedding and no hidden second terminal instance. One pure URL builder and
+  // one anchor builder keep the header strip, the composer Console link, and
+  // the pager/PTY modals on identical URLs and identical new-tab semantics.
+  // ---------------------------------------------------------------------------
+
+  // surfaceLabel maps the plane allowlist to the user-facing surface name.
+  function surfaceLabel(plane) {
+    if (plane === "chat") return "Chat";
+    if (plane === "blocks") return "Console";
+    if (plane === "cells") return "Terminal";
+    return "";
+  }
+
+  // surfaceURL is pure: it accepts only the three known planes (explicit
+  // comparisons, never a prototype-bearing lookup) and always percent-encodes
+  // the session id. An empty session id yields a query-only relative URL for
+  // the current session, matching the server's /s/ route. fromChat is the
+  // boolean hint that lets the legacy shell offer Back to Chat — no arbitrary
+  // return URL is ever accepted.
+  function surfaceURL(sessionID, plane, fromChat) {
+    if (!surfaceLabel(plane)) return "";
+    var sid = sessionID === null || sessionID === undefined ? "" : String(sessionID);
+    var url = (sid ? "/s/" + encodeURIComponent(sid) : "") + "?ui=" + plane;
+    if (fromChat) url += "&from=chat";
+    return url;
+  }
+
+  // surfaceLink builds an anchor for a known surface. Non-current surfaces open
+  // in a new tab (target/rel hardened) and say so in the accessible name; the
+  // current surface is an in-page marker with aria-current="page".
+  function surfaceLink(opts) {
+    opts = opts || {};
+    var plane = String(opts.plane || "");
+    var st = getState() || {};
+    var sid = opts.sessionID !== undefined ? opts.sessionID : (st.sessionId || "");
+    var url = surfaceURL(sid, plane, !!opts.fromChat);
+    if (!url) return null;
+    var text = opts.text !== undefined && opts.text !== null ? String(opts.text) : surfaceLabel(plane);
+    var a = el("a", opts.className || "gchat-surface-link", text);
+    a.setAttribute("href", url);
+    if (opts.id) a.setAttribute("id", opts.id);
+    if (opts.current) {
+      a.setAttribute("aria-current", "page");
+      if (opts.title) a.setAttribute("title", opts.title);
+      return a;
+    }
+    a.setAttribute("target", "_blank");
+    a.setAttribute("rel", "noopener noreferrer");
+    var accessible = (opts.ariaLabel ? String(opts.ariaLabel) : text) + " (opens in a new tab)";
+    a.setAttribute("aria-label", accessible);
+    a.setAttribute("title", opts.title || accessible);
+    return a;
+  }
+
+  // ---------------------------------------------------------------------------
   // Topbar rendering.
   // ---------------------------------------------------------------------------
 
@@ -700,6 +758,28 @@
     sbBtn.setAttribute("id", "gchat-sidebar-toggle");
     sbBtn.addEventListener("click", function () { toggleSidebar(); });
     g1.appendChild(sbBtn);
+
+    // Surface navigation strip: Chat is the current page; Console and Terminal
+    // open the same session in a new tab so active chat streaming and scroll
+    // survive. hrefs are kept in step with the live session in renderTopbar.
+    var surfaceNav = el("nav", "gchat-surface-nav");
+    surfaceNav.setAttribute("aria-label", "Surfaces");
+    var surfaceLinks = {};
+    var surfacePlanes = ["chat", "blocks", "cells"];
+    for (var sp = 0; sp < surfacePlanes.length; sp++) {
+      var spPlane = surfacePlanes[sp];
+      var spLink = surfaceLink({
+        plane: spPlane,
+        className: "gchat-surface-link gchat-surface-tab",
+        text: surfaceLabel(spPlane),
+        fromChat: spPlane !== "chat",
+        current: spPlane === "chat"
+      });
+      if (!spLink) continue;
+      surfaceNav.appendChild(spLink);
+      surfaceLinks[spPlane] = spLink;
+    }
+    g1.appendChild(surfaceNav);
 
     var modelSel = el("select", "gchat-select");
     modelSel.setAttribute("id", "gchat-model-select");
@@ -829,7 +909,7 @@
       model: modelSel, thinking: thinkSel, mode: modeSel, autonomy: autoSel,
       steer: steerSel, statusPill: statusPill, ctxProg: ctxProg, ctxText: ctxText,
       roBadge: roBadge, theme: themeSel, showReasoning: reasonChk,
-      tools: toolsBtn, toolsCount: toolsCount
+      tools: toolsBtn, toolsCount: toolsCount, surfaceLinks: surfaceLinks
     };
   }
 
@@ -898,6 +978,22 @@
     topbarRefs.roBadge.hidden = !ro;
     topbarRefs.showReasoning.checked = getShowThinking();
     updateToolsButton();
+    syncSurfaceLinks(st);
+  }
+
+  // syncSurfaceLinks keeps the header tabs pointing at the live session, which
+  // can change between renders (new session, session switch, rotation).
+  function syncSurfaceLinks(st) {
+    if (!topbarRefs || !topbarRefs.surfaceLinks) return;
+    st = st || getState() || {};
+    var sid = st.sessionId || "";
+    var planes = ["chat", "blocks", "cells"];
+    for (var i = 0; i < planes.length; i++) {
+      var a = topbarRefs.surfaceLinks[planes[i]];
+      if (!a) continue;
+      var href = surfaceURL(sid, planes[i], planes[i] !== "chat");
+      if (href) a.setAttribute("href", href);
+    }
   }
 
   // The Tools button carries an optional "N enabled" summary derived from the
@@ -1478,12 +1574,12 @@
       if (ctxRef && ctxRef.reconnectTransport) ctxRef.reconnectTransport();
     });
     roBanner.appendChild(reconnectB);
-    var consoleLink = el("a", "gchat-btn", "Open Console view");
-    consoleLink.setAttribute("id", "gchat-console-link");
-    consoleLink.setAttribute("target", "_blank");
-    consoleLink.setAttribute("rel", "noopener noreferrer");
-    consoleLink.setAttribute("title", "Console view also requires a driver slot to interact");
-    roBanner.appendChild(consoleLink);
+    var consoleLink = surfaceLink({
+      plane: "blocks", className: "gchat-btn", text: "Open Console view",
+      id: "gchat-console-link", fromChat: true,
+      title: "Console view also requires a driver slot to interact"
+    });
+    if (consoleLink) roBanner.appendChild(consoleLink);
     wrap.appendChild(roBanner);
 
     var steerStrip = el("div", "gchat-queue-strip");
@@ -2181,8 +2277,8 @@
         }
       }
       if (composerRefs.consoleLink) {
-        var sid = st.sessionId || "";
-        composerRefs.consoleLink.setAttribute("href", (sid ? "/s/" + encodeURIComponent(sid) : "") + "?ui=blocks");
+        var consoleHref = surfaceURL(st.sessionId || "", "blocks", true);
+        if (consoleHref) composerRefs.consoleLink.setAttribute("href", consoleHref);
       }
     }
     renderSteeringStrips();
@@ -4533,6 +4629,9 @@
     resetForTest: resetForTest,
     cleanPlain: cleanPlain,
     formatBytes: formatBytes,
+    surfaceLabel: surfaceLabel,
+    surfaceURL: surfaceURL,
+    surfaceLink: surfaceLink,
     effectiveReadOnly: function (st) { return effectiveReadOnly(st || getState()); },
     readOnlyReason: function (st) { return readOnlyReason(st || getState()); },
 
