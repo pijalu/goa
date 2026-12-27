@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/core/commands"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
@@ -489,14 +490,21 @@ func (a *App) warnIfImagesUnsupported(images []string) {
 // the input unchanged when the session store is unavailable or no references
 // are present.
 func expandSessionReferences(subs *subsystems, input string) (string, error) {
-	if subs.sessionStore == nil {
-		return input, nil
-	}
 	currentSessionID := ""
-	if subs.agentMgr != nil {
+	if subs != nil && subs.agentMgr != nil {
 		currentSessionID = subs.agentMgr.SessionID()
 	}
-	rewritten, frame, err := subs.sessionStore.ResolveSessionReferenceMentions(input, currentSessionID)
+	if subs == nil {
+		return input, nil
+	}
+	return expandSessionReferencesWithStore(subs.sessionStore, currentSessionID, input)
+}
+
+func expandSessionReferencesWithStore(store *core.SessionStore, currentSessionID, input string) (string, error) {
+	if store == nil {
+		return input, nil
+	}
+	rewritten, frame, err := store.ResolveSessionReferenceMentions(input, currentSessionID)
 	if err != nil {
 		return "", err
 	}
@@ -517,7 +525,7 @@ func (a *App) recordInputHistory(text string) {
 	if sessionID == "" {
 		return
 	}
-	if err := subs.sessionStore.RecordInput(sessionID, text); err != nil {
+	if err := subs.sessionStore.RecordInput(sessionID, text); err != nil && subs.logger != nil {
 		subs.logger.Log(agentic.Error, "failed to record input history: %v", err)
 	}
 }
@@ -590,6 +598,13 @@ func expandFileRefs(input, workdir string) string {
 			continue
 		}
 
+		if strings.HasPrefix(input[absIdx:], "@\"") {
+			repl, next := expandQuotedAtRef(input, absIdx, workdir)
+			result.WriteString(repl)
+			i = next
+			continue
+		}
+
 		path, pathEnd := extractAtPath(input, absIdx+1)
 		if path == "" {
 			result.WriteByte('@')
@@ -606,6 +621,34 @@ func expandFileRefs(input, workdir string) string {
 		i = pathEnd
 	}
 	return result.String()
+}
+
+// expandQuotedAtRef expands a quoted file-ref token starting at input[absIdx]
+// (`@"...`), returning the replacement text and next scan offset. Unresolvable
+// or unterminated tokens fall back to their exact original slice.
+func quotedAtRefSpan(input string, absIdx int) (inner string, tokenEnd int) {
+	rest := input[absIdx+2:]
+	nlIdx := strings.IndexByte(rest, '\n')
+	qIdx := strings.IndexByte(rest, '"')
+	switch {
+	case qIdx >= 0 && (nlIdx < 0 || qIdx < nlIdx):
+		return rest[:qIdx], absIdx + 2 + qIdx + 1
+	case nlIdx >= 0:
+		lineEnd := absIdx + 2 + nlIdx
+		return input[absIdx+2 : lineEnd], lineEnd
+	default:
+		return rest, len(input)
+	}
+}
+
+func expandQuotedAtRef(input string, absIdx int, workdir string) (string, int) {
+	inner, tokenEnd := quotedAtRefSpan(input, absIdx)
+	if inner != "" {
+		if resolved := resolveAtPath(inner, workdir); resolved != "" {
+			return resolved, tokenEnd
+		}
+	}
+	return input[absIdx:tokenEnd], tokenEnd
 }
 
 func (a *App) markSessionActive() {

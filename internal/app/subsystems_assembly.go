@@ -48,6 +48,7 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 		agentMgr:          ab.agentMgr,
 		execCtrl:          ab.execCtrl,
 		cmdRouter:         sc.cmdRouter,
+		sessionTree:       sc.sessionTree,
 		docEngine:         sc.docEngine,
 		modeRegistry:      sc.modeRegistry,
 		toolRegistry:      base.toolRegistry,

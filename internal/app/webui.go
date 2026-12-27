@@ -210,13 +210,31 @@ func serveWebUI(subs *subsystems, opts RuntimeOptions, session webSession, ctx c
 	fmt.Printf("goa web UI ready: %s\n", srv.URL())
 
 	// The interactive session owns stdout-free rendering: it draws into the
-	// virtual screen while browsers watch. It returns when the session ends.
-	session.RunContext(ctx)
+	// virtual screen while browsers watch (or runs render-less native chat
+	// when the resolved default UI is chat). It returns when the session ends.
+	runWebSession(session, resolveServerDefaultUI(opts, subs), ctx)
+	if subs != nil && subs.chatRT != nil {
+		subs.chatRT.close("session ended")
+	}
 
 	stopServing()
 	_ = srv.Close()
 	<-serveErr
 	return nil
+}
+
+type chatContextSession interface {
+	RunChatContext(ctx context.Context) bool
+}
+
+func runWebSession(session webSession, defaultUI string, ctx context.Context) {
+	if defaultUI == "chat" {
+		if cs, ok := session.(chatContextSession); ok {
+			cs.RunChatContext(ctx)
+			return
+		}
+	}
+	session.RunContext(ctx)
 }
 
 // shutdownSignals returns a context cancelled by the first SIGINT/SIGTERM
@@ -291,6 +309,20 @@ func newWebServer(subs *subsystems, opts RuntimeOptions) (*webui.Server, error) 
 	if opts.ServerCells {
 		plane = webui.PlaneCells
 	}
+	hub := webui.NewHub(opts.ServerMaxClients)
+	if subs.chatRT == nil {
+		rt, err := buildChatRuntime(subs, opts, addr, authCfg, hub)
+		if err != nil {
+			return nil, err
+		}
+		subs.chatRT = rt
+	} else if subs.chatRT.hub != nil {
+		hub = subs.chatRT.hub
+	}
+	var chatSurface webui.ChatSurface
+	if cs := subs.chatRT.chatServer(); cs != nil {
+		chatSurface = cs
+	}
 	return webui.NewServer(vt, cols, rows, webui.ServerOptions{
 		Addr:           addr,
 		SessionID:      webSessionID(subs),
@@ -300,6 +332,18 @@ func newWebServer(subs *subsystems, opts RuntimeOptions) (*webui.Server, error) 
 		InsecureNoAuth: opts.InsecureNoAuth,
 		Plane:          plane,
 		Ready:          subs.webReady,
+		DefaultUI:      resolveServerDefaultUI(opts, subs),
+		Chat:           chatSurface,
+		ChatHub:        hub,
+		EnsureRenderLoop: func() {
+			if subs.onRenderActive != nil {
+				subs.onRenderActive()
+				return
+			}
+			if e := subs.tuiEngine; e != nil {
+				e.EnsureRenderLoop()
+			}
+		},
 	}), nil
 }
 

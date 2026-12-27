@@ -23,7 +23,6 @@ import (
 	"github.com/pijalu/goa/internal/acp"
 	"github.com/pijalu/goa/internal/agentic/provider/models"
 	"github.com/pijalu/goa/internal/event"
-	"github.com/pijalu/goa/internal/sandbox"
 	"github.com/pijalu/goa/internal/usage"
 	"github.com/pijalu/goa/skills"
 	"github.com/pijalu/goa/tui"
@@ -211,6 +210,15 @@ type App struct {
 	goalPauseOnComplete bool
 
 	approvalStateFields
+
+	// prompter, when non-nil, routes host prompts (select/confirm/input/clarify)
+	// through the interactive Prompter seam (chat broker + optional TUI twin).
+	prompter           Prompter
+	chatTap            *chatTap
+	chatActions        *chatActions
+	originClientID     string // commandLoop-only origin of the running command
+	renderActiveFlag   atomic.Bool
+	lastSelectorHandle SelectorHandle
 }
 
 // inputRequest tracks a command-requested value from the main input line.
@@ -291,43 +299,18 @@ func (a *App) RunContext(ctx context.Context) bool {
 	go internal.PruneImages()
 
 	// Before building the TUI (terminal is in normal mode), prompt the user
-	// about project-level skills if this is the first run.
-	a.promptProjectTrustIfNeeded(projectDir)
+	// about project-level skills if this is the first run. `goa server` never
+	// reads stdin: trust is prompted through the broker after markWebReady.
+	if !subs.opts.Server {
+		a.promptProjectTrustIfNeeded(projectDir)
+	}
 
 	engine, chat, inp := a.buildTUI()
-	a.activatePluginUI(engine)
-	// Attach the interactive clarify host callback now that the App exists.
-	// subs.clarifyFn retains the SAME hook so a tool instance built later by the
-	// runtime factory (/config → Tools, /tools:ask_user_question:on) can reach
-	// the user too.
-	subs.clarifyFn = func(title, summary, question string, options []string, step, total int) (string, bool) {
-		card := tui.NewClarifyCard(title, summary, question, options)
-		card.SetProgress(step, total)
-		return a.clarify(card)
+	if subs.opts.Server {
+		engine.RunCommandLoop()
+		a.attachChatRuntimeToApp(true)
 	}
-	attachClarifyTool(subs.toolRegistry, subs.clarifyFn)
-	// Attach the sandbox escalation approval path (bash sandbox surface). The
-	// approver routes through the same perms-driven decision as tool
-	// confirmation; headless builds stay fail-closed (no approver wired).
-	attachEscalationApprover(subs.toolRegistry, func(ctx context.Context, req sandbox.EscalationRequest) (bool, error) {
-		return a.approveSandboxEscalation(ctx, engine, req)
-	})
-	a.wireToolConfirmation(engine)
-	// Attach the goal-mutation confirmation boundary: dangerous goal changes
-	// (cancel, replace, verify disable/re-scope) must be authorized by the user
-	// immediately before they are applied. Retained on subs so a runtime-rebuilt
-	// goal tool receives the same hook.
-	subs.goalConfirmFn = a.goalMutationConfirmer(engine)
-	attachGoalMutator(subs.toolRegistry, subs.goalConfirmFn)
-	a.loadPersistedPathApprovals()
-	showStartupBanner(subs, chat)
-
-	showStartupDiagnostics(subs.cfgReport, chat)
-	if subs.perfLoad {
-		a.startPerfLoad()
-	} else {
-		startAgentSession(subs, chat)
-	}
+	a.initSessionCommon(engine, chat)
 	engine.RenderNow()
 
 	// Plugins (goja VM + fetcher requires + quota prime) are the startup
@@ -352,38 +335,31 @@ func (a *App) RunContext(ctx context.Context) bool {
 	// applies on the next request; stopped on shutdown (no goroutine leaks).
 	a.subs.startConfigWatcher()
 	engine.RunLoops() // launch the commandLoop (sole state owner) + renderLoop
+	a.renderActiveFlag.Store(true)
 	// Self-healing disclosure (bugs.md 2026-09-26): announce what the loader
 	// healed/dropped and, when a layer could not be used, offer the confirmed
 	// repair now — after the loops are live (the clarify card needs the
 	// commandLoop) and before the title hook. Blocks until the user answers;
 	// the session keeps running on the default/healed configuration either way.
-	a.announceConfigIssues()
-	a.offerConfigRepair()
+	if subs.opts.Server && a.prompter != nil {
+		go a.postStartPrompts(ctx, engine)
+	} else {
+		a.announceConfigIssues()
+		a.offerConfigRepair()
+	}
 	// Startup-done hook: fires the title transition when the async loads
 	// (plugins + history) complete, or at the 5s fallback — whichever first.
 	a.startTitleStartupHook()
 	<-done
-	if a.titleCtl != nil {
-		a.titleCtl.stop()
-	}
-	if subs.dreamScheduler != nil {
-		subs.dreamScheduler.writeSchedulerState()
-		subs.dreamScheduler.Stop()
-	}
-	if a.usageStore != nil {
-		_ = a.usageStore.Close()
-		a.usageStore = nil
-	}
-	// T3: stop the scrollback ReplayRunner before the engine's loops so its
-	// goroutine cannot emit into a torn-down terminal.
-	if a.subs.replayRunner != nil {
-		a.subs.replayRunner.Close()
-		a.subs.replayRunner = nil
-	}
+	a.teardownSessionLoops()
+	a.shutdownChatRuntime("session ended")
 	engine.Stop()
 	a.subs.stopConfigWatcher()
 
 	if subs.runWizard {
+		if subs.opts.Server {
+			return false
+		}
 		fmt.Println("\n⟡  Launching setup wizard...")
 		result, err := config.RunSetupWizard(projectDir, subs.loader)
 		if err != nil {
@@ -877,6 +853,16 @@ type clarifyResult struct {
 // room for an answer the option list did not offer (bugs.md BUG-6). The card
 // bubble stays in the conversation as context either way.
 func (a *App) clarify(card *tui.ClarifyCard) (string, bool) {
+	if a.prompter != nil {
+		return a.prompter.Clarify(context.Background(), card)
+	}
+	return a.clarifyTUI(card)
+}
+
+func (a *App) clarifyTUI(card *tui.ClarifyCard) (string, bool) {
+	if a.subs == nil || a.subs.tuiEngine == nil || card == nil {
+		return "", false
+	}
 	resCh := make(chan clarifyResult, 1)
 
 	a.apply(func() {
@@ -1082,34 +1068,11 @@ func (a *App) cancelPendingMainInputOnLoop() bool {
 // This is called before the TUI starts, while the terminal is still in
 // normal (cooked) mode, so fmt.Print / bufio.Scanner work directly.
 func (a *App) promptProjectTrustIfNeeded(projectDir string) {
+	skillCount, _, ok := a.needsProjectTrustPrompt(projectDir)
+	if !ok {
+		return
+	}
 	mgr := a.subs.trustMgr
-	if mgr == nil {
-		return
-	}
-	if !mgr.NeedProjectTrustPrompt() {
-		return
-	}
-
-	// Check whether project skills actually exist.
-	projectSkillsDir := filepath.Join(projectDir, ".agents", "skills")
-	entries, err := os.ReadDir(projectSkillsDir)
-	if err != nil || len(entries) == 0 {
-		return // no project skills to trust
-	}
-
-	// Count skill directories (subdirs that contain SKILL.md).
-	skillCount := 0
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(projectSkillsDir, e.Name(), "SKILL.md")); err == nil {
-			skillCount++
-		}
-	}
-	if skillCount == 0 {
-		return
-	}
 
 	fmt.Printf("\n⟡  This project has %d skill(s) in .agents/skills/.\n", skillCount)
 	fmt.Print("   Trust them? [y/N] ")

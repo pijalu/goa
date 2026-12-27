@@ -99,6 +99,7 @@ const (
 	ctxKeyBrokerCaller ctxKey = iota
 	ctxKeyClientRequestID
 	ctxKeyActionResult
+	ctxKeyActionID
 )
 
 func WithBrokerCaller(ctx context.Context, bc BrokerCaller) context.Context {
@@ -117,6 +118,22 @@ func BrokerCallerFromContext(ctx context.Context) BrokerCaller {
 
 func WithClientRequestID(ctx context.Context, crid string) context.Context {
 	return context.WithValue(ctx, ctxKeyClientRequestID, crid)
+}
+
+// WithActionID attaches the originating chat.action Envelope.ID to ctx so
+// handlers (e.g. turn.cancel restore_token) can echo the exact action ID.
+func WithActionID(ctx context.Context, actionID string) context.Context {
+	return context.WithValue(ctx, ctxKeyActionID, actionID)
+}
+
+// ActionIDFromContext returns the Envelope.ID set by Processor, or "".
+func ActionIDFromContext(ctx context.Context) string {
+	if ctx != nil {
+		if s, ok := ctx.Value(ctxKeyActionID).(string); ok {
+			return s
+		}
+	}
+	return ""
 }
 
 func ClientRequestIDFromContext(ctx context.Context) string {
@@ -560,7 +577,7 @@ func (p *Processor) executeMutating(ctx context.Context, env Envelope, body Acti
 			p.finishIdem(caller.ClientID, env.ID, entry, failureAck("internal_error", DefaultErrorMessage("internal_error"), 0, nil))
 		}
 	}()
-	res := p.runProtected(func() AckData { return p.runReserved(ctx, body, caller) })
+	res := p.runProtected(func() AckData { return p.runReserved(ctx, env.ID, body, caller) })
 	p.finishIdem(caller.ClientID, env.ID, entry, res)
 	committed = true
 	return res, true
@@ -796,11 +813,12 @@ func (p *Processor) runProtected(fn func() AckData) (res AckData) {
 	return fn()
 }
 
-func (p *Processor) runReserved(ctx context.Context, body ActionBody, caller ActionCaller) AckData {
+func (p *Processor) runReserved(ctx context.Context, actionID string, body ActionBody, caller ActionCaller) AckData {
 	if caller.Live != nil && !caller.Live() {
 		return MapError(NewActionError("client_token_invalid", ""))
 	}
 	sctx := WithActionResultSink(ctx)
+	sctx = WithActionID(sctx, actionID)
 	sctx = WithBrokerCaller(sctx, BrokerCaller{ClientID: caller.ClientID, IsDriver: caller.IsDriver, ReadOnly: caller.ReadOnly})
 	sctx = WithClientRequestID(sctx, body.ClientRequestID)
 	call := func() AckData { return p.invokeKind(sctx, body.Kind, body.Body) }
@@ -846,15 +864,7 @@ func (p *Processor) invokeBrokerRespond(ctx context.Context, rawBody json.RawMes
 }
 
 func responseFromInteraction(r InteractionResponse) Response {
-	return Response{
-		RequestID:       r.RequestID,
-		Action:          r.Action,
-		Value:           r.Value,
-		Text:            r.Text,
-		ActionID:        r.ActionID,
-		SelectedIDs:     r.SelectedIDs,
-		ExpectedVersion: r.ExpectedVersion,
-	}
+	return Response(r)
 }
 
 func (p *Processor) runWithCRID(ctx context.Context, crid string, fn func() AckData) AckData {

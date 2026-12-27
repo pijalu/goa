@@ -7,6 +7,7 @@ package app
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/pijalu/goa/config"
@@ -46,11 +47,11 @@ func coreContextForCommandWithMode(subs *subsystems, app *App, nonInteractive bo
 		ToolGateReason:                makeToolGateReason(subs),
 		LiveTools:                     liveToolSetProvider(subs),
 		SkillRegistry:                 skillRegistryFor(subs),
-		ProviderManager:               subs.providerMgr,
-		ModelValidator:                subs.modelValidator,
-		MemoryStore:                   subs.memStore,
-		SessionStore:                  subs.sessionStore,
-		ConfigSaver:                   subs.loader,
+		ProviderManager:               providerManagerFor(subs),
+		ModelValidator:                modelValidatorFor(subs),
+		MemoryStore:                   memoryStoreFor(subs),
+		SessionStore:                  sessionStoreAPIFor(subs),
+		ConfigSaver:                   configSaverFor(subs),
 		DocsProvider:                  &DocsProvider{},
 		EventBus:                      subs.events,
 		ResetSessionTodosFunc:         func() { resetSessionTodos(subs) },
@@ -62,14 +63,14 @@ func coreContextForCommandWithMode(subs *subsystems, app *App, nonInteractive bo
 		AgentPool:                     subs.agentPool,
 		ReconcileAgentDrivenToolsFunc: subs.applyAgentDrivenToolExplicitToggle,
 		ReconfigurePoolRolesFunc:      subs.runReconfigurePoolRoles,
-		TeamManager:                   subs.teamManager,
+		TeamManager:                   teamManagerAny(subs),
 		SkillSubAgentRunner:           &skillSubAgentRunner{pool: subs.agentPool},
 		WorkflowRegistry:              subs.workflowReg,
 		GoalManager:                   subs.goalManager,
 		GoalDriver:                    subs.goalDriver,
 		MCP:                           subs.mcpManager,
 		ReloadHandler:                 &ReloadHandler{subs: subs},
-		PTYManager:                    subs.ptyMgr,
+		PTYManager:                    ptyManagerFor(subs),
 		LoopDetector:                  loopDetectorFrom(subs),
 		Steering:                      steeringQueueFrom(subs),
 	}
@@ -138,114 +139,155 @@ func wireLiveConfigCallbacks(ctx *core.Context, subs *subsystems) {
 	ctx.PublishLiveConfigFunc = func(c *config.Config) { subs.publishConfigSnapshot(c) }
 }
 
+func (a *App) prompterForOrigin(origin string) Prompter {
+	if a.prompter == nil {
+		return scopedPrompter{inner: newTUIPrompter(a)}
+	}
+	if cp, ok := a.prompter.(coordinatedPrompter); ok {
+		return coordinatedPrompter{coord: cp.coord, originClientID: origin}
+	}
+	return scopedPrompter{inner: a.prompter, originClientID: origin}
+}
+
 func wireInteractiveCallbacks(ctx *core.Context, subs *subsystems, app *App) {
+	// Capture origin by value into these closures so async command goroutines
+	// inherit the originating chat client even after commandLoop moves on.
+	p := app.prompterForOrigin(app.originClientID)
+	wireSelectorCallbacks(ctx, subs, app, p)
+	wirePromptCallbacks(ctx, p)
+	ctx.ClarifyFunc = func(card *tui.ClarifyCard) (string, bool) {
+		return app.clarify(card)
+	}
+	wireViewCallbacks(ctx, subs, app)
+}
+
+func wireSelectorCallbacks(ctx *core.Context, subs *subsystems, app *App, p Prompter) {
 	ctx.SelectOptionFunc = func(title string, options []tui.SelectorItem, current string, onSelected func(string, bool)) {
-		ch := subs.tuiEngine.ShowSelector(title, options, current)
-		deliverSelectorEmits(app, ch, onSelected, false)
+		h := p.Select(SelectOptions{Title: title, Items: options, Current: current, AllowCancel: true}, onSelected)
+		app.rememberSelectorHandle(h)
 	}
 	ctx.SelectOptionKeyedFunc = func(title string, options []tui.SelectorItem, current string, keys tui.SelectorKeymap, onSelected func(string, bool)) {
-		ch := subs.tuiEngine.ShowSelectorKeyed(title, options, current, keys)
-		deliverSelectorEmits(app, ch, onSelected, false)
+		h := p.Select(SelectOptions{Title: title, Items: options, Current: current, Keymap: keys, AllowCancel: true}, onSelected)
+		app.rememberSelectorHandle(h)
 	}
 	// B56: sticky pickers for toggle menus — confirming a row keeps the
 	// overlay open (unless the row opts out via CloseOnSelect) so the handler
 	// can flip the value and UpdateItems in place.
 	ctx.SelectOptionStickyFunc = func(title string, options []tui.SelectorItem, current string, onSelected func(string, bool)) {
-		ch := subs.tuiEngine.ShowSelectorSticky(title, options, current)
-		deliverSelectorEmits(app, ch, onSelected, true)
+		h := p.Select(SelectOptions{Title: title, Items: options, Current: current, Sticky: true, AllowCancel: true}, onSelected)
+		app.rememberSelectorHandle(h)
 	}
-	// B56: toggle menus flip a value without re-opening the picker — the
-	// live selector's items are replaced in place (same overlay, same
-	// highlighted row), running on the command loop like every other
-	// selector mutation.
 	ctx.UpdateSelectorItemsFunc = func(items []tui.SelectorItem) {
-		app.apply(func() {
-			sel := app.selectorCallbackTarget
-			if sel == nil || sel.IsClosed() {
-				sel = subs.tuiEngine.ActiveSelector()
-			}
-			if sel != nil && !sel.IsClosed() {
-				sel.UpdateItems(items)
+		app.apply(func() { app.updateSelectorItemsOnLoop(subs, items) })
+	}
+	ctx.SelectOptionAsyncFunc = func(title string, fetch func() []tui.SelectorItem, onSelected func(string, bool)) {
+		placeholder := []tui.SelectorItem{{Value: "__loading__", Label: "Loading…", Description: "please wait", NonDeletable: true}}
+		var answered atomic.Bool
+		h := p.Select(SelectOptions{Title: title, Items: placeholder, Loading: true, AllowCancel: true}, func(val string, ok bool) {
+			answered.Store(true)
+			if onSelected != nil {
+				onSelected(val, ok)
 			}
 		})
-	}
-	wireAsyncSelectCallback(ctx, subs, app)
-	// Multi-select confirm (M6 §7 step 3): same async contract as the
-	// selector — show on the command loop via ShowConfirmMulti's overlay,
-	// deliver on app.apply so callbacks re-enter command-loop state safely.
-	ctx.ConfirmMultiFunc = func(title, body string, options []tui.ConfirmOption, defaultID string, allowCancel bool, onDone func(tui.MultiConfirmResult)) {
-		// Hide any prior selector/overlay on the command loop before showing the
-		// multi-select card so overlayStack depth never exceeds 1 (MG1 rule).
-		var ch <-chan tui.MultiConfirmResult
-		if subs.tuiEngine != nil {
-			subs.tuiEngine.ApplySync(func() {
-				subs.tuiEngine.HideAllOverlaysSync()
-				ch, _ = subs.tuiEngine.ShowConfirmMulti(title, body, options, defaultID, allowCancel)
-			})
-		} else {
-			cancelled := make(chan tui.MultiConfirmResult, 1)
-			cancelled <- tui.MultiConfirmResult{Cancelled: true}
-			ch = cancelled
-		}
+		app.rememberSelectorHandle(h)
 		go func() {
-			res := <-ch
-			if onDone != nil {
-				app.apply(func() { onDone(res) })
-			}
+			items := fetch()
+			app.apply(func() { applyAsyncSelectItems(app, h, &answered, items) })
 		}()
 	}
-	wireInputCallbacks(ctx, subs, app)
-	ctx.ClarifyFunc = func(card *tui.ClarifyCard) (string, bool) {
-		return app.clarify(card)
+}
+
+func applyAsyncSelectItems(app *App, h SelectorHandle, answered *atomic.Bool, items []tui.SelectorItem) {
+	if answered.Load() {
+		return
 	}
+	if len(items) == 0 {
+		items = []tui.SelectorItem{{Value: "", Label: "(no items)", Description: "fetch returned nothing", NonDeletable: true}}
+	}
+	h.UpdateItems(items, "set")
+}
+
+func wirePromptCallbacks(ctx *core.Context, p Prompter) {
+	ctx.ConfirmMultiFunc = func(title, body string, options []tui.ConfirmOption, defaultID string, allowCancel bool, onDone func(tui.MultiConfirmResult)) {
+		p.ConfirmMulti(ConfirmMultiOptions{
+			Title: title, Body: body, Options: options, DefaultID: defaultID, AllowCancel: allowCancel,
+		}, onDone)
+	}
+	ctx.ShowInputFunc = func(prompt, current string, onSubmit func(string, bool)) {
+		p.Prompt(PromptOptions{Title: prompt, Prompt: prompt, Current: current, AllowCancel: true}, onSubmit)
+	}
+	ctx.RequestMainInput = func(prompt string, onSubmit func(string)) {
+		p.MainInput(MainInputOptions{Prompt: prompt}, onSubmit, nil)
+	}
+	ctx.SetEditorTextFunc = func(text string) {
+		p.SetEditorText(text)
+	}
+}
+
+func wireViewCallbacks(ctx *core.Context, subs *subsystems, app *App) {
 	ctx.SubmitToAgent = func(text string) {
-		subs.chat.AddUserMessage(text)
-		subs.tuiEngine.RequestRender()
+		if subs.chat != nil {
+			subs.chat.AddUserMessage(text)
+		}
+		if subs.tuiEngine != nil {
+			subs.tuiEngine.RequestRender()
+		}
 		app.sendToAgent(text)
 	}
 	ctx.RenderChat = func(width int) string {
+		if subs.opts.Server || app.prompter != nil || subs.tuiEngine == nil {
+			if subs.chat == nil {
+				return ""
+			}
+			return renderTranscriptMarkdown(subs.chat.EntriesSnapshot())
+		}
 		return dumpChat(subs, width)
 	}
 	ctx.ShowPTYOverlay = func(sessionID string) {
-		pv := tui.NewPTYView(subs.ptyMgr, sessionID)
-		pv.SetTUI(subs.tuiEngine)
-		opts := tui.OverlayOptions{
-			Width:        0,
-			Height:       0,
-			CaptureInput: true,
-		}
-		subs.tuiEngine.ShowOverlay(pv, opts)
+		showPTYOverlayForCommand(subs, sessionID)
 	}
 }
 
-// wireInputCallbacks wires the Context input-editor callbacks: single-line
-// prompts, main-input requests, and editor text prefill (used by /fork to
-// stage the selected message for edit + resend).
-func wireInputCallbacks(ctx *core.Context, subs *subsystems, app *App) {
-	ctx.ShowInputFunc = makeShowInputFunc(subs, app)
-	ctx.RequestMainInput = func(prompt string, onSubmit func(string)) {
-		app.requestMainInput(prompt, onSubmit)
+func showPTYOverlayForCommand(subs *subsystems, sessionID string) {
+	if subs.chatRT != nil && subs.chatRT.showPTYOverlay(sessionID) {
+		return
 	}
-	ctx.SetEditorTextFunc = func(text string) {
-		app.apply(func() {
-			if inp := subs.getInput(); inp != nil {
-				inp.SetText(text)
-			}
-		})
+	if subs.tuiEngine == nil || subs.ptyMgr == nil {
+		return
 	}
+	pv := tui.NewPTYView(subs.ptyMgr, sessionID)
+	pv.SetTUI(subs.tuiEngine)
+	opts := tui.OverlayOptions{
+		Width:        0,
+		Height:       0,
+		CaptureInput: true,
+	}
+	subs.tuiEngine.ShowOverlay(pv, opts)
 }
 
-// makeShowInputFunc builds ctx.ShowInputFunc: opens a modal main-input prompt
-// on the command loop with zero selector overlays on screen.
-func makeShowInputFunc(subs *subsystems, app *App) func(string, string, func(string, bool)) {
-	return func(prompt, current string, onSubmit func(string, bool)) {
-		if subs.tuiEngine != nil {
-			subs.tuiEngine.ApplySync(func() {
-				runShowInputPrompt(subs, app, prompt, current, onSubmit)
-			})
-			return
+func (a *App) rememberSelectorHandle(h SelectorHandle) {
+	if h == nil {
+		return
+	}
+	a.apply(func() { a.lastSelectorHandle = h })
+}
+
+func (a *App) updateSelectorItemsOnLoop(subs *subsystems, items []tui.SelectorItem) {
+	if dh, ok := a.lastSelectorHandle.(*dualSelectorHandle); ok {
+		dh.UpdateItems(items, "update")
+		return
+	}
+	if subs != nil && subs.tuiEngine != nil {
+		sel := a.selectorCallbackTarget
+		if sel == nil || sel.IsClosed() {
+			sel = subs.tuiEngine.ActiveSelector()
 		}
-		runShowInputPrompt(subs, app, prompt, current, onSubmit)
+		if sel != nil && !sel.IsClosed() {
+			sel.UpdateItems(items)
+		}
+	}
+	if a.lastSelectorHandle != nil {
+		a.lastSelectorHandle.UpdateItems(items, "update")
 	}
 }
 
@@ -331,32 +373,6 @@ func pumpSelectorChannel(ch <-chan string, deliver func(string), sticky bool) {
 		if !sticky || selected == "" {
 			return
 		}
-	}
-}
-
-// wireAsyncSelectCallback wires Context.SelectOptionAsyncFunc: it shows a
-// loading placeholder immediately, fetches items in a goroutine, and swaps
-// them in on the command loop — keeping the UI responsive while a remote list
-// (e.g. a provider's GET /models) is retrieved.
-func wireAsyncSelectCallback(ctx *core.Context, subs *subsystems, app *App) {
-	ctx.SelectOptionAsyncFunc = func(title string, fetch func() []tui.SelectorItem, onSelected func(string, bool)) {
-		sel, ch := subs.tuiEngine.ShowSelectorLoading(title, "Loading…")
-		go func() {
-			items := fetch()
-			subs.tuiEngine.Apply(func() {
-				if len(items) > 0 {
-					sel.SetItems(items)
-				} else {
-					sel.SetItems([]tui.SelectorItem{{Value: "", Label: "(no items)", Description: "fetch returned nothing"}})
-				}
-			})
-		}()
-		go func() {
-			selected := <-ch
-			if onSelected != nil {
-				app.apply(func() { onSelected(selected, selected != "") })
-			}
-		}()
 	}
 }
 
@@ -546,6 +562,59 @@ func skillRegistryFor(subs *subsystems) core.SkillRegistry {
 		return nil
 	}
 	return subs.skillRegistry
+}
+
+// providerManagerFor / modelValidatorFor / memoryStoreFor / sessionStoreAPIFor /
+// configSaverFor / teamManagerAny / ptyManagerFor apply the same typed-nil guard
+// as toolRegistryFor: commands nil-check these interface fields, which a typed
+// nil concrete pointer would defeat and then panic on method calls.
+func providerManagerFor(subs *subsystems) core.ProviderManager {
+	if subs == nil || subs.providerMgr == nil {
+		return nil
+	}
+	return subs.providerMgr
+}
+
+func modelValidatorFor(subs *subsystems) core.ModelValidator {
+	if subs == nil || subs.modelValidator == nil {
+		return nil
+	}
+	return subs.modelValidator
+}
+
+func memoryStoreFor(subs *subsystems) core.MemoryStore {
+	if subs == nil || subs.memStore == nil {
+		return nil
+	}
+	return subs.memStore
+}
+
+func sessionStoreAPIFor(subs *subsystems) core.SessionStoreAPI {
+	if subs == nil || subs.sessionStore == nil {
+		return nil
+	}
+	return subs.sessionStore
+}
+
+func configSaverFor(subs *subsystems) config.ConfigSaver {
+	if subs == nil || subs.loader == nil {
+		return nil
+	}
+	return subs.loader
+}
+
+func teamManagerAny(subs *subsystems) any {
+	if subs == nil || subs.teamManager == nil {
+		return nil
+	}
+	return subs.teamManager
+}
+
+func ptyManagerFor(subs *subsystems) core.PTYManager {
+	if subs == nil || subs.ptyMgr == nil {
+		return nil
+	}
+	return subs.ptyMgr
 }
 
 // makeToolGateReason answers "why can this tool not be offered although its flag

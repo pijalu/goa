@@ -240,14 +240,36 @@ func (a *App) flashError(msg string) {
 }
 
 func (a *App) handleSlashCommand(input string) {
-	subs := a.subs
+	if a == nil || a.subs == nil || a.subs.cmdRouter == nil {
+		return
+	}
 	trimmed := strings.TrimSpace(input)
 	if trimmed == "/help" {
 		a.handleHelpCommand()
+		a.afterChatCommandOnLoop()
 		return
 	}
-	result := subs.cmdRouter.Parse(input)
+	result := a.subs.cmdRouter.Parse(input)
 	if result == nil {
+		return
+	}
+	a.executeParsedSlashCommand(result, input)
+}
+
+// executeParsedSlashCommand runs an already-parsed slash command using the
+// exact TUI execution pipeline (session-store record, async handoff, sync
+// Execute + bookkeeping + echo). Callers run on commandLoop. origin scoping
+// (for chat callers) is applied by the caller via withOriginClientID.
+func (a *App) executeParsedSlashCommand(result *core.RouteResult, input string) {
+	if a == nil || a.subs == nil || result == nil || a.subs.cmdRouter == nil {
+		return
+	}
+	subs := a.subs
+	a.noteSessionRestoreCommandOnLoop(result)
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "/help" {
+		a.handleHelpCommand()
+		a.afterChatCommandOnLoop()
 		return
 	}
 
@@ -262,6 +284,7 @@ func (a *App) handleSlashCommand(input string) {
 	if result.DocLevel == core.DocSuffixNone && result.Command != nil {
 		if label := core.AsyncHintOf(result.Command, result.Args); label != "" {
 			a.runAsyncCommand(result, input, trimmed, label)
+			a.afterChatCommandOnLoop()
 			return
 		}
 	}
@@ -287,6 +310,7 @@ func (a *App) handleSlashCommand(input string) {
 
 	a.postCommandBookkeeping(result, trimmed)
 	a.echoCommandResult(result, input, output)
+	a.afterChatCommandOnLoop()
 }
 
 // runAsyncCommand launches a long-running command in a background goroutine,
@@ -297,13 +321,40 @@ func (a *App) handleSlashCommand(input string) {
 // message. Esc cancels the invocation context; commands must honor ctx.GoContext()
 // for blocking work. Guards against concurrent async commands: a second invocation
 // while one is running is rejected rather than racing on shared command state.
-func (a *App) runAsyncCommand(result *core.RouteResult, input, trimmed, label string) {
-	subs := a.subs
-
-	if a.commandBusy {
+func notifyAsyncCommandBusyOnLoop(subs *subsystems, input string) {
+	if subs.chat != nil {
 		subs.chat.AddSystemMessage(fmt.Sprintf("> %s", input))
 		subs.chat.AddSystemMessage("Another command is already running — press Esc to cancel it, or wait for it to finish.")
+	}
+	if subs.tuiEngine != nil {
 		subs.tuiEngine.RequestRender()
+	}
+}
+
+func showAsyncCommandSpinnerOnLoop(subs *subsystems, label string, silent bool) {
+	if silent || subs.statusMsg == nil {
+		return
+	}
+	subs.statusMsg.Reset()
+	subs.statusMsg.Show(label)
+	if subs.tuiEngine != nil {
+		subs.tuiEngine.RequestRender()
+	}
+}
+
+func executeAsyncCommandSafely(router *core.CommandRouter, ctx core.Context, result *core.RouteResult) (output string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("command panicked: %v", r)
+		}
+	}()
+	return router.Execute(ctx, result)
+}
+
+func (a *App) runAsyncCommand(result *core.RouteResult, input, trimmed, label string) {
+	subs := a.subs
+	if a.commandBusy {
+		notifyAsyncCommandBusyOnLoop(subs, input)
 		return
 	}
 
@@ -314,45 +365,35 @@ func (a *App) runAsyncCommand(result *core.RouteResult, input, trimmed, label st
 	// Most async commands show a spinner immediately. Silent commands retain
 	// the busy/steering gate without changing existing status-bar activity.
 	_, silent := result.Command.(core.SilentAsyncCommand)
-	if !silent {
-		subs.statusMsg.Reset()
-		subs.statusMsg.Show(label)
-		subs.tuiEngine.RequestRender()
-	}
+	showAsyncCommandSpinnerOnLoop(subs, label, silent)
 
 	ctx := coreContextForCommand(subs, a)
 	ctx.Context = commandCtx
 
 	go func() {
 		defer commandCancel()
-		var (
-			output string
-			err    error
-		)
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					err = fmt.Errorf("command panicked: %v", r)
-				}
-			}()
-			output, err = subs.cmdRouter.Execute(ctx, result)
-		}()
-
-		a.apply(func() {
-			a.commandCancel = nil
-			a.commandBusy = false
-			if !silent {
-				subs.statusMsg.Clear()
-			}
-			if err != nil {
-				output = fmt.Sprintf("Error: %v", err)
-			}
-			a.postCommandBookkeeping(result, trimmed)
-			a.echoCommandResult(result, input, output)
-			a.dispatchCommandSteering()
-			subs.tuiEngine.RequestRender()
-		})
+		output, err := executeAsyncCommandSafely(subs.cmdRouter, ctx, result)
+		a.apply(func() { a.finishAsyncCommandOnLoop(result, input, trimmed, output, err, silent) })
 	}()
+}
+
+func (a *App) finishAsyncCommandOnLoop(result *core.RouteResult, input, trimmed, output string, err error, silent bool) {
+	subs := a.subs
+	a.commandCancel = nil
+	a.commandBusy = false
+	if !silent && subs.statusMsg != nil {
+		subs.statusMsg.Clear()
+	}
+	if err != nil {
+		output = fmt.Sprintf("Error: %v", err)
+	}
+	a.postCommandBookkeeping(result, trimmed)
+	a.echoCommandResult(result, input, output)
+	a.dispatchCommandSteering()
+	if subs.tuiEngine != nil {
+		subs.tuiEngine.RequestRender()
+	}
+	a.afterChatCommandOnLoop()
 }
 
 // dispatchCommandSteering delivers any free-text enqueued during an async
@@ -409,12 +450,17 @@ func (a *App) postCommandBookkeeping(result *core.RouteResult, trimmed string) {
 // main-input prompt (e.g. /goal) handle their own feedback and are not echoed.
 func (a *App) echoCommandResult(result *core.RouteResult, input, output string) {
 	subs := a.subs
+	if subs == nil {
+		return
+	}
 	// Internal commands are not echoed into the chat viewport and never
 	// forwarded to the LLM. They are purely in-process (e.g., /config opens
 	// the wizard). The command itself is responsible for user feedback via
 	// status messages, flash notifications, or the TUI event channel.
 	if result.Command != nil && core.IsInternal(result.Command) {
-		subs.tuiEngine.RequestRender()
+		if subs.tuiEngine != nil {
+			subs.tuiEngine.RequestRender()
+		}
 		return
 	}
 
@@ -422,26 +468,22 @@ func (a *App) echoCommandResult(result *core.RouteResult, input, output string) 
 	// must not be echoed as "> /goal ... completed"; the prompt itself is
 	// the user-facing feedback.
 	if a.pendingInput != nil {
-		subs.tuiEngine.RequestRender()
+		if subs.tuiEngine != nil {
+			subs.tuiEngine.RequestRender()
+		}
 		return
 	}
 
-	if output != "" {
+	if output != "" && subs.chat != nil {
 		// Finalize any in-progress streaming block before the command result
 		// lands, so the result is appended AFTER a complete block and the
-		// next streamed content starts a fresh block after it. Without this,
-		// a screen-filling result (e.g. /goal:list with complete objectives)
-		// echoed mid-stream leaves the streaming block buried under it; the
-		// stream keeps growing that off-screen block, and every chunk forces
-		// the compositor's mid-transcript scrollback-reset path — CPU >100%
-		// and repeated terminal viewport yanks until a new block finally
-		// starts after the result. Ending the block here makes the very next
-		// stream chunk start after the result (bottom append — the fast,
-		// O(viewport) path).
+		// next streamed content starts a fresh block after it.
 		a.endCurrentStream()
 		subs.chat.AddSystemMessage(fmt.Sprintf("> %s", input))
 		subs.chat.AddSystemMessage(output)
-		subs.tuiEngine.RequestRender()
+		if subs.tuiEngine != nil {
+			subs.tuiEngine.RequestRender()
+		}
 	}
 }
 
@@ -455,6 +497,9 @@ func (a *App) echoCommandResult(result *core.RouteResult, input, output string) 
 func (a *App) beginCommandPlaceholder(result *core.RouteResult, trimmed string) bool {
 	subs := a.subs
 	if result.Command == nil || result.DocLevel != core.DocSuffixNone || subs.statusMsg == nil {
+		return false
+	}
+	if subs.tuiEngine == nil {
 		return false
 	}
 	label := core.ActivityHintOf(result.Command, result.Args)
@@ -486,6 +531,9 @@ func (a *App) recordCommandInSessionStore(result *core.RouteResult, input string
 
 func (a *App) handleHelpCommand() {
 	subs := a.subs
+	if subs == nil || subs.chat == nil || subs.registry == nil {
+		return
+	}
 	var b strings.Builder
 	b.WriteString("# Goa Commands\n\n")
 	for _, cmd := range subs.registry.All() {
@@ -498,5 +546,7 @@ func (a *App) handleHelpCommand() {
 	}
 	b.WriteString("\nType `/command:?` for short help, `/command:??` for long help.")
 	subs.chat.AddSystemMessage(b.String())
-	subs.tuiEngine.RequestRender()
+	if subs.tuiEngine != nil {
+		subs.tuiEngine.RequestRender()
+	}
 }

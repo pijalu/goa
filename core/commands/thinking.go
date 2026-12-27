@@ -83,11 +83,25 @@ func (c *ThinkingCommand) Run(ctx core.Context, args []string) error {
 		return nil
 	}
 
-	if err := am.SetThinkingLevel(level); err != nil {
+	if err := ApplyThinkingLevel(ctx, level); err != nil {
 		return fmt.Errorf("set thinking level: %w", err)
 	}
-	syncLiveModelThinkingLevel(ctx, level)
 	writeFmt(ctx, "Thinking level set to %s (%s).\n", level, thinkingLevelDesc(level))
+	return nil
+}
+
+// ApplyThinkingLevel applies a thinking level through the exact /thinking
+// path (session persistence via AgentManager.SetThinkingLevel plus per-model
+// live-config sync), shared by /thinking and chat thinking.set.
+func ApplyThinkingLevel(ctx core.Context, level string) error {
+	am := ctx.AgentManager
+	if am == nil {
+		return fmt.Errorf("no active session")
+	}
+	if err := am.SetThinkingLevel(level); err != nil {
+		return err
+	}
+	syncLiveModelThinkingLevel(ctx, level)
 	return nil
 }
 

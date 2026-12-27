@@ -94,6 +94,7 @@ func initSkillAndCommandLayer(cfg *config.Config, projectDir string, providerMgr
 	goaTool := registerGoaCommandTool(cmdRouter, toolRegistry, cfg)
 
 	return skillCommandBundle{
+		sessionTree:   sessTree,
 		skillRegistry: skillRegistry,
 		docEngine:     docEngine,
 		cmdRouter:     cmdRouter,
@@ -192,6 +193,7 @@ func (s *subsystems) LifecycleRegistry() *plugins.LifecycleRegistry {
 }
 
 type skillCommandBundle struct {
+	sessionTree   *sessiontree.Manager
 	skillRegistry *skills.SkillRegistry
 	docEngine     *core.DocEngine
 	cmdRouter     *core.CommandRouter

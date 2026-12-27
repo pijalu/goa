@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -781,6 +782,79 @@ func propagateModelSwitch(host core.UIHost, cfg *config.Config) {
 // modelID may be "" when a provider has no configured model yet.
 func applyCoupledSwitch(host core.UIHost, cfg *config.Config, saver config.ConfigSaver, providerID, modelID string) error {
 	return applyCoupledSwitchPersisting(host, cfg, saver, providerID, modelID, true)
+}
+
+// ErrUnknownProvider and ErrUnknownModel classify rejected SwitchModel inputs
+// before any live provider/model state is mutated.
+var (
+	ErrUnknownProvider = errors.New("unknown provider")
+	ErrUnknownModel    = errors.New("unknown or disallowed model")
+)
+
+// SwitchModel applies a coupled provider/model selection through the exact
+// /model command commit path (provider manager, live config snapshot, agent
+// model + stream options, team persistence suppression, persisted preference).
+// Pure input validation runs before applyCoupledSwitchPersisting so invalid
+// provider/model pairs never touch live state.
+func SwitchModel(ctx core.Context, providerID, modelID string) error {
+	modelID = strings.TrimSpace(modelID)
+	providerID = strings.TrimSpace(providerID)
+	if modelID == "" {
+		return fmt.Errorf("%w: empty model", ErrUnknownModel)
+	}
+	if ctx.Config == nil {
+		return fmt.Errorf("no active configuration")
+	}
+	work := ctx.Config.DeepCopy()
+	if providerID == "" {
+		providerID = uniqueProviderForModel(work, modelID)
+		if providerID == "" {
+			providerID = work.ActiveProvider
+		}
+	}
+	if work.GetProviderByID(providerID) == nil {
+		return fmt.Errorf("%w: %s", ErrUnknownProvider, providerID)
+	}
+	if !modelKnownForProvider(ctx, work, providerID, modelID) {
+		return fmt.Errorf("%w: %s", ErrUnknownModel, modelID)
+	}
+	_, sessionOnly := teamModelPersistenceSuppressed(ctx)
+	return applyCoupledSwitchPersisting(ctx, work, ctx.ConfigSaver, providerID, modelID, !sessionOnly)
+}
+
+func uniqueProviderForModel(cfg *config.Config, modelID string) string {
+	found := ""
+	for _, m := range cfg.Models {
+		if m.Ephemeral || (m.ID != modelID && m.Model != modelID) {
+			continue
+		}
+		if found != "" && found != m.ProviderID {
+			return ""
+		}
+		found = m.ProviderID
+	}
+	return found
+}
+
+func modelKnownForProvider(ctx core.Context, cfg *config.Config, providerID, modelID string) bool {
+	knownCount := 0
+	for _, m := range cfg.Models {
+		if m.Ephemeral || m.ProviderID != providerID {
+			continue
+		}
+		if m.ID == modelID || m.Model == modelID {
+			return true
+		}
+		knownCount++
+	}
+	if pm, ok := ctx.ProviderManager.(interface {
+		ModelDetails(string, string) *provider.ModelDetails
+	}); ok {
+		if d := pm.ModelDetails(providerID, modelID); d != nil {
+			return true
+		}
+	}
+	return knownCount == 0
 }
 
 // applyCoupledSwitchPersisting is applyCoupledSwitch with explicit control

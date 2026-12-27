@@ -76,7 +76,7 @@ func (a *App) setupEventHandlers(engine *tui.TUI, chat *tui.ChatViewport, inp *t
 // tests), it runs inline. All event handlers that mutate TUI components must
 // go through apply so the commandLoop stays the sole mutator.
 func (a *App) apply(fn func()) {
-	if a.subs.tuiEngine != nil {
+	if a.subs != nil && a.subs.tuiEngine != nil {
 		a.subs.tuiEngine.Apply(fn)
 		return
 	}
@@ -117,6 +117,9 @@ func (a *App) runAgentEventBatchLoop(done chan struct{}, ch <-chan event.AgentEv
 		a.apply(func() {
 			for i := range items {
 				a.applyAgentEventSafe(&items[i])
+			}
+			if a.chatTap != nil {
+				a.chatTap.afterAgentBatch(items)
 			}
 		})
 	}
@@ -178,8 +181,9 @@ func (a *App) runControlEventReader(done chan struct{}, ch <-chan event.ControlE
 				return
 			}
 			a.apply(func() {
-				if a.handleControlEvent(ev) {
-					return
+				a.handleControlEvent(ev)
+				if a.chatTap != nil {
+					a.chatTap.afterControl()
 				}
 			})
 		}
@@ -209,6 +213,9 @@ func (a *App) runChatEventReader(done chan struct{}, ch <-chan event.ChatEvent) 
 					}
 					a.apply(func() {
 						a.handleChatEvent(ev)
+						if a.chatTap != nil {
+							a.chatTap.afterChatBatch()
+						}
 					})
 				}
 			}
@@ -226,6 +233,9 @@ func (a *App) runFooterEventReader(done chan struct{}, ch <-chan event.FooterEve
 			}
 			a.apply(func() {
 				a.handleFooterEvent(ev)
+				if a.chatTap != nil {
+					a.chatTap.afterFooterBatch()
+				}
 			})
 		}
 	}

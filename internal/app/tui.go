@@ -264,18 +264,30 @@ func (a *App) handleEscape() {
 	if a.cancelPendingMainInput() {
 		return
 	}
+	a.interruptWork("Escape pressed", true)
+}
+
+// interruptWork is the shared hard-stop body for Escape and chat turn.cancel.
+// When restoreToEditor is true (TUI Esc), restored steering text is merged into
+// the main input editor; when false (chat Stop), the restored steering string is
+// returned to the caller (delivered to the originating composer via op #21) and
+// chrome is still always cleared.
+func (a *App) interruptWork(detail string, restoreToEditor bool) string {
 	subs := a.subs
 	if a.commandCancel != nil {
 		a.commandCancel()
 	}
 	if subs.agentMgr != nil {
-		subs.agentMgr.CancelTurn("user_interrupt", "Escape pressed")
+		subs.agentMgr.CancelTurn("user_interrupt", detail)
 	}
-	// ESC is a hard stop (S1): main-agent queued text is restored to the input
-	// line (never auto-sent), chrome is ALWAYS cleared, and orchestrator runtime
-	// queues are dropped by cancelActiveOrchestrations (orchestrator targets are
-	// cancelled turns). Cleared even when agentMgr is nil or main queue empty.
-	a.restoreSteeringToInput(subs.chat, false)
+	restored := ""
+	if restoreToEditor {
+		// ESC is a hard stop (S1): main-agent queued text is restored to the input
+		// line (never auto-sent), chrome is ALWAYS cleared.
+		a.restoreSteeringToInput(subs.chat, false)
+	} else {
+		restored = a.takeMainSteeringText()
+	}
 	if subs.goalDriver != nil {
 		subs.goalDriver.Stop()
 	}
@@ -286,6 +298,23 @@ func (a *App) handleEscape() {
 	if subs.toolRegistry != nil {
 		a.stopBackgroundProcesses()
 	}
+	return restored
+}
+
+func (a *App) takeMainSteeringText() string {
+	subs := a.subs
+	defer func() {
+		if subs.steeringChrome != nil {
+			subs.steeringChrome.Clear()
+		}
+	}()
+	if subs.agentMgr == nil {
+		return ""
+	}
+	if sq := subs.agentMgr.SteeringQueue(); sq != nil {
+		return strings.Join(sq.Flush(), "\n\n")
+	}
+	return ""
 }
 
 // orchRuntimeRunning reports whether an orchestrator runtime's Done channel
@@ -518,6 +547,14 @@ func (a *App) buildCommandCompleter() *tui.CommandCompleter {
 // but never appear in completion. No-op if the completer was never built.
 func (a *App) refreshCommandCompletion() {
 	subs := a.subs
+	if a.chatActions != nil {
+		if subs.tuiEngine != nil && !subs.tuiEngine.OnCommandLoop() {
+			ca := a.chatActions
+			subs.tuiEngine.Apply(func() { ca.refreshCompletionCatalogOnLoop() })
+		} else {
+			a.chatActions.refreshCompletionCatalogOnLoop()
+		}
+	}
 	if subs.cmdCompleter == nil {
 		return
 	}

@@ -1066,11 +1066,22 @@ func (t *TUI) observeScene(scene *Scene) {
 	}
 }
 
+// renderLoopRunning reports whether the render loop goroutine is active.
+func (t *TUI) renderLoopRunning() bool {
+	if t.stopped.Load() {
+		return false
+	}
+	t.renderMu.Lock()
+	defer t.renderMu.Unlock()
+	return t.renderLoopStarted
+}
+
 // DefersTranscriptWarm reports whether transcript line-cache warming may run
 // after batch commit instead of before onDone. Scrollback-non-consuming terminals
-// render transcript history from blocks, so warm is not needed for commit.
+// with an active render loop render transcript history from blocks, so warm is
+// not needed for commit.
 func (t *TUI) DefersTranscriptWarm() bool {
-	return !t.scrollbackDrainNeeded()
+	return t.renderLoopRunning() && !t.scrollbackDrainNeeded()
 }
 
 // previewBlocksDeferred reports whether batch preview snapshots should omit
@@ -1151,6 +1162,13 @@ func (t *TUI) SetBatchPreviewMode(on bool) {
 // fresh snapshot, so keystrokes echo promptly and no single terminal write
 // stalls on multi-megabyte replay output.
 func (t *TUI) StartBatchDrain() {
+	if !t.renderLoopRunning() {
+		// Render-less host (e.g. native chat): no render loop exists to consume
+		// batchModeDrain; leave the engine in normal frame mode immediately.
+		t.batchFrameMode.Store(batchModeNormal)
+		t.RequestRender()
+		return
+	}
 	t.batchFrameMode.Store(batchModeDrain)
 	t.RequestRender()
 }

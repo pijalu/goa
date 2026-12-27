@@ -14,6 +14,7 @@ import (
 	"github.com/pijalu/goa/core"
 	commands "github.com/pijalu/goa/core/commands"
 	"github.com/pijalu/goa/core/orchestrator"
+	"github.com/pijalu/goa/core/sessiontree"
 	"github.com/pijalu/goa/core/swarm"
 	"github.com/pijalu/goa/core/tasks"
 	"github.com/pijalu/goa/core/team"
@@ -97,6 +98,9 @@ type subsystems struct {
 	// TUI is built, can be pushed into the live completer.
 	cmdCompleter      *tui.CommandCompleter
 	commandStats      *CommandStats
+	sessionTree       *sessiontree.Manager
+	chatRT            *chatAppRuntime
+	onRenderActive    func()
 	stateStore        *core.StateStore
 	goalManager       *core.GoalManager
 	todoList          *tools.TodoListTool // app-owned standalone list; shared by startup/runtime lifecycle

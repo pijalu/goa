@@ -70,6 +70,7 @@ type chatConn struct {
 	queuedBytes   int
 	queuedItems   int
 	hasSnapMarker bool
+	compacting    bool
 	ctrlQ         [][]byte
 	ctrlBytes     int
 	wake          chan struct{}
@@ -98,6 +99,7 @@ type chatConn struct {
 	epoch string // projector.mu guarded (last catch-up epoch)
 
 	readOnly         atomic.Bool
+	writerInWrite    atomic.Bool
 	pingsOutstanding atomic.Int32
 	lastReadAt       atomic.Int64
 	peerCloseCode    atomic.Int32
@@ -156,28 +158,58 @@ func (c *chatConn) enqueueFromSequencer(seq uint64, raw []byte) bool {
 // tryEnqueueQLocked runs with c.qmu held and never acquires another lock.
 func (c *chatConn) tryEnqueueQLocked(item queueItem) bool {
 	maxB, maxI := c.limits()
-	if !c.hasSnapMarker {
-		if c.queuedBytes+len(item.raw) > maxB || c.queuedItems+1 > maxI {
-			// First overflow: collapse to a zero-cost snapshot marker (kept).
-			c.q = []queueItem{{snapMarker: true}}
-			c.queuedBytes = 0
-			c.queuedItems = 0
-			c.hasSnapMarker = true
-			return true
-		}
+	if c.hasSnapMarker {
+		return c.enqueueBehindMarkerLocked(item, maxB, maxI)
+	}
+	if c.queuedBytes+len(item.raw) <= maxB && c.queuedItems+1 <= maxI {
 		c.q = append(c.q, item)
 		c.queuedBytes += len(item.raw)
 		c.queuedItems++
 		return true
 	}
-	// Marker already pending: retain post-marker arrivals after it.
+	if c.compacting {
+		// A snapshot+retained-tail replacement is still being drained: keep
+		// post-cut arrivals in FIFO order behind it (all carry strictly higher
+		// seqs) rather than discarding unwritten deltas and re-compacting.
+		return c.enqueueBoundedRetentionLocked(item)
+	}
+	// First overflow: collapse to a zero-cost snapshot marker (kept).
+	c.q = []queueItem{{snapMarker: true}}
+	c.queuedBytes = 0
+	c.queuedItems = 0
+	c.hasSnapMarker = true
+	c.compacting = false
+	return true
+}
+
+func (c *chatConn) enqueueBehindMarkerLocked(item queueItem, maxB, maxI int) bool {
+	// Retain post-marker arrivals after the marker (updating counters under qmu).
 	c.q = append(c.q, item)
 	c.queuedBytes += len(item.raw)
 	c.queuedItems++
-	if c.queuedBytes > 2*maxB || c.queuedItems > 2*maxI {
-		return false
+	if c.writerInWrite.Load() {
+		// Writer is occupied in a socket write and cannot drain q right now:
+		// enforce the tighter 2*max budget so genuinely stalled consumers are
+		// detached instead of buffering indefinitely.
+		if c.queuedBytes > 2*maxB || c.queuedItems > 2*maxI {
+			return false
+		}
+		return true
 	}
-	return true
+	// Writer is actively servicing the queue/snapshot: bound by the spec §9.7
+	// hard memory ceiling so transient bursts recover via snapshot.
+	return c.withinHardRetentionBounds()
+}
+
+func (c *chatConn) enqueueBoundedRetentionLocked(item queueItem) bool {
+	c.q = append(c.q, item)
+	c.queuedBytes += len(item.raw)
+	c.queuedItems++
+	return c.withinHardRetentionBounds()
+}
+
+func (c *chatConn) withinHardRetentionBounds() bool {
+	return c.queuedBytes <= 2*maxClientQueueBytes && c.queuedItems <= 2*maxClientQueueItems
 }
 
 func (c *chatConn) enqueueCtrl(raw []byte) bool {
@@ -221,6 +253,7 @@ func (c *chatConn) replaceQueueLocked(prefix []queueItem, cutSeq uint64, retainA
 	}
 	c.q = newQ
 	c.recomputeQueueCountersLocked(newQ)
+	c.compacting = len(newQ) > 0
 	c.signalWake()
 }
 
@@ -507,11 +540,13 @@ func (c *chatConn) processQueueHead(timer *time.Timer, interval time.Duration) b
 	if !c.shouldWriteItem(item) {
 		return true
 	}
-	if err := c.tw.writeItem(item); err != nil {
-		c.detachWriteError()
-		return false
+	c.writerInWrite.Store(true)
+	werr := c.tw.writeItem(item)
+	if werr == nil {
+		werr = c.tw.flush()
 	}
-	if err := c.tw.flush(); err != nil {
+	c.writerInWrite.Store(false)
+	if werr != nil {
 		c.detachWriteError()
 		return false
 	}
@@ -525,6 +560,7 @@ func (c *chatConn) popOneQLocked() queueItem {
 	c.q = c.q[1:]
 	if len(c.q) == 0 {
 		c.q = nil
+		c.compacting = false
 	}
 	c.queuedBytes -= len(item.raw)
 	if c.queuedBytes < 0 {

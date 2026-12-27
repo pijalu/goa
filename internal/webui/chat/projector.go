@@ -128,6 +128,19 @@ func (p *Projector) EmitWithToolOutputs(ops []Op, fullOutputs map[string]string)
 	p.emitBatchLocked(localOps)
 }
 
+// UpdateFullToolOutputs quietly refreshes full tool output side-maps (and
+// re-caps inline mirror prefixes) for existing tool items without emitting any
+// wire op or bumping seq. Used when a truncated tool's non-terminal output grows
+// byte-only between structural upserts.
+func (p *Projector) UpdateFullToolOutputs(fullOutputs map[string]string) {
+	if len(fullOutputs) == 0 {
+		return
+	}
+	p.mu.Lock()
+	p.applyFullOutputMapLocked(fullOutputs)
+	p.mu.Unlock()
+}
+
 // ResetHistory emits history.reset carrying the newest historyTailLimit (100)
 // items on the wire while retaining the full item list in server state.
 func (p *Projector) ResetHistory(fullItems []ChatItem, reason string) {
