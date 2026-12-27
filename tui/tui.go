@@ -681,7 +681,17 @@ func (t *TUI) ensureTerminalStartedOnLoop() {
 		t.terminal.Start(func(data string) { t.enqueueInput(func() { t.handleKey(data) }) }, func() { t.RequestRender() })
 		t.terminalStarted = true
 	}
-	t.terminal.HideCursor()
+	if !alreadyStarted {
+		// Hide the hardware cursor ONCE, before the first frame: the compositor
+		// starts with its own cursorVisible=false and emits \x1b[?25h on the
+		// first frame that carries a cursor. Re-hiding an already-started
+		// terminal (EnsureRenderLoop runs again every time a browser attaches
+		// to the web console plane) desyncs that tracked state: the terminal
+		// hides the cursor while the compositor believes it is shown and never
+		// re-emits the show, so the caret stays invisible for the rest of the
+		// session.
+		t.terminal.HideCursor()
+	}
 	w, h := t.terminal.Size()
 	t.termW.Store(int64(w))
 	t.termH.Store(int64(h))

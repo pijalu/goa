@@ -110,19 +110,18 @@ body {
 }
 
 /* Blocks plane: #grid is a footer band showing the LAST --chrome rows of the
-   grid model (editor, status lines, live strip). The full row list still
-   lives in #rows; the band is a window onto its bottom. Bottom-anchoring via
-   justify-content:flex-end clips the TOP — exactly what a band wants (the
-   pitfall documented above applies to scroll containers; the band is not
-   one). The band height is published per frame by app.js; margin-top:auto
+   grid model (editor, status lines, live strip). app.js materializes ONLY those
+   rows into #rows (its band window: renderedTop..renderedTop+renderedCount), so
+   #grid holds no transcript or mascot cell at all — nothing above the band is
+   ever in the DOM. The height is published per frame by app.js; margin-top:auto
    (inherited from .grid) keeps the band at the viewport bottom while the
    conversation is shorter than the screen.
 
-   There is NO top padding in band mode, deliberately: overflow:hidden clips
-   at the PADDING box, so a top padding would show the bottom sliver of the
-   row above the window — the stale cells an overlay (the autocomplete
-   popup) left in the model, painting "behind the conversation". The caret
-   inset compensates in app.js. */
+   There is NO top padding in band mode, deliberately: the band's first row is
+   the band window's first row, so a top padding would push the editor row down
+   inside the band box and desync the caret, which app.js positions at
+   (cursor.r - renderedTop) * cell-h. overflow:hidden is a belt-and-braces guard
+   for a frame where the model transiently outruns the band box. */
 body[data-plane="blocks"] .grid {
   height: calc(var(--chrome) * var(--cell-h) + var(--pad));
   overflow: hidden;

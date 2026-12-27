@@ -174,15 +174,73 @@
     return div;
   }
 
+  // The band window: #rows materializes only the rows it is responsible for.
+  // The cells plane owns the whole screen (every model row from 0); the
+  // blocks plane owns JUST the chrome band — the LAST bandChrome rows —
+  // because the conversation above it is HTML flow content in #blocks, never
+  // cell rows. Keeping transcript/mascot rows out of #grid's DOM (rather than
+  // materializing the whole screen and clipping it with CSS) is what makes the
+  // console page hold only the band.
+  var renderedTop = 0;   // model row index of #rows' first child
+  var renderedCount = 0; // number of row elements #rows holds
+
+  // bandTop is the model row index the visible band starts at.
+  function bandTop() {
+    if (PLANE !== "blocks") return 0;
+    return Math.max(0, rows.length - bandChrome);
+  }
+
+  // bandCount is how many row elements #rows must hold.
+  function bandCount() {
+    if (PLANE !== "blocks") return rows.length;
+    return Math.min(rows.length, Math.max(0, bandChrome));
+  }
+
+  // paintRow fills one row element with runs (textContent, never markup).
+  function paintRow(div, runs) {
+    div.textContent = "";
+    var list = runs || [];
+    for (var i = 0; i < list.length; i++) div.appendChild(runElement(list[i]));
+  }
+
+  // syncRows brings #rows in line with the current band window: child k paints
+  // model row bandTop()+k. Runs after any geometry change (screen rows or band
+  // height) and is a no-op whenever the window did not move — the per-frame
+  // case.
+  function syncRows() {
+    var top = bandTop();
+    var want = bandCount();
+    if (top === renderedTop && want === renderedCount) return;
+    var children = rowsEl.children;
+    while (children.length > want) {
+      rowsEl.removeChild(children[children.length - 1]);
+    }
+    for (var k = 0; k < want; k++) {
+      var div = children[k];
+      if (!div) div = rowsEl.appendChild(buildRow(null));
+      paintRow(div, rows[top + k]);
+    }
+    renderedTop = top;
+    renderedCount = want;
+  }
+
   function applyRow(patch) {
     var idx = patch.row;
-    while (rows.length <= idx) rows.push(null);
-    var div = rowsEl.children[idx];
-    if (!div) div = rowsEl.appendChild(buildRow(null));
-    div.textContent = "";
-    var runs = patch.runs || [];
-    for (var i = 0; i < runs.length; i++) div.appendChild(runElement(runs[i]));
+    if (idx >= rows.length) {
+      while (rows.length <= idx) rows.push(null);
+      // A row past the model the last resize asked for grows the window with
+      // it (cells plane: the whole screen is the grid).
+      syncRows();
+    }
     rows[idx] = patch.runs;
+    var k = idx - renderedTop;
+    // A row outside the window lives in the model only: the blocks plane gets
+    // band patches exclusively, and a patch above the band (a stale geometry)
+    // must not silently land in the band's rows.
+    if (k < 0 || k >= renderedCount) return;
+    var div = rowsEl.children[k];
+    if (!div) return;
+    paintRow(div, patch.runs);
   }
 
   // onScrollback appends the rows that scrolled off the live grid to the
@@ -290,15 +348,11 @@
   function resizeRows(n) {
     if (n === rows.length) return;
     var wasFollowing = following;
-    while (rows.length < n) {
-      rows.push(null);
-      rowsEl.appendChild(document.createElement("div")).className = "row";
-    }
-    while (rows.length > n) {
-      rows.pop();
-      var last = rowsEl.children[rowsEl.children.length - 1];
-      if (last) rowsEl.removeChild(last);
-    }
+    while (rows.length < n) rows.push(null);
+    while (rows.length > n) rows.pop();
+    // The model changed size, so the band window moved with it: #rows holds
+    // the band rows (blocks) or the whole screen (cells) only.
+    syncRows();
     if (wasFollowing && screenEl) {
       following = true;
       screenEl.scrollTop = screenEl.scrollHeight;
@@ -312,7 +366,7 @@
   var cursor = null;
 
   // bandChrome/overlayMode describe the blocks-plane band the caret lives in:
-  // the caret is positioned relative to #grid, which shows only the LAST
+  // the caret is positioned relative to #grid, which holds only the LAST
   // bandChrome rows of the grid model in both normal band mode and overlay
   // mode (where those rows are the overlay window + chrome band). In cells
   // mode bandChrome stays 0 and the caret uses whole-screen coordinates.
@@ -333,8 +387,8 @@
     // row above the compact overlay window) draws nothing — a grid-absolute
     // position would place the caret over the HTML blocks above #grid.
     if (PLANE === "blocks") {
-      var rel = cur.r - Math.max(0, rows.length - bandChrome);
-      if (rel < 0 || rel >= bandChrome) {
+      var rel = cur.r - renderedTop;
+      if (rel < 0 || rel >= renderedCount) {
         caret.hidden = true;
         return;
       }
@@ -823,12 +877,11 @@
 
   function onFrame(msg) {
     cols = msg.cols || cols;
-    resizeRows(msg.rows || 0);
-    // The band state is applied BEFORE the patches and the caret: the caret
-    // is positioned relative to the band window, and a frame that resized
-    // the band (popup opened/filtered/closed, editor wrapped) must not place
-    // it against the previous height — that put it outside the window on
-    // every band-resizing keystroke.
+    // The band state is applied BEFORE the row geometry, the patches and the
+    // caret: the band height decides which model rows #rows materializes (and
+    // where the caret sits in them), so a frame that resized the band (popup
+    // opened/filtered/closed, editor wrapped) must not lay the rows out against
+    // the previous height.
     if (PLANE === "blocks") {
       var chrome = msg.chrome | 0;
       if (chrome !== bandChrome) {
@@ -842,6 +895,8 @@
       }
       if (msg.blocks) applyBlocks(msg.blocks);
     }
+    resizeRows(msg.rows || 0);
+    syncRows();
     (msg.patches || []).forEach(applyRow);
     placeCaret(msg.cur);
     if (msg.title) document.title = msg.title;
@@ -1489,11 +1544,12 @@
   // there, then Backspace (delete behind the cursor) or Delete (delete ahead of
   // it) removes exactly the selected characters.
   //
-  // In both planes #rows holds the whole grid model and the cursor indexes it,
-  // so the cursor's row element is looked up the same way; the blocks plane
-  // merely HIDES the rows above the band with CSS.
+  // The cursor's model row is mapped into #rows' band window (rows above the
+  // blocks-plane band are not materialized, so the DOM index is the model row
+  // minus the window's top). In the cells plane the window starts at row 0 and
+  // the mapping is the identity.
   function deleteSelectedRange(range) {
-    var row = cursor && rowsEl ? rowsEl.children[cursor.r] : null;
+    var row = cursor && rowsEl ? rowsEl.children[cursor.r - renderedTop] : null;
     if (!row) return;
     var rects = range.getClientRects ? range.getClientRects() : null;
     if (!rects || !rects.length) return;
