@@ -634,6 +634,14 @@ samp {
   font-style: italic;
 }
 
+/* Response-first view: thinking/tool segments sit beneath the lead response */
+.gchat-msg.gchat-turn-activity {
+  margin-left: 14px;
+  border-left: 2px solid var(--gchat-border);
+  padding-left: 10px;
+  opacity: 0.95;
+}
+
 .gchat-body,
 .gchat-md {
   overflow-wrap: anywhere;

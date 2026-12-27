@@ -3615,6 +3615,87 @@
     return cls;
   }
 
+  // ---------------------------------------------------------------------
+  // Turn presentation order (view-only; canonical state.items is untouched).
+  // ---------------------------------------------------------------------
+
+  function isTurnActivityKind(kind) {
+    return kind === "assistant" || kind === "thinking" || kind === "tool";
+  }
+
+  function turnIDOf(item) {
+    return item && typeof item.turn_id === "string" ? item.turn_id : "";
+  }
+
+  function hasMarkdownContent(item) {
+    return !!item && typeof item.markdown === "string" && item.markdown.trim() !== "";
+  }
+
+  // Contiguous run of same-turn assistant/thinking/tool items. Anything else
+  // (user boundary, empty turn id, other kind, different turn) ends the run.
+  function turnGroupEnd(items, start) {
+    var tid = turnIDOf(items[start]);
+    var end = start;
+    while (end < items.length) {
+      var it = items[end];
+      if (!it || !isTurnActivityKind(it.kind)) break;
+      if (turnIDOf(it) === "" || turnIDOf(it) !== tid) break;
+      end++;
+    }
+    return end;
+  }
+
+  // Latest assistant with real markdown wins; with no content at all, the
+  // latest streaming assistant stands in (response-first while still live).
+  function pickPrimaryResponse(items, start, end) {
+    var i;
+    for (i = end - 1; i >= start; i--) {
+      var it = items[i];
+      if (it && it.kind === "assistant" && hasMarkdownContent(it)) return i;
+    }
+    for (i = end - 1; i >= start; i--) {
+      var it2 = items[i];
+      if (it2 && it2.kind === "assistant" && it2.streaming === true) return i;
+    }
+    return -1;
+  }
+
+  // Returns a new array of { item, activity } view records. Never mutates the
+  // input or reorders canonical state: this is presentation only.
+  function presentationItems(items) {
+    var out = [];
+    if (!Array.isArray(items)) return out;
+    var i = 0;
+    while (i < items.length) {
+      var it = items[i];
+      var tid = turnIDOf(it);
+      if (!it || !isTurnActivityKind(it.kind) || tid === "") {
+        if (it) out.push({ item: it, activity: false });
+        i++;
+        continue;
+      }
+      var end = turnGroupEnd(items, i);
+      var primary = pickPrimaryResponse(items, i, end);
+      if (primary >= 0) {
+        out.push({ item: items[primary], activity: false });
+        for (var k = i; k < end; k++) {
+          if (k !== primary) out.push({ item: items[k], activity: true });
+        }
+      } else {
+        // No primary response yet: keep chronological thinking/tool order.
+        for (var m = i; m < end; m++) out.push({ item: items[m], activity: true });
+      }
+      i = end;
+    }
+    return out;
+  }
+
+  function streamItemClass(d) {
+    if (d.opt) return "gchat-msg gchat-msg-user gchat-opt";
+    var cls = classForKind(d.obj);
+    return d.activity ? cls + " gchat-turn-activity" : cls;
+  }
+
   function scrollToBottomNow() {
     var scroller = doc().getElementById("gchat-scroll");
     if (!scroller) return;
@@ -3651,18 +3732,19 @@
     var desired = [];
     var items = Array.isArray(st.items) ? st.items : [];
     var i;
-    for (i = 0; i < items.length; i++) {
-      var it = items[i];
+    var view = presentationItems(items);
+    for (i = 0; i < view.length; i++) {
+      var vrec = view[i];
+      var it = vrec.item;
       if (!it || it.id === undefined || it.id === null) continue;
-      var key = String(it.id);
-      desired.push({ key: key, opt: false, obj: it });
+      desired.push({ key: String(it.id), opt: false, obj: it, activity: !!vrec.activity });
     }
     var optsArr = Array.isArray(st.optimisticItems) ? st.optimisticItems : [];
     for (i = 0; i < optsArr.length; i++) {
       var o = optsArr[i];
       if (!o) continue;
       var crid = o.client_request_id || ("idx" + i);
-      desired.push({ key: "opt_" + crid, opt: true, obj: o });
+      desired.push({ key: "opt_" + crid, opt: true, obj: o, activity: false });
     }
 
     // Map existing <li> children by data-item-id.
@@ -3699,7 +3781,7 @@
 
       var sig = (d.opt ? "O:" : "I:") + JSON.stringify(d.obj) + (d.opt ? "" : fullOutputStateSig(keyStr));
       if (!li) {
-        li = el("li", d.opt ? "gchat-msg gchat-msg-user gchat-opt" : classForKind(d.obj));
+        li = el("li", streamItemClass(d));
         li.setAttribute("data-item-id", keyStr);
         if (d.opt) {
           li.setAttribute("data-client-request-id", d.obj.client_request_id || "");
@@ -3715,12 +3797,12 @@
           fillOptimisticContent(li, d.obj);
         } else {
           renderItemInto(li, d.obj);
-          li.setAttribute("class", classForKind(d.obj));
+          li.setAttribute("class", streamItemClass(d));
         }
         restoreFocusWithin(li, focusDesc);
         li.__gchatSig = sig;
       } else if (!d.opt) {
-        li.setAttribute("class", classForKind(d.obj));
+        li.setAttribute("class", streamItemClass(d));
       }
       desiredNodes.push(li);
     }
@@ -4427,6 +4509,7 @@
     getShowThinking: getShowThinking,
     setShowThinking: setShowThinking,
     renderThinkingRegion: renderThinkingRegion,
+    presentationItems: presentationItems,
     stickToBottom: stickToBottom,
     distanceFromBottom: distanceFromBottom,
     isStickToBottom: function () { return stickMode; },
