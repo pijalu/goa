@@ -97,6 +97,7 @@ type ToolExecutionComponent struct {
 	// Cleared by SetArgsPartial and SetArgs.
 	lastArgsJSON string
 	output       string
+	fullOutput   string
 	expanded     bool
 	// expandedSet is true once the user has explicitly toggled this block
 	// (Enter/Shift+Left on the focused widget). An explicit choice wins over the

@@ -3126,21 +3126,48 @@ tools:
 
 ## Server Web UI (`server.ui`)
 
-`server.ui` sets the default surface served by `goa server`:
+`server.ui` sets the default page surface served by `goa server`:
 
 - `blocks` (default): HTML conversation blocks with the live terminal band.
-- `chat`: Native Chat (Goa Chat), an opt-in Open WebUI-inspired semantic chat surface.
+- `chat`: Native Chat (Goa Chat), an opt-in clean-room semantic chat surface
+  (`plane=chat`, classic scripts under `window.GoaChat`, `/chat/*` routes).
 - `cells`: legacy whole-screen terminal cell grid.
 
-Precedence for the server default is `--server-ui` (or `--server-cells`, which is
-equivalent to `--server-ui cells`) > `GOA_SERVER_UI` > YAML `server.ui` >
-`blocks`. `--server-cells` cannot be combined with `--server-ui chat` or
-`--server-ui blocks` (the process refuses to start on conflicting flags).
-Setting `server.ui` via `/config:set server.ui chat` applies to **future**
-`goa server` starts; already-open tabs keep their UI, and any running `goa server`
+Precedence for the server default UI is: `--server-ui` > legacy `--server-cells`
+(only when `--server-ui` is not set; `--server-cells` beats `GOA_SERVER_UI` and
+YAML `server.ui`) > config cascade (`GOA_SERVER_UI` environment variable > YAML
+`server.ui` from project local/project/home/default layers) > `blocks`.
+`--server-cells` cannot be combined with `--server-ui chat` or
+`--server-ui blocks` (the process refuses to start on conflicting flags; using
+`--server-cells` together with `--server-ui cells` is allowed because they
+agree). Invalid values fail validation instead of silently falling back to
+`chat`.
+
+```yaml
+server:
+  ui: chat   # blocks (default) | chat | cells
+```
+
+```bash
+GOA_SERVER_UI=chat goa server            # env override (flag --server-ui chat still wins)
+goa server --server-ui chat               # explicit flag override
+```
+
+Setting `server.ui` via `/config:set server.ui chat` or `goa config set
+server.ui chat` applies to **future** `goa server` starts; already-open tabs
+and running `goa server` processes keep their default. Any running `goa server`
 can be opened with `?ui=chat`, `?ui=blocks`, or `?ui=cells` on `/s/<sessionID>`
-to switch just that tab. `?mode=plain`, `/page`, and `/text` always serve the
-plain/console views regardless of `server.ui` or `?ui=`.
+to switch just that tab (`?ui=` beats the server default per page load).
+`?mode=plain`, `/page`, and `/text` always serve the plain/console views
+regardless of `server.ui` or `?ui=`. `goa attach` always requests the `cells`
+plane and works on `blocks`, `chat`, and `cells` default servers (the terminal
+`renderLoop` starts lazily on first console/`attach` client).
+
+Full Native Chat reference — precedence, parity matrix, supervisor behavior,
+theming, keyboard shortcuts, security/limits, `/chat/*` routes, metrics, and
+clean-room notes — is in
+[WEBUI.md — Native Chat (Goa Chat)](WEBUI.md#8-native-chat-goa-chat) and
+[HOTKEYS.md](HOTKEYS.md). CLI flags are summarized in [CLI.md](CLI.md).
 
 ## Env Var Overrides
 

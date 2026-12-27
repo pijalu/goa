@@ -18,6 +18,8 @@ const (
 	maxCtrlQueueItems   = 64
 	maxCtrlQueueBytes   = 1 << 20
 
+	overflowCompactCooldown = 250 * time.Millisecond
+
 	defaultHelloTimeout = 5 * time.Second
 	defaultWriteTimeout = 10 * time.Second
 	wsPingInterval      = 30 * time.Second
@@ -71,6 +73,7 @@ type chatConn struct {
 	queuedItems   int
 	hasSnapMarker bool
 	compacting    bool
+	compactUntil  time.Time
 	ctrlQ         [][]byte
 	ctrlBytes     int
 	wake          chan struct{}
@@ -167,10 +170,11 @@ func (c *chatConn) tryEnqueueQLocked(item queueItem) bool {
 		c.queuedItems++
 		return true
 	}
-	if c.compacting {
-		// A snapshot+retained-tail replacement is still being drained: keep
-		// post-cut arrivals in FIFO order behind it (all carry strictly higher
-		// seqs) rather than discarding unwritten deltas and re-compacting.
+	if c.inCompactionWindowQLocked() {
+		// A snapshot+retained-tail replacement is still in its catch-up window:
+		// keep post-cut arrivals in FIFO order behind it (all carry strictly
+		// higher seqs) rather than re-collapsing into snapshot storms, bounded
+		// by the hard retention ceiling so stalled consumers still detach.
 		return c.enqueueBoundedRetentionLocked(item)
 	}
 	// First overflow: collapse to a zero-cost snapshot marker (kept).
@@ -179,7 +183,22 @@ func (c *chatConn) tryEnqueueQLocked(item queueItem) bool {
 	c.queuedItems = 0
 	c.hasSnapMarker = true
 	c.compacting = false
+	c.compactUntil = time.Time{}
 	return true
+}
+
+// inCompactionWindowQLocked reports whether c is still inside the post-overflow
+// snapshot catch-up window (caller holds c.qmu). Expired windows are lazily
+// cleared so normal maxQItems/maxQBytes overflow re-arms once the burst settles.
+func (c *chatConn) inCompactionWindowQLocked() bool {
+	if !c.compacting {
+		return false
+	}
+	if c.clockOrReal().Now().Before(c.compactUntil) {
+		return true
+	}
+	c.compacting = false
+	return false
 }
 
 func (c *chatConn) enqueueBehindMarkerLocked(item queueItem, maxB, maxI int) bool {
@@ -253,7 +272,8 @@ func (c *chatConn) replaceQueueLocked(prefix []queueItem, cutSeq uint64, retainA
 	}
 	c.q = newQ
 	c.recomputeQueueCountersLocked(newQ)
-	c.compacting = len(newQ) > 0
+	c.compacting = false
+	c.compactUntil = time.Time{}
 	c.signalWake()
 }
 
@@ -560,7 +580,6 @@ func (c *chatConn) popOneQLocked() queueItem {
 	c.q = c.q[1:]
 	if len(c.q) == 0 {
 		c.q = nil
-		c.compacting = false
 	}
 	c.queuedBytes -= len(item.raw)
 	if c.queuedBytes < 0 {
@@ -646,8 +665,11 @@ func (s *Server) buildSnapshotForOverflow(c *chatConn) {
 		return
 	}
 	snapItem := queueItem{seq: cutSeq, raw: snapshotRaw, isSnapshot: true}
+	compactUntil := c.clockOrReal().Now().Add(overflowCompactCooldown)
 	c.qmu.Lock()
 	c.replaceQueueLocked([]queueItem{snapItem}, cutSeq, true)
+	c.compacting = true
+	c.compactUntil = compactUntil
 	c.qmu.Unlock()
 	p.mu.Unlock()
 

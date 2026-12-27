@@ -65,6 +65,7 @@ type chatTap struct {
 	lastSessionID      string
 	expectedRotateHint string
 	lastStatus         chat.StatusView
+	lastSteerSig       string
 	lastModel          chat.ModelView
 	lastMode           string
 	lastAutonomy       string
@@ -165,6 +166,9 @@ func (t *chatTap) seedFullOnLoop() error {
 		t.proj.IncFallbackItems(fallbacks)
 	}
 	t.lastSessionID = t.app.liveSessionID()
+	if t.lastSessionID != "" {
+		t.proj.SetSessionID(t.lastSessionID)
+	}
 	t.turnBusy = t.app.subs.agentMgr != nil && t.app.subs.agentMgr.IsBusy()
 	if t.turnBusy && t.activeTurnID == "" {
 		t.activeTurnID = t.mintTurnID()
@@ -219,8 +223,9 @@ func (t *chatTap) seedNonItemMirrorsOnLoop(_ []chat.ChatItem) {
 		"mode": modeW, "autonomy": autoW,
 	})})
 	ops = append(ops, chat.Op{Op: chat.OpStatusChanged, Data: mustRawJSON(statusViewToPatch(st))})
+	seedSteer := steeringItemsForApp(t.app)
 	ops = append(ops, chat.Op{Op: chat.OpSteeringChanged, Data: mustRawJSON(map[string]any{
-		"items": steeringItemsForApp(t.app), "followups": followupsForApp(t.app),
+		"items": seedSteer, "followups": followupsForApp(t.app),
 	})})
 	ops = append(ops, chat.Op{Op: chat.OpSessionsChanged, Data: mustRawJSON(map[string]any{
 		"sessions": sessionsForApp(t.app),
@@ -230,6 +235,7 @@ func (t *chatTap) seedNonItemMirrorsOnLoop(_ []chat.ChatItem) {
 	t.proj.SetPluginHotkeys(pluginHotkeysForApp(subs))
 
 	t.lastStatus = st
+	t.lastSteerSig = steeringItemsSig(seedSteer)
 	t.lastModel = mv
 	t.lastMode = modeW
 	t.lastAutonomy = autoW
@@ -393,7 +399,7 @@ func (t *chatTap) isDirtyForTick() bool {
 	if t.app.isCommandBusy() != t.lastStatus.CommandBusy {
 		return true
 	}
-	return t.app.liveSessionID() != t.lastSessionID
+	return t.app.liveSessionID() != t.lastSessionID || steeringItemsSig(steeringItemsForApp(t.app)) != t.lastSteerSig
 }
 
 // --- Event boundary hooks (called on commandLoop via App.apply) ---
@@ -578,6 +584,10 @@ func (t *chatTap) finishFlushCommon(st chat.StatusView, mv chat.ModelView, modeW
 		t.lastTurnCancelled = false
 	}
 	if turnFinished && t.app.chatActions != nil {
+		// A prompt turn writes new conversation events into the active session
+		// file without running a slash command; refresh the session catalog so
+		// the sidebar lists this session once it has real content.
+		t.app.chatActions.requestSessionsRefresh()
 		t.app.chatActions.maybeDrainFollowupsOnLoop()
 	}
 }
@@ -662,7 +672,22 @@ func (t *chatTap) buildMirrorOps(st chat.StatusView, mv chat.ModelView, modeW, a
 			"mode": modeW, "autonomy": autoW,
 		})})
 	}
+	curSteer := steeringItemsForApp(t.app)
+	if sig := steeringItemsSig(curSteer); sig != t.lastSteerSig {
+		t.lastSteerSig = sig
+		ops = append(ops, chat.Op{Op: chat.OpSteeringChanged, Data: mustRawJSON(map[string]any{
+			"items": curSteer, "followups": followupsForApp(t.app),
+		})})
+	}
 	return ops
+}
+
+func steeringItemsSig(items []chat.SteeringItem) string {
+	sig := strconv.Itoa(len(items)) + ":"
+	for _, it := range items {
+		sig += strconv.Itoa(it.Index) + "|" + strconv.Itoa(len(it.Text)) + "|" + it.Text
+	}
+	return sig
 }
 
 func (t *chatTap) needsHistoryReset(items []chat.ChatItem) bool {

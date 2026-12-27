@@ -32,6 +32,7 @@ goa server --server-auth=token                # reachable beyond this machine
 goa server --server-addr 0.0.0.0:7331 --server-auth=token
 goa server --server-read-only                 # screen sharing: viewers only
 goa server --server-cells                     # legacy: the whole screen as terminal cells
+goa server --server-ui chat                   # default to Native Chat (Goa Chat)
 ```
 
 ---
@@ -143,12 +144,25 @@ property of the session, not a server-wide mode:
 * **`cells`** (what `goa attach` requests) — the whole screen as terminal
   cells: row patches with resolved truecolor, the cursor, and the transcript
   as scrollback batches.
+* **`chat`** (`plane=chat`, Native Chat / Goa Chat) — a separate semantic chat
+  stream (`chat.hello`, `chat.hello_ack`, `chat.snapshot`, `chat.events`,
+  `chat.ack`, `chat.ctrl`, `session.rotated`) served by
+  `internal/webui/chat/` over `/ws?plane=chat` or `/events?plane=chat` plus
+  `/chat/*` REST routes. It is never sent to `VirtualTerminal` sinks and never
+  triggers cell-grid or block-frame encoding on its own.
 
-The hub fans every published frame out per plane: one engine frame produces
-each plane's document with one shared sequence number, so a browser and an
-attached terminal watch the identical conversation through different
-documents, and a `hello {since}` resync is answerable on either plane.
+The hub fans `cells` and `blocks` engine frames out per plane: one engine frame
+produces each console plane's document with one shared sequence number, so a
+console browser and an attached terminal watch the identical conversation
+through different documents, and a `hello {since}` resync is answerable on
+either. `chat` clients attach to the same Hub (sharing the 8-driver / 16-total
+caps across planes) but receive semantic `chat.*` envelopes from the chat
+projector instead of terminal frames.
+
 `--server-cells` only changes the *default* for clients that name no plane.
+The HTML **page** a browser gets is chosen by `--server-ui` / `server.ui` /
+`?ui=` (`blocks`, `chat`, or `cells`); see [§8 Native Chat](#8-native-chat-goa-chat)
+for the full precedence rules and parity matrix.
 
 ---
 
@@ -157,12 +171,14 @@ documents, and a `hello {since}` resync is answerable on either plane.
 | Path | Purpose |
 |------|---------|
 | `/` | redirect to the current session view |
-| `/s/<id>` | the live page (JS, SSE or plain) |
+| `/s/<id>` | the live page (JS, SSE or plain); honours `?ui=blocks\|chat\|cells` per load |
+| `/s/<id>?mode=plain`, `/s/<id>/page` | no-JS plain page (wins over `?ui=chat`) |
 | `/s/<id>/text` | plain-text mirror of the screen (curl, screen readers) |
 | `/login` | token exchange (token mode only) |
-| `/assets/…` | embedded page assets, immutable cache |
+| `/assets/…` | embedded page assets, immutable cache (`chat.html` is template-only and never served) |
 | `/healthz` | JSON status (session id, attached browsers) |
-| `/ws`, `/events` | live transports |
+| `/ws`, `/events` | live transports (`?plane=blocks\|cells\|chat`; `plane=chat` uses the `chat.*` protocol) |
+| `/chat/…` | Native Chat REST routes (see [§8.8](#88-chat-rest-routes)) |
 
 Multi-project mode (`--server-projects-root`) adds:
 
@@ -433,9 +449,392 @@ For full selection rules, config merge semantics, and template validation, see
 [ORCHESTRATOR.md](ORCHESTRATOR.md) and
 [CONFIGURATION.md](CONFIGURATION.md#orchestrator-and-named-templates).
 
-## 8. See also
+## 8. Native Chat (Goa Chat)
+
+Native Chat (`ui="chat"`, wire plane `PlaneChat` / `"chat"`) is an opt-in,
+clean-room semantic chat surface for `goa server`. By default `goa server`
+still serves `blocks` unchanged; enable Native Chat per tab with `?ui=chat`,
+or as a server default with `--server-ui chat`, `GOA_SERVER_UI=chat`, or YAML
+`server.ui: chat`.
+
+```bash
+goa server --server-ui chat
+goa server --server-ui chat --server-auth token   # non-loopback still requires auth
+GOA_SERVER_UI=chat goa server
+http://127.0.0.1:8080/s/<sessionID>?ui=chat         # per-tab override on any running goa server
+```
+
+### 8.1 Enablement and precedence
+
+Resolution runs in two stages:
+
+**Stage A — server default UI** (chosen once at `goa server` startup):
+
+1. `--server-ui blocks|chat|cells` (explicit flag). Combining `--server-ui chat`
+   or `--server-ui blocks` with legacy `--server-cells` is a **startup error**
+   (`cannot combine --server-cells with --server-ui ...`): the process refuses
+   to start before binding a socket. `--server-cells --server-ui cells` agree.
+2. Legacy `--server-cells` alone → `cells` (beats `GOA_SERVER_UI` and YAML
+   `server.ui`, preserving existing operator scripts).
+3. Config cascade for `server.ui`: embedded default → home
+   `~/.goa/config.yaml` → project `.goa/config.yaml` → local
+   `.goa/config.local.yaml` → env `GOA_SERVER_UI` (`blocks`, `chat`, or `cells`;
+   case-normalized). An invalid `--server-ui` or YAML `server.ui` value fails
+   validation — values are never silently coerced.
+4. Fallback when unset: `blocks`.
+
+Setting `server.ui` via `/config:set server.ui chat` (or `goa config set
+server.ui chat`) applies to **future `goa server` starts**. Already-open tabs
+and running servers do not switch mid-stream.
+
+**Stage B — per-client override** (chosen per page load or stream):
+
+* `?ui=chat`, `?ui=blocks`, `?ui=cells` on `/s/<id>` wins for that page load
+  only. `?ui=chat` works on a `blocks` or `cells` default server because every
+  `goa server` wires the chat backend.
+* `mode=plain`, `/s/<id>/page`, and `/s/<id>/text` are orthogonal and always
+  win (`?ui=chat&mode=plain` serves the plain page).
+* Unknown `?ui=` values fall back to the server default.
+* `goa server` always runs `commandLoop`. The terminal `renderLoop` is **lazy**
+  (`EnsureRenderLoop`): a `chat`-default server does not run `renderLoop`
+  until a `blocks`/`cells` console tab or a `goa attach` (`plane=cells`)
+  client connects. Chat-only tabs never cause `CellGrid` renders.
+
+### 8.2 Parity matrix: TUI, `blocks`, `cells`, and `chat`
+
+| Capability | TUI (terminal) | `blocks` console | `cells` console | Native Chat (`chat`) |
+|---|---|---|---|---|
+| Default shell | Terminal TUI | `data-plane="blocks"` HTML blocks + live cell band | `data-plane="cells"` terminal grid | `data-plane="chat"` semantic shell (`chat.html`) |
+| Page URL | — | `/s/<id>` or `?ui=blocks` | `/s/<id>?ui=cells` | `/s/<id>?ui=chat` (or `--server-ui chat`) |
+| Wire transport | TTY bytes | `/ws` or `/events` `plane=blocks` + `/input` | `/ws` `plane=cells` + `/input` | `/ws?plane=chat` (WS primary) or `/events?plane=chat` (SSE `fetch` stream) + `/chat/*` REST |
+| Envelope protocol | Terminal ANSI/CSI | Frame codec (`BlockOp` frames, `seq` resume) | Frame codec (row patches, `seq` resume) | `v=1` JSON `chat.hello`/`hello_ack`/`snapshot`/`events`/`action`/`ack`/`ctrl`/`session.rotated` (`ops[]`, `seq` on `events`/`snapshot` only) |
+| Prompt input | TUI editor | Terminal editor cells | Terminal grid cells | `<textarea>` composer (Enter send, Shift+Enter newline), attachment chips, context meter |
+| Streaming & Markdown | TUI stream render | Server-rendered blocks | Terminal screen cells | Semantic `ChatItem` stream: DOM-only Markdown (`textContent` fragments), thinking `<details>`, keyed `<li data-item-id>` reconcile |
+| Code blocks & Copy | TUI rendering | Browser rendering | Terminal text | Language label + Copy + Wrap toggle + collapse on long fences; message Copy button (`navigator.clipboard`) |
+| Tool cards | TUI tool blocks | Blocks | Terminal cells | Collapsible `<details>` cards, inline output preview, paged full output (`/chat/items/<id>/output`), inline approve/deny on pending confirms |
+| Selectors / prompts / confirms | TUI selectors & prompts | Band overlay in terminal cells | Terminal cells | Native `<dialog>` modals bridged to the session broker; cross-tab `interaction.resolved` once-only; fail-closed on session change |
+| `ask_user_question` | TUI clarify modal | Band overlay | Terminal cells | Clarify `<dialog>` radios + free text + digits `1`–`6` select; drafts in `sessionStorage` for non-sensitive only |
+| Steering & followups | TUI steering queue | Terminal queue | Terminal queue | Steering and followup strips with Send now / Edit / Remove, busy mode selector (`auto`/`steer`/`queue`), `turn.cancel` restore |
+| Slash & `@file` completion | TUI completion | Terminal popup | Terminal popup | Anchored popover using UTF-16 `replace_from`/`replace_to` spans (`/chat/complete`, stale `client_seq` drop, `Ctrl+.` manual trigger) |
+| Image upload | `/image` / paste per TUI | `/upload` to terminal | `/upload` to terminal | Magic-byte-sniffed upload to `/chat/attachments` returning opaque D9 `attachment_id`s; image refs never load external URLs |
+| Sessions | `/new`, `/session` | `/session` in terminal | `/session` in terminal | Sidebar catalog + read-only preview drawer + New Session / Resume with `expected_session_id` guard and `session.rotated` epoch rotation |
+| Themes | TUI palette | Server palette CSS | Server palette CSS | Server theme tokens in `#gchat-theme` (`--gchat-*`) + `dark`/`light`/`system` preference |
+| Keyboard model | Goa keymap | Terminal key encoder | Terminal key encoder | Dedicated DOM shortcuts (no `Cmd` chords; `Ctrl`/`Alt` chords only — see [HOTKEYS.md](HOTKEYS.md)) |
+| `goa attach` | — | Works (`plane=cells`) | Works (`plane=cells`) | Works unchanged (`plane=cells` via lazy `renderLoop`; `Ctrl+]` detach) |
+
+### 8.3 Parity details and non-goals
+
+* **Image upload format and limits:** `POST /chat/attachments` accepts
+  `multipart/form-data` part `file` up to **16 MiB** (`MaxUploadBytes`),
+  validates `Content-Type` boundary and sniffs magic bytes
+  (`internal.SniffImageExt`) **before** creating the file on disk. Non-images
+  get `415` (`ErrNotImage` / media-type) and count in
+  `attachments_total{result="rejected"}`. Stored references are opaque 32-hex
+  `attachment_id` strings with same-origin URLs `/chat/attachments/<id>?s=…`.
+  Uploads require a valid `X-Goa-Client-Token` for a live driver connection,
+  `!read_only`, and `?s=` equal to the live session.
+* **D9 image references:** uploaded images appear on committed user items as
+  `attachments[]` (`attachment_id`, `url`, `name`, `mime`, `size_bytes`);
+  prompt submission passes only `attachment_ids` (at most 10, combined size
+  ≤ 32 MiB). Forged or unreadable IDs fail validation with
+  `invalid_attachment`/`attachment_not_found` and never commit a bubble.
+
+### 8.4 Multi-project supervisor (`--server-projects-root`)
+
+Native Chat works through `goa server --server-projects-root <root>`:
+
+* Passing `--server-ui chat` (or `--server-read-only`) on the supervisor forwards
+  those flags to every child `goa server` (`supervisorServerArgs`). Per-project
+  `.goa/config.yaml` `server.ui` applies when the supervisor flag is not set.
+* Children listen on private Unix sockets inside a `0700` directory with their
+  own random per-child bearer token. Supervisor `Proxy` rewrites `Host` to
+  `goa-child`, sets `X-Forwarded-Host` to the supervisor host, and overwrites
+  `Authorization` with the child's token (client tokens never reach children
+  as credentials).
+* Browser login uses the same token exchange as single-project servers
+  (`POST /login` sets `goa_auth` cookie, `HttpOnly`, `SameSite=Strict`, 303
+  redirect). Opening a project is `POST /connect` (JSON `{"path":"…"}` for API
+  clients, form post for the index page); paths must resolve inside
+  `--server-projects-root` (anything outside returns `400`).
+* The supervisor serves the five static chat assets directly from its shared
+  allowlist: `/assets/chat.css`, `/assets/chat-md.js`,
+  `/assets/chat-modal.js`, `/assets/chat-ui.js`, `/assets/chat.js`.
+  `/assets/chat.html` returns `404` — the chat shell is only rendered from the
+  template.
+* Routing by session id: `/s/<id>`, `/ws?s=<id>`, `/events?s=<id>`, and
+  `/chat/*?s=<id>` all proxy to the child that owns `<id>` (or its retired id
+  after rotation). Include `?s=<id>` on REST calls in multi-project mode.
+  Proxied HTML carries **exactly one** `Content-Security-Policy` header with
+  the child's nonce (`handleProxy` drops the supervisor's CSP before
+  reverse-proxying; `ModifyResponse` only adds a fallback CSP if the child
+  omitted one).
+* **Idle reaping protects attached chat tabs:** the supervisor reaper runs every
+  30 s and stops children idle longer than `--server-session-idle` (default
+  30m). Before reaping a candidate, `reapIfIdle` refreshes child `/healthz`
+  and skips any child reporting attached clients (`Clients() > 0`), so a tab
+  sitting idle on WebSocket/SSE without issuing HTTP requests is **not** killed.
+
+### 8.5 Theming, storage whitelist, and `client_token` hygiene
+
+* **Theme:** server palette tokens are rendered inline into
+  `<style id="gchat-theme" nonce="…">` and updated via `textContent` (never
+  `innerHTML`). Preference is `dark`, `light`, `system`, or server default;
+  `Alt+D` toggles explicit `light`/`dark`.
+* **Strict browser storage whitelist** (wrapped in `try/catch` fallback for
+  blocked storage): only these keys are ever written:
+  * `localStorage`: `goa.chat.theme`, `goa.chat.sidebarCollapsed`, `goa.chat.compact`.
+  * `sessionStorage`: `goa.chat.clientId`, `goa.chat.dismissedModals`, and
+    `goa.chat.draft.<request_id>` (non-sensitive prompt drafts only, bounded
+    to 16 entries × 16 KiB; all `goa.chat.draft.*` keys are cleared on
+    `session.rotated`).
+* **Never persisted or placed in DOM/URL:** `client_token` and `sensitive`
+  prompt values (`type="password"`, `data-sensitive="true"`, never drafted).
+  `client_token` is 64 lowercase hex chars minted by the server, returned only
+  in that connection's `chat.hello_ack`, kept only in JS memory
+  (`state.clientToken`), and sent only in the `X-Goa-Client-Token` HTTP header
+  (never a query param, cookie, or localStorage/sessionStorage value).
+* **`client_token` lifecycle:** rotates on every new WS or SSE transport
+  connection's `hello_ack` (an old connection's token stops resolving once
+  that connection is gone); **survives `session.rotated`** on the same
+  transport connection (`c.token` is scoped to the connection, not the epoch).
+  A reconnecting WS tab automatically adopts the fresh token from its new
+  `hello_ack`.
+
+### 8.6 Native Chat keyboard shortcuts
+
+Native Chat implements its own DOM shortcuts and never binds `Cmd`/`metaKey`
+chords, `Ctrl+W/Q/R/L/T`, `F5`, or `Ctrl+Shift+P` (browser-owned chords stay
+with the browser). Full table in [HOTKEYS.md](HOTKEYS.md#native-chat-keys-ui-chat-or-serverui-chat):
+
+| Key | Where | Action |
+|---|---|---|
+| `Enter` / `Shift+Enter` | Composer | Send / newline |
+| `Ctrl+Enter` | Prompt modal | Submit modal prompt |
+| `Escape` | Modal / popup / composer | Close modal per `allowCancel` / close completion popup / cancel running turn when composer focused and busy |
+| `ArrowUp` / `ArrowDown` | Completion popup | Move highlight (wraps) |
+| `Tab` (popup open) | Completion popup | Accept highlighted completion (never trapped when popup closed) |
+| `/` | Page (not editing text) | Focus composer, insert `/`, open slash completion |
+| `?` | Page (not editing text) | Open keyboard-shortcuts help dialog |
+| `Ctrl+.` (or `Ctrl+Space`) | Composer | Trigger manual completion immediately |
+| `Alt+K` | Page | Open command palette (`Run command…`) |
+| `Ctrl+\` | Page | Toggle sidebar collapsed |
+| `Ctrl+Shift+O` | Page | New session (confirm dialog if busy) |
+| `Alt+C` / `Alt+Shift+C` | Page | Copy last assistant message / last code block |
+| `Alt+D` | Page | Toggle explicit dark / light theme |
+| `Alt+ArrowUp` / `Alt+ArrowDown` | Composer | Recall older / newer prompt history |
+| `1`–`6` | Selector / clarify modal (filter not focused) | Select numbered option (`+`/`-` toolbar accelerators where supported) |
+
+### 8.7 Security, limits, and transport behaviour
+
+* **Strict Origin on WS, SSE, and `/chat/*`:** requests with a mismatched
+  `Origin`, `Origin: null`, multiple `Origin` headers, comma-joined origins,
+  malformed origin URLs, or `Sec-Fetch-Site: cross-site` are refused with HTTP
+  `403` **before** WebSocket upgrade or handler dispatch. Two layers apply:
+  the outer `Guard` refuses unsafe cross-origin / `null` origins with its plain
+  `403 cross-origin request refused` response, and `chat.Server`'s own
+  `StrictOrigin` returns JSON `403 origin_rejected` (including on `GET /chat/*`
+  and for `Sec-Fetch-Site: cross-site` or duplicate `Origin` headers). Clients
+  handle `403` with or without a JSON body (`Forbidden (check origin/auth)`).
+  Missing `Origin` (non-browser CLI) is allowed on `none` auth loopback; auth
+  still applies.
+  Every response strips `Access-Control-Allow-*` headers.
+* **CSP and XSS posture:** every response carries exactly one
+  `Content-Security-Policy` header:
+  `default-src 'none'; script-src 'self' 'nonce-…'; style-src 'self' 'nonce-…'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'`
+  (no `unsafe-inline`, no `unsafe-eval`). Inline `<script nonce>` and
+  `<style nonce>` match the header; external scripts load only from `'self'`.
+  Markdown is built with DOM APIs and `textContent` only (no `innerHTML`);
+  links reject `javascript:`, `data:`, userinfo (`user:pass@`), and
+  protocol-relative `//` URLs; image Markdown renders as a non-loading
+  `.gchat-image-ref` text chip, never a remote `<img>`.
+* **Read-only and Hub caps:**
+  * `effectiveReadOnly()` is true when `serverReadOnly` (`--server-read-only` or
+    session read-only status), connection `read_only` (`hello_ack`/`connReadOnly`),
+    or `role !== "driver"` (`viewer`). Client `sendAction` refuses mutating kinds
+    locally, composer is disabled with banner reason (`"Server is read-only"` or
+    `"Viewer mode — a driver tab is controlling this session"`), and the server
+    independently rejects tampered requests with `read_only`.
+  * Hub driver cap (`--server-max-clients`, built-in default **8**) spans all
+    planes (`blocks`, `cells`, `chat` drivers count together). Extra attachments
+    become `viewer` until total Hub attachments reaches **2 × maxDrivers**
+    (**16** by default). Beyond that, chat WS/SSE upgrades are refused
+    pre-upgrade with HTTP `503`, `Retry-After: 5`, and JSON code
+    `viewer_limit_reached`.
+* **WS resume, delta vs snapshot catch-up, and session rotation:**
+  * Reconnecting WS sends `chat.hello {client_id, since, epoch, force_snapshot}`.
+    If `epoch` matches current epoch and `since` is inside the bounded event log
+    (2048 entries / 32 MiB), the server replies `hello_ack{resumed:true}` plus
+    contiguous `chat.events` deltas — **no full snapshot**.
+  * Cross-epoch reconnect (a tab on a pre-rotation session id within the 8
+    retired-id window, or mismatched epoch) receives
+    `hello_ack{resumed:false}` with the new `session_id`, `epoch`, and fresh
+    `client_token`, followed immediately by an authoritative `chat.snapshot`.
+    Retired session ids pass `KnownSession` so a tab that missed
+    `session.rotated` heals instead of 404ing forever.
+  * Explicit resync: `chat.resync` on WS pushes catch-up on that socket with no
+    `chat.ack`; on HTTP (`POST /chat/actions` with `t:"chat.resync"`) it requires
+    an **SSE** connection's `client_token` (a WS token gets `400 invalid_action`),
+    returns `202 chat.ack{ok:true, result:{accepted:true}}`, and pushes the
+    snapshot/delta on that SSE stream.
+  * Client gap buffering holds out-of-order `chat.events` (up to 64) and sends a
+    throttled `chat.resync` (`force_snapshot` after repeated retries); a gap
+    that never heals triggers a full page reload.
+* **Session preview / new / load:** `POST /chat/session-preview {name, limit:50}`
+  is a pure read (basename-validated, uniform `404 session_not_found` on bad
+  names) and never switches the live session until the user confirms
+  `session.load`. `session.new` and `session.load` require `confirm:true` and
+  `expected_session_id` matching the live session (`409 stale_session`
+  otherwise, with `current_session_id` in `result`). `session.rotated` clears
+  session drafts, resets items/`lastSeq`, keeps the connection's
+  `client_token`, and updates URL `pathname` to `/s/<new_session_id>` with
+  `ui=chat` via `history.replaceState`.
+* **Slow consumer isolation:** each connection has a bounded data queue `q`
+  (8 MiB / 512 items — overflow collapses pending deltas to a snapshot marker
+  rebuilt as one consistent snapshot) and a separate control queue `ctrlQ`
+  (**64 items / 1 MiB**). A socket whose writer is blocked (`writeTimeout` 10 s)
+  and whose `ctrlQ` overflows is detached with reason `slow_client`
+  (incrementing `slow_clients_dropped_total` and
+  `disconnects_total{reason="slow_client"}`), without affecting fast WS or SSE
+  tabs.
+* **Rate limits and payload caps:**
+  * WS: max frame `1 MiB` (`MaxFrameBytes`, close `1009 payload_too_large`);
+    `chat.hello` deadline 5 s (timeout close `1008`); global inbound token
+    bucket burst 120 refill 60/s; per-connection `actionSem` 32 and global
+    `wsWorkers` 64 (overflow returns `chat.ack` `rate_limited` with
+    `retry_after_ms: 250`); malformed-frame budget 10 per 10 s window → close
+    `1008 protocol_violation`. `ping` runs inline on the read loop and skips
+    `actionSem` and per-kind buckets.
+  * Per-kind action buckets (burst / refill per second, keyed by `clientID`):
+    `prompt.submit` 10/2, `command.run` 10/5, `interaction.respond` 20/10,
+    `model.select`/`thinking.set`/`mode.set` 10/2,
+    `steering.*`/`followup.*`/`turn.cancel`/`orchestration.cancel`/`plugin.hotkey`
+    20/10, `session.new`/`session.load` 3/0.5, `session.delete` 5/1.
+  * HTTP: global bucket burst 240 refill 120/s; `MaxChatActionBytes` 1 MiB with
+    trailing-data rejection; `Content-Type: application/json` required (`415`
+    otherwise); pre-envelope failures return REST JSON `{"error":{"code":…}}`
+    with HTTP status (`400 invalid_action_id`, `400 bad_message`,
+    `400 unsupported_version`, `403 origin_rejected`, `429 rate_limited` +
+    `Retry-After`); once `chat.action` envelope and `id` are valid, `/chat/actions`
+    returns a **`chat.ack` envelope body** with HTTP status mapped from `code`
+    (`200` on `ok:true`, `401` `client_token_required`/`client_token_invalid`,
+    `403` `read_only`, `409` `stale_session`, `429` `rate_limited`). `ping` over
+    HTTP needs no token; all mutating kinds require `X-Goa-Client-Token` and
+    live `?s=`. Read-only `GET` routes (`/output`, `/chat/history`,
+    `/file-preview`, `/chat/metrics`, `/chat/session-preview`) allow viewers.
+  * Prompt text cap: **256 KiB** (`MaxPromptTextBytes`); interaction response
+    text cap **64 KiB**; `chat.hello`/`chat.action` over HTTP `?s=` must equal
+    live session on mutating kinds.
+
+### 8.8 `/chat/*` REST routes
+
+All routes reject non-`/chat/` paths, `//`, and `.`/`..` segments without
+301/405 redirects (explicit route table). `?s=` routes to the target session
+on multi-project supervisors.
+
+| Method & path | Token required | Purpose |
+|---|---|---|
+| `POST /chat/actions` | `X-Goa-Client-Token` for non-`ping` actions and SSE `chat.resync` | Dispatch `chat.action` (`chat.ack` response) or `chat.resync` (`202` + SSE push) |
+| `POST /chat/attachments` | Yes (`X-Goa-Client-Token`) | Multipart image upload (`file` part) → `AttachmentRef` |
+| `GET /chat/attachments/<id>` | No (session-scoped URL) | Fetch stored uploaded image by opaque ID |
+| `POST /chat/complete` | No (viewers allowed) | Slash / `@file` completion (`text`, `cursor_utf16`, `client_seq`) |
+| `POST /chat/history` | No (viewers allowed) | Older history pages before `oldest_cursor` |
+| `GET /chat/items/<id>/output` | No (viewers allowed) | Page large tool output (`offset`, `limit` default 64 KiB, max 256 KiB, UTF-8-safe boundaries) |
+| `GET /chat/file-preview` | No (viewers allowed) | Bounded workspace file preview (containment-checked) |
+| `POST /chat/session-preview` | No (viewers allowed) | Read-only transcript preview of saved session `{name, limit}` |
+| `GET /chat/pager/<id>` | No (viewers allowed) | Page cached pager modal text |
+| `GET /chat/metrics` | No (`Authorization` or `goa_auth` cookie required when server auth enabled) | Prometheus text exposition of `goa_webui_chat_*` metrics |
+
+### 8.9 Large tool output paging
+
+Tool `ChatItem`s carry `tool.output` (inline preview), `tool.output_truncated`
+(bool), and `tool.output_total_bytes`. When output is truncated the card shows
+an inline preview plus a **Load full output** button that pages
+`GET /chat/items/<id>/output?offset=…&limit=…` until the full byte total is
+loaded (deduplicated per item ID), then renders the complete output in
+`textContent` and hides the button. Automated or API clients can page with any
+`limit` in `1…262144` — responses carry `next_offset`, `total_bytes`, and
+UTF-8-safe chunk boundaries (never splits a multi-byte rune).
+
+### 8.10 Metrics and operator runbook
+
+`GET /chat/metrics` exposes 14 families under prefix `goa_webui_chat_` in
+Prometheus text format (`Content-Type: text/plain; version=0.0.4`,
+`Cache-Control: no-store`), sorted alphabetically with `# HELP` and `# TYPE`:
+
+* **Gauges:** `active_connections` (registered live chat WS/SSE connections),
+  `active_drivers` (live driver connections), `pending_interactions` (open
+  broker requests).
+* **Traffic & lifecycle counters:**
+  `connections_total{outcome="driver|viewer|refused"}`,
+  `disconnects_total{reason=…}` (15 normalized reasons incl. `transport_closed`,
+  `slow_client`, `payload_too_large`, `protocol_violation`, `session_ended`,
+  `read_timeout`, `viewer_limit_reached`),
+  `snapshots_total{reason="initial|queue_overflow|resync|session_rotated"}`,
+  `attachments_total{result="ok|rejected"}`.
+* **Health / backpressure counters:** `slow_clients_dropped_total`,
+  `inbound_rate_limited_total{transport="ws|http"}`,
+  `resync_requests_total{result="accepted|throttled"}`, `bad_frames_total`,
+  `projector_fallback_items_total`.
+* **Action latency & outcomes:** `actions_total{kind,result="ok|error"}` and
+  `action_duration_seconds{kind}` histogram (buckets 1 ms to 10 s). `chat.resync`
+  and pre-`Execute` semaphore rejections are not counted in `actions_total`.
+
+Runbook quick checks:
+
+* **"Browser shows Viewer mode / Server is read-only"** — check banner text:
+  `Server is read-only` means server or session read-only policy;
+  `Viewer mode` means more than 8 driver attachments are connected. Close an
+  idle driver tab or check `active_connections` vs `active_drivers` on
+  `/chat/metrics` (remember `blocks`/`cells`/`attach` clients also occupy Hub
+  driver slots). The **Reconnect stream** button or a page reload re-attaches.
+* **Rising `slow_clients_dropped_total` or `disconnects_total{reason="slow_client"}`**
+  — one or more clients stopped reading fast enough to fill `ctrlQ` (64 items)
+  while the socket writer stalled. Fast tabs are intentionally unaffected;
+  investigate the slow client's network or a backgrounded throttled tab.
+* **Rising `snapshots_total{reason="queue_overflow"}`** — clients' data queues
+  exceeded 8 MiB / 512 items between reads and are recovering via compacted
+  snapshots (expected on very bursty turns on slow links).
+* **Rising `resync_requests_total{result="throttled"}` or `inbound_rate_limited_total`**
+  — a client or script is hammering resyncs or actions past token-bucket
+  limits; back off on `Retry-After` / `retry_after_ms`.
+* **`403 origin_rejected` from curl/scripts** — do not send a spoofed
+  `Origin` header, or set `Origin: http://<host:port>` matching the server's
+  `Host` (and never `Sec-Fetch-Site: cross-site`).
+* **401 on HTTP actions from SSE tabs** — every new transport connection gets a
+  fresh `client_token` in `hello_ack`; use the current connection's token in
+  `X-Goa-Client-Token`, not a token from a previous connection.
+
+### 8.11 Clean-room provenance (nominative reference notes)
+
+Native Chat was written from scratch in Go (`internal/webui/chat/`,
+`internal/app/chat_*.go`) and framework-free ES2018 JavaScript
+(`internal/webui/assets/chat.html`, `chat.css`, `chat-md.js`, `chat-modal.js`,
+`chat-ui.js`, `chat.js`). No Open WebUI source, Svelte components, Tailwind
+classes, TipTap/ProseMirror editor, `marked`, `dompurify`, `socket.io`,
+`focus-trap`, i18n catalogs, or font binaries are included or copied. The UX
+interaction model was studied against a checkout of Open WebUI (revision
+`8f8ff29b4c6e869049ccc915b2d73ab5ff3f03d4`, itself carrying local extensions
+such as `machines`, `teams`, `tabs` that Goa does not adopt). Nominative
+references to that checkout (paths relative to its repository root; Open WebUI
+is a project of its respective owners and is referenced nominatively only to
+describe UX inspiration):
+
+| Open WebUI path (reference only) | Pattern studied | What Goa Native Chat adopts | What Goa rejects or changes |
+|---|---|---|---|
+| `src/lib/components/chat/Chat.svelte` | Central conversation container, stream lifecycle, interaction resolution | Single state tree, explicit event reducer, single outbox, once-only cancel/resolve flow | A ~7,500-line monolith; Goa splits `chat.js` (reducer/transport), `chat-ui.js` (shell), `chat-modal.js` (modals), `chat-md.js` (Markdown) |
+| `src/lib/components/layout/Sidebar.svelte`, `Sidebar/ChatItem.svelte` | Left rail with search, sections, session rows, collapse/drawer | Collapsible ~272px rail, narrow-viewport drawer + backdrop, session list + preview drawer | Folders, pinned models/chats, workspace nav, swipe gesture handling |
+| `src/lib/components/chat/MessageInput.svelte`, `src/lib/components/common/MessageComposerShell.svelte`, `src/lib/components/chat/MessageInput/CommandSuggestionList.svelte` | Sticky rounded composer, queued item rows, anchored `/` and `@` suggestion popover | Auto-growing plain `<textarea>`, steering/followup strips, completion popup with UTF-16 server spans | TipTap/ProseMirror rich-text editor (plain `<textarea>` keeps exact UTF-16 offsets and native undo/IME), voice recording overlay |
+| `src/lib/components/chat/AskUserCard.svelte`, `ElicitationDialog.svelte`, `src/lib/components/common/Modal.svelte`, `ConfirmDialog.svelte`, `InputModal.svelte` | Step/option cards, confirm/input modals, focus return, backdrop guard | Native `<dialog>` `showModal()` modals with focus trap/return, `aria-label` from title, once-only broker resolution across tabs/TUI | `focus-trap` npm dependency, JSON-schema MCP elicitation forms in v1 |
+| `src/lib/components/common/ToolCallDisplay.svelte` | Tool header/status/expandable output and inline approve/deny | `<details>` tool cards, `textContent` output, paged full output loading, inline broker confirm buttons | Embedded xterm/PTY live stream inside tool cards (use `blocks`/`cells` or `goa attach` for live PTY views) |
+| `src/lib/components/chat/Messages.svelte`, `Message.svelte`, `Markdown.svelte`, `CodeBlock.svelte` | Message bubbles/toolbar, Markdown blocks, code Copy/Wrap affordances | Readable centered stream, Copy message / Copy code / Wrap, `<details>` thinking | `parentId`/`childrenIds` DAG sibling pager (Goa uses explicit `/fork` branches), KaTeX, code Run/Preview JS execution, external image loading |
+| `src/lib/shortcuts.ts`, `src/app.css` | Static shortcut table + `?` help dialog, root dark/light theme variables | Fixed shortcut table with `?` help, `--gchat-*` CSS variables from server TUI palette, system font stacks | User keybinding editor, downloadable web font binaries or hotlinked fonts, Open WebUI color palette files |
+
+## 9. See also
 
 * `specs/webui.md` — the full design specification (architecture, phase plan).
+* `specs/webui-openwebui-ui.md` and `specs/webui-chat-implementation-plan.md` —
+  Native Chat protocol, UI and implementation specification.
 * `docs/ARCHITECTURE.md` — the virtual terminal as a `tui.Terminal`.
-* `docs/HOTKEYS.md` — the keys the browser sends are the terminal's keys.
+* `docs/HOTKEYS.md` — terminal keys on console pages and Native Chat DOM keys.
+* `docs/CONFIGURATION.md` — `server.ui` configuration key.
 * `docs/ORCHESTRATOR.md` — orchestration topologies, templates, snapshots, steering.

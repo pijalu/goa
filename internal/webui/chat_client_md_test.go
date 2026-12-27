@@ -347,3 +347,107 @@ func checkNoReDoSTimings(t *testing.T, tc mdReDoSCase, t1, t2 time.Duration) {
 		t.Fatalf("superlinear growth suspected: N took %v, 2N took %v (limit %v)", t1, t2, scalingLimit)
 	}
 }
+
+// TestMarkdownListTerminatorsTerminate guards renderList/parseBlocks progress:
+// a list followed by a trailing newline, blank line + paragraph, blank line +
+// different list kind, or blank line + nested-indented item must never return
+// the same index to parseBlocks (which otherwise spins forever on main thread).
+func TestMarkdownListTerminatorsTerminate(t *testing.T) {
+	cases := []struct {
+		name string
+		md   string
+		want string
+	}{
+		{name: "trailing_newline_only", md: "- item alpha\n", want: "item alpha"},
+		{name: "blank_then_paragraph", md: "- item alpha\n\nAfter list paragraph\n", want: "After list paragraph"},
+		{name: "blank_then_ordered_list", md: "- item alpha\n\n1. ordered beta\n", want: "ordered beta"},
+		{name: "blank_then_nested_item", md: "- item alpha\n\n  - nested beta\n", want: "nested beta"},
+		{name: "ordered_blank_then_unordered", md: "1. first\n\n- second\n\nDone.\n", want: "Done."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newChatHarness(t)
+			chatEnsureTestJS(h)
+			h.run("window.__mdInput = " + chatMarshalJSON(t, tc.md) + ";")
+			timer := time.AfterFunc(2*time.Second, func() { h.vm.Interrupt("markdown render timed out") })
+			defer timer.Stop()
+			_, err := h.vm.RunString(`(function(){
+  window.__mdHost = window.document.createElement("div");
+  window.GoaChat.md.renderMarkdownInto(window.__mdHost, window.__mdInput, window.document);
+})()`)
+			h.vm.ClearInterrupt()
+			if err != nil {
+				t.Fatalf("renderMarkdownInto failed/timed out on %q: %v", tc.md, err)
+			}
+			got := h.str("window.__mdHost.textContent")
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("rendered textContent %q missing %q", got, tc.want)
+			}
+			if lists := h.intVal(`window.__mdHost.querySelectorAll("ul").length + window.__mdHost.querySelectorAll("ol").length`); lists > 5 {
+				t.Fatalf("duplicate list blocks emitted (%d lists) — renderList did not advance", lists)
+			}
+		})
+	}
+}
+
+// TestMarkdownIdentifierUnderscoresLiteral guards CommonMark underscore flanking:
+// window.__xss, foo.__bar, foo_bar_baz and similar identifiers must keep their
+// underscores literally and never pair into <strong>/<em>.
+func TestMarkdownIdentifierUnderscoresLiteral(t *testing.T) {
+	h := newChatHarness(t)
+	chatEnsureTestJS(h)
+	src := "<img src=x onerror=\"window.__xss=1\"> and <script>window.__xss=2</script>\n\n" +
+		"<svg onload=\"window.__xss=3\"> plus [bad](javascript:window.__xss=4) and [dat](data:text/html,abc)\n\n" +
+		"foo_bar_baz and foo.__init__bar and foo__bar__baz\n"
+	h.run("window.__usInput = " + chatMarshalJSON(t, src) + ";")
+	h.run(`window.__usHost = window.document.createElement("div"); window.GoaChat.md.renderMarkdownInto(window.__usHost, window.__usInput, window.document);`)
+	txt := h.str("window.__usHost.textContent")
+	litImg := `<img src=x onerror="window.__xss=1"> and <script>window.__xss=2</script>`
+	if !strings.Contains(txt, litImg) {
+		t.Fatalf("literal %q not preserved in textContent %q", litImg, txt)
+	}
+	for _, lit := range []string{"window.__xss=3", "javascript:window.__xss=4", "foo_bar_baz", "foo.__init__bar", "foo__bar__baz"} {
+		if !strings.Contains(txt, lit) {
+			t.Fatalf("identifier %q mangled in textContent %q", lit, txt)
+		}
+	}
+	// Positive control: real emphasis still renders as tags.
+	h.run(`window.__emHost = window.document.createElement("div"); window.GoaChat.md.renderMarkdownInto(window.__emHost, "**bold** and _em_ and __init__", window.document);`)
+	if n := h.intVal(`window.__emHost.querySelectorAll("strong").length`); n != 2 {
+		t.Fatalf("expected 2 strong tags for **bold** and __init__, got %d (text=%q)", n, h.str("window.__emHost.textContent"))
+	}
+	if n := h.intVal(`window.__emHost.querySelectorAll("em").length`); n != 1 {
+		t.Fatalf("expected 1 em tag for _em_, got %d", n)
+	}
+}
+
+// TestMarkdownThematicBreakForms pins thematic-break detection forms after the
+// native linear-time matcher optimization (spaces/tabs allowed, >=3 identical
+// markers, mixed markers or trailing text stay literal paragraphs).
+func TestMarkdownThematicBreakForms(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	cases := []struct {
+		src  string
+		want string
+	}{
+		{"---", "<HR>"},
+		{"* * *", "<HR>"},
+		{"_\t_\t_", "<HR>"},
+		{"  ___\t \n", "<HR>"},
+		{"__", "<P>"},
+		{"--a", "<P>"},
+		{"-_-", "<P>"},
+		{"___a___", "<P>"},
+		{"--- a", "<P>"},
+		{"\n---\n---", "<HR>"},
+		{"- - - -", "<HR>"},
+	}
+	for _, tc := range cases {
+		h.run(`window.__hrHost = window.document.createElement("div"); window.GoaChat.md.renderMarkdownInto(window.__hrHost, ` + strconv.Quote(tc.src) + `, window.document);`)
+		got := h.str(`(function(){ var h = window.__hrHost; if (!h.childNodes || h.childNodes.length === 0) return ""; return "<" + h.childNodes[0].tagName + ">"; })()`)
+		if got != tc.want {
+			t.Errorf("render(%q) first tag = %q, want %q", tc.src, got, tc.want)
+		}
+	}
+}

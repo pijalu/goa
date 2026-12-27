@@ -722,6 +722,9 @@ func (pctx *projectionCtx) toolItem(id string, es tui.EntrySnapshot) (chat.ChatI
 		callID = "entry-" + id
 	}
 	fullOut := ansi.Strip(snap.Output)
+	if snap.FullOutput != "" {
+		fullOut = ansi.Strip(snap.FullOutput)
+	}
 	args := prettyJSONOrStripped(snap.ArgsText)
 	turnID := pctx.turnIDForEntry(es)
 	startedMS := int64(0)

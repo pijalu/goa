@@ -2092,10 +2092,24 @@
       doc().getElementById("gchat-followups-strip"), st.followups || [], true, ro);
   }
 
+  function queueStripKey(items, ro) {
+    var parts = [ro ? "1" : "0", String(items.length)];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      parts.push(it ? (String(it.index) + ":" + String(it.text || "")) : "");
+    }
+    return parts.join("|");
+  }
+
   function renderQueueStrip(host, items, isFollowup, ro) {
     if (!host) return;
     items = Array.isArray(items) ? items : [];
     host.hidden = items.length === 0;
+    // Keep existing button DOM nodes when items/read-only are unchanged so
+    // frequent streaming renders cannot detach buttons mid-click or drop focus.
+    var key = queueStripKey(items, ro);
+    if (host.__gchatStripKey === key) return;
+    host.__gchatStripKey = key;
     clearNode(host);
     if (!items.length) return;
     host.appendChild(el("div", "gchat-queue-title",
@@ -2250,18 +2264,21 @@
     promptHistoryStash = "";
 
     // Remove submitted chips and clear textarea only after successful enqueue.
-    if (Array.isArray(st.pendingAttachments)) {
+    // sendAction replaces global state via setState(cloneState(...)), so read
+    // fresh state instead of mutating the pre-send `st` reference.
+    var liveSt = getState() || {};
+    if (Array.isArray(liveSt.pendingAttachments)) {
       var submittedMap = Object.create(null);
       for (var s = 0; s < submittedLocalIDs.length; s++) {
         submittedMap[submittedLocalIDs[s]] = true;
         delete pendingFilesByLocalID[submittedLocalIDs[s]];
       }
       var keptChips = [];
-      for (var k = 0; k < st.pendingAttachments.length; k++) {
-        var ch = st.pendingAttachments[k];
+      for (var k = 0; k < liveSt.pendingAttachments.length; k++) {
+        var ch = liveSt.pendingAttachments[k];
         if (ch && !submittedMap[ch.localId]) keptChips.push(ch);
       }
-      st.pendingAttachments = keptChips;
+      liveSt.pendingAttachments = keptChips;
     }
 
     input.value = "";

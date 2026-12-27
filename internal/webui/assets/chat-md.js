@@ -273,18 +273,20 @@
     return null;
   }
 
+  // Linear-time native matchers: >=3 of one marker char with only spaces/tabs
+  // between them. Avoids per-character JS charAt loop overhead on long lines.
+  var HR_DASH_RE = /^[ \t-]*-[ \t-]*-[ \t-]*-[ \t-]*$/;
+  var HR_STAR_RE = /^[ \t*]*\*[ \t*]*\*[ \t*]*\*[ \t*]*$/;
+  var HR_UND_RE = /^[ \t_]*_[ \t_]*_[ \t_]*_[ \t_]*$/;
+
   function isThematicBreak(line) {
     var s = trimStr(line);
     if (s.length < 3) return false;
     var c = s.charAt(0);
-    if (c !== "-" && c !== "*" && c !== "_") return false;
-    var count = 0;
-    for (var i = 0; i < s.length; i++) {
-      var ch = s.charAt(i);
-      if (ch === c) count++;
-      else if (ch !== " " && ch !== "\t") return false;
-    }
-    return count >= 3;
+    if (c === "-") return HR_DASH_RE.test(s);
+    if (c === "*") return HR_STAR_RE.test(s);
+    if (c === "_") return HR_UND_RE.test(s);
+    return false;
   }
 
   function fenceInfo(line) {
@@ -392,6 +394,38 @@
     var c = ch.charCodeAt(0);
     return (c >= 33 && c <= 47) || (c >= 58 && c <= 64) ||
            (c >= 91 && c <= 96) || (c >= 123 && c <= 126);
+  }
+
+  function isWhitespaceOrEmpty(ch) {
+    return ch === "" || ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
+  }
+
+  // CommonMark left/right flanking + '_' intraword rules (O(1), no run rescanning).
+  // Keeps identifiers like window.__xss, foo_bar, and snake_case__v literal.
+  function canOpenEmph(ch, prev, next) {
+    var prevWS = isWhitespaceOrEmpty(prev);
+    var nextWS = isWhitespaceOrEmpty(next);
+    var prevP = !prevWS && isPunctChar(prev);
+    var nextP = !nextWS && isPunctChar(next);
+    var left = !nextWS && (!nextP || prevWS || prevP);
+    if (ch === "_") {
+      var right = !prevWS && (!prevP || nextWS || nextP);
+      return left && (!right || prevP);
+    }
+    return left;
+  }
+
+  function canCloseEmph(ch, prev, next) {
+    var prevWS = isWhitespaceOrEmpty(prev);
+    var nextWS = isWhitespaceOrEmpty(next);
+    var prevP = !prevWS && isPunctChar(prev);
+    var nextP = !nextWS && isPunctChar(next);
+    var right = !prevWS && (!prevP || nextWS || nextP);
+    if (ch === "_") {
+      var left = !nextWS && (!nextP || prevWS || prevP);
+      return right && (!left || nextP);
+    }
+    return right;
   }
 
   // Next index >= from of ch not immediately followed by ch (single * or _ closer).
@@ -539,16 +573,38 @@
       // Strong ** or __
       if ((ch === "*" && chars[pos + 1] === "*") || (ch === "_" && chars[pos + 1] === "_")) {
         var pair = ch + ch;
+        if (chars[pos + 2] === ch && chars[pos + 3] === ch && chars[pos + 4] === ch) {
+          // When >=3 chars after this pair are still ch (pos+4 < runEnd),
+          // indexOf(pair, pos+2) is always pos+2, canCloseEmph(ch,ch,ch) is
+          // always true, and pos+2 > pos+2 is false — so the loop below
+          // always pushes literal "__" and advances pos += 2. Batch all
+          // consecutive such steps into one slice of buf (joined by flush),
+          // landing on the exact pos where pos+4 < runEnd first fails.
+          var runEnd = pos + 5;
+          while (runEnd < n && chars[runEnd] === ch) runEnd++;
+          var skipChars = runEnd - pos - 4;
+          if (skipChars % 2 !== 0) skipChars += 1;
+          buf[buf.length] = s.slice(pos, pos + skipChars);
+          pos += skipChars;
+          continue;
+        }
+        var prevChStrong = pos > 0 ? chars[pos - 1] : "";
         var openerNext = pos + 2 < n ? chars[pos + 2] : "";
-        var cpos = s.indexOf(pair, pos + 2);
+        var canOpenStrong = canOpenEmph(ch, prevChStrong, openerNext);
+        var cpos = canOpenStrong ? s.indexOf(pair, pos + 2) : -1;
         var hops = 0;
         while (cpos >= 0 && hops < 16) {
+          if (cpos - pos > 4096) {
+            cpos = -1;
+            break;
+          }
           var cPrev = cpos > 0 ? chars[cpos - 1] : "";
-          if (!(cpos - pos > 4096 || !cPrev || cPrev === " " || cPrev === "\n" || (cpos > 0 && isWordChar(cPrev) && ch === "_"))) break;
+          var cNext = cpos + 2 < n ? chars[cpos + 2] : "";
+          if (canCloseEmph(ch, cPrev, cNext)) break;
           cpos = s.indexOf(pair, cpos + 2);
           hops++;
         }
-        if (cpos >= 0 && openerNext && openerNext !== " " && openerNext !== "\t" && openerNext !== "\n" && cpos > pos + 2) {
+        if (cpos >= 0 && cpos - pos <= 4096 && canOpenStrong && cpos > pos + 2) {
           flush();
           var st = makeEl(doc, "strong");
           renderInline(s.slice(pos + 2, cpos), st, doc, depth + 1);
@@ -577,12 +633,17 @@
       if (ch === "*" || ch === "_") {
         var prevCh = pos > 0 ? chars[pos - 1] : "";
         var nextCh = pos + 1 < n ? chars[pos + 1] : "";
-        if (nextCh && nextCh !== " " && nextCh !== "\t" && nextCh !== "\n" && !(ch === "_" && isWordChar(prevCh))) {
+        if (canOpenEmph(ch, prevCh, nextCh)) {
           var spos = findSingleDelim(s, chars, ch, pos + 1);
           var shop = 0;
           while (spos >= 0 && shop < 16) {
+            if (spos - pos > 4096) {
+              spos = -1;
+              break;
+            }
             var sPrev = spos > 0 ? chars[spos - 1] : "";
-            if (!(spos - pos > 4096 || !sPrev || sPrev === " " || sPrev === "\t" || sPrev === "\n")) break;
+            var sNext = spos + 1 < n ? chars[spos + 1] : "";
+            if (canCloseEmph(ch, sPrev, sNext)) break;
             spos = findSingleDelim(s, chars, ch, spos + 1);
             shop++;
           }
@@ -678,11 +739,15 @@
 
       if (blankPending) {
         // Skip blank lines; stop list if next line is not same-kind item at same level.
+        // Always advance i past the consumed item and blank lines so parseBlocks
+        // never re-processes the same list line forever.
         while (j < lines.length && trimStr(lines[j]) === "") j++;
         var nm = j < lines.length ? parseListMarker(lines[j]) : null;
+        i = j;
         if (!nm || nm.ordered !== ordered || leadingSpaces(lines[j]) > baseIndent) {
           break;
         }
+        continue;
       }
       i = j;
     }
@@ -814,7 +879,8 @@
       }
 
       if (parseListMarker(line)) {
-        i = renderList(lines, i, doc, depth, out);
+        var nextI = renderList(lines, i, doc, depth, out);
+        i = nextI > i ? nextI : i + 1;
         continue;
       }
 

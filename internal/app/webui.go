@@ -323,7 +323,7 @@ func newWebServer(subs *subsystems, opts RuntimeOptions) (*webui.Server, error) 
 	if cs := subs.chatRT.chatServer(); cs != nil {
 		chatSurface = cs
 	}
-	return webui.NewServer(vt, cols, rows, webui.ServerOptions{
+	wsrv := webui.NewServer(vt, cols, rows, webui.ServerOptions{
 		Addr:           addr,
 		SessionID:      webSessionID(subs),
 		ReadOnly:       opts.ServerReadOnly,
@@ -344,7 +344,14 @@ func newWebServer(subs *subsystems, opts RuntimeOptions) (*webui.Server, error) 
 				e.EnsureRenderLoop()
 			}
 		},
-	}), nil
+	})
+	// Share webui.Server's live+retired session gate with chat WS/SSE handshakes so
+	// a pre-rotation tab reconnecting on ?s=<retired> can receive the fresh
+	// snapshot / session.rotated instead of 404ing forever (spec §9.8, §11).
+	if cs := subs.chatRT.chatServer(); cs != nil {
+		cs.SetKnownSession(wsrv.KnownSession)
+	}
+	return wsrv, nil
 }
 
 // markWebReady releases the web server's readiness gate. It is called once the

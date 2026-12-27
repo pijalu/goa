@@ -19,6 +19,7 @@ type ToolSnapshot struct {
 	ArgsText    string
 	Status      string
 	Output      string
+	FullOutput  string
 	StartedAt   time.Time
 	DurationMS  int64
 	IsError     bool
@@ -72,6 +73,7 @@ func (tc *ToolExecutionComponent) Snapshot() ToolSnapshot {
 		ArgsText:    tc.toolArgs,
 		Status:      tc.status.String(),
 		Output:      tc.output,
+		FullOutput:  tc.fullOutput,
 		StartedAt:   tc.startTime,
 		DurationMS:  toolSnapshotDurationMS(tc.duration, tc.status, tc.startTime),
 		IsError:     tc.status == ToolError,

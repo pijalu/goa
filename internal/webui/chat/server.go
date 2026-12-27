@@ -135,6 +135,9 @@ type Server struct {
 	hooksMu    sync.RWMutex
 	seedFn     func() RotationSeed
 	rotateHint atomic.Pointer[string]
+
+	// ksMu guards opts.KnownSession reads and SetKnownSession replacement.
+	ksMu sync.RWMutex
 }
 
 var (
@@ -347,10 +350,25 @@ func (s *Server) knownSession(sid string) bool {
 	if sid == "" {
 		return true
 	}
-	if s.opts.KnownSession != nil {
-		return s.opts.KnownSession(sid)
+	s.ksMu.RLock()
+	fn := s.opts.KnownSession
+	s.ksMu.RUnlock()
+	if fn != nil {
+		return fn(sid)
 	}
 	return sid == s.liveSessionID()
+}
+
+// SetKnownSession replaces the session-ID gate used on WS/SSE attach. It lets the
+// embedding webui.Server share its live+retired session bookkeeping with chat
+// handshakes so a pre-rotation tab can attach and receive session.rotated.
+func (s *Server) SetKnownSession(fn func(string) bool) {
+	if s == nil {
+		return
+	}
+	s.ksMu.Lock()
+	s.opts.KnownSession = fn
+	s.ksMu.Unlock()
 }
 
 func (s *Server) themePayload() ThemePayload {

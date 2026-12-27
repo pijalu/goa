@@ -527,7 +527,7 @@ func splitSessionPath(path string) (id, sub string) {
 func (s *Server) handleText(w http.ResponseWriter, r *http.Request, id string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprint(w, s.term.Grid().Text())
+	fmt.Fprint(w, s.term.TextMirror())
 }
 
 // handleHealth answers /healthz with a tiny JSON status document.
@@ -732,14 +732,26 @@ func rebuildsAllBlocks(f *Frame) bool {
 // session has since rotated away from: that page is not lost — it is attached
 // and immediately told where the session moved (announceRotation).
 func (s *Server) knownSession(id string) bool {
+	return s.KnownSession(id)
+}
+
+// KnownSession reports whether id addresses the live session or a recently
+// retired session ID. A pending rotation is recorded into s.retired immediately
+// (without advancing s.lastSession, so the watcher still emits its rotation
+// control) so a reconnecting tab never 404s between rotation and watcher tick.
+func (s *Server) KnownSession(id string) bool {
 	if id == "" {
 		return true
 	}
-	if id == s.opts.SessionID() {
-		return true
-	}
+	current := s.opts.SessionID()
 	s.sessionMu.Lock()
 	defer s.sessionMu.Unlock()
+	if current != "" && current != s.lastSession {
+		s.rememberRetiredLocked(s.lastSession)
+	}
+	if id == current {
+		return true
+	}
 	_, ok := s.retired[id]
 	return ok
 }
@@ -757,6 +769,20 @@ func (s *Server) observeSession() (previous, current string, changed bool) {
 	s.sessionMu.Lock()
 	defer s.sessionMu.Unlock()
 	if current == s.lastSession {
+		return "", current, false
+	}
+	// Initial session materialization: in `goa server` NewServer runs before
+	// RunChatContext starts sessionStore, so lastSession begins "". No browser
+	// tab holds an empty session id, so adopting the first non-empty session is
+	// initial startup, not a rotation (broadcasting here would cancel live
+	// interactions and bump every chat epoch spuriously).
+	if s.lastSession == "" && current != "" {
+		s.lastSession = current
+		return "", current, false
+	}
+	// Transient empty store IDs (e.g. mid-save before StartSession) are never
+	// a canonical URL to redirect attached tabs to.
+	if current == "" {
 		return "", current, false
 	}
 	previous, s.lastSession = s.lastSession, current
@@ -792,7 +818,7 @@ func sessionRotationControl(id string) Control {
 // since left where it now lives.
 func (s *Server) announceRotation(client Client, presented string) {
 	current := s.opts.SessionID()
-	if presented == "" || presented == current {
+	if current == "" || presented == "" || presented == current {
 		return
 	}
 	_ = client.SendControl(sessionRotationControl(current))

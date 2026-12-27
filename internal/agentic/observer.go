@@ -168,6 +168,11 @@ type OutputEvent struct {
 	EmittedToolName  string
 	EmittedToolInput string
 	ToolResult       string
+	// FullToolResult carries the complete unbudgeted plain-text tool output for
+	// local UI consumers (e.g. native chat full-output paging) when SpillPolicy
+	// or context-budget truncation shortened Text/ToolResult for model context.
+	// Excluded from JSON so session .jsonl logs never persist duplicate payloads.
+	FullToolResult string          `json:"-"`
 	Images         []string        `json:"images,omitempty"`
 	Timings        *TokenTimings   `json:"timings,omitempty"`
 	PromptProgress *PromptProgress `json:"prompt_progress,omitempty"`

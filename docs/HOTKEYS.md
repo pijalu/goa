@@ -133,7 +133,10 @@ When the interactive review pager is open (`/review`):
 
 ## Browser keys (`goa server`)
 
-The tables above are the whole story: over the web UI **the same bindings
+### Console pages (`blocks` and `cells`)
+
+On the console pages (`data-plane="blocks"` and `data-plane="cells"`), the tables
+above are the whole story: over the console page **the same bindings
 apply**, because the page does not implement shortcuts of its own. A keypress
 is reported to the server (`key`, `ctrl`, `alt`, `shift`), and the server's
 encoder turns it into the byte sequence a terminal would have written — so
@@ -152,7 +155,58 @@ What does differ, and is worth knowing:
 Read-only servers (`--server-read-only`) accept every view and reject every
 keystroke, so viewers can navigate and scroll but cannot drive the session.
 
-See [WEBUI.md](WEBUI.md) for the full transport and security model.
+### Native Chat keys (`?ui=chat` or `server.ui: chat`)
+
+Native Chat (`data-plane="chat"`, loaded as `?ui=chat`, `--server-ui chat`, or
+`server.ui: chat`) is a semantic chat page, not a terminal screen, so keys are
+handled **in the browser by Native Chat** rather than encoded into terminal
+bytes. There are **no `Cmd` / `metaKey` shortcuts**: every `Cmd` chord (and
+`Ctrl+W`, `Ctrl+Q`, `Ctrl+R`, `Ctrl+L`, `Ctrl+T`, `F5`, `Ctrl+Shift+P`) is left
+to the browser.
+
+| Key | Context | Action |
+|-----|---------|--------|
+| `Enter` | Composer (no Shift) | Send prompt (or slash command typed in composer) |
+| `Shift+Enter` | Composer | Insert newline |
+| `Alt+ArrowUp` / `Alt+ArrowDown` | Composer focused | Recall older / newer prompt from prompt-history ring (current draft stashed; plain arrows never intercepted) |
+| `/` | Page, focus **not** in input/textarea/select/contenteditable | Focus `#gchat-input`, insert `/` at caret, open slash completion |
+| `@` | Composer | Open `@file` completion popover |
+| `Ctrl+.` (primary) or `Ctrl+Space` | Composer focused | Trigger manual completion immediately (bypass debounce) |
+| `ArrowUp` / `ArrowDown` | Completion popup open | Move highlighted item (wraps around) |
+| `Enter` or `Tab` | Completion popup open | Insert highlighted candidate using server UTF-16 spans (`replace_from`/`replace_to`); directory/prefix items keep popup open |
+| `Escape` | Completion popup open | Close completion popup only (never cancels the agent turn) |
+| `Ctrl+Shift+O` | Page (no modal/popup conflict) | New session (shared `session.new` flow; local confirm warning if busy) |
+| `Ctrl+\` | Page | Toggle sidebar collapsed (`localStorage` key `goa.chat.sidebarCollapsed`; narrow viewports toggle drawer/backdrop) |
+| `Alt+K` | Page | Open command palette (`Run command…`) — inserts chosen command into composer for review, never auto-executes |
+| `?` | Page, focus not in an editable field | Open keyboard-shortcuts help dialog (Esc or Close dismisses) |
+| `Alt+C` | Page | Copy last assistant message Markdown via `navigator.clipboard.writeText` (failure shows toast `"Clipboard unavailable — select text to copy"`) |
+| `Alt+Shift+C` | Page | Copy last code block via `navigator.clipboard.writeText` |
+| `Alt+D` | Page | Toggle explicit `light`/`dark` theme preference (persisted as `goa.chat.theme`) |
+| `Escape` | Composer focused, turn busy, not already stopping, no modal/popup open, not read-only | Send `turn.cancel` `{reason:"user_stop"}` (stops generation; composer receives restore token) |
+| `Escape` | `composer_prompt` active, no modal open | Cancel that prompt interaction (`interaction.respond` `action:"cancel"`, never `turn.cancel`) |
+| `Escape` | `<dialog>` modal open | Close top modal via `requestClose` when its `allowCancel` contract allows (view-only `ui.modal`s remember dismissal by `modal_id` in `sessionStorage`; programmatic close never records dismissal) |
+| `Tab` / `Shift+Tab` | `<dialog>` modal open | Cycle focus inside the modal (focus trap; returns focus to opener/composer on close) |
+| `Ctrl+Enter` | Prompt modal | Submit prompt modal |
+| `ArrowUp` / `ArrowDown` | Selector / clarify / command palette modal | Roving focus / highlight movement |
+| `1`–`6` | Clarify modal (focus not in custom-answer `<input>`) | Select option 1–6 (selects radio, never auto-submits — press `Enter` or **Submit answer**) |
+| `+` / `-` | Selector modal (filter input not focused, toolbar supports it) | Run keyed selector add / remove action; use `e` Edit button for editable rows |
+| `Escape` (on narrow drawer / menu) | Drawer or `role="menu"` open | Close drawer or menu |
+
+Other Native Chat notes:
+
+- **IME composition:** while composing (`ev.isComposing` or `keyCode 229`), all
+  global shortcuts are ignored so CJK/IME candidates are never hijacked.
+- **Plugin hotkeys:** never bound to bare keystrokes; rendered as explicit
+  buttons (in palette under `Plugin hotkeys`) that send `plugin.hotkey`.
+- **Read-only and viewers:** `effectiveReadOnly()` (`serverReadOnly`,
+  `connReadOnly`, `role !== "driver"`, or session read-only status) blocks
+  mutating shortcuts and prompts, disables the composer, and shows the reason
+  banner (`Server is read-only` or `Viewer mode — a driver tab is controlling
+  this session`). Copy, Wrap, sidebar collapse, theme, history preview and
+  navigation shortcuts still work.
+
+See [WEBUI.md](WEBUI.md#8-native-chat-goa-chat) for the full transport and
+security model, and the Native Chat parity matrix.
 
 ## Attach keys (`goa attach`)
 

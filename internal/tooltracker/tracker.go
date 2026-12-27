@@ -128,6 +128,9 @@ func (t *Tracker) onResult(ev *agentic.OutputEvent, isErr bool) *tui.ToolExecuti
 		return nil
 	}
 	t.applyResult(tc, ev.Text, isErr)
+	if ev.FullToolResult != "" {
+		tc.SetFullOutput(ev.FullToolResult)
+	}
 	t.retire(tc)
 	return tc
 }

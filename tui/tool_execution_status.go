@@ -55,6 +55,7 @@ func (tc *ToolExecutionComponent) SetOutput(output string) {
 		return
 	}
 	tc.output = output
+	tc.fullOutput = ""
 	tc.outputBytes = nbytes
 	tc.outputLines = nlines
 	tc.invalidateBody()
@@ -63,6 +64,16 @@ func (tc *ToolExecutionComponent) SetOutput(output string) {
 	if tc.onInvalidate != nil {
 		tc.onInvalidate()
 	}
+}
+
+// SetFullOutput records the complete unbudgeted tool output for non-terminal
+// consumers (e.g. native chat full-output paging) without changing rendered text.
+// Cleared whenever SetOutput applies a new output string.
+func (tc *ToolExecutionComponent) SetFullOutput(full string) {
+	if tc == nil || tc.fullOutput == full {
+		return
+	}
+	tc.fullOutput = full
 }
 
 // Status returns the current execution status.

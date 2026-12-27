@@ -260,6 +260,15 @@ func (p *Projector) CutSeq() uint64 {
 // CurrentSeq is an alias of CutSeq.
 func (p *Projector) CurrentSeq() uint64 { return p.CutSeq() }
 
+// SetSessionID updates the snapshot session-id mirror only (zero seq, no ops),
+// used to adopt the initial session ID when sessionStore starts after
+// chat.Server construction.
+func (p *Projector) SetSessionID(sid string) {
+	p.mu.Lock()
+	p.state.SessionID = sid
+	p.mu.Unlock()
+}
+
 // LiveSessionID returns the current snapshot session ID.
 func (p *Projector) LiveSessionID() string {
 	p.mu.Lock()
