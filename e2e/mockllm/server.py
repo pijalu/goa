@@ -45,6 +45,7 @@ SCRIPT_FORMAT (MOCK_SCRIPT): a JSON file shaped like
        "model": "optional-wire-model-id",
        "system": "optional system prompt substring",
        "reply": "text streamed when the prompt contains MARKER",
+       "reasoning": "optional reasoning_content streamed before reply",
        "tool":  {"name": "bash", "args": {"command": "echo W2-OK"}},
        "after_tool": "text streamed on the follow-up request, i.e. once a
                      role=tool message for this marker is in the history"},
@@ -87,6 +88,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
 
 HOST = os.environ.get("MOCK_LLM_HOST", "127.0.0.1")
 PORT = int(os.environ.get("MOCK_LLM_PORT", "8017"))
@@ -216,6 +218,22 @@ def sse_chunks(text, chunk=None):
         "created": int(time.time()), "model": MODEL_ID,
         "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
     }
+
+
+def reasoning_chunks(text, chunk=None, model_id=None):
+    """Yield OpenAI streaming delta events for reasoning_content only.
+
+    Emitted before the content deltas so a real thinking stream is observable
+    (goa maps reasoning_content/reasoning/thinking deltas to thinking events).
+    """
+    step = chunk or CHUNK
+    for i in range(0, len(text), step):
+        part = text[i:i + step]
+        yield {
+            "id": "chatcmpl-mock", "object": "chat.completion.chunk",
+            "created": int(time.time()), "model": model_id or MODEL_ID,
+            "choices": [{"index": 0, "delta": {"reasoning_content": part}, "finish_reason": None}],
+        }
 
 
 def tool_call_id(rule):
@@ -441,6 +459,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if not payload.get("stream"):
             message = {"role": "assistant", "content": text}
+            if rule.get("reasoning"):
+                message["reasoning_content"] = rule["reasoning"]
             if finish == "tool_calls":
                 message["tool_calls"] = [{
                     "id": tool_call_id(rule), "type": "function",
@@ -465,6 +485,8 @@ class Handler(BaseHTTPRequestHandler):
         # streaming signal rather than one burst.
         if chunks is None:
             events = []
+            for ev in reasoning_chunks(rule.get("reasoning") or "", rule.get("chunk"), model_id):
+                events.append(ev)
             for ev in sse_chunks(text, rule.get("chunk")):
                 ev["model"] = model_id
                 events.append(ev)
@@ -539,14 +561,33 @@ class Handler(BaseHTTPRequestHandler):
         self._stream(sse_chunks(text), simulated_usage())
 
 
+class MockHTTPServer(ThreadingMixIn, HTTPServer):
+    """Threaded server that binds without a reverse-DNS lookup.
+
+    Threaded: a slow/stuck streaming response must not block health checks or
+    concurrent requests (goa keep-alives and fires parallel calls).
+
+    `HTTPServer.server_bind` calls `socket.getfqdn(host)` between bind() and
+    listen(). On machines where mDNS resolution of a loopback address stalls,
+    the socket is bound but never listening, so every client connects into the
+    void and the readiness probe times out. Nothing here needs FQDN, so the
+    server name is set literally instead.
+    """
+
+    daemon_threads = True
+
+    def server_bind(self):
+        from socketserver import TCPServer
+
+        TCPServer.server_bind(self)
+        self.server_name = HOST
+        self.server_port = PORT
+
+
 if __name__ == "__main__":
+    httpd = MockHTTPServer((HOST, PORT), Handler)
+    # Printed only once the socket is actually listening, so the line is a
+    # truthful readiness signal for log readers and operators.
     sys.stderr.write("mock-llm listening on http://%s:%d (model=%s filler=%dKB)\n"
                      % (HOST, PORT, MODEL_ID, FILLER_KB))
-    # Threaded: a slow/stuck streaming response must not block health checks
-    # or concurrent requests (goa keep-alives and fires parallel calls).
-    from socketserver import ThreadingMixIn
-
-    class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
-        daemon_threads = True
-
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    httpd.serve_forever()

@@ -289,7 +289,7 @@ func TestClientTokenNonPersistenceAndReconnectRotation(t *testing.T) {
   if (tok && document.documentElement.outerHTML.indexOf(tok) >= 0) rep.leaks.push('dom');
   if (document.querySelector('[data-client-token], [client_token], [client-token]')) rep.leaks.push('dom-attr');
 
-  var allowedLocal = { 'goa.chat.theme': true, 'goa.chat.sidebarCollapsed': true, 'goa.chat.compact': true };
+  var allowedLocal = { 'goa.chat.theme': true, 'goa.chat.sidebarCollapsed': true, 'goa.chat.compact': true, 'goa.chat.showThinking': true };
   for (var j = 0; j < localStorage.length; j++) {
     var lk = localStorage.key(j);
     if (!allowedLocal[lk]) rep.badKeys.push('local:' + lk);

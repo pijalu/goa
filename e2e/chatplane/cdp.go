@@ -7,6 +7,7 @@ package chatplane
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -157,8 +158,27 @@ func (c *cdpClient) close() {
 // without altering any return value or timing.
 const initScript = `(function () {
   if (window.__w5) return;
-  var w = window.__w5 = { fetches: [], wsURLs: [], recv: [], sent: [], snapCount: 0, helloAckCount: 0, csp: [] };
+  var w = window.__w5 = { fetches: [], wsURLs: [], recv: [], sent: [], snapCount: 0, helloAckCount: 0, csp: [], consoleErrors: [], errors: [] };
   function pushCap(arr, item, max) { try { arr.push(item); if (arr.length > max) arr.splice(0, arr.length - max); } catch (e) {} }
+  try {
+    var origConsoleError = console.error;
+    console.error = function () {
+      try {
+        var parts = [];
+        for (var i = 0; i < arguments.length; i++) parts.push(String(arguments[i]));
+        pushCap(w.consoleErrors, parts.join(" ").slice(0, 500), 50);
+      } catch (e) {}
+      return origConsoleError.apply(console, arguments);
+    };
+  } catch (e) {}
+  try {
+    window.addEventListener("error", function (ev) {
+      pushCap(w.errors, String((ev && ev.message) || ev) + " @" + String((ev && ev.filename) || ""), 50);
+    });
+    window.addEventListener("unhandledrejection", function (ev) {
+      pushCap(w.errors, "unhandledrejection: " + String(ev && ev.reason), 50);
+    });
+  } catch (e) {}
   try {
     document.addEventListener("securitypolicyviolation", function (ev) {
       pushCap(w.csp, String(ev && ev.violatedDirective || "") + " " + String(ev && ev.blockedURI || ""), 50);
@@ -950,6 +970,154 @@ func (p *page) typeInto(sel, text string) error {
 	}
 	time.Sleep(40 * time.Millisecond)
 	return nil
+}
+
+// screenshot captures the visible viewport as PNG and writes it to path.
+func (p *page) screenshot(path string) error {
+	raw, err := p.br.client.call("Page.captureScreenshot", map[string]any{
+		"format": "png", "fromSurface": true,
+	}, p.sessID)
+	if err != nil {
+		return fmt.Errorf("Page.captureScreenshot: %w", err)
+	}
+	var res struct {
+		Data string `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil || res.Data == "" {
+		return fmt.Errorf("captureScreenshot decode: %v", err)
+	}
+	png, err := base64.StdEncoding.DecodeString(res.Data)
+	if err != nil {
+		return fmt.Errorf("screenshot base64: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, png, 0o644)
+}
+
+// setViewport resizes the page viewport for responsive-layout assertions.
+func (p *page) setViewport(width, height int, mobile bool) error {
+	_, err := p.br.client.call("Emulation.setDeviceMetricsOverride", map[string]any{
+		"width": width, "height": height, "deviceScaleFactor": 1, "mobile": mobile,
+	}, p.sessID)
+	return err
+}
+
+// emulateColorScheme overrides prefers-color-scheme for the page.
+func (p *page) emulateColorScheme(scheme string) error {
+	_, err := p.br.client.call("Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]any{{"name": "prefers-color-scheme", "value": scheme}},
+	}, p.sessID)
+	return err
+}
+
+// cdpTarget is one entry from Target.getTargets.
+type cdpTarget struct {
+	TargetID string `json:"targetId"`
+	Type     string `json:"type"`
+	URL      string `json:"url"`
+	Title    string `json:"title"`
+}
+
+func (b *browser) targets() ([]cdpTarget, error) {
+	raw, err := b.client.call("Target.getTargets", map[string]any{}, "")
+	if err != nil {
+		return nil, err
+	}
+	var res struct {
+		TargetInfos []cdpTarget `json:"targetInfos"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, err
+	}
+	return res.TargetInfos, nil
+}
+
+// knownTargetIDs snapshots the currently registered page target ids.
+func (b *browser) knownTargetIDs() map[string]bool {
+	out := make(map[string]bool)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id := range b.pages {
+		out[id] = true
+	}
+	return out
+}
+
+// attachPage adopts an already-existing page target (for example a tab opened
+// by a target=_blank link) into the shared page registry.
+func (b *browser) attachPage(targetID string) (*page, error) {
+	raw, err := b.client.call("Target.attachToTarget", map[string]any{
+		"targetId": targetID, "flatten": true,
+	}, "")
+	if err != nil {
+		return nil, fmt.Errorf("Target.attachToTarget(%s): %w", targetID, err)
+	}
+	var att struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(raw, &att); err != nil || att.SessionID == "" {
+		return nil, fmt.Errorf("attach decode: %v", err)
+	}
+	pg := &page{br: b, targetID: targetID, sessID: att.SessionID}
+	b.mu.Lock()
+	b.pages[pg.targetID] = pg
+	b.bySess[pg.sessID] = pg
+	b.mu.Unlock()
+	for _, m := range []string{"Page.enable", "Runtime.enable", "DOM.enable", "Network.enable"} {
+		if _, err := b.client.call(m, map[string]any{}, pg.sessID); err != nil {
+			_ = pg.close()
+			return nil, fmt.Errorf("%s: %w", m, err)
+		}
+	}
+	if _, err := b.client.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": initScript}, pg.sessID); err != nil {
+		_ = pg.close()
+		return nil, err
+	}
+	// A target adopted after its document already parsed never ran the init
+	// script: addScriptToEvaluateOnNewDocument only applies from the next
+	// document onward. Reload once so every assertion made through this handle
+	// (CSP reports, console errors, fetch/WS capture) sees a fully installed
+	// probe, and so it covers the page load itself rather than only later calls.
+	if !pg.evalBool(`!!window.__w5`) {
+		if _, err := b.client.call("Page.reload", map[string]any{"ignoreCache": false}, pg.sessID); err != nil {
+			_ = pg.close()
+			return nil, fmt.Errorf("Page.reload: %w", err)
+		}
+		if err := pg.waitFor("init probe installed after reload", 20*time.Second, `!!window.__w5`); err != nil {
+			_ = pg.close()
+			return nil, err
+		}
+	}
+	return pg, nil
+}
+
+// waitNewPage waits for a page target that did not exist in `before` and whose
+// URL contains urlSubstr, then attaches to it.
+func (b *browser) waitNewPage(urlSubstr string, before map[string]bool, timeout time.Duration) (*page, error) {
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		targets, err := b.targets()
+		if err != nil {
+			lastErr = err
+		} else {
+			for _, t := range targets {
+				if t.Type != "page" || before[t.TargetID] || !strings.Contains(t.URL, urlSubstr) {
+					continue
+				}
+				pg, err := b.attachPage(t.TargetID)
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				return pg, nil
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil, fmt.Errorf("timeout after %s waiting for new tab containing %q (lastErr=%v)", timeout, urlSubstr, lastErr)
 }
 
 func (p *page) setFileInput(sel, filePath string) error {

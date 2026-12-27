@@ -279,6 +279,13 @@ func bigToolBashCommand() string {
 	return `python3 -c "import sys; sys.stdout.write(''.join('L%05d_%s\n' % (i, 'x'*137) for i in range(1500)))"; echo TAIL-MARKER-W5-BIGTOOL`
 }
 
+// reasoningProbeText is a long, non-repeating reasoning stream so the browser
+// can observe the active (streaming) and settled reasoning states. Repeating
+// filler would trip goa's stream-loop detector.
+func reasoningProbeText() string {
+	return "W5-REASON-THINK-MARKER " + nonRepeatingWords(420, 303)
+}
+
 func mockScriptRules() []any {
 	slowA := nonRepeatingWords(1400, 101) + " SLOW-END-SENTINEL\n"
 	slowB := nonRepeatingWords(1000, 202) + " CANCEL-END-SENTINEL\n"
@@ -289,6 +296,17 @@ func mockScriptRules() []any {
 		// Unique post-slow liveness marker first so prior W5-BIGQ prompts in user
 		// history cannot shadow it in mockllm's concatenated-history rule match.
 		map[string]any{"match": "POST-SLOW-LIVE-MARK", "reply": "POST-SLOW-LIVE-OK\n", "chunk": 64},
+		map[string]any{"match": "W5-REASON", "not_match": "W5-ORDER", "reasoning": reasoningProbeText(), "reply": "REASON-REPLY-OK\n", "chunk": 32},
+		map[string]any{
+			"match": "W5-ORDER",
+			"tool": map[string]any{
+				"name": "bash",
+				"id":   "call_w5_order",
+				"args": map[string]any{"command": "echo ORDER-TOOL-OUTPUT-W5"},
+			},
+			"after_tool": "ORDER-ANSWER-OK\n",
+			"chunk":      32,
+		},
 		map[string]any{"match": "FOLLOWUP-MARK", "reply": "FOLLOWUP-REPLY-OK\n", "chunk": 64},
 		map[string]any{"match": "STEER-MARK", "reply": "STEER-REPLY-OK\n", "chunk": 64},
 		map[string]any{"match": "W5-SLOW", "reply": slowA, "chunk": 24},

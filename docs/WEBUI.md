@@ -171,14 +171,14 @@ for the full precedence rules and parity matrix.
 | Path | Purpose |
 |------|---------|
 | `/` | redirect to the current session view |
-| `/s/<id>` | the live page (JS, SSE or plain); honours `?ui=blocks\|chat\|cells` per load |
+| `/s/<id>` | the live page (JS, SSE or plain); honours `?ui=blocks\|chat\|cells` per load; `from=chat` on a `blocks`/`cells` load adds the legacy **Back to Chat** link ([§8.4](#84-chat-controls-reading-order-and-surface-tabs)) |
 | `/s/<id>?mode=plain`, `/s/<id>/page` | no-JS plain page (wins over `?ui=chat`) |
 | `/s/<id>/text` | plain-text mirror of the screen (curl, screen readers) |
 | `/login` | token exchange (token mode only) |
 | `/assets/…` | embedded page assets, immutable cache (`chat.html` is template-only and never served) |
 | `/healthz` | JSON status (session id, attached browsers) |
 | `/ws`, `/events` | live transports (`?plane=blocks\|cells\|chat`; `plane=chat` uses the `chat.*` protocol) |
-| `/chat/…` | Native Chat REST routes (see [§8.8](#88-chat-rest-routes)) |
+| `/chat/…` | Native Chat REST routes (see [§8.9](#89-chat-rest-routes)) |
 
 Multi-project mode (`--server-projects-root`) adds:
 
@@ -506,19 +506,24 @@ and running servers do not switch mid-stream.
 |---|---|---|---|---|
 | Default shell | Terminal TUI | `data-plane="blocks"` HTML blocks + live cell band | `data-plane="cells"` terminal grid | `data-plane="chat"` semantic shell (`chat.html`) |
 | Page URL | — | `/s/<id>` or `?ui=blocks` | `/s/<id>?ui=cells` | `/s/<id>?ui=chat` (or `--server-ui chat`) |
+| Surface navigation | — | `from=chat` adds **← Back to Chat** | `from=chat` adds **← Back to Chat** | Header **Chat / Console / Terminal** tabs: current marked `aria-current="page"`, others open a new tab with `rel="noopener noreferrer"` ([§8.4](#84-chat-controls-reading-order-and-surface-tabs)) |
 | Wire transport | TTY bytes | `/ws` or `/events` `plane=blocks` + `/input` | `/ws` `plane=cells` + `/input` | `/ws?plane=chat` (WS primary) or `/events?plane=chat` (SSE `fetch` stream) + `/chat/*` REST |
 | Envelope protocol | Terminal ANSI/CSI | Frame codec (`BlockOp` frames, `seq` resume) | Frame codec (row patches, `seq` resume) | `v=1` JSON `chat.hello`/`hello_ack`/`snapshot`/`events`/`action`/`ack`/`ctrl`/`session.rotated` (`ops[]`, `seq` on `events`/`snapshot` only) |
 | Prompt input | TUI editor | Terminal editor cells | Terminal grid cells | `<textarea>` composer (Enter send, Shift+Enter newline), attachment chips, context meter |
 | Streaming & Markdown | TUI stream render | Server-rendered blocks | Terminal screen cells | Semantic `ChatItem` stream: DOM-only Markdown (`textContent` fragments), thinking `<details>`, keyed `<li data-item-id>` reconcile |
+| Message timestamps | TUI transcript time | — | — | Semantic `<time class="gchat-msg-time">` in user/assistant headers: local `HH:MM`, UTC ISO `datetime`, full local `title`; first-seen provenance, no placeholder for invalid values |
+| Reading order | Chronological transcript | Chronological blocks | Terminal cells | Response-first within a turn: the assistant response leads, thinking/tool entries follow as `gchat-turn-activity`; canonical `state.items` untouched |
+| Reasoning visibility | `/reasoning` on/off | Terminal text | Terminal cells | **Show reasoning** local toggle (`goa.chat.showThinking`) + item-keyed disclosures (`Thinking…` → `Thinking`); host-side redaction stays authoritative |
 | Code blocks & Copy | TUI rendering | Browser rendering | Terminal text | Language label + Copy + Wrap toggle + collapse on long fences; message Copy button (`navigator.clipboard`) |
 | Tool cards | TUI tool blocks | Blocks | Terminal cells | Collapsible `<details>` cards, inline output preview, paged full output (`/chat/items/<id>/output`), inline approve/deny on pending confirms |
+| Tools palette | `/tools`, `/tools:<name>:on\|off` | Terminal text | Terminal text | Header **Tools** modal over the shared configurable-tool catalog: search, per-row switch, availability/gate/restart reason, read-only locked, cross-tab `tools.changed` convergence |
 | Selectors / prompts / confirms | TUI selectors & prompts | Band overlay in terminal cells | Terminal cells | Native `<dialog>` modals bridged to the session broker; cross-tab `interaction.resolved` once-only; fail-closed on session change |
 | `ask_user_question` | TUI clarify modal | Band overlay | Terminal cells | Clarify `<dialog>` radios + free text + digits `1`–`6` select; drafts in `sessionStorage` for non-sensitive only |
 | Steering & followups | TUI steering queue | Terminal queue | Terminal queue | Steering and followup strips with Send now / Edit / Remove, busy mode selector (`auto`/`steer`/`queue`), `turn.cancel` restore |
 | Slash & `@file` completion | TUI completion | Terminal popup | Terminal popup | Anchored popover using UTF-16 `replace_from`/`replace_to` spans (`/chat/complete`, stale `client_seq` drop, `Ctrl+.` manual trigger) |
 | Image upload | `/image` / paste per TUI | `/upload` to terminal | `/upload` to terminal | Magic-byte-sniffed upload to `/chat/attachments` returning opaque D9 `attachment_id`s; image refs never load external URLs |
 | Sessions | `/new`, `/session` | `/session` in terminal | `/session` in terminal | Sidebar catalog + read-only preview drawer + New Session / Resume with `expected_session_id` guard and `session.rotated` epoch rotation |
-| Themes | TUI palette | Server palette CSS | Server palette CSS | Server theme tokens in `#gchat-theme` (`--gchat-*`) + `dark`/`light`/`system` preference |
+| Themes | TUI palette | Server palette CSS | Server palette CSS | Server palette tokens in `#gchat-theme` (`--gchat-*`) plus a header **Theme** select: Server / System / Light / Dark (`goa.chat.theme`) |
 | Keyboard model | Goa keymap | Terminal key encoder | Terminal key encoder | Dedicated DOM shortcuts (no `Cmd` chords; `Ctrl`/`Alt` chords only — see [HOTKEYS.md](HOTKEYS.md)) |
 | `goa attach` | — | Works (`plane=cells`) | Works (`plane=cells`) | Works unchanged (`plane=cells` via lazy `renderLoop`; `Ctrl+]` detach) |
 
@@ -539,7 +544,82 @@ and running servers do not switch mid-stream.
   ≤ 32 MiB). Forged or unreadable IDs fail validation with
   `invalid_attachment`/`attachment_not_found` and never commit a bubble.
 
-### 8.4 Multi-project supervisor (`--server-projects-root`)
+### 8.4 Chat controls, reading order, and surface tabs
+
+* **Surface tabs.** The chat header exposes a compact **Chat / Console /
+  Terminal** navigation strip (`nav[aria-label="Surfaces"]`). The current surface
+  is marked `aria-current="page"`; the other two are ordinary links that open a
+  new tab (`target="_blank"`, `rel="noopener noreferrer"`) and say so in their
+  accessible name and title (`Console (opens in a new tab)`). Paths come from
+  one helper that URL-encodes the session id and allowlists the plane (`chat`,
+  `blocks`, `cells`) — a URL supplied by a model or tool is never used for
+  surface navigation. The composer's console link and the pager/PTY modal links
+  are built by the same helper, so the paths cannot drift.
+* **`from=chat` and Back to Chat.** Console and Terminal links carry
+  `&from=chat`. Only that marker adds the legacy pages' **← Back to Chat** link
+  (`<a id="chat-return" href="/s/<id>?ui=chat">`, plus
+  `<body data-chat-return="1">`); default `blocks`/`cells` pages keep their
+  existing chrome, and absent or unrecognised `from` values add nothing.
+* **Tabs are navigation, not embedding.** Each tab is its own document on the
+  same live session: no iframe, no second terminal hidden inside chat, and no
+  promise of a second driver slot (the Hub's 8-driver / 16-total caps still
+  apply; an extra tab may be a viewer). Opening a surface does not rotate cache
+  ids, reset the session, or cancel a running turn, and composer drafts stay
+  governed by their per-session storage.
+* **Tools palette.** A **Tools** button in the header (accessible name
+  `Configure tools`, summary `N enabled`) opens a native modal titled **Tools**
+  over the shared configurable-tool catalog — the same list `/tools` and
+  `/config → Tools` read (`tools.ConfigurableTools`), so always-on tools such as
+  `bash` are not listed. Each row shows the humanized label (plus the raw name
+  when it differs), the short description, an enabled switch
+  (`role="switch"`, `aria-checked`), effective availability, and any gate or
+  restart-required reason. The focused `Filter tools` input filters
+  case-insensitively over name and description, with a live `N tools` /
+  `K of N tools` count and a `No tools match` row; filtering never sends an
+  action.
+* **Tool mutation is authoritative.** Flipping a switch sends
+  `tool.set {name, enabled}` and marks only that row `aria-busy` until the next
+  authoritative `tools.changed` — no optimistic success. The server validates
+  the name against the canonical catalog, applies the toggle on `commandLoop`,
+  and republishes the complete catalog, so every tab (and the TUI `/tools` path)
+  converges. Enabled-but-gated tools report the real gate reason. Read-only
+  viewers can open and filter the palette; their switches are `disabled` with
+  the standard read-only reason.
+* **Message timestamps.** User and assistant headers carry a semantic
+  `<time class="gchat-msg-time">` showing local `HH:MM`, a UTC ISO `datetime`,
+  and a full local `title` with seconds. The value is the server's
+  first-observed/created millisecond stamp (`created_at_ms`), captured once for
+  an optimistic bubble and reused across retries and streaming appends — never
+  completion time and never the browser clock. Missing, zero, negative or
+  non-finite values render no `<time>` element at all (no `Invalid Date`,
+  `NaN`, or 1970 fallback). Legacy restored messages have no persisted original
+  timestamp, so theirs is the first-seen approximation. Tool cards and thinking
+  rows carry no timestamp.
+* **Response-first turn presentation.** Within a turn that has an assistant
+  response, the response is the lead card and thinking/tool entries follow
+  beneath it (`gchat-turn-activity`), matching the Open WebUI reading order.
+  The lead is the latest assistant item in the turn with non-whitespace
+  markdown (or the streaming assistant item while it is still empty); earlier
+  assistant segments stay in chronological order in the activity region.
+  Grouping is presentation-only: canonical `state.items`, provider history,
+  pagination and Copy-Markdown content are unchanged, `data-item-id` nodes are
+  reused across deltas, and a late response moves into the lead position at
+  most once per turn. Entries with an empty `turn_id` (legacy data) stay in
+  canonical order, and turns are never merged across user boundaries.
+* **Reasoning visibility.** A **Show reasoning** header checkbox controls only
+  the *local* visibility of `thinking` content the host already sent. It is a
+  display preference (`localStorage` `goa.chat.showThinking`, `"1"`/`"0"`,
+  default shown) and is separate from the **Thinking level** select, which
+  mutates the model setting through `thinking.set`. While reasoning streams, the
+  disclosure is open with summary `Thinking…`; once settled it reads `Thinking`
+  and collapses. Disclosure state is keyed by item id (`data-disclosure-key`),
+  so cards stay independent across prepends, reorders and streaming, and
+  turning Show reasoning off and on restores each card's prior state. Off sets
+  `hidden` on the region (no focusable descendants; no text is deleted from
+  state or Copy) and no empty `<details>` is created when no reasoning was
+  supplied — host-side transparency remains authoritative.
+
+### 8.5 Multi-project supervisor (`--server-projects-root`)
 
 Native Chat works through `goa server --server-projects-root <root>`:
 
@@ -574,15 +654,27 @@ Native Chat works through `goa server --server-projects-root <root>`:
   and skips any child reporting attached clients (`Clients() > 0`), so a tab
   sitting idle on WebSocket/SSE without issuing HTTP requests is **not** killed.
 
-### 8.5 Theming, storage whitelist, and `client_token` hygiene
+### 8.6 Theming, storage whitelist, and `client_token` hygiene
 
 * **Theme:** server palette tokens are rendered inline into
   `<style id="gchat-theme" nonce="…">` and updated via `textContent` (never
   `innerHTML`). Preference is `dark`, `light`, `system`, or server default;
   `Alt+D` toggles explicit `light`/`dark`.
+* **Theme control:** a header **Theme** select (accessible name `Theme`)
+  offers exactly **Server**, **System**, **Light**, **Dark** (values `server`,
+  `system`, `light`, `dark`), persisted to `goa.chat.theme`. *Server* follows the
+  latest Goa palette (`theme.changed`); *System* tracks the OS preference through
+  a single `matchMedia` listener that exists only while selected; *Light* and
+  *Dark* are fixed local overrides that clear the inline server palette style and
+  ignore later server theme events, and returning to *Server* re-applies the
+  latest received palette. The select reflects the effective preference after
+  bootstrap and after external changes, and stays operable in read-only mode and
+  at narrow widths.
 * **Strict browser storage whitelist** (wrapped in `try/catch` fallback for
   blocked storage): only these keys are ever written:
-  * `localStorage`: `goa.chat.theme`, `goa.chat.sidebarCollapsed`, `goa.chat.compact`.
+  * `localStorage`: `goa.chat.theme`, `goa.chat.sidebarCollapsed`, `goa.chat.compact`,
+    `goa.chat.showThinking` (the local **Show reasoning** preference, `"1"`/`"0"`,
+    default `"1"`).
   * `sessionStorage`: `goa.chat.clientId`, `goa.chat.dismissedModals`, and
     `goa.chat.draft.<request_id>` (non-sensitive prompt drafts only, bounded
     to 16 entries × 16 KiB; all `goa.chat.draft.*` keys are cleared on
@@ -600,7 +692,7 @@ Native Chat works through `goa server --server-projects-root <root>`:
   A reconnecting WS tab automatically adopts the fresh token from its new
   `hello_ack`.
 
-### 8.6 Native Chat keyboard shortcuts
+### 8.7 Native Chat keyboard shortcuts
 
 Native Chat implements its own DOM shortcuts and never binds `Cmd`/`metaKey`
 chords, `Ctrl+W/Q/R/L/T`, `F5`, or `Ctrl+Shift+P` (browser-owned chords stay
@@ -620,11 +712,11 @@ with the browser). Full table in [HOTKEYS.md](HOTKEYS.md#native-chat-keys-ui-cha
 | `Ctrl+\` | Page | Toggle sidebar collapsed |
 | `Ctrl+Shift+O` | Page | New session (confirm dialog if busy) |
 | `Alt+C` / `Alt+Shift+C` | Page | Copy last assistant message / last code block |
-| `Alt+D` | Page | Toggle explicit dark / light theme |
+| `Alt+D` | Page | Toggle explicit dark / light theme (same `goa.chat.theme` the Theme select edits) |
 | `Alt+ArrowUp` / `Alt+ArrowDown` | Composer | Recall older / newer prompt history |
 | `1`–`6` | Selector / clarify modal (filter not focused) | Select numbered option (`+`/`-` toolbar accelerators where supported) |
 
-### 8.7 Security, limits, and transport behaviour
+### 8.8 Security, limits, and transport behaviour
 
 * **Strict Origin on WS, SSE, and `/chat/*`:** requests with a mismatched
   `Origin`, `Origin: null`, multiple `Origin` headers, comma-joined origins,
@@ -647,6 +739,17 @@ with the browser). Full table in [HOTKEYS.md](HOTKEYS.md#native-chat-keys-ui-cha
   links reject `javascript:`, `data:`, userinfo (`user:pass@`), and
   protocol-relative `//` URLs; image Markdown renders as a non-loading
   `.gchat-image-ref` text chip, never a remote `<img>`.
+* **DOM safety and CSP regression gates:** static templates and scripts carry no
+  inline event handlers or `style=` attributes, no `innerHTML`/`eval`-like
+  sinks, and every `target="_blank"` link carries both `noopener` and
+  `noreferrer`. A Go test pins the exact CSP header shape, the hardening headers
+  and the nonce agreement on the chat URL and every touched legacy URL. Hostile
+  tool name/description/gate text, invalid timestamps, crafted item and turn
+  ids, and hostile Markdown/thinking render as literal text (no element
+  creation, no script execution, no network request), and the headless e2e
+  suite asserts zero CSP reports, zero console errors and loopback-only traffic
+  while changing theme, filtering and toggling tools, streaming and expanding
+  reasoning, reordering a turn, and opening terminal tabs.
 * **Read-only and Hub caps:**
   * `effectiveReadOnly()` is true when `serverReadOnly` (`--server-read-only` or
     session read-only status), connection `read_only` (`hello_ack`/`connReadOnly`),
@@ -725,7 +828,7 @@ with the browser). Full table in [HOTKEYS.md](HOTKEYS.md#native-chat-keys-ui-cha
     text cap **64 KiB**; `chat.hello`/`chat.action` over HTTP `?s=` must equal
     live session on mutating kinds.
 
-### 8.8 `/chat/*` REST routes
+### 8.9 `/chat/*` REST routes
 
 All routes reject non-`/chat/` paths, `//`, and `.`/`..` segments without
 301/405 redirects (explicit route table). `?s=` routes to the target session
@@ -744,7 +847,7 @@ on multi-project supervisors.
 | `GET /chat/pager/<id>` | No (viewers allowed) | Page cached pager modal text |
 | `GET /chat/metrics` | No (`Authorization` or `goa_auth` cookie required when server auth enabled) | Prometheus text exposition of `goa_webui_chat_*` metrics |
 
-### 8.9 Large tool output paging
+### 8.10 Large tool output paging
 
 Tool `ChatItem`s carry `tool.output` (inline preview), `tool.output_truncated`
 (bool), and `tool.output_total_bytes`. When output is truncated the card shows
@@ -755,7 +858,7 @@ loaded (deduplicated per item ID), then renders the complete output in
 `limit` in `1…262144` — responses carry `next_offset`, `total_bytes`, and
 UTF-8-safe chunk boundaries (never splits a multi-byte rune).
 
-### 8.10 Metrics and operator runbook
+### 8.11 Metrics and operator runbook
 
 `GET /chat/metrics` exposes 14 families under prefix `goa_webui_chat_` in
 Prometheus text format (`Content-Type: text/plain; version=0.0.4`,
@@ -804,7 +907,7 @@ Runbook quick checks:
   fresh `client_token` in `hello_ack`; use the current connection's token in
   `X-Goa-Client-Token`, not a token from a previous connection.
 
-### 8.11 Clean-room provenance (nominative reference notes)
+### 8.12 Clean-room provenance (nominative reference notes)
 
 Native Chat was written from scratch in Go (`internal/webui/chat/`,
 `internal/app/chat_*.go`) and framework-free ES2018 JavaScript
