@@ -1168,3 +1168,26 @@ func checkGapHealResets(t *testing.T, helloAckJSON, snapJSON string) {
 		t.Fatal("healed gap must never reload page")
 	}
 }
+
+func TestReducerTurnFinishedSettlesThinkingStreaming(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	runReducerScripts(t, h, []struct {
+		op     string
+		name   string
+		script string
+	}{{
+		op:   "turn.finished",
+		name: "thinking streaming settles with its turn only",
+		script: `
+			var s = base();
+			s.items.push({ id: "25", kind: "thinking", thinking: "plan", turn_id: "t1", streaming: true, created_at_ms: 250 });
+			s.items.push({ id: "26", kind: "thinking", thinking: "other", turn_id: "t0", streaming: true, created_at_ms: 260 });
+			s.itemsByID = new Map(s.items.map(function (it) { return [String(it.id), it]; }));
+			var r = P.reduceEnvelope(s, evBatch(1, [{ op: "turn.finished", data: { turn_id: "t1", status: "ok" } }]), { nowMs: 10 });
+			if (r.state.itemsByID.get("25").streaming !== false) return "thinking streaming not cleared on turn.finished";
+			if (r.state.itemsByID.get("26").streaming !== true) return "other turn's thinking must remain streaming";
+			return "";
+		`,
+	}})
+}

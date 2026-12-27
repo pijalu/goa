@@ -587,6 +587,27 @@ func (cv *ChatViewport) SetLastCompanionDone() {
 // LastAssistantText returns the most recent assistant message text (/copy).
 func (cv *ChatViewport) LastAssistantText() string { return cv.Conversation.LastAssistantText() }
 
+// SetLastMessageMeta sets or clears (empty value) one metadata flag on the
+// most recent entry matching types. Like UpdateLastMessage it keeps model data
+// and view invalidation in one commandLoop-owned mutation.
+func (cv *ChatViewport) SetLastMessageMeta(types []ConsoleItemType, key, value string) bool {
+	if key == "" {
+		return false
+	}
+	return cv.UpdateLast(types, func(e *MessageEntry) {
+		if value == "" {
+			if e.Data.Meta != nil {
+				delete(e.Data.Meta, key)
+			}
+			return
+		}
+		if e.Data.Meta == nil {
+			e.Data.Meta = make(map[string]string)
+		}
+		e.Data.Meta[key] = value
+	})
+}
+
 // UpdateLastMessage replaces the content of the last message matching msgType.
 // Used for streaming: the single write path updates both Model data and View.
 func (cv *ChatViewport) UpdateLastMessage(text string, msgType ConsoleItemType) {

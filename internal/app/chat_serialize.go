@@ -653,6 +653,7 @@ func (pctx *projectionCtx) itemForEntry(es tui.EntrySnapshot) (chat.ChatItem, bo
 	id := strconv.Itoa(es.Data.ID)
 	it := chat.ChatItem{
 		ID:          id,
+		TurnID:      pctx.turnIDForEntry(es),
 		CreatedAtMS: pctx.createdMS(es.Data.ID),
 	}
 	if crid := es.Data.Meta["goa_client_request_id"]; crid != "" {
@@ -797,6 +798,7 @@ func (pctx *projectionCtx) typedItem(it chat.ChatItem, es tui.EntrySnapshot) (ch
 	case tui.ConsoleThinkingBlock, tui.ConsoleCompanionThinkingBlock:
 		it.Kind = "thinking"
 		it.Thinking = ansi.Strip(es.Data.Text)
+		it.Streaming = pctx.entryStreaming(es)
 		return it, true
 	case tui.ConsoleAgentMessage, tui.ConsoleCompanionMessage:
 		return pctx.agentItem(it, es)

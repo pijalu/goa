@@ -135,8 +135,28 @@ func (t *chatTap) turnIDForMsg(msgID int, currentTurnID string) string {
 	if currentTurnID == "" {
 		return ""
 	}
+	// Only messages created after the last projected baseline belong to the
+	// live turn. Previously restored history has no persisted turn metadata
+	// and must stay ungrouped instead of being absorbed into the next turn.
+	if msgID <= t.projectedMaxMsgID() {
+		return ""
+	}
 	t.itemTurnIDs[msgID] = currentTurnID
 	return currentTurnID
+}
+
+// projectedMaxMsgID is the highest numeric conversation message ID already
+// recorded in the last projection. Conversation IDs are monotonic, so an ID at
+// or below this watermark predates the current turn.
+func (t *chatTap) projectedMaxMsgID() int {
+	maxID := 0
+	for _, raw := range t.prevOrder {
+		id, err := strconv.Atoi(raw)
+		if err == nil && id > maxID {
+			maxID = id
+		}
+	}
+	return maxID
 }
 
 func (t *chatTap) wasToolTruncated(itemID string) bool {

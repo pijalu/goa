@@ -150,6 +150,9 @@ func (a *App) handleThinkingContent(ev *agentic.OutputEvent) {
 	if opened {
 		expanded := a.subs.cfg == nil || !a.subs.cfg.TUI.Transparency.ThinkingCollapsed
 		a.subs.chat.AddThinkingBlock("", expanded)
+		if !a.replayBatch {
+			a.subs.chat.SetLastMessageMeta([]tui.ConsoleItemType{tui.ConsoleThinkingBlock}, "streaming", "true")
+		}
 	}
 	a.subs.chat.UpdateLastMessage(text, tui.ConsoleThinkingBlock)
 	// The status stays on the answer once it has started: a provider that
@@ -170,6 +173,9 @@ func (a *App) handleAssistantContent(ev *agentic.OutputEvent) {
 	text, opened := a.stream.append(tui.ConsoleAssistantMessage, ev.Text)
 	if opened {
 		a.subs.chat.AddAssistantMessage("")
+		if !a.replayBatch {
+			a.subs.chat.SetLastMessageMeta([]tui.ConsoleItemType{tui.ConsoleAssistantMessage}, "streaming", "true")
+		}
 	}
 	a.subs.chat.UpdateLastMessage(text, tui.ConsoleAssistantMessage)
 }
@@ -177,6 +183,11 @@ func (a *App) handleAssistantContent(ev *agentic.OutputEvent) {
 // endCurrentStream ends the streaming segment so the next content event of any
 // kind starts a new block.
 func (a *App) endCurrentStream() {
+	if a.subs != nil && a.subs.chat != nil {
+		for _, kind := range a.stream.kinds() {
+			a.subs.chat.SetLastMessageMeta([]tui.ConsoleItemType{kind}, "streaming", "")
+		}
+	}
 	a.stream.resetSegment()
 }
 
