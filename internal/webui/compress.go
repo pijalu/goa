@@ -78,7 +78,7 @@ func compressibleContentType(ct string) bool {
 // event, so a compressor in front of it would undo the flushes the fallback
 // transport depends on.
 func skipCompression(r *http.Request) bool {
-	if r.URL.Path == "/events" {
+	if r.URL.Path == "/events" || strings.HasPrefix(r.URL.Path, "/chat/") {
 		return true
 	}
 	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")

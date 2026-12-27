@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"sort"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -269,6 +271,72 @@ func MapError(err error) AckData {
 }
 
 func jsonRawObjectEmpty() json.RawMessage { return json.RawMessage("{}") }
+
+type jsonErrorBody struct {
+	Code         string `json:"code"`
+	Message      string `json:"message"`
+	RetryAfterMS int    `json:"retry_after_ms,omitempty"`
+}
+
+// writeJSONError writes the canonical REST error envelope
+// {"error":{"code":...,"message":...[, "retry_after_ms":N]}} with exact JSON
+// content/cache/nosniff headers and RFC 9110 delta-seconds Retry-After on 429.
+// Never uses http.Error.
+func writeJSONError(w http.ResponseWriter, status int, code, msg string, retryAfterMS ...int) {
+	if msg == "" {
+		msg = DefaultErrorMessage(code)
+	}
+	ms := 0
+	if len(retryAfterMS) > 0 && retryAfterMS[0] > 0 {
+		ms = retryAfterMS[0]
+	}
+	body := jsonErrorBody{Code: code, Message: cleanMessage(msg)}
+	if ms > 0 {
+		body.RetryAfterMS = ms
+	}
+	if status == http.StatusTooManyRequests {
+		if ms > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(maxIntVal(1, (ms+999)/1000)))
+		} else if w.Header().Get("Retry-After") == "" {
+			w.Header().Set("Retry-After", "1")
+		}
+	}
+	raw, err := json.Marshal(struct {
+		Error jsonErrorBody `json:"error"`
+	}{Error: body})
+	if err != nil {
+		raw = []byte(`{"error":{"code":"internal_error","message":"internal error"}}`)
+		status = http.StatusInternalServerError
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+// writeJSON writes a successful structured JSON DTO with no-store and nosniff.
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+func maxIntVal(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
 
 func failureAck(code, msg string, retryMS int, extra map[string]any) AckData {
 	if !IsServerErrorCode(code) {

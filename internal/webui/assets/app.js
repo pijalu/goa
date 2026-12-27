@@ -12,8 +12,8 @@
 //   blocks the conversation as semantic blocks rendered into HTML flow
 //          content (#blocks) — native reflow, native history — while the
 //          bottom chrome band (editor + status) stays cell-rendered in
-//          #grid. An input-capturing overlay flips the page to full-cell
-//          rendering until it closes. PLANE === "blocks".
+//          #grid. An input-capturing overlay renders inside a band window
+//          (overlay-mode cell band) until it closes. PLANE === "blocks".
 
 (function () {
   "use strict";
@@ -877,11 +877,11 @@
 
               function wsURL() {
                 var proto = location.protocol === "https:" ? "wss:" : "ws:";
-                return proto + "//" + location.host + "/ws?s=" + encodeURIComponent(SESSION);
+                return proto + "//" + location.host + "/ws?s=" + encodeURIComponent(SESSION) + "&plane=" + encodeURIComponent(PLANE);
               }
 
               function eventsURL(since) {
-                var url = "/events?s=" + encodeURIComponent(SESSION);
+                var url = "/events?s=" + encodeURIComponent(SESSION) + "&plane=" + encodeURIComponent(PLANE);
                 // A resume carries the revision the page holds; a first connection has
                 // nothing to resume from and says so by omitting it.
                 if (since) url += "&since=" + encodeURIComponent(since);

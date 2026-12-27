@@ -270,6 +270,16 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown session", http.StatusNotFound)
 		return
 	}
+	plane := ParsePlane(r.URL.Query().Get("plane"), s.opts.Plane)
+	if plane == PlaneChat {
+		if s.opts.Chat == nil {
+			writeChatJSONNotFound(w, "chat plane not enabled")
+			return
+		}
+		s.opts.Chat.ServeSSE(w, r)
+		return
+	}
+	s.ensureLegacyRender(plane)
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -292,10 +302,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	readOnly := s.opts.ReadOnly
 	client := newSSEClient(streamWriter{w: w, f: flusher}, readOnly)
-	// The SSE stream is the no-WebSocket browser fallback: it always serves
-	// the server's default plane, the same one the page that opened it
-	// rendered with.
-	plane := s.opts.Plane
+	// The SSE stream honors ?plane= like /ws so a page opened with ?ui= keeps
+	// its plane; requests without ?plane= use s.opts.Plane (unchanged).
 	detach, mode := s.hub.Attach(client, plane)
 	// Detach first (it stops new frames), then Close (it joins the writer) —
 	// LIFO order, which is what keeps the last write inside the handler.

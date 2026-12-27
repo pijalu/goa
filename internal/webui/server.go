@@ -6,11 +6,13 @@ package webui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -101,6 +103,21 @@ type ServerOptions struct {
 	Ready <-chan struct{}
 	// Logger receives lifecycle messages; nil uses the standard logger.
 	Logger *log.Logger
+	// DefaultUI selects the default page surface ("blocks" | "chat" | "cells").
+	// Empty derives from Plane. ?ui= overrides per page; ?mode=plain, /page and
+	// /text always win.
+	DefaultUI string
+	// Chat is the native chat backend (nil = chat disabled: chat routes answer
+	// JSON 404 and chat page requests fall back to the console shell).
+	Chat ChatSurface
+	// ChatHub, when non-nil, is the pre-created Hub shared with a
+	// ChatHubBridge constructed before NewServer (so chat and console planes
+	// share driver/viewer caps). Nil allocates a fresh Hub.
+	ChatHub *Hub
+	// EnsureRenderLoop, when non-nil, lazily starts the legacy terminal render
+	// loop before serving PlaneCells/PlaneBlocks console traffic (chat-default
+	// servers never start it for chat clients). Nil is a no-op.
+	EnsureRenderLoop func()
 }
 
 // Server wires the virtual terminal, the hub and the HTTP routes together.
@@ -109,11 +126,12 @@ type ServerOptions struct {
 //	                                       │
 //	                              CellGrid (tui.TermEmulator)
 type Server struct {
-	opts ServerOptions
-	term *VirtualTerminal
-	hub  *Hub
-	page *HTMLPage
-	mux  *http.ServeMux
+	opts     ServerOptions
+	term     *VirtualTerminal
+	hub      *Hub
+	page     *HTMLPage
+	chatPage *ChatHTMLPage
+	mux      *http.ServeMux
 	// guard is the shared hardening chain (security headers, body limit,
 	// origin guard, auth gate) — the identical implementation every goa HTTP
 	// surface composes.
@@ -167,11 +185,16 @@ func NewServer(term *VirtualTerminal, cols, rows int, opts ServerOptions) *Serve
 	if logger == nil {
 		logger = log.Default()
 	}
+	hub := opts.ChatHub
+	if hub == nil {
+		hub = NewHub(opts.MaxClients)
+	}
 	s := &Server{
 		opts:        opts,
 		term:        term,
-		hub:         NewHub(opts.MaxClients),
+		hub:         hub,
 		page:        NewHTMLPage(),
+		chatPage:    NewChatHTMLPage(),
 		guard:       guard,
 		log:         logger,
 		keepalive:   opts.Keepalive,
@@ -254,6 +277,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /upload", s.handleUpload)
 	mux.HandleFunc("GET /assets/{name}", s.handleAsset)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.Handle("/chat/", http.HandlerFunc(s.handleChatHTTP))
 	// The login form exists only when there is a token to exchange; Basic auth
 	// is negotiated by the browser itself, so it has no page.
 	if s.guard.LoginPath() != "" {
@@ -333,7 +357,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	if err := s.http.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
-	s.hub.Close()
+	s.closeChatAndHub()
 	return nil
 }
 
@@ -352,16 +376,32 @@ func (s *Server) Addr() string { return s.boundAddr() }
 
 // Close stops the server and detaches every client.
 func (s *Server) Close() error {
-	s.hub.Close()
+	s.closeChatAndHub()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	return s.http.Shutdown(ctx)
 }
 
+// closeChatAndHub closes a chat backend (if it exposes Close(string)) before
+// Hub.Close() so chat clients receive chat.bye rather than generic Hub controls.
+// chat.Server.Close is CAS-idempotent, so repeated calls are harmless.
+func (s *Server) closeChatAndHub() {
+	if closer, ok := s.opts.Chat.(interface{ Close(string) }); ok {
+		closer.Close("session ended")
+	}
+	s.hub.Close()
+}
+
 // handleRoot is the required 302: the bare host always lands on the current
 // session view.
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/s/"+s.opts.SessionID(), http.StatusFound)
+	target := "/s/" + s.opts.SessionID()
+	if ui := r.URL.Query().Get("ui"); ui != "" {
+		q := url.Values{}
+		q.Set("ui", ui)
+		target += "?" + q.Encode()
+	}
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 // handleSession serves the session view (/s/<id>) and its plain-text mirror
@@ -392,10 +432,55 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		s.handlePlainPage(w, r, id)
 		return
 	}
+	s.renderSessionUI(w, r, id, ResolveUI(r.URL.Query(), s.opts.DefaultUI, s.opts.Plane))
+}
+
+func (s *Server) renderSessionUI(w http.ResponseWriter, r *http.Request, id, ui string) {
+	if ui == "chat" && s.opts.Chat != nil {
+		if s.chatPage == nil {
+			s.chatPage = NewChatHTMLPage()
+		}
+		if err := s.chatPage.Render(w, s.chatPageData(id, r)); err != nil {
+			s.log.Printf("webui: render chat page: %v", err)
+		}
+		return
+	}
+	data := s.pageData(id, r)
+	if ui == "blocks" || ui == "cells" {
+		data.Plane = ui
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := s.page.Render(w, s.pageData(id, r)); err != nil {
+	if err := s.page.Render(w, data); err != nil {
 		s.log.Printf("webui: render page: %v", err)
+	}
+}
+
+// chatPageData builds the native chat shell payload with server theme tokens.
+func (s *Server) chatPageData(id string, r *http.Request) ChatPageData {
+	th := tui.TheTheme
+	defaultUI := s.opts.DefaultUI
+	if defaultUI == "" {
+		defaultUI = s.opts.Plane.String()
+	}
+	assetV := ""
+	if s.chatPage != nil {
+		assetV = s.chatPage.AssetV()
+	}
+	return ChatPageData{
+		SessionID:      id,
+		Theme:          ThemeName(th),
+		ThemeCSS:       ChatThemeCSS(th),
+		DefaultUI:      defaultUI,
+		ServerReadOnly: s.opts.ReadOnly,
+		ChatAssetV:     assetV,
+		Nonce:          nonceOf(r),
+	}
+}
+
+func (s *Server) ensureLegacyRender(plane Plane) {
+	if plane != PlaneChat && s.opts.EnsureRenderLoop != nil {
+		s.opts.EnsureRenderLoop()
 	}
 }
 
@@ -448,20 +533,42 @@ func (s *Server) handleText(w http.ResponseWriter, r *http.Request, id string) {
 // handleHealth answers /healthz with a tiny JSON status document.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	fmt.Fprintf(w, `{"ok":true,"session":%q,"clients":%d}`+"\n",
-		s.opts.SessionID(), s.hub.Clients())
+	if s.opts.Chat == nil {
+		fmt.Fprintf(w, `{"ok":true,"session":%q,"clients":%d}`+"\n",
+			s.opts.SessionID(), s.hub.Clients())
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":           true,
+		"session":      s.opts.SessionID(),
+		"clients":      s.hub.Clients(),
+		"chat_clients": s.opts.Chat.Clients(),
+	})
 }
 
 // handleAsset serves the embedded client assets (immutable).
 func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
-	data, ctype, ok := s.page.Asset(r.PathValue("name"))
+	name := r.PathValue("name")
+	data, ctype, ok := s.page.Asset(name)
+	if !ok && s.chatPage != nil {
+		data, ctype, ok = s.chatPage.Asset(name)
+	}
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(data)
+}
+
+func (s *Server) handleChatHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Chat == nil {
+		writeChatJSONNotFound(w, "chat not enabled")
+		return
+	}
+	s.opts.Chat.ServeHTTP(w, r)
 }
 
 // handleWS upgrades the connection and attaches it as a viewer. The first
@@ -480,6 +587,15 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plane := ParsePlane(r.URL.Query().Get("plane"), s.opts.Plane)
+	if plane == PlaneChat {
+		if s.opts.Chat == nil {
+			writeChatJSONNotFound(w, "chat plane not enabled")
+			return
+		}
+		s.opts.Chat.ServeWS(w, r)
+		return
+	}
+	s.ensureLegacyRender(plane)
 	conn, err := s.upgr.Upgrade(w, r, nil)
 	if err != nil {
 		return // Upgrade already wrote the error

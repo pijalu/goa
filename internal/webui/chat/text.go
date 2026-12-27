@@ -1,6 +1,8 @@
 package chat
 
 import (
+	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -45,3 +47,76 @@ func utf16LenString(s string) int {
 
 // utf16Len is an alias of utf16LenString used by op builders.
 func utf16Len(s string) int { return utf16LenString(s) }
+
+// cleanPlainText strips ANSI escape sequences and control runes and truncates
+// to maxRunes runes (when maxRunes > 0) for safe plain-text notice/bye payloads.
+func cleanPlainText(s string, maxRunes int) string {
+	s = stripANSISequences(s)
+	out := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	out = strings.TrimSpace(out)
+	if maxRunes > 0 {
+		r := []rune(out)
+		if len(r) > maxRunes {
+			out = string(r[:maxRunes])
+		}
+	}
+	return out
+}
+
+func stripANSISequences(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] != 0x1b {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		i = skipEscapeSequence(s, i)
+	}
+	return b.String()
+}
+
+func skipEscapeSequence(s string, i int) int {
+	if i+1 >= len(s) {
+		return len(s)
+	}
+	next := s[i+1]
+	switch next {
+	case '[':
+		return skipCSISequence(s, i+2)
+	case ']':
+		return skipOSCEscapeSequence(s, i+2)
+	default:
+		return i + 2
+	}
+}
+
+func skipCSISequence(s string, j int) int {
+	for j < len(s) {
+		c := s[j]
+		j++
+		if c >= 0x40 && c <= 0x7e {
+			break
+		}
+	}
+	return j
+}
+
+func skipOSCEscapeSequence(s string, j int) int {
+	for j < len(s) {
+		if s[j] == 0x07 {
+			return j + 1
+		}
+		if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
+			return j + 2
+		}
+		j++
+	}
+	return len(s)
+}
