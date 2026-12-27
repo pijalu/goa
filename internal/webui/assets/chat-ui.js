@@ -36,6 +36,7 @@
   var stickMode = true;
   var unreadCount = 0;
   var prevItemKeys = Object.create(null);
+  var disclosureState = Object.create(null);
 
   var activeMenu = null;
   var activeMenuTrigger = null;
@@ -3177,9 +3178,183 @@
     return apiUrl("/chat/items/" + encodeURIComponent(String(itemID)) + "/output?offset=" + off + "&limit=" + lim);
   }
 
+  // ---------------------------------------------------------------------
+  // Reasoning visibility, keyed disclosures, and focus preservation.
+  // ---------------------------------------------------------------------
+
+  function getShowThinking() {
+    var raw = G.storage && G.storage.getLocal ? G.storage.getLocal("goa.chat.showThinking") : null;
+    if (raw === null || raw === undefined || raw === "") return true;
+    return String(raw) !== "0";
+  }
+
+  function applyShowThinkingVisibility() {
+    var d = doc();
+    var ol = d && d.getElementById ? d.getElementById("gchat-stream") : null;
+    if (!ol || !ol.querySelectorAll) return;
+    var on = getShowThinking();
+    if (!on) {
+      var active = d.activeElement;
+      if (active && ol.contains(active) && active.closest && active.closest("details.gchat-thinking")) {
+        if (typeof active.blur === "function") active.blur();
+      }
+    }
+    var list = ol.querySelectorAll("details.gchat-thinking");
+    for (var i = 0; i < list.length; i++) list[i].hidden = !on;
+  }
+
+  function setShowThinking(on) {
+    var v = !!on;
+    if (G.storage && G.storage.setLocal) G.storage.setLocal("goa.chat.showThinking", v ? "1" : "0");
+    applyShowThinkingVisibility();
+    return v;
+  }
+
+  function disclosureOpenFor(key, streaming, defaultOpen) {
+    var st = key ? disclosureState[key] : null;
+    if (!st) return defaultOpen;
+    if (st.streaming === true && !streaming) return false;
+    return !!st.open;
+  }
+
+  function renderThinkingRegion(container, item, role) {
+    if (!container || !item) return null;
+    var roleName = role === "activity" ? "activity" : "reasoning";
+    var text = roleName === "activity"
+      ? (typeof item.thinking === "string" && item.thinking ? item.thinking : (typeof item.markdown === "string" ? item.markdown : ""))
+      : (typeof item.thinking === "string" ? item.thinking : "");
+    if (text.trim() === "") return null;
+    var streaming = item.streaming === true;
+    var id = item.id !== undefined && item.id !== null ? String(item.id) : "";
+    var key = id ? id + ":" + roleName : "";
+    var dth = el("details", "gchat-thinking gchat-reasoning " +
+      (streaming ? "gchat-reasoning-active" : "gchat-reasoning-settled"));
+    if (key) dth.setAttribute("data-disclosure-key", key);
+    dth.setAttribute("data-streaming", streaming ? "1" : "0");
+    dth.open = disclosureOpenFor(key, streaming, streaming);
+    dth.appendChild(el("summary", "gchat-thinking-toggle", streaming ? "Thinking…" : "Thinking"));
+    if (roleName === "activity") {
+      var preTh = el("pre", "gchat-pre");
+      preTh.textContent = text;
+      dth.appendChild(preTh);
+    } else {
+      var thBody = el("div", "gchat-md");
+      if (G.md) thBody.appendChild(G.md.renderMarkdown(text, doc()));
+      else thBody.textContent = text;
+      dth.appendChild(thBody);
+    }
+    dth.hidden = !getShowThinking();
+    if (key) disclosureState[key] = { open: !!dth.open, streaming: streaming };
+    container.appendChild(dth);
+    return dth;
+  }
+
+  function captureDisclosures(root) {
+    if (!root || !root.querySelectorAll) return;
+    var list = root.querySelectorAll("details");
+    for (var i = 0; i < list.length; i++) {
+      var key = list[i].getAttribute("data-disclosure-key");
+      if (!key) continue;
+      var st = disclosureState[key];
+      if (!st) {
+        st = disclosureState[key] = {
+          open: !!list[i].open,
+          streaming: list[i].getAttribute("data-streaming") === "1"
+        };
+      } else {
+        st.open = !!list[i].open;
+      }
+    }
+  }
+
+  function pruneDisclosures(items) {
+    var live = Object.create(null);
+    if (Array.isArray(items)) {
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        if (it && it.id !== undefined && it.id !== null) live[String(it.id)] = true;
+      }
+    }
+    var keys = Object.keys(disclosureState);
+    for (var j = 0; j < keys.length; j++) {
+      var k = keys[j];
+      var cut = k.indexOf(":");
+      var id = cut > 0 ? k.slice(0, cut) : "";
+      if (!id || !live[id]) delete disclosureState[k];
+    }
+  }
+
+  function focusIdentity(node) {
+    if (!node || typeof node !== "object") return null;
+    var tag = String(node.tagName || "").toUpperCase();
+    if (tag === "SUMMARY") {
+      var det = node.closest ? node.closest("details") : null;
+      var dkey = det ? det.getAttribute("data-disclosure-key") : null;
+      if (dkey) return { kind: "summary", key: dkey };
+    }
+    var fk = node.getAttribute ? node.getAttribute("data-focus-key") : null;
+    if (fk) return { kind: "attr", key: fk };
+    var id = node.getAttribute ? node.getAttribute("id") : null;
+    if (id) return { kind: "id", id: id };
+    if (tag === "BUTTON") return { kind: "button", text: node.textContent || "" };
+    return null;
+  }
+
+  function captureFocusWithin(root) {
+    var d = doc();
+    var active = d && d.activeElement;
+    if (!root || !active || !root.contains || !root.contains(active)) return null;
+    return focusIdentity(active);
+  }
+
+  function findFocusTarget(root, desc) {
+    if (!root || !desc || !root.querySelectorAll) return null;
+    var list, i;
+    if (desc.kind === "summary") {
+      list = root.querySelectorAll("details");
+      for (i = 0; i < list.length; i++) {
+        if (list[i].getAttribute("data-disclosure-key") === desc.key) return list[i].querySelector("summary");
+      }
+      return null;
+    }
+    if (desc.kind === "attr") {
+      list = root.querySelectorAll("[data-focus-key]");
+      for (i = 0; i < list.length; i++) {
+        if (list[i].getAttribute("data-focus-key") === desc.key) return list[i];
+      }
+      return null;
+    }
+    if (desc.kind === "id") {
+      list = root.querySelectorAll("[id]");
+      for (i = 0; i < list.length; i++) {
+        if (list[i].getAttribute("id") === desc.id) return list[i];
+      }
+      return null;
+    }
+    if (desc.kind === "button") {
+      list = root.querySelectorAll("button");
+      for (i = 0; i < list.length; i++) {
+        if ((list[i].textContent || "") === desc.text) return list[i];
+      }
+    }
+    return null;
+  }
+
+  function restoreFocusWithin(root, desc) {
+    var target = findFocusTarget(root, desc);
+    if (!target) return;
+    if (target.closest && target.closest("[hidden]")) return;
+    if (typeof target.focus === "function") target.focus();
+  }
+
   function fillToolItemContent(li, item, tool) {
     var details = el("details", "gchat-tool");
-    details.open = true;
+    var toolKey = item && item.id !== undefined && item.id !== null ? String(item.id) + ":tool" : "";
+    if (toolKey) details.setAttribute("data-disclosure-key", toolKey);
+    details.setAttribute("data-streaming", "0");
+    var toolState = toolKey ? disclosureState[toolKey] : null;
+    details.open = toolState ? !!toolState.open : true;
+    if (toolKey) disclosureState[toolKey] = { open: !!details.open, streaming: false };
     var summary = el("summary", "gchat-tool-summary");
     summary.appendChild(el("span", "gchat-tool-name", cleanPlain(tool.name || "tool", 120)));
     var stStr = String(tool.status || "pending");
@@ -3282,29 +3457,14 @@
     var kind = item.kind || "system";
     switch (kind) {
       case "assistant": {
-        if (item.thinking) {
-          var dth = el("details", "gchat-thinking");
-          dth.open = !!item.streaming;
-          dth.appendChild(el("summary", "gchat-thinking-toggle", "Thinking"));
-          var thBody = el("div", "gchat-md");
-          if (G.md) thBody.appendChild(G.md.renderMarkdown(item.thinking, doc()));
-          else thBody.textContent = item.thinking;
-          dth.appendChild(thBody);
-          container.appendChild(dth);
-        }
+        renderThinkingRegion(container, item, "reasoning");
         var aState = assistantContentState(item, st);
         if (aState === "content") addMarkdownInto(container, item.markdown || "");
         else if (aState === "streaming" || aState === "empty") appendAssistantPlaceholder(container, aState, item, st);
         break;
       }
       case "thinking": {
-        var dth2 = el("details", "gchat-thinking");
-        dth2.open = true;
-        dth2.appendChild(el("summary", "gchat-thinking-toggle", item.streaming ? "Thinking…" : "Thinking"));
-        var preTh = el("pre", "gchat-pre");
-        preTh.textContent = item.thinking || item.markdown || "";
-        dth2.appendChild(preTh);
-        container.appendChild(dth2);
+        renderThinkingRegion(container, item, "activity");
         break;
       }
       case "tool":
@@ -3444,21 +3604,6 @@
     fillItemBody(li, item, getState());
   }
 
-  function collectDetailsOpen(rootNode) {
-    var arr = [];
-    var list = [];
-    collectByTag(rootNode, "details", list);
-    for (var i = 0; i < list.length; i++) arr.push(!!list[i].open);
-    return arr;
-  }
-
-  function restoreDetailsOpen(rootNode, flags) {
-    if (!flags || !flags.length) return;
-    var list = [];
-    collectByTag(rootNode, "details", list);
-    for (var i = 0; i < list.length && i < flags.length; i++) list[i].open = flags[i];
-  }
-
   function classForKind(item) {
     var k = safeKindClass(item.kind);
     var cls = "gchat-msg";
@@ -3564,14 +3709,15 @@
         }
         li.__gchatSig = sig;
       } else if (li.__gchatSig !== sig) {
-        var openFlags = collectDetailsOpen(li);
+        captureDisclosures(li);
+        var focusDesc = captureFocusWithin(li);
         if (d.opt) {
           fillOptimisticContent(li, d.obj);
         } else {
           renderItemInto(li, d.obj);
           li.setAttribute("class", classForKind(d.obj));
         }
-        restoreDetailsOpen(li, openFlags);
+        restoreFocusWithin(li, focusDesc);
         li.__gchatSig = sig;
       } else if (!d.opt) {
         li.setAttribute("class", classForKind(d.obj));
@@ -3597,6 +3743,7 @@
     }
 
     prevItemKeys = currentKeys;
+    pruneDisclosures(items);
     var scroller = doc().getElementById("gchat-scroll");
     var noStick = !!(opts && opts.noStick);
     var jump = doc().getElementById("gchat-jump-latest");
@@ -4277,6 +4424,9 @@
     formatMessageTime: formatMessageTime,
     appendMessageTime: appendMessageTime,
     assistantContentState: assistantContentState,
+    getShowThinking: getShowThinking,
+    setShowThinking: setShowThinking,
+    renderThinkingRegion: renderThinkingRegion,
     stickToBottom: stickToBottom,
     distanceFromBottom: distanceFromBottom,
     isStickToBottom: function () { return stickMode; },

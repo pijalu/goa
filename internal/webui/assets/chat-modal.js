@@ -7,7 +7,8 @@
   var LOCAL_KEYS = {
     "goa.chat.theme": true,
     "goa.chat.sidebarCollapsed": true,
-    "goa.chat.compact": true
+    "goa.chat.compact": true,
+    "goa.chat.showThinking": true
   };
   var SESSION_EXACT = {
     "goa.chat.clientId": true,

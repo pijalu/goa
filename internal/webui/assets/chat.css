@@ -768,6 +768,44 @@ samp {
   color: var(--gchat-fg-muted);
 }
 
+/* Reasoning disclosures (active while streaming, settled after) */
+.gchat-reasoning {
+  margin: 4px 0 6px;
+  border: 1px solid var(--gchat-border);
+  border-radius: var(--gchat-radius);
+  background: var(--gchat-tool-bg);
+  padding: 0;
+}
+
+.gchat-reasoning > summary {
+  cursor: pointer;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--gchat-fg-muted);
+  user-select: none;
+}
+
+.gchat-reasoning[hidden] {
+  display: none;
+}
+
+.gchat-reasoning-body,
+.gchat-reasoning .gchat-md,
+.gchat-reasoning .gchat-pre {
+  padding: 0 10px 8px;
+  font-size: 13px;
+  color: var(--gchat-fg-muted);
+}
+
+.gchat-reasoning-active > summary {
+  color: var(--gchat-accent);
+  font-style: italic;
+}
+
+.gchat-reasoning-settled > summary {
+  opacity: 0.85;
+}
+
 /* Tool cards, goals, orchestration */
 .gchat-tool,
 .gchat-goal-card,
