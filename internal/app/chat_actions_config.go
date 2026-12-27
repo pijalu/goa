@@ -147,18 +147,21 @@ func thinkingLevelForApp(subs *subsystems) string {
 }
 
 func (ca *chatActions) emitModelChangedOnLoop(mv chat.ModelView) {
+	var subs *subsystems
+	if ca.app != nil {
+		subs = ca.app.subs
+	}
+	avail := availableModelsForApp(subs)
 	if ca.tap != nil {
 		ca.tap.lastModel = mv
+		ca.tap.lastAvailableModels = avail
 	}
 	if ca.proj == nil {
 		return
 	}
 	ca.proj.Emit([]chat.Op{{
-		Op: chat.OpModelChanged,
-		Data: mustRawJSON(map[string]any{
-			"model":           mv,
-			"thinking_levels": thinkingLevelsStrings(),
-		}),
+		Op:   chat.OpModelChanged,
+		Data: mustRawJSON(modelChangedOpData(mv, avail)),
 	}})
 }
 

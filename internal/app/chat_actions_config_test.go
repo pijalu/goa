@@ -140,6 +140,11 @@ func TestSelectModelGuardsAndSwitch(t *testing.T) {
 		require.Equal(t, "m2", app.subs.liveConfig().ActiveModel)
 		require.Equal(t, "p1", app.subs.liveConfig().ActiveProvider)
 		require.Greater(t, rt.proj.CutSeq(), seqBefore, "model.changed emitted")
+		snap := rt.proj.Snapshot()
+		require.Equal(t, "m2", snap.Model.Model)
+		require.Len(t, snap.AvailableModels, 2, "model.changed must carry the configured catalogue")
+		require.Equal(t, "m1", snap.AvailableModels[0].Model)
+		require.Equal(t, "m2", snap.AvailableModels[1].Model)
 	})
 }
 

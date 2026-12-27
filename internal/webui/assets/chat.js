@@ -782,6 +782,7 @@
       case "model.changed": {
         if (d.model !== undefined) draft.model = d.model;
         if (Array.isArray(d.thinking_levels)) draft.thinkingLevels = d.thinking_levels.slice();
+        if (Array.isArray(d.available_models)) draft.availableModels = d.available_models.slice();
         return true;
       }
 

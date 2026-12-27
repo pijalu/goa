@@ -313,12 +313,15 @@ func TestReducer25OpsTable(t *testing.T) {
 		},
 		{
 			op:   "model.changed",
-			name: "13 model.changed sets model and thinking levels",
+			name: "13 model.changed sets model, thinking levels and available models",
 			script: `
 				var s = base();
-				var r = P.reduceEnvelope(s, evBatch(1, [{ op: "model.changed", data: { model: { provider: "anthropic", id: "claude-x" }, thinking_levels: ["low", "medium", "high"] } }]), { nowMs: 15 });
+				var r = P.reduceEnvelope(s, evBatch(1, [{ op: "model.changed", data: { model: { provider: "anthropic", id: "claude-x" }, thinking_levels: ["low", "medium", "high"], available_models: [{ provider: "anthropic", model: "claude-x", label: "Claude X" }, { provider: "anthropic", model: "claude-y", label: "Claude Y" }] } }]), { nowMs: 15 });
 				if (!r.state.model || r.state.model.id !== "claude-x") return "model not updated";
 				if (r.state.thinkingLevels.length !== 3) return "thinkingLevels not updated";
+				if (!r.state.availableModels || r.state.availableModels.length !== 2 || r.state.availableModels[1].model !== "claude-y") return "availableModels not replaced";
+				var r2 = P.reduceEnvelope(r.state, evBatch(2, [{ op: "model.changed", data: { model: { provider: "anthropic", id: "claude-y" } } }]), { nowMs: 16 });
+				if (r2.state.availableModels.length !== 2) return "absent available_models must preserve the list";
 				return "";
 			`,
 		},

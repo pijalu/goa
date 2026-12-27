@@ -223,7 +223,13 @@
 
   function setSelectOptions(sel, values, current, labelsFn) {
     if (!sel) return;
-    var sig = JSON.stringify(values) + "|" + (labelsFn ? labelsFn.length : 0);
+    // Signature covers values AND rendered labels so a catalogue label rename
+    // re-renders the options, not just a membership change.
+    var sigParts = [];
+    for (var s = 0; s < values.length; s++) {
+      sigParts.push(String(values[s]) + "\u0000" + (labelsFn ? String(labelsFn(values[s], s)) : String(values[s])));
+    }
+    var sig = sigParts.join("\u0001");
     var curVal = sel.value;
     if (sel.__gchatOptSig !== sig) {
       sel.__gchatOptSig = sig;

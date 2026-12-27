@@ -59,21 +59,22 @@ type chatTap struct {
 	toolFullOutputs     map[string]string
 	toolLatched         map[string]bool
 
-	activeTurnID       string
-	turnCounter        int
-	turnBusy           bool
-	lastTurnCancelled  bool
-	lastSessionID      string
-	expectedRotateHint string
-	lastStatus         chat.StatusView
-	lastSteerSig       string
-	lastModel          chat.ModelView
-	lastMode           string
-	lastAutonomy       string
-	lastTools          []chat.ToolOption
-	activeGoal         *chat.GoalCard
-	lastGen            int
-	fallbackTotal      int
+	activeTurnID        string
+	turnCounter         int
+	turnBusy            bool
+	lastTurnCancelled   bool
+	lastSessionID       string
+	expectedRotateHint  string
+	lastStatus          chat.StatusView
+	lastSteerSig        string
+	lastModel           chat.ModelView
+	lastAvailableModels []chat.ModelOption
+	lastMode            string
+	lastAutonomy        string
+	lastTools           []chat.ToolOption
+	activeGoal          *chat.GoalCard
+	lastGen             int
+	fallbackTotal       int
 
 	tickerStop chan struct{}
 	tickerDone chan struct{}
@@ -237,10 +238,9 @@ func (t *chatTap) seedNonItemMirrorsOnLoop(_ []chat.ChatItem) {
 	mv := modelViewForApp(subs)
 	modeW, autoW := modeAndAutonomyForApp(subs)
 
+	avail := availableModelsForApp(subs)
 	var ops []chat.Op
-	ops = append(ops, chat.Op{Op: chat.OpModelChanged, Data: mustRawJSON(map[string]any{
-		"model": mv, "thinking_levels": thinkingLevelsStrings(),
-	})})
+	ops = append(ops, chat.Op{Op: chat.OpModelChanged, Data: mustRawJSON(modelChangedOpData(mv, avail))})
 	ops = append(ops, chat.Op{Op: chat.OpModeChanged, Data: mustRawJSON(map[string]any{
 		"mode": modeW, "autonomy": autoW,
 	})})
@@ -263,6 +263,7 @@ func (t *chatTap) seedNonItemMirrorsOnLoop(_ []chat.ChatItem) {
 	t.lastStatus = st
 	t.lastSteerSig = steeringItemsSig(seedSteer)
 	t.lastModel = mv
+	t.lastAvailableModels = avail
 	t.lastMode = modeW
 	t.lastAutonomy = autoW
 	t.lastTools = toolList
@@ -306,8 +307,10 @@ func (t *chatTap) rotationSeedOnLoop() chat.RotationSeed {
 	subs := t.app.subs
 	st := buildStatusView(t.app)
 	mv := modelViewForApp(subs)
+	avail := availableModelsForApp(subs)
 	modeW, autoW := modeAndAutonomyForApp(subs)
 	t.lastStatus, t.lastModel = st, mv
+	t.lastAvailableModels = avail
 	t.lastMode, t.lastAutonomy = modeW, autoW
 	t.turnBusy = subs.agentMgr != nil && subs.agentMgr.IsBusy()
 
@@ -318,7 +321,7 @@ func (t *chatTap) rotationSeedOnLoop() chat.RotationSeed {
 		Items:           items,
 		Status:          st,
 		Model:           mv,
-		AvailableModels: availableModelsForApp(subs),
+		AvailableModels: avail,
 		Tools:           toolList,
 		ThinkingLevels:  thinkingLevelsStrings(),
 		Mode:            modeW,
@@ -513,6 +516,7 @@ type flushViewSnapshot struct {
 	items        []chat.ChatItem
 	st           chat.StatusView
 	mv           chat.ModelView
+	avail        []chat.ModelOption
 	modeW        string
 	autoW        string
 	tools        []chat.ToolOption
@@ -552,7 +556,7 @@ func (t *chatTap) flushHistoryResetOnLoop(snap flushViewSnapshot) {
 		t.proj.Emit(tailOps)
 	}
 	t.recordProjectedState(snap.items)
-	t.finishFlushCommon(snap.st, snap.mv, snap.modeW, snap.autoW, snap.tools, snap.turnFinished, snap.busy)
+	t.finishFlushCommon(snap.st, snap.mv, snap.avail, snap.modeW, snap.autoW, snap.tools, snap.turnFinished, snap.busy)
 }
 
 func (t *chatTap) flushIncrementalOnLoop(snap flushViewSnapshot) {
@@ -572,7 +576,7 @@ func (t *chatTap) flushIncrementalOnLoop(snap flushViewSnapshot) {
 	}
 	t.recordProjectedState(snap.items)
 	t.pruneSideMaps(snap.items)
-	t.finishFlushCommon(snap.st, snap.mv, snap.modeW, snap.autoW, snap.tools, snap.turnFinished, snap.busy)
+	t.finishFlushCommon(snap.st, snap.mv, snap.avail, snap.modeW, snap.autoW, snap.tools, snap.turnFinished, snap.busy)
 }
 
 func (t *chatTap) flushOnLoop() {
@@ -592,11 +596,12 @@ func (t *chatTap) flushOnLoop() {
 
 	st := buildStatusView(t.app)
 	mv := modelViewForApp(subs)
+	avail := availableModelsForApp(subs)
 	modeW, autoW := modeAndAutonomyForApp(subs)
 	tools := toolOptionsForApp(subs)
 	snap := flushViewSnapshot{
-		items: items, st: st, mv: mv, modeW: modeW, autoW: autoW, tools: tools,
-		turnOps: turnOps, mirrorOps: t.buildMirrorOps(st, mv, modeW, autoW, tools),
+		items: items, st: st, mv: mv, avail: avail, modeW: modeW, autoW: autoW, tools: tools,
+		turnOps: turnOps, mirrorOps: t.buildMirrorOps(st, mv, avail, modeW, autoW, tools),
 		turnFinished: turnFinished, busy: busy,
 	}
 	if t.needsHistoryReset(items) {
@@ -606,9 +611,10 @@ func (t *chatTap) flushOnLoop() {
 	t.flushIncrementalOnLoop(snap)
 }
 
-func (t *chatTap) finishFlushCommon(st chat.StatusView, mv chat.ModelView, modeW, autoW string, tools []chat.ToolOption, turnFinished, busy bool) {
+func (t *chatTap) finishFlushCommon(st chat.StatusView, mv chat.ModelView, avail []chat.ModelOption, modeW, autoW string, tools []chat.ToolOption, turnFinished, busy bool) {
 	t.lastStatus = st
 	t.lastModel = mv
+	t.lastAvailableModels = avail
 	t.lastMode, t.lastAutonomy = modeW, autoW
 	t.lastTools = tools
 	t.turnBusy = busy
@@ -690,15 +696,13 @@ func (t *chatTap) turnFinishedOp() chat.Op {
 	})}
 }
 
-func (t *chatTap) buildMirrorOps(st chat.StatusView, mv chat.ModelView, modeW, autoW string, tools []chat.ToolOption) []chat.Op {
+func (t *chatTap) buildMirrorOps(st chat.StatusView, mv chat.ModelView, avail []chat.ModelOption, modeW, autoW string, tools []chat.ToolOption) []chat.Op {
 	var ops []chat.Op
 	if patch, changed := statusPatchDiff(t.lastStatus, st); changed {
 		ops = append(ops, chat.Op{Op: chat.OpStatusChanged, Data: mustRawJSON(patch)})
 	}
-	if mv != t.lastModel {
-		ops = append(ops, chat.Op{Op: chat.OpModelChanged, Data: mustRawJSON(map[string]any{
-			"model": mv, "thinking_levels": thinkingLevelsStrings(),
-		})})
+	if mv != t.lastModel || !modelOptionsEqual(avail, t.lastAvailableModels) {
+		ops = append(ops, chat.Op{Op: chat.OpModelChanged, Data: mustRawJSON(modelChangedOpData(mv, avail))})
 	}
 	if modeW != t.lastMode || autoW != t.lastAutonomy {
 		ops = append(ops, chat.Op{Op: chat.OpModeChanged, Data: mustRawJSON(map[string]any{

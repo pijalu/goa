@@ -380,6 +380,7 @@ type serverSpec struct {
 	authToken       string // when server started with --server-auth token, for readiness probes
 	supervisor      bool   // supervisor readiness (/healthz sessions field)
 	noFixtureFiles  bool
+	extraModels     []map[string]any // additional configured models appended to the mock-chat fixture
 }
 
 type chatServer struct {
@@ -417,7 +418,7 @@ func unregisterServer(s *chatServer) {
 	serverRegistry.mu.Unlock()
 }
 
-func serverConfigMaps(mockPort int, configUI string) (map[string]any, map[string]any) {
+func serverConfigMaps(mockPort int, configUI string, extraModels ...map[string]any) (map[string]any, map[string]any) {
 	endpoint := fmt.Sprintf("http://127.0.0.1:%d/v1", mockPort)
 	providers := []map[string]any{{
 		"id": "mock", "name": "Mock", "endpoint": endpoint, "api_key": "mock-key", "preferred": true,
@@ -425,6 +426,7 @@ func serverConfigMaps(mockPort int, configUI string) (map[string]any, map[string
 	models := []map[string]any{{
 		"id": "mock-chat", "provider": "mock", "model": "mock-chat", "thinking_level": "off",
 	}}
+	models = append(models, extraModels...)
 	home := map[string]any{
 		"active_provider": "mock",
 		"active_model":    "mock-chat",
@@ -497,7 +499,7 @@ func prepareServerDirs(spec *serverSpec, baseDir string, mockPort int) (projDir,
 			return
 		}
 	}
-	homeCfg, projCfg := serverConfigMaps(mockPort, spec.configUI)
+	homeCfg, projCfg := serverConfigMaps(mockPort, spec.configUI, spec.extraModels...)
 	if err = writeJSONFile(filepath.Join(homeDir, ".goa", "config.yaml"), homeCfg); err != nil {
 		return
 	}

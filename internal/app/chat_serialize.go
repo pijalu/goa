@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -247,6 +248,36 @@ func availableModelsForApp(subs *subsystems) []chat.ModelOption {
 		out = append(out, opt)
 	}
 	return out
+}
+
+// modelChangedOpData builds the payload for a model.changed op. The full
+// available_models catalogue rides on every op so a client can rebuild the
+// Model select without waiting for a rotation seed or snapshot.
+func modelChangedOpData(mv chat.ModelView, avail []chat.ModelOption) map[string]any {
+	if avail == nil {
+		avail = []chat.ModelOption{}
+	}
+	return map[string]any{
+		"model":            mv,
+		"thinking_levels":  thinkingLevelsStrings(),
+		"available_models": avail,
+	}
+}
+
+// modelOptionsEqual reports whether two model catalogues would render the same
+// Model select options.
+func modelOptionsEqual(a, b []chat.ModelOption) bool {
+	return slices.EqualFunc(a, b, func(x, y chat.ModelOption) bool {
+		return x.Provider == y.Provider && x.Model == y.Model && x.Label == y.Label &&
+			x.ContextWindow == y.ContextWindow && x.Vision == y.Vision && boolPtrEqual(x.Tools, y.Tools)
+	})
+}
+
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func modeWireFromMajor(major string) string {

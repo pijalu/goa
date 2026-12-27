@@ -325,8 +325,9 @@ func applyOpFollowupsChanged(p *Projector, raw json.RawMessage) {
 
 func applyOpModelChanged(p *Projector, raw json.RawMessage) {
 	var d struct {
-		Model          ModelView `json:"model"`
-		ThinkingLevels []string  `json:"thinking_levels"`
+		Model           ModelView     `json:"model"`
+		ThinkingLevels  []string      `json:"thinking_levels"`
+		AvailableModels []ModelOption `json:"available_models"`
 	}
 	if json.Unmarshal(raw, &d) != nil {
 		return
@@ -334,6 +335,9 @@ func applyOpModelChanged(p *Projector, raw json.RawMessage) {
 	p.state.Model = d.Model
 	if d.ThinkingLevels != nil {
 		p.state.ThinkingLevels = nonNilSlice(d.ThinkingLevels)
+	}
+	if d.AvailableModels != nil {
+		p.state.AvailableModels = nonNilSlice(d.AvailableModels)
 	}
 }
 

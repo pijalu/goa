@@ -269,6 +269,41 @@ func TestProjectorSteeringModelModeStatusOps(t *testing.T) {
 	}
 }
 
+func TestProjectorModelChangedAvailableModels(t *testing.T) {
+	p := NewProjector(newFakeClock())
+	p.Emit([]Op{opPayload(t, OpModelChanged, map[string]any{
+		"model":           ModelView{Provider: "p", Model: "m1"},
+		"thinking_levels": []string{"off", "high"},
+		"available_models": []ModelOption{
+			{Provider: "p", Model: "m1", Label: "Model One"},
+			{Provider: "p", Model: "m2", Label: "Model Two"},
+		},
+	})})
+	s := p.Snapshot()
+	if len(s.AvailableModels) != 2 || s.AvailableModels[0].Model != "m1" || s.AvailableModels[1].Label != "Model Two" {
+		t.Fatalf("available_models not applied: %+v", s.AvailableModels)
+	}
+
+	// A model.changed without available_models (older payload) keeps the list.
+	p.Emit([]Op{opPayload(t, OpModelChanged, map[string]any{
+		"model":           ModelView{Provider: "p", Model: "m2"},
+		"thinking_levels": []string{"high"},
+	})})
+	s = p.Snapshot()
+	if s.Model.Model != "m2" || len(s.AvailableModels) != 2 {
+		t.Fatalf("absent available_models must preserve list: model=%s avail=%+v", s.Model.Model, s.AvailableModels)
+	}
+
+	// An explicit empty catalogue replaces the list (config with no models).
+	p.Emit([]Op{opPayload(t, OpModelChanged, map[string]any{
+		"model":            ModelView{Provider: "p", Model: "m2"},
+		"available_models": []ModelOption{},
+	})})
+	if got := p.Snapshot().AvailableModels; len(got) != 0 {
+		t.Fatalf("explicit empty available_models must clear list, got %+v", got)
+	}
+}
+
 func TestProjectorThemeOps(t *testing.T) {
 	p := NewProjector(newFakeClock())
 	p.Emit([]Op{opPayload(t, OpThemeChanged, map[string]any{"theme": ThemePayload{

@@ -130,37 +130,6 @@ scrolls.
 **Validation.** E2E.
 
 ---
-
-## 9. Model dropdown lists only the current model
-
-**Observed.** The Model select contains only the active model, although the merged
-config has 14 configured models (`goa config get models --json` → 14).
-
-**Expected.** Every configured model is listed and selectable.
-
-**Review.** Root cause: the server's `model.changed` op never carries
-`available_models`. `seedNonItemMirrorsOnLoop` (`internal/app/chat_tap.go:241-243`)
-and the diff in `buildMirrorOps` (`chat_tap.go:699-701`) send only
-`{model, thinking_levels}`, while the client replaces the list from
-`d.available_models` on that op (`internal/webui/assets/chat.js:1270`), clearing it
-when the field is absent. The list is only filled by a rotation seed
-(`chat_tap.go:321`), so a plain attach leaves it empty and the topbar falls back to
-the current model (`chat-ui.js:923-930`). `availableModelsForApp`
-(`internal/app/chat_serialize.go:215`) already returns all configured models.
-
-**Fix plan.** Include `available_models` in the `model.changed` seed and in the
-diff when the list changes; keep `applyOpModelChanged`
-(`internal/webui/chat/projector_ops.go:326`) applying it.
-
-**Tests.** App test: the `model.changed` payload carries the full configured list;
-projector test: the op replaces `available_models`; goja test: model select options
-equal the configured models; e2e: fixture with two models, switch in the browser
-and assert the `model.select` action and the select value.
-
-**Validation.** Unit + e2e.
-
----
-
 ## 10. Steer target "main" is a useless dropdown
 
 **Observed.** The header renders a "Steering target" select whose only option is
