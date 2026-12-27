@@ -214,7 +214,7 @@ func TestStreamingMarkdownXSSClipboardWrapAndShortcuts(t *testing.T) {
 		}
 		p.pressKey("d", "KeyD", 68, "", 1)
 		if err := p.waitFor("theme pref toggled by Alt+D", 3*time.Second,
-			`document.documentElement.dataset.themePref === '`+wantPref1+`' && localStorage.getItem('goa.chat.theme') === '`+wantPref1+`' && document.getElementById('gchat-theme').textContent === ''`); err != nil {
+			`document.documentElement.dataset.themePref === '`+wantPref1+`' && localStorage.getItem('goa.chat.theme') === '`+wantPref1+`'`); err != nil {
 			t.Fatalf("Alt+D failed: %v (themePref=%s)", err, p.evalStringOrEmpty(`document.documentElement.dataset.themePref`))
 		}
 		p.pressKey("d", "KeyD", 68, "", 1)

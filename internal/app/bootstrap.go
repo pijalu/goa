@@ -60,12 +60,14 @@ type RuntimeOptions struct {
 	ServerReadOnly   bool
 	ServerMaxClients int
 	// ServerCells serves the v1 cell-terminal plane (--server-cells). The
-	// default is the blocks plane (specs/webui.md §22): semantic conversation
-	// blocks rendered as HTML by the browser, with the editor band as cells.
+	// default is the native chat plane: browsers get the chat UI (Goa Chat);
+	// blocks (HTML conversation blocks + live cell band) and cells stay one
+	// flag away (--server-ui blocks|cells).
 	ServerCells bool
-	// ServerUI selects the goa server default UI (--server-ui): "blocks",
-	// "chat", or "cells". Empty means unset so YAML server.ui / GOA_SERVER_UI
-	// apply; --server-cells still wins over YAML/env when ServerUI is empty.
+	// ServerUI selects the goa server default UI (--server-ui): "chat"
+	// (default), "blocks", or "cells". Empty means unset so YAML server.ui /
+	// GOA_SERVER_UI apply; --server-cells still wins over YAML/env when
+	// ServerUI is empty.
 	ServerUI string
 	// ServerAuth selects the web UI's auth scheme ("none", "basic", "token").
 	// Without it the server only binds loopback; see webui.CheckExposure.
@@ -158,7 +160,7 @@ func (o RuntimeOptions) validateServerUI() error {
 	switch ui {
 	case "blocks", "chat", "cells":
 	default:
-		return fmt.Errorf("--server-ui must be one of 'blocks', 'chat', or 'cells' (got %q)", o.ServerUI)
+		return fmt.Errorf("--server-ui must be one of 'chat', 'blocks', or 'cells' (got %q)", o.ServerUI)
 	}
 	if o.ServerCells && ui != "cells" {
 		return fmt.Errorf("cannot combine --server-cells with --server-ui %s", ui)
@@ -459,8 +461,8 @@ func defineRuntimeFlags(fs *flag.FlagSet) runtimeFlagDefs {
 		serverAddr:         fs.String("server-addr", "", "Listen address for 'goa server' (default 127.0.0.1:8080)"),
 		serverReadOnly:     fs.Bool("server-read-only", false, "Serve 'goa server' as a viewer: browsers see the session but cannot drive it"),
 		serverMaxClients:   fs.Int("server-max-clients", 0, "Maximum browsers attached to 'goa server' (0 = built-in default)"),
-		serverCells:        fs.Bool("server-cells", false, "Serve 'goa server' in the legacy cell-terminal plane (default: blocks plane — HTML blocks + cell band)"),
-		serverUI:           fs.String("server-ui", "", "goa server UI: blocks (default), chat (native chat UI), or cells"),
+		serverCells:        fs.Bool("server-cells", false, "Serve 'goa server' in the legacy cell-terminal plane (default: native chat UI)"),
+		serverUI:           fs.String("server-ui", "", "goa server UI: chat (default), blocks (HTML blocks + cell band), or cells"),
 		serverAuth:         fs.String("server-auth", "none", "Authentication for 'goa server': none, basic or token"),
 		serverAuthUser:     fs.String("server-auth-user", "", "Username for --server-auth=basic"),
 		serverAuthPass:     fs.String("server-auth-password", "", "Password for --server-auth=basic (prefer the env var GOA_SERVER_AUTH_PASSWORD)"),

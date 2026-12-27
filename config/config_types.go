@@ -98,7 +98,7 @@ type Config struct {
 // preferences live in browser localStorage, not in server YAML, so operators
 // sharing one session URL do not fight over client preferences.
 type ServerConfig struct {
-	// UI is the default web UI plane: "blocks" (default), "chat", or "cells".
+	// UI is the default web UI plane: "chat" (default), "blocks", or "cells".
 	// Settable via YAML `server.ui`, GOA_SERVER_UI, or `--server-ui`.
 	UI string `yaml:"ui"`
 }

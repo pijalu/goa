@@ -910,9 +910,83 @@ func applyThemePreference(t *testing.T, p *page, pref, wantExpr string) {
 func assertThemeSelectShape(t *testing.T, p *page) {
 	t.Helper()
 	labels := themeSelectShape(p)
-	if !strings.Contains(labels, `"aria":"Theme"`) || !strings.Contains(labels, `"labels":["Server","System","Light","Dark"]`) ||
-		!strings.Contains(labels, `"values":["server","system","light","dark"]`) {
+	if !strings.Contains(labels, `"aria":"Theme"`) ||
+		!strings.Contains(labels, `"labels":["System","Light","Dark"]`) ||
+		!strings.Contains(labels, `"values":["system","light","dark"]`) {
 		t.Fatalf("theme select shape wrong: %s", labels)
+	}
+	if got := p.evalStringOrEmpty(`document.getElementById('gchat-theme-select').value`); got != "system" {
+		t.Fatalf("theme select default = %q, want system", got)
+	}
+}
+
+// assertSystemDefaultTheme proves the out-of-the-box preference is System: the
+// computed palette follows prefers-color-scheme in both directions and nothing
+// is written to storage just for being on the default.
+func assertSystemDefaultTheme(t *testing.T, p *page) {
+	t.Helper()
+	if got := p.evalStringOrEmpty(`document.documentElement.dataset.themePref`); got != "system" {
+		t.Fatalf("default theme preference = %q, want system", got)
+	}
+	if got := p.evalStringOrEmpty(`localStorage.getItem('goa.chat.theme') || ''`); got != "" {
+		t.Fatalf("default System preference must not write storage, got %q", got)
+	}
+	if err := p.emulateColorScheme("light"); err != nil {
+		t.Fatalf("emulate light color scheme: %v", err)
+	}
+	if err := p.waitFor("system default follows light media", 5*time.Second,
+		`document.documentElement.dataset.theme === 'light'`); err != nil {
+		t.Fatalf("default System theme did not follow light media: %v", err)
+	}
+	if got := computedColor(p, "body", "backgroundColor"); got != "rgb(255, 255, 255)" {
+		t.Fatalf("system default light background = %q, want rgb(255, 255, 255)", got)
+	}
+	if got := computedColor(p, "body", "color"); got != "rgb(31, 35, 40)" {
+		t.Fatalf("system default light color = %q, want rgb(31, 35, 40)", got)
+	}
+	if err := p.emulateColorScheme("dark"); err != nil {
+		t.Fatalf("emulate dark color scheme: %v", err)
+	}
+	if err := p.waitFor("system default follows dark media", 5*time.Second,
+		`document.documentElement.dataset.theme === 'dark'`); err != nil {
+		t.Fatalf("default System theme did not follow dark media: %v", err)
+	}
+	if got := computedColor(p, "body", "backgroundColor"); got != "rgb(13, 17, 23)" {
+		t.Fatalf("system default dark background = %q, want rgb(13, 17, 23)", got)
+	}
+	if got := computedColor(p, "body", "color"); got != "rgb(201, 209, 217)" {
+		t.Fatalf("system default dark color = %q, want rgb(201, 209, 217)", got)
+	}
+}
+
+// assertLegacyServerPrefMigrates proves a stored "server" preference migrates
+// to System: storage is rewritten, the select shows System, and the palette
+// follows prefers-color-scheme.
+func assertLegacyServerPrefMigrates(t *testing.T, p *page) {
+	t.Helper()
+	if _, err := p.eval(`localStorage.setItem('goa.chat.theme', 'server'), true`); err != nil {
+		t.Fatalf("seed legacy server pref: %v", err)
+	}
+	if err := p.emulateColorScheme("dark"); err != nil {
+		t.Fatalf("emulate dark color scheme: %v", err)
+	}
+	if err := p.reload(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	waitChatLive(t, p, 30*time.Second)
+	if err := p.waitFor("legacy server pref migrated to system", 10*time.Second,
+		`document.documentElement.dataset.themePref === 'system' && localStorage.getItem('goa.chat.theme') === 'system'`); err != nil {
+		t.Fatalf("stored server preference did not migrate: %v (stored=%q)", err,
+			p.evalStringOrEmpty(`localStorage.getItem('goa.chat.theme') || ''`))
+	}
+	if got := p.evalStringOrEmpty(`document.getElementById('gchat-theme-select').value`); got != "system" {
+		t.Fatalf("theme select after migration = %q, want system", got)
+	}
+	if got := computedColor(p, "body", "backgroundColor"); got != "rgb(13, 17, 23)" {
+		t.Fatalf("migrated system dark background = %q, want rgb(13, 17, 23)", got)
+	}
+	if p.evalBool(`!!document.querySelector('#gchat-theme-select option[value="server"]')`) {
+		t.Fatal("theme select must not offer a Server option after migration")
 	}
 }
 
@@ -937,8 +1011,8 @@ func assertDarkTheme(t *testing.T, p *page) {
 	if got := p.evalStringOrEmpty(`localStorage.getItem('goa.chat.theme')`); got != "dark" {
 		t.Fatalf("localStorage goa.chat.theme = %q, want dark", got)
 	}
-	if got := p.evalStringOrEmpty(`document.getElementById('gchat-theme').textContent`); got != "" {
-		t.Fatalf("explicit preference must clear server palette style, got %q", got)
+	if got := p.evalStringOrEmpty(`document.getElementById('gchat-theme').textContent`); !strings.Contains(got, "--gchat-") {
+		t.Fatalf("explicit preference must leave the rendered server palette intact, got %q", got)
 	}
 }
 
@@ -984,16 +1058,12 @@ func assertSystemThemeFollowsMedia(t *testing.T, p *page) {
 	}
 }
 
-// assertServerThemePreference checks that returning to Server restores the
-// server palette path and re-syncs the select.
-func assertServerThemePreference(t *testing.T, p *page) {
+// assertNoServerThemeOption proves the retired Server preference cannot be
+// selected back into existence.
+func assertNoServerThemeOption(t *testing.T, p *page) {
 	t.Helper()
-	applyThemePreference(t, p, "server", `document.documentElement.dataset.themePref === 'server'`)
-	if !p.evalBool(`document.documentElement.dataset.theme === 'dark' || document.documentElement.dataset.theme === 'light'`) {
-		t.Fatal("server preference must resolve a concrete theme")
-	}
-	if got := p.evalStringOrEmpty(`document.getElementById('gchat-theme-select').value`); got != "server" {
-		t.Fatalf("theme select did not sync to server: %q", got)
+	if p.evalBool(`!!document.querySelector('#gchat-theme-select option[value="server"]')`) {
+		t.Fatal("theme select must not offer a Server option")
 	}
 }
 
@@ -1025,15 +1095,18 @@ func TestWebUIFix5ThemeControlComputedStylesAndPersistence(t *testing.T) {
 	srv := newTestServer(t, serverSpec{label: "fix5-theme", extraArgs: []string{"--server-ui", "chat"}})
 	p := openLiveChatPage(t, srv, "", "")
 
-	// Control shape: Theme select with Server/System/Light/Dark labels.
+	// Control shape: Theme select with System/Light/Dark labels (no Server).
 	assertThemeSelectShape(t, p)
+	// Default is System and follows prefers-color-scheme in real computed colors.
+	assertSystemDefaultTheme(t, p)
 	// Dark and light apply real computed colors; light persists across reload.
 	assertDarkTheme(t, p)
 	assertLightThemePersistsAcrossReload(t, p)
 	// System follows prefers-color-scheme, including live media changes.
 	assertSystemThemeFollowsMedia(t, p)
-	// Returning to Server restores the server palette path.
-	assertServerThemePreference(t, p)
+	// A stored legacy "server" preference migrates to System.
+	assertLegacyServerPrefMigrates(t, p)
+	assertNoServerThemeOption(t, p)
 
 	// Read-only still allows theme changes (appearance is local, not session state).
 	t.Run("read_only", assertReadOnlyThemeControl)

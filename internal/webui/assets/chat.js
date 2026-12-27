@@ -2344,9 +2344,6 @@
         case "tools_changed":
           if (G.ui && G.ui.onToolsChanged) G.ui.onToolsChanged(state.tools);
           break;
-        case "theme_changed":
-          if (G.ui && G.ui.applyThemePreference) G.ui.applyThemePreference(G.ui.getThemePref(), state);
-          break;
         case "history_reset":
           historyAnchorPending = true;
           break;
@@ -2437,7 +2434,6 @@
         clearReconnectTimer();
         wsHelloAck = true;
         setConnStatus("live");
-        if (G.ui && G.ui.applyThemePreference) G.ui.applyThemePreference(G.ui.getThemePref(), state);
         flushOutboxOnHello();
         if (state.needResync) sendResync({ forceSnapshot: false });
       }
@@ -2856,7 +2852,7 @@
     if (typeof window.document !== "undefined" && window.document) {
       if (G.modal && G.modal.init) G.modal.init(ctx);
       if (G.ui && G.ui.init) G.ui.init(ctx);
-      if (G.ui && G.ui.applyThemePreference) G.ui.applyThemePreference(G.ui.getThemePref(), controller.getState());
+      if (G.ui && G.ui.applyThemePreference) G.ui.applyThemePreference(G.ui.getThemePref());
     }
 
     if (opts.autoConnect !== false) {

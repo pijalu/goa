@@ -80,15 +80,17 @@ func TestResolveServerDefaultUIPrecedence(t *testing.T) {
 		subs *subsystems
 		want string
 	}{
-		{"default blocks", RuntimeOptions{}, nil, "blocks"},
+		{"default chat", RuntimeOptions{}, nil, "chat"},
+		{"default chat with empty cfg", RuntimeOptions{}, &subsystems{cfg: cfgWithServerUI("")}, "chat"},
 		{"flag chat", RuntimeOptions{ServerUI: "chat"}, nil, "chat"},
 		{"flag blocks", RuntimeOptions{ServerUI: "blocks"}, nil, "blocks"},
 		{"flag cells", RuntimeOptions{ServerUI: "cells"}, nil, "cells"},
 		{"flag canonical case", RuntimeOptions{ServerUI: " CHAT "}, nil, "chat"},
 		{"ServerCells fallback", RuntimeOptions{ServerCells: true}, nil, "cells"},
 		{"explicit UI beats ServerCells", RuntimeOptions{ServerUI: "chat", ServerCells: true}, nil, "chat"},
-		{"cfg server.ui", RuntimeOptions{}, &subsystems{cfg: cfgWithServerUI("chat")}, "chat"},
-		{"invalid cfg falls back blocks", RuntimeOptions{}, &subsystems{cfg: cfgWithServerUI("bogus")}, "blocks"},
+		{"cfg server.ui chat", RuntimeOptions{}, &subsystems{cfg: cfgWithServerUI("chat")}, "chat"},
+		{"cfg server.ui blocks", RuntimeOptions{}, &subsystems{cfg: cfgWithServerUI("blocks")}, "blocks"},
+		{"invalid cfg falls back chat", RuntimeOptions{}, &subsystems{cfg: cfgWithServerUI("bogus")}, "chat"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -540,12 +542,13 @@ func TestRunWebSessionUIResolution(t *testing.T) {
 
 func TestServeWebUISelectsSessionMethodAndCleansRuntime(t *testing.T) {
 	for _, tc := range []struct {
+		name    string
 		ui      string
 		wantCtx bool
 	}{
-		{"chat", true}, {"blocks", false}, {"cells", false},
+		{"default", "", true}, {"chat", "chat", true}, {"blocks", "blocks", false}, {"cells", "cells", false},
 	} {
-		t.Run(tc.ui, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			subs := testSubsystems()
 			subs.projectDir = t.TempDir()
 			opts := RuntimeOptions{

@@ -31,14 +31,14 @@ func isolatedServerUICascade(t *testing.T, projectDir string, cli map[string]str
 	return NewCascadeLoader(projectDir, "", cli)
 }
 
-func TestServerUIDefaultsToBlocks(t *testing.T) {
+func TestServerUIDefaultsToChat(t *testing.T) {
 	cl := isolatedServerUICascade(t, t.TempDir(), nil)
 	cfg, err := cl.Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Server.UI != "blocks" {
-		t.Fatalf("Server.UI = %q, want default %q", cfg.Server.UI, "blocks")
+	if cfg.Server.UI != "chat" {
+		t.Fatalf("Server.UI = %q, want default %q", cfg.Server.UI, "chat")
 	}
 }
 
@@ -133,8 +133,8 @@ func TestServerUIValidationRejectsInvalidWithoutCoercing(t *testing.T) {
 	if !rep.UsedDefaults || rep.FallbackErr == nil || !strings.Contains(rep.FallbackErr.Error(), "server.ui") {
 		t.Fatalf("expected server.ui fallback report, got usedDefaults=%v fallbackErr=%v", rep.UsedDefaults, rep.FallbackErr)
 	}
-	if cfg.Server.UI != "blocks" {
-		t.Fatalf("fallback Server.UI = %q, want blocks (never silently chat)", cfg.Server.UI)
+	if cfg.Server.UI != "chat" {
+		t.Fatalf("fallback Server.UI = %q, want chat (the documented default)", cfg.Server.UI)
 	}
 
 	// Invalid GOA_SERVER_UI applies to the fallback cascade too, so the load

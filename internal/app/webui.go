@@ -24,14 +24,15 @@ const webServerUsage = `goa server — serve the Goa UI as a web page
 Usage:
     goa server [--server-addr 127.0.0.1:8080] [--server-read-only]
                [--server-auth basic|token] [--insecure-no-auth]
-               [--server-cells] [--server-ui blocks|chat|cells]
+               [--server-cells] [--server-ui chat|blocks|cells]
                [--server-projects-root DIR]
 
-The browser renders the conversation as HTML blocks (native scrolling and
-resize) and keeps the input line/status band as live terminal cells, so
-typing behaves exactly like the TUI. --server-cells serves the legacy
-plane instead: the whole screen as terminal cells (the browser is the
-terminal).
+The browser gets the Native Chat UI (Goa Chat) by default: semantic chat
+surface with a native composer, tool/thinking cards and modal forms.
+--server-ui blocks serves the HTML-blocks console page (native scrolling and
+resize, with the input line/status band as live terminal cells);
+--server-ui cells (or the legacy --server-cells) serves the whole screen as
+terminal cells (the browser is the terminal).
 
 Options:
     --server-addr       listen address (default 127.0.0.1:8080)
@@ -40,8 +41,9 @@ Options:
     --server-max-clients  maximum attached browsers (0 = built-in default)
     --server-cells      legacy whole-screen-as-cells plane (equivalent to
                         --server-ui cells; conflicts with --server-ui chat|blocks)
-    --server-ui         default goa server UI: blocks (default), chat (native
-                        chat UI), or cells. Config: server.ui / GOA_SERVER_UI.
+    --server-ui         default goa server UI: chat (default), blocks (HTML
+                        blocks + cell band), or cells. Config: server.ui /
+                        GOA_SERVER_UI.
                         Per-tab override: /s/<sessionID>?ui=chat|blocks|cells
 
 Security:

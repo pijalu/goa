@@ -205,7 +205,7 @@ func resolveServerDefaultUI(opts RuntimeOptions, subs *subsystems) string {
 			return ui
 		}
 	}
-	return "blocks"
+	return "chat"
 }
 
 // buildChatRuntime constructs the chat broker, projector, coordinator, actions,

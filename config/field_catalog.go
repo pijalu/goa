@@ -243,7 +243,7 @@ func generalKeySpecs() []ConfigKeySpec {
 		{"goals.stall_turns", "goals.stall_turns", "5", "Goal stall watchdog turns (0/-1 = disabled)"},
 		{"goals.verify_timeout", "goals.verify_timeout", "2m", "Goal verify command timeout duration"},
 		{"goals.done_gate", "goals.done_gate", "verify", "Goal completion gate (verify|evidence|off)"},
-		{"server.ui", "server.ui", "chat", "Default goa server UI plane (blocks|chat|cells; applies to future goa server starts — use ?ui=chat to switch a running tab)"},
+		{"server.ui", "server.ui", "chat", "Default goa server UI plane (chat|blocks|cells; applies to future goa server starts — use ?ui=blocks to switch a running tab)"},
 		{"tui.theme", "tui.theme", "dark", "TUI theme (dark|light)"},
 		{"tui.spinner", "tui.spinner", "line", "Spinner name or none"},
 		{"tui.spinner_location", "tui.spinner_location", "statusbar", "Spinner location (chat|statusbar)"},

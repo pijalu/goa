@@ -84,23 +84,22 @@ a prompt, and blocking on one would hang the run.
 
 `goa server` runs the ordinary interactive session against a virtual terminal
 and streams the resulting session to browsers — same engine, same agent, same
-commands. By default browsers get the `blocks` console page (HTML blocks plus a
-live terminal cell band). Nothing about the session changes; only how the page
-presents it.
+commands. By default browsers get the `chat` page (Native Chat / Goa Chat).
+Nothing about the session changes; only how the page presents it.
 
 Surface selection flags and precedence (full reference in
 [WEBUI.md](WEBUI.md)):
 
 | Flag / input | Values | Effect |
 |---|---|---|
-| `--server-ui` | `blocks` (default), `chat`, `cells` | Default UI served by this `goa server`. `chat` selects Native Chat (Goa Chat). |
+| `--server-ui` | `chat` (default), `blocks`, `cells` | Default UI served by this `goa server`. `chat` selects Native Chat (Goa Chat); `blocks` the HTML blocks console plus live cell band; `cells` the legacy cell-terminal plane. |
 | `--server-cells` | bool | Legacy shorthand for default `cells`. Beats `GOA_SERVER_UI` and YAML `server.ui`. **Conflicts** with `--server-ui chat` or `--server-ui blocks` — the process exits with an error before binding a socket (`--server-ui cells` agrees). |
 | `GOA_SERVER_UI` (env) | `blocks`, `chat`, `cells` | Overrides YAML `server.ui`; overridden by `--server-ui` and `--server-cells`. |
 | `server.ui` (YAML) | `blocks`, `chat`, `cells` | Config default for `server.ui` (`~/.goa/config.yaml` or `.goa/config.yaml`). |
 
 Precedence for the server default: `--server-ui` > `--server-cells` (when
-`--server-ui` unset) > `GOA_SERVER_UI` / YAML `server.ui` > `blocks`. Setting
-`server.ui` via `/config:set server.ui chat` affects **future** server starts.
+`--server-ui` unset) > `GOA_SERVER_UI` / YAML `server.ui` > `chat`. Setting
+`server.ui` via `/config:set server.ui blocks` affects **future** server starts.
 
 Per-tab overrides work on every running `goa server` regardless of its default:
 open `/s/<sessionID>?ui=chat`, `?ui=blocks`, or `?ui=cells`. `?mode=plain`,
@@ -115,7 +114,7 @@ Key `goa server` flags:
 - `--server-addr <host:port>` — bind address (default `127.0.0.1:8080`; loopback
   only without auth; non-loopback binds require `--server-auth` or explicit
   `--insecure-no-auth`).
-- `--server-ui blocks|chat|cells` — default browser UI (see table above).
+- `--server-ui chat|blocks|cells` — default browser UI (see table above).
 - `--server-cells` — legacy `cells` default (equivalent to `--server-ui cells`).
 - `--server-read-only` — viewers only: browsers see the session but prompts,
   steering and uploads are refused (`read_only`).
@@ -278,7 +277,7 @@ file unchanged. The command exits directly and never starts the TUI.
 | `GOA_HOME` | Home directory used for `~/.goa` paths (flag `--home` wins) |
 | `GOA_SERVER_AUTH_TOKEN` | Bearer token for `goa server --server-auth=token` (preferred over the flag) |
 | `GOA_SERVER_AUTH_PASSWORD` | Password for `goa server --server-auth=basic` (preferred over the flag) |
-| `GOA_SERVER_UI` | Default UI for `goa server`: `blocks` (default), `chat` (Native Chat), or `cells` (overrides YAML `server.ui`; `--server-ui` and `--server-cells` win) |
+| `GOA_SERVER_UI` | Default UI for `goa server`: `chat` (default), `blocks` (HTML blocks console), or `cells` (overrides YAML `server.ui`; `--server-ui` and `--server-cells` win) |
 | `GOA_CRASH_LOG` | Explicit crash-log path (defaults to `.goa/crash.log`) |
 
 Config values support `${VAR}` and `${VAR:-default}` interpolation, so API keys

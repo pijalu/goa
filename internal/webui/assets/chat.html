@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="{{.Theme}}" data-theme-pref="server">
+<html lang="en" data-theme="{{.Theme}}" data-theme-pref="system">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,7 +7,7 @@
   <title>Goa Chat</title>
   <link rel="stylesheet" href="/assets/chat.css?v={{.ChatAssetV}}">
   <style nonce="{{.Nonce}}" id="gchat-theme">{{.ThemeCSS}}</style>
-  <script nonce="{{.Nonce}}">(function(){try{var d=document.documentElement,t=localStorage.getItem("goa.chat.theme");if(t!=="dark"&&t!=="light"&&t!=="system"&&t!=="server")t="server";d.dataset.themePref=t;if(t==="dark"||t==="light")d.dataset.theme=t;else if(t==="system")d.dataset.theme=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}catch(e){}})();</script>
+  <script nonce="{{.Nonce}}">(function(){try{var d=document.documentElement,L=localStorage,t=L.getItem("goa.chat.theme");if(t!=="dark"&&t!=="light"&&t!=="system"){if(t!==null)L.setItem("goa.chat.theme","system");t="system";}d.dataset.themePref=t;d.dataset.theme=t==="system"?(window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):t;}catch(e){}})();</script>
 </head>
 <body data-session="{{.SessionID}}" data-plane="chat" data-default-ui="{{.DefaultUI}}"
       data-server-read-only="{{.ServerReadOnly}}" data-asset-v="{{.ChatAssetV}}">

@@ -2303,7 +2303,7 @@ const chatDOMStubJS = `(function () {
       var old = DOC._childNodes.pop();
       old.parentNode = null;
     }
-    var html = mk("html", { "lang": "en", "data-theme": cfg.theme || "dark", "data-theme-pref": "server" }, null);
+    var html = mk("html", { "lang": "en", "data-theme": cfg.theme || "dark", "data-theme-pref": "system" }, null);
     DOC.appendChild(html);
 
     var head = mk("head", {}, html);

@@ -259,52 +259,31 @@
   // Theme vars and preference controller (§12.2 / locked CSS & Markdown rules).
   // ---------------------------------------------------------------------------
 
+  // validThemePref accepts only the three user-selectable themes. "server" is
+  // retired: a stored "server" (or any unknown value) migrates to "system".
   function validThemePref(p) {
-    return p === "server" || p === "dark" || p === "light" || p === "system";
+    return p === "dark" || p === "light" || p === "system";
+  }
+
+  var DEFAULT_THEME_PREF = "system";
+
+  function migrateStoredThemePref(stored) {
+    // Rewrites a legacy/unknown stored preference to the default so the
+    // migration is durable across reloads. Storage failures stay silent.
+    if (G.storage) G.storage.setLocal("goa.chat.theme", DEFAULT_THEME_PREF);
+    return DEFAULT_THEME_PREF;
   }
 
   function getThemePref() {
     var stored = G.storage ? G.storage.getLocal("goa.chat.theme") : null;
-    if (stored && validThemePref(stored)) return stored;
+    if (stored) {
+      if (validThemePref(stored)) return stored;
+      return migrateStoredThemePref(stored);
+    }
     var root = doc().documentElement;
     var ds = root && root.dataset ? root.dataset.themePref : "";
     if (ds && validThemePref(ds)) return ds;
-    return "server";
-  }
-
-  function normalizeHexColor(v) {
-    if (typeof v !== "string") return "";
-    if (!/^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(v)) return "";
-    if (v.length === 4) {
-      var r = v.charAt(1), g = v.charAt(2), b = v.charAt(3);
-      return ("#" + r + r + g + g + b + b).toLowerCase();
-    }
-    return v.toLowerCase();
-  }
-
-  function buildThemeCSS(vars) {
-    if (!vars || typeof vars !== "object" || Array.isArray(vars)) return "";
-    var keys = Object.keys(vars).filter(function (k) {
-      return /^--gchat-[a-z0-9-]+$/.test(k) && typeof vars[k] === "string" && /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(vars[k]);
-    }).sort();
-    if (!keys.length) return "";
-    var parts = [":root{"];
-    for (var i = 0; i < keys.length; i++) {
-      parts.push(keys[i] + ":" + normalizeHexColor(vars[keys[i]]) + ";");
-    }
-    parts.push("}");
-    return parts.join("");
-  }
-
-  function applyThemeVars(vars) {
-    // Only applies while local preference is "server"; never touches localStorage.
-    if (getThemePref() !== "server") return false;
-    var css = buildThemeCSS(vars);
-    if (!css) return false; // leave existing stylesheet unchanged
-    var styleEl = doc().getElementById("gchat-theme");
-    if (!styleEl) return false;
-    styleEl.textContent = css;
-    return true;
+    return DEFAULT_THEME_PREF;
   }
 
   function systemTheme() {
@@ -348,9 +327,8 @@
     } catch (e) { /* ignore */ }
   }
 
-  function applyThemePreference(pref, st) {
-    var p = validThemePref(pref) ? pref : "server";
-    st = st || getState();
+  function applyThemePreference(pref) {
+    var p = validThemePref(pref) ? pref : DEFAULT_THEME_PREF;
     var root = doc().documentElement;
     if (!root) return;
     root.dataset.themePref = p;
@@ -359,32 +337,20 @@
 
     detachSystemListener();
 
-    var styleEl = doc().getElementById("gchat-theme");
-    if (p === "server") {
-      var tmode = st && st.theme && st.theme.mode;
-      var resolved = tmode === "light" ? "light" : (tmode === "dark" ? "dark" :
-        (tmode === "system" ? systemTheme() : (root.dataset.theme === "light" ? "light" : "dark")));
-      root.dataset.theme = resolved;
-      root.setAttribute("data-theme", resolved);
-      if (st && st.theme && st.theme.vars) applyThemeVars(st.theme.vars);
-      return;
-    }
     if (p === "dark" || p === "light") {
       root.dataset.theme = p;
       root.setAttribute("data-theme", p);
-      if (styleEl) styleEl.textContent = "";
       return;
     }
-    // system
+    // system: resolve from prefers-color-scheme and keep following it.
     var sys = systemTheme();
     root.dataset.theme = sys;
     root.setAttribute("data-theme", sys);
-    if (styleEl) styleEl.textContent = "";
     attachSystemListener();
   }
 
-  var THEME_VALUES = ["server", "system", "light", "dark"];
-  var THEME_LABELS = { server: "Server", system: "System", light: "Light", dark: "Dark" };
+  var THEME_VALUES = ["system", "light", "dark"];
+  var THEME_LABELS = { system: "System", light: "Light", dark: "Dark" };
 
   function themeOptionLabel(v) {
     return THEME_LABELS[v] || String(v);
@@ -403,9 +369,9 @@
   }
 
   function setThemePreference(pref) {
-    var p = validThemePref(pref) ? pref : "server";
+    var p = validThemePref(pref) ? pref : DEFAULT_THEME_PREF;
     if (G.storage) G.storage.setLocal("goa.chat.theme", p);
-    applyThemePreference(p, getState());
+    applyThemePreference(p);
     return p;
   }
 
@@ -4616,7 +4582,7 @@
     buildTopbar();
     buildComposer();
     ensureDrawer();
-    applyThemePreference(getThemePref(), getState());
+    applyThemePreference(getThemePref());
 
     var backdrop = doc().getElementById("gchat-backdrop");
     if (backdrop) backdrop.addEventListener("click", function () { closeSidebarDrawer(); });
@@ -4680,8 +4646,6 @@
 
     // Theme.
     getThemePref: getThemePref,
-    buildThemeCSS: buildThemeCSS,
-    applyThemeVars: applyThemeVars,
     applyThemePreference: applyThemePreference,
     setThemePreference: setThemePreference,
 

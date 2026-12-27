@@ -3128,29 +3128,29 @@ tools:
 
 `server.ui` sets the default page surface served by `goa server`:
 
-- `blocks` (default): HTML conversation blocks with the live terminal band.
-- `chat`: Native Chat (Goa Chat), an opt-in clean-room semantic chat surface
+- `chat` (default): Native Chat (Goa Chat), a clean-room semantic chat surface
   (`plane=chat`, classic scripts under `window.GoaChat`, `/chat/*` routes).
+- `blocks`: HTML conversation blocks with the live terminal band.
 - `cells`: legacy whole-screen terminal cell grid.
 
 Precedence for the server default UI is: `--server-ui` > legacy `--server-cells`
 (only when `--server-ui` is not set; `--server-cells` beats `GOA_SERVER_UI` and
 YAML `server.ui`) > config cascade (`GOA_SERVER_UI` environment variable > YAML
-`server.ui` from project local/project/home/default layers) > `blocks`.
+`server.ui` from project local/project/home/default layers) > `chat`.
 `--server-cells` cannot be combined with `--server-ui chat` or
 `--server-ui blocks` (the process refuses to start on conflicting flags; using
 `--server-cells` together with `--server-ui cells` is allowed because they
-agree). Invalid values fail validation instead of silently falling back to
-`chat`.
+agree). Invalid values fail validation instead of silently falling back to a
+default.
 
 ```yaml
 server:
-  ui: chat   # blocks (default) | chat | cells
+  ui: chat   # chat (default) | blocks | cells
 ```
 
 ```bash
-GOA_SERVER_UI=chat goa server            # env override (flag --server-ui chat still wins)
-goa server --server-ui chat               # explicit flag override
+GOA_SERVER_UI=blocks goa server           # env override (flag --server-ui blocks still wins)
+goa server --server-ui blocks              # explicit flag override
 ```
 
 Setting `server.ui` via `/config:set server.ui chat` or `goa config set

@@ -582,7 +582,7 @@ func TestChatHTMLPageAndSharedAssets(t *testing.T) {
 		t.Errorf("shell missing nosniff")
 	}
 	for _, want := range []string{
-		`<html lang="en" data-theme="light" data-theme-pref="server">`,
+		`<html lang="en" data-theme="light" data-theme-pref="system">`,
 		`<style nonce="NONCE123" id="gchat-theme">`,
 		`:root{`,
 		`--gchat-`,

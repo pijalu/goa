@@ -526,4 +526,4 @@ logging:
   file: ""
 
 server:
-  ui: "blocks"
+  ui: "chat"

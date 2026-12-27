@@ -299,10 +299,10 @@ func (cl *CascadeLoader) normalizeWithReport(cfg *Config, rep *LoadReport) error
 	cl.applyCLIOverrides(cfg)
 
 	// Canonicalize server.ui after all layers/env/flags applied; empty falls
-	// back to the blocks default, unknown non-empty values fail cfg.Validate().
+	// back to the chat default, unknown non-empty values fail cfg.Validate().
 	cfg.Server.UI = normalizeServerUI(cfg.Server.UI)
 	if cfg.Server.UI == "" {
-		cfg.Server.UI = "blocks"
+		cfg.Server.UI = "chat"
 	}
 
 	// Migrate deprecated active_profile to mode.default.major. This runs after

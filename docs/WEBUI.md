@@ -7,32 +7,36 @@ Copyright (C) 2026 Pierre Poissinger
 # Goa Web UI (`goa server`)
 
 `goa server` runs the ordinary interactive Goa session against a virtual
-terminal instead of a TTY, and serves the resulting screen to browsers over
-HTTP. The conversation is streamed as semantic blocks the page renders as
-HTML — scrolling, resize and history are the browser's own — while the input
-line and status band stay live terminal cells, so typing behaves exactly like
-the TUI and keys reach the agent byte-for-byte as they do in a real terminal.
-Input-capturing overlays (including `ask_user_question` option lists, pickers,
-`/session`, `/config`, `/orchestrate` selectors) open a compact band window at
-the bottom: `#grid` renders only the overlay window (title, `search>` filter,
-options/hints) directly above the editor/status chrome band — the last
-`chrome` rows (`--chrome` = base chrome + overlay rows) — while rows above
-that window are blanked server-side and never materialize mascot or transcript
-cells. The mascot and conversation render exactly once, in HTML `#blocks` above
-`#grid`. In overlay mode `#grid` flows `position: relative` (non-sticky) after
-`#blocks` at that `--chrome` band height, so wheel/scrollbar scrolling moves
-into the HTML history above and stays parked across live overlay frames until
-you scroll back to the bottom; `#caret` is positioned relative to that bottom
-band window. Closing the overlay restores the chrome-only band. The `cells`
-plane still renders the whole screen as terminal cells.
+terminal instead of a TTY and serves it to browsers over HTTP. Browsers get the
+**Native Chat** UI (Goa Chat) by default: a semantic chat surface with a native
+composer, Markdown messages, tool/thinking cards and modal forms
+([§8](#8-native-chat-goa-chat)). The two console planes stay one flag away.
+With `--server-ui blocks` the conversation is streamed as semantic blocks the
+page renders as HTML — scrolling, resize and history are the browser's own —
+while the input line and status band stay live terminal cells, so typing
+behaves exactly like the TUI and keys reach the agent byte-for-byte as they do
+in a real terminal. Input-capturing overlays (including `ask_user_question`
+option lists, pickers, `/session`, `/config`, `/orchestrate` selectors) open a
+compact band window at the bottom: `#grid` renders only the overlay window
+(title, `search>` filter, options/hints) directly above the editor/status
+chrome band — the last `chrome` rows (`--chrome` = base chrome + overlay rows)
+— while rows above that window are blanked server-side and never materialize
+mascot or transcript cells. The mascot and conversation render exactly once, in
+HTML `#blocks` above `#grid`. In overlay mode `#grid` flows
+`position: relative` (non-sticky) after `#blocks` at that `--chrome` band
+height, so wheel/scrollbar scrolling moves into the HTML history above and
+stays parked across live overlay frames until you scroll back to the bottom;
+`#caret` is positioned relative to that bottom band window. Closing the overlay
+restores the chrome-only band. The `cells` plane still renders the whole screen
+as terminal cells.
 
 ```bash
 goa server                                   # loopback only, no credentials
 goa server --server-auth=token                # reachable beyond this machine
 goa server --server-addr 0.0.0.0:7331 --server-auth=token
 goa server --server-read-only                 # screen sharing: viewers only
+goa server --server-ui blocks                 # HTML blocks console + live cell band
 goa server --server-cells                     # legacy: the whole screen as terminal cells
-goa server --server-ui chat                   # default to Native Chat (Goa Chat)
 ```
 
 ---
@@ -138,7 +142,8 @@ uploads are refused with an explicit notice rather than silently ignored.
 The plane is what a client asks to be *shipped*, and it is a per-client
 property of the session, not a server-wide mode:
 
-* **`blocks`** (the browser's default) — the conversation ships as semantic
+* **`blocks`** (console plane: `--server-ui blocks`, `?ui=blocks`) — the
+  conversation ships as semantic
   HTML-ready blocks with the input line/status band as live cells. Scrolling
   and resize are the browser's own reflow.
 * **`cells`** (what `goa attach` requests) — the whole screen as terminal
@@ -451,11 +456,11 @@ For full selection rules, config merge semantics, and template validation, see
 
 ## 8. Native Chat (Goa Chat)
 
-Native Chat (`ui="chat"`, wire plane `PlaneChat` / `"chat"`) is an opt-in,
-clean-room semantic chat surface for `goa server`. By default `goa server`
-still serves `blocks` unchanged; enable Native Chat per tab with `?ui=chat`,
-or as a server default with `--server-ui chat`, `GOA_SERVER_UI=chat`, or YAML
-`server.ui: chat`.
+Native Chat (`ui="chat"`, wire plane `PlaneChat` / `"chat"`) is the default,
+clean-room semantic chat surface for `goa server`. A plain `goa server` serves
+it; the console planes stay available per tab with `?ui=blocks` / `?ui=cells`,
+or as a server default with `--server-ui blocks`, `--server-ui cells`,
+`GOA_SERVER_UI=blocks`, or YAML `server.ui: blocks`.
 
 ```bash
 goa server --server-ui chat
@@ -481,7 +486,7 @@ Resolution runs in two stages:
    `.goa/config.local.yaml` → env `GOA_SERVER_UI` (`blocks`, `chat`, or `cells`;
    case-normalized). An invalid `--server-ui` or YAML `server.ui` value fails
    validation — values are never silently coerced.
-4. Fallback when unset: `blocks`.
+4. Fallback when unset: `chat`.
 
 Setting `server.ui` via `/config:set server.ui chat` (or `goa config set
 server.ui chat`) applies to **future `goa server` starts**. Already-open tabs
@@ -504,8 +509,8 @@ and running servers do not switch mid-stream.
 
 | Capability | TUI (terminal) | `blocks` console | `cells` console | Native Chat (`chat`) |
 |---|---|---|---|---|
-| Default shell | Terminal TUI | `data-plane="blocks"` HTML blocks + live cell band | `data-plane="cells"` terminal grid | `data-plane="chat"` semantic shell (`chat.html`) |
-| Page URL | — | `/s/<id>` or `?ui=blocks` | `/s/<id>?ui=cells` | `/s/<id>?ui=chat` (or `--server-ui chat`) |
+| Default shell | Terminal TUI | `data-plane="blocks"` HTML blocks + live cell band | `data-plane="cells"` terminal grid | `data-plane="chat"` semantic shell (`chat.html`) — the `goa server` default |
+| Page URL | — | `/s/<id>?ui=blocks` (or `--server-ui blocks`) | `/s/<id>?ui=cells` | `/s/<id>` (default) or `?ui=chat` |
 | Surface navigation | — | `from=chat` adds **← Back to Chat** | `from=chat` adds **← Back to Chat** | Header **Chat / Console / Terminal** tabs: current marked `aria-current="page"`, others open a new tab with `rel="noopener noreferrer"` ([§8.4](#84-chat-controls-reading-order-and-surface-tabs)) |
 | Wire transport | TTY bytes | `/ws` or `/events` `plane=blocks` + `/input` | `/ws` `plane=cells` + `/input` | `/ws?plane=chat` (WS primary) or `/events?plane=chat` (SSE `fetch` stream) + `/chat/*` REST |
 | Envelope protocol | Terminal ANSI/CSI | Frame codec (`BlockOp` frames, `seq` resume) | Frame codec (row patches, `seq` resume) | `v=1` JSON `chat.hello`/`hello_ack`/`snapshot`/`events`/`action`/`ack`/`ctrl`/`session.rotated` (`ops[]`, `seq` on `events`/`snapshot` only) |
@@ -523,7 +528,7 @@ and running servers do not switch mid-stream.
 | Slash & `@file` completion | TUI completion | Terminal popup | Terminal popup | Anchored popover using UTF-16 `replace_from`/`replace_to` spans (`/chat/complete`, stale `client_seq` drop, `Ctrl+.` manual trigger) |
 | Image upload | `/image` / paste per TUI | `/upload` to terminal | `/upload` to terminal | Magic-byte-sniffed upload to `/chat/attachments` returning opaque D9 `attachment_id`s; image refs never load external URLs |
 | Sessions | `/new`, `/session` | `/session` in terminal | `/session` in terminal | Sidebar catalog + read-only preview drawer + New Session / Resume with `expected_session_id` guard and `session.rotated` epoch rotation |
-| Themes | TUI palette | Server palette CSS | Server palette CSS | Server palette tokens in `#gchat-theme` (`--gchat-*`) plus a header **Theme** select: Server / System / Light / Dark (`goa.chat.theme`) |
+| Themes | TUI palette | Server palette CSS | Server palette CSS | Server palette tokens in `#gchat-theme` (`--gchat-*`) plus a header **Theme** select: System / Light / Dark (`goa.chat.theme`, default **System**) |
 | Keyboard model | Goa keymap | Terminal key encoder | Terminal key encoder | Dedicated DOM shortcuts (no `Cmd` chords; `Ctrl`/`Alt` chords only — see [HOTKEYS.md](HOTKEYS.md)) |
 | `goa attach` | — | Works (`plane=cells`) | Works (`plane=cells`) | Works unchanged (`plane=cells` via lazy `renderLoop`; `Ctrl+]` detach) |
 
@@ -657,19 +662,23 @@ Native Chat works through `goa server --server-projects-root <root>`:
 ### 8.6 Theming, storage whitelist, and `client_token` hygiene
 
 * **Theme:** server palette tokens are rendered inline into
-  `<style id="gchat-theme" nonce="…">` and updated via `textContent` (never
-  `innerHTML`). Preference is `dark`, `light`, `system`, or server default;
-  `Alt+D` toggles explicit `light`/`dark`.
+  `<style id="gchat-theme" nonce="…">` at page render and never rewritten at
+  runtime. The page's own `html[data-theme="dark"]` / `html[data-theme="light"]`
+  palettes win over that `:root` block, so a theme change never depends on a
+  round trip to the server. Preference is `system` (default), `light`, or
+  `dark`; `Alt+D` toggles explicit `light`/`dark`.
 * **Theme control:** a header **Theme** select (accessible name `Theme`)
-  offers exactly **Server**, **System**, **Light**, **Dark** (values `server`,
-  `system`, `light`, `dark`), persisted to `goa.chat.theme`. *Server* follows the
-  latest Goa palette (`theme.changed`); *System* tracks the OS preference through
-  a single `matchMedia` listener that exists only while selected; *Light* and
-  *Dark* are fixed local overrides that clear the inline server palette style and
-  ignore later server theme events, and returning to *Server* re-applies the
-  latest received palette. The select reflects the effective preference after
-  bootstrap and after external changes, and stays operable in read-only mode and
-  at narrow widths.
+  offers exactly **System**, **Light**, **Dark** (values `system`, `light`,
+  `dark`), persisted to `goa.chat.theme`. *System* — the default when nothing is
+  stored — tracks the OS preference through `prefers-color-scheme` and a single
+  `matchMedia` listener that exists only while selected; *Light* and *Dark* are
+  fixed local overrides. A stored `server` value (the retired preference) or
+  any unrecognised value migrates to `system`, both in `goa.chat.theme` and in
+  the reloaded page's `data-theme-pref`. Server `theme.changed` payloads are
+  still carried in the protocol and client state but never override the local
+  preference. The select reflects the effective preference after bootstrap and
+  after external changes, and stays operable in read-only mode and at narrow
+  widths.
 * **Strict browser storage whitelist** (wrapped in `try/catch` fallback for
   blocked storage): only these keys are ever written:
   * `localStorage`: `goa.chat.theme`, `goa.chat.sidebarCollapsed`, `goa.chat.compact`,

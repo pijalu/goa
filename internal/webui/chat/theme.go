@@ -2,8 +2,8 @@ package chat
 
 // defaultDarkThemeVars is chat's built-in static dark palette used when
 // Options.Theme is nil (spec §12.1). Kept as plain literals so package chat
-// never imports webui or tui. Values are hex only (client applyThemeVars and
-// FilterThemeVars accept #rrggbb values exclusively).
+// never imports webui or tui. Values are hex only (chat.css and FilterThemeVars
+// accept #rrggbb values exclusively).
 var defaultDarkThemeVars = map[string]string{
 	"--gchat-bg":             "#0d1117",
 	"--gchat-bg-elev":        "#161b22",

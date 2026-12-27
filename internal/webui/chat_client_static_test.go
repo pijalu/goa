@@ -12,7 +12,7 @@ import (
 	"github.com/dop251/goja"
 )
 
-var chatPinnedInlineBootstrap = `(function(){try{var d=document.documentElement,t=localStorage.getItem("goa.chat.theme");if(t!=="dark"&&t!=="light"&&t!=="system"&&t!=="server")t="server";d.dataset.themePref=t;if(t==="dark"||t==="light")d.dataset.theme=t;else if(t==="system")d.dataset.theme=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}catch(e){}})();`
+var chatPinnedInlineBootstrap = `(function(){try{var d=document.documentElement,L=localStorage,t=L.getItem("goa.chat.theme");if(t!=="dark"&&t!=="light"&&t!=="system"){if(t!==null)L.setItem("goa.chat.theme","system");t="system";}d.dataset.themePref=t;d.dataset.theme=t==="system"?(window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):t;}catch(e){}})();`
 
 func TestChatScriptsStaticCSPGrep(t *testing.T) {
 	t.Parallel()
@@ -51,7 +51,7 @@ func reportForbiddenTokens(t *testing.T, name, text string, needles []string) {
 
 func checkChatHTMLScriptOrder(t *testing.T) {
 	t.Helper()
-	if !strings.Contains(chatHTMLTemplateText, `<html lang="en" data-theme="{{.Theme}}" data-theme-pref="server">`) {
+	if !strings.Contains(chatHTMLTemplateText, `<html lang="en" data-theme="{{.Theme}}" data-theme-pref="system">`) {
 		t.Error("chat.html missing verbatim <html> data-theme attributes")
 	}
 	if !strings.Contains(chatHTMLTemplateText, `<style nonce="{{.Nonce}}" id="gchat-theme">{{.ThemeCSS}}</style>`) {
@@ -195,6 +195,20 @@ func checkAutoBootLoading(t *testing.T) {
 
 func TestInlineBootstrapThemeScript(t *testing.T) {
 	t.Parallel()
+	inlineSrc := pinnedInlineBootstrapSource(t)
+	for _, tc := range inlineBootstrapCases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runInlineBootstrapCase(t, tc, inlineSrc)
+		})
+	}
+}
+
+// pinnedInlineBootstrapSource extracts the inline theme bootstrap script from
+// chat.html and pins it byte-for-byte to chatPinnedInlineBootstrap.
+func pinnedInlineBootstrapSource(t *testing.T) string {
+	t.Helper()
 	const openTag = `<script nonce="{{.Nonce}}">`
 	start := strings.Index(chatHTMLTemplateText, openTag)
 	if start < 0 {
@@ -209,49 +223,68 @@ func TestInlineBootstrapThemeScript(t *testing.T) {
 	if inlineSrc != chatPinnedInlineBootstrap {
 		t.Fatalf("inline theme bootstrap must be verbatim static script:\ngot:  %s\nwant: %s", inlineSrc, chatPinnedInlineBootstrap)
 	}
+	return inlineSrc
+}
 
-	cases := []struct {
-		name        string
-		pref        string
-		htmlTheme   string
-		mediaLight  bool
-		throwStore  bool
-		getterThrow bool
-		wantPref    string
-		wantTheme   string
-	}{
-		{name: "server default leaves prerendered theme", pref: "", htmlTheme: "light", wantPref: "server", wantTheme: "light"},
-		{name: "dark pref", pref: "dark", htmlTheme: "light", wantPref: "dark", wantTheme: "dark"},
-		{name: "light pref", pref: "light", htmlTheme: "dark", wantPref: "light", wantTheme: "light"},
-		{name: "system light media", pref: "system", htmlTheme: "dark", mediaLight: true, wantPref: "system", wantTheme: "light"},
-		{name: "system dark media", pref: "system", htmlTheme: "light", mediaLight: false, wantPref: "system", wantTheme: "dark"},
-		{name: "invalid stored pref falls back server", pref: "neon", htmlTheme: "dark", wantPref: "server", wantTheme: "dark"},
-		{name: "storage methods throwing swallowed by try/catch", pref: "light", htmlTheme: "dark", throwStore: true, wantPref: "server", wantTheme: "dark"},
-		{name: "localStorage getter throwing swallowed by try/catch", pref: "light", htmlTheme: "dark", getterThrow: true, wantPref: "server", wantTheme: "dark"},
+type inlineBootstrapCase struct {
+	name        string
+	pref        string
+	htmlTheme   string
+	mediaLight  bool
+	throwStore  bool
+	getterThrow bool
+	wantPref    string
+	wantTheme   string
+	wantStored  string // "-" = storage unusable, skip the assertion
+}
+
+var inlineBootstrapCases = []inlineBootstrapCase{
+	{name: "no stored pref defaults to system", pref: "", htmlTheme: "light", wantPref: "system", wantTheme: "dark", wantStored: "-"},
+	{name: "no stored pref system light media", pref: "", htmlTheme: "dark", mediaLight: true, wantPref: "system", wantTheme: "light", wantStored: "-"},
+	{name: "dark pref", pref: "dark", htmlTheme: "light", wantPref: "dark", wantTheme: "dark", wantStored: "dark"},
+	{name: "light pref", pref: "light", htmlTheme: "dark", wantPref: "light", wantTheme: "light", wantStored: "light"},
+	{name: "system light media", pref: "system", htmlTheme: "dark", mediaLight: true, wantPref: "system", wantTheme: "light", wantStored: "system"},
+	{name: "system dark media", pref: "system", htmlTheme: "light", mediaLight: false, wantPref: "system", wantTheme: "dark", wantStored: "system"},
+	{name: "legacy server pref migrates to system", pref: "server", htmlTheme: "dark", mediaLight: true, wantPref: "system", wantTheme: "light", wantStored: "system"},
+	{name: "invalid stored pref migrates to system", pref: "neon", htmlTheme: "light", mediaLight: false, wantPref: "system", wantTheme: "dark", wantStored: "system"},
+	{name: "storage methods throwing swallowed by try/catch", pref: "light", htmlTheme: "dark", throwStore: true, wantPref: "system", wantTheme: "dark", wantStored: "-"},
+	{name: "localStorage getter throwing swallowed by try/catch", pref: "light", htmlTheme: "dark", getterThrow: true, wantPref: "system", wantTheme: "dark", wantStored: "-"},
+}
+
+// runInlineBootstrapCase executes the pinned bootstrap script in a fresh chat
+// harness and checks the resolved preference, theme, and migrated storage.
+func runInlineBootstrapCase(t *testing.T, tc inlineBootstrapCase, inlineSrc string) {
+	t.Helper()
+	cfg := bootstrapCaseConfig(tc)
+	h := newChatHarnessWith(t, cfg)
+	h.run(inlineSrc)
+	gotPref := h.str("document.documentElement.dataset.themePref")
+	gotTheme := h.str("document.documentElement.dataset.theme")
+	if gotPref != tc.wantPref || gotTheme != tc.wantTheme {
+		t.Fatalf("bootstrap result themePref=%q theme=%q, want %q/%q", gotPref, gotTheme, tc.wantPref, tc.wantTheme)
 	}
-	for _, tc := range cases {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			cfg := defaultChatHarnessConfig()
-			cfg.Theme = tc.htmlTheme
-			cfg.MediaLight = tc.mediaLight
-			if tc.pref != "" {
-				cfg.LocalStorage = map[string]string{"goa.chat.theme": tc.pref}
-			}
-			// Apply storage throw injection BEFORE running inline script (scripts load with _noAutoBoot=true).
-			if tc.throwStore {
-				cfg.PreGoaChatExtraJS = "__setStorageThrows(true);"
-			} else if tc.getterThrow {
-				cfg.PreGoaChatExtraJS = "__setStorageGetterThrows(true);"
-			}
-			h := newChatHarnessWith(t, cfg)
-			h.run(inlineSrc)
-			gotPref := h.str("document.documentElement.dataset.themePref")
-			gotTheme := h.str("document.documentElement.dataset.theme")
-			if gotPref != tc.wantPref || gotTheme != tc.wantTheme {
-				t.Fatalf("bootstrap result themePref=%q theme=%q, want %q/%q", gotPref, gotTheme, tc.wantPref, tc.wantTheme)
-			}
-		})
+	if tc.wantStored == "-" {
+		return
 	}
+	if gotStored := h.str(`(localStorage.getItem("goa.chat.theme") || "")`); gotStored != tc.wantStored {
+		t.Fatalf("bootstrap stored goa.chat.theme=%q, want %q", gotStored, tc.wantStored)
+	}
+}
+
+// bootstrapCaseConfig seeds the harness storage and colour scheme for one case.
+// Storage throw injection must be applied before the inline script runs.
+func bootstrapCaseConfig(tc inlineBootstrapCase) chatHarnessConfig {
+	cfg := defaultChatHarnessConfig()
+	cfg.Theme = tc.htmlTheme
+	cfg.MediaLight = tc.mediaLight
+	if tc.pref != "" {
+		cfg.LocalStorage = map[string]string{"goa.chat.theme": tc.pref}
+	}
+	switch {
+	case tc.throwStore:
+		cfg.PreGoaChatExtraJS = "__setStorageThrows(true);"
+	case tc.getterThrow:
+		cfg.PreGoaChatExtraJS = "__setStorageGetterThrows(true);"
+	}
+	return cfg
 }

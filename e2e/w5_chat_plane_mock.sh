@@ -4,11 +4,11 @@
 #
 # What it does:
 #   1. Builds goa once (unless caller supplies GOA_BIN) and runs a hermetic mock
-#      LLM + default `blocks` goa server + explicit `--server-ui chat` goa server.
+#      LLM + default `chat` goa server + explicit `--server-ui blocks` goa server.
 #   2. Shell smoke checks (recorded in $E2E_ROOT/results.tsv, 3-col PASS/FAIL):
 #      - default server renders blocks plane unchanged (browser + HTML)
 #      - `?ui=chat` override renders Native Chat shell and reaches live snapshot
-#      - `--server-ui chat` default renders Native Chat shell without query param
+#      - default goa server renders Native Chat shell without query param
 #      - CSP nonce header count is exactly 1 and matches inline script/style
 #   3. Runs the full Go CDP/WS/SSE suite:
 #      go test -tags e2e -count=1 -timeout 8m ./e2e/chatplane/ -v
@@ -365,7 +365,7 @@ done
 curl -s --max-time 2 "http://127.0.0.1:$MOCK_PORT/v1/models" >/dev/null 2>&1 \
   || { fail "mock LLM did not become ready"; exit 1; }
 
-# Default server: no --server-ui (must stay blocks).
+# Default server: no --server-ui (must default to chat).
 (
   cd "$PROJ_DIR"
   exec env -u GOA_SERVER_UI -u GOA_UI HOME="$OS_HOME_DIR" GOA_HOME="$HOME_DIR" \
@@ -374,12 +374,12 @@ curl -s --max-time 2 "http://127.0.0.1:$MOCK_PORT/v1/models" >/dev/null 2>&1 \
 ) > "$E2E_ROOT/webui_blocks.log" 2>&1 &
 WEB_PID=$!
 
-# Explicit --server-ui chat server.
+# Explicit --server-ui blocks server (legacy console plane).
 (
   cd "$PROJ_DIR"
   exec env -u GOA_SERVER_UI -u GOA_UI HOME="$OS_HOME_DIR" GOA_HOME="$HOME_DIR" \
     GOA_ACTIVE_PROVIDER=mock GOA_ACTIVE_MODEL=mock-chat \
-    "$GOA_BIN" server --server-addr "127.0.0.1:$WEB_CHAT_PORT" --server-ui chat
+    "$GOA_BIN" server --server-addr "127.0.0.1:$WEB_CHAT_PORT" --server-ui blocks
 ) > "$E2E_ROOT/webui_chat.log" 2>&1 &
 WEB_CHAT_PID=$!
 
@@ -393,8 +393,8 @@ wait_healthz() {
   done
   return 1
 }
-wait_healthz "$WEB_PORT" || { fail "default blocks server did not become ready on $WEB_PORT"; exit 1; }
-wait_healthz "$WEB_CHAT_PORT" || { fail "--server-ui chat server did not become ready on $WEB_CHAT_PORT"; exit 1; }
+wait_healthz "$WEB_PORT" || { fail "default chat server did not become ready on $WEB_PORT"; exit 1; }
+wait_healthz "$WEB_CHAT_PORT" || { fail "--server-ui blocks server did not become ready on $WEB_CHAT_PORT"; exit 1; }
 
 get_live_sid() {
   curl -s --max-time 3 "http://127.0.0.1:$1/healthz" | python3 -c '
@@ -411,11 +411,11 @@ SID_CHAT="$(get_live_sid "$WEB_CHAT_PORT")"
 
 # ---------------------------------------------------------- shell smoke checks
 
-BLOCKS_HTML="$(curl -s --max-time 5 "http://127.0.0.1:$WEB_PORT/s/$SID_DEFAULT")"
-if printf '%s' "$BLOCKS_HTML" | grep -q 'data-plane="blocks"' && ! printf '%s' "$BLOCKS_HTML" | grep -q 'id="gchat-app"'; then
-  record default_blocks_html PASS "default server /s/<id> renders blocks plane HTML"
+CHAT_HTML="$(curl -s --max-time 5 "http://127.0.0.1:$WEB_PORT/s/$SID_DEFAULT")"
+if printf '%s' "$CHAT_HTML" | grep -q 'data-plane="chat"' && printf '%s' "$CHAT_HTML" | grep -q 'data-default-ui="chat"'; then
+  record default_chat_html PASS "default server /s/<id> renders Native Chat shell"
 else
-  record default_blocks_html FAIL "default server HTML not blocks plane"
+  record default_chat_html FAIL "default server HTML not the chat shell"
 fi
 
 # Header-level CSP check for ?ui=chat on default blocks server.
@@ -449,10 +449,10 @@ else
 fi
 
 CHAT_DEFAULT_HTML="$(curl -s --max-time 5 "http://127.0.0.1:$WEB_CHAT_PORT/s/$SID_CHAT")"
-if printf '%s' "$CHAT_DEFAULT_HTML" | grep -q 'data-plane="chat"' && printf '%s' "$CHAT_DEFAULT_HTML" | grep -q 'data-default-ui="chat"'; then
-  record server_ui_chat_flag_html PASS "--server-ui chat server default shell is Native Chat without query"
+if printf '%s' "$CHAT_DEFAULT_HTML" | grep -q 'data-plane="blocks"' && ! printf '%s' "$CHAT_DEFAULT_HTML" | grep -q 'id="gchat-app"'; then
+  record server_ui_chat_flag_html PASS "--server-ui blocks server default shell is the blocks console"
 else
-  record server_ui_chat_flag_html FAIL "--server-ui chat server HTML not chat default"
+  record server_ui_chat_flag_html FAIL "--server-ui blocks server HTML not the blocks console"
 fi
 
 # Browser smoke in headless Chromium via agent-browser (wrapper's own session).

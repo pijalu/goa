@@ -1,6 +1,7 @@
 /* Goa Native Chat stylesheet — standalone, zero external fonts/CDNs, CSP-safe.
  * Server palette values are injected via #gchat-theme (:root{--gchat-*: #hex;});
- * explicit dark/light user preferences fall back to the static palettes below. */
+ * the html[data-theme] palettes below always win over that block, so System /
+ * Light / Dark resolve entirely client-side. */
 
 :root,
 html[data-theme="dark"] {
