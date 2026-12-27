@@ -292,8 +292,15 @@ func TestOrchestrate_NewRunPersistsTemplateProvenanceAndResolvedConfig(t *testin
 	_, startEvt, _ := startTemplateNewRun(t, cfg, rootDir)
 	runID := startEvt.RunID
 
+	digest, resolved := assertPersistedProvenancePayload(t, startEvt.Payload, origRoles, wantTopology)
+	assertReplayedSnapshotProvenance(t, rootDir, runID, origRoles, digest, resolved)
+	assertLiveCatalogUnmutated(t, cfg, origRoles)
+	assertLiveMutationNotLeaked(t, rootDir, runID, cfg)
+}
+
+func assertPersistedProvenancePayload(t *testing.T, p map[string]any, origRoles map[string]config.OrchestratorRole, wantTopology string) (string, config.OrchestratorConfig) {
+	t.Helper()
 	// Inspect raw persisted run_started payload fields.
-	p := startEvt.Payload
 	if p[orchestrator.PayloadConfigSource] != "template" {
 		t.Errorf("config_source = %v, want template", p[orchestrator.PayloadConfigSource])
 	}
@@ -307,8 +314,13 @@ func TestOrchestrate_NewRunPersistsTemplateProvenanceAndResolvedConfig(t *testin
 	if len(digest) != 64 {
 		t.Errorf("config_digest = %q, want 64-char hex SHA-256", digest)
 	}
-
 	resolved := decodeResolvedFromPayload(t, p)
+	assertPersistedResolvedConfig(t, resolved, origRoles, wantTopology)
+	return digest, resolved
+}
+
+func assertPersistedResolvedConfig(t *testing.T, resolved config.OrchestratorConfig, origRoles map[string]config.OrchestratorRole, wantTopology string) {
+	t.Helper()
 	if !reflect.DeepEqual(resolved.Roles, origRoles) {
 		t.Errorf("persisted resolved roles do not match template roles:\ngot  %+v\nwant %+v", resolved.Roles, origRoles)
 	}
@@ -318,7 +330,10 @@ func TestOrchestrate_NewRunPersistsTemplateProvenanceAndResolvedConfig(t *testin
 	if len(resolved.Templates) != 0 || resolved.DefaultTemplate != "" {
 		t.Errorf("persisted resolved config should omit template catalog: templates=%v default=%q", resolved.Templates, resolved.DefaultTemplate)
 	}
+}
 
+func assertReplayedSnapshotProvenance(t *testing.T, rootDir, runID string, origRoles map[string]config.OrchestratorRole, digest string, resolved config.OrchestratorConfig) {
+	t.Helper()
 	// Replayed snapshot exposes all provenance fields and deep copy.
 	store := orchestrator.NewFileEventStore(rootDir, runID)
 	snap, err := orchestrator.ReplaySnapshot(store)
@@ -334,7 +349,10 @@ func TestOrchestrate_NewRunPersistsTemplateProvenanceAndResolvedConfig(t *testin
 	if got := orchestrator.CanonicalConfigDigest(resolved); got != digest {
 		t.Errorf("digest %q != canonical digest of persisted resolved config %q", digest, got)
 	}
+}
 
+func assertLiveCatalogUnmutated(t *testing.T, cfg *config.Config, origRoles map[string]config.OrchestratorRole) {
+	t.Helper()
 	// Active session model/provider and live template catalog not mutated.
 	if cfg.ActiveModel != "session-active-model" || cfg.ActiveProvider != "session-active-provider" {
 		t.Errorf("active session model/provider changed: %s/%s", cfg.ActiveProvider, cfg.ActiveModel)
@@ -342,7 +360,10 @@ func TestOrchestrate_NewRunPersistsTemplateProvenanceAndResolvedConfig(t *testin
 	if !reflect.DeepEqual(cfg.Orchestrator.Templates["review-tmpl"].Roles, origRoles) {
 		t.Errorf("template catalog mutated by run: %+v", cfg.Orchestrator.Templates["review-tmpl"].Roles)
 	}
+}
 
+func assertLiveMutationNotLeaked(t *testing.T, rootDir, runID string, cfg *config.Config) {
+	t.Helper()
 	// Mutating live catalog after run does not mutate the already persisted snapshot.
 	tmpl := cfg.Orchestrator.Templates["review-tmpl"]
 	r := tmpl.Roles["worker"]
@@ -466,11 +487,20 @@ func assertResumedMatchesOriginal(t *testing.T, rt *orchestrator.Runtime, oCfg c
 		if !ok {
 			continue // role may legitimately be skipped if finished before crash
 		}
-		if got.Model != want.Model || got.Provider != want.Provider || got.Thinking != want.ThinkingLevel ||
-			got.Prompt != want.Prompt || !reflect.DeepEqual(got.Tools, want.AllowedTools) ||
-			got.ContextWindow != want.ContextWindow || got.MaxTokens != want.MaxTokens {
-			t.Errorf("executed role %q binding mismatch:\ngot  %+v\nwant %+v", name, got, want)
-		}
+		assertRecordedTurnMatchesRole(t, name, got, want)
+	}
+}
+
+func assertRecordedTurnMatchesRole(t *testing.T, name string, got snapRecordedTurn, want config.OrchestratorRole) {
+	t.Helper()
+	if got.Model != want.Model || got.Provider != want.Provider || got.Thinking != want.ThinkingLevel {
+		t.Errorf("executed role %q binding mismatch:\ngot  %+v\nwant %+v", name, got, want)
+	}
+	if got.Prompt != want.Prompt || !reflect.DeepEqual(got.Tools, want.AllowedTools) {
+		t.Errorf("executed role %q binding mismatch:\ngot  %+v\nwant %+v", name, got, want)
+	}
+	if got.ContextWindow != want.ContextWindow || got.MaxTokens != want.MaxTokens {
+		t.Errorf("executed role %q binding mismatch:\ngot  %+v\nwant %+v", name, got, want)
 	}
 }
 
@@ -521,52 +551,69 @@ func TestOrchestrate_ResumeOldLogsFallBackToCurrentConfigBothPaths(t *testing.T)
 	assertOnlyExpectedRunDirs(t, rootDir, "run-old-int", "run-old-head")
 }
 
-func TestOrchestrate_ResumeMalformedSnapshotFailsBothPathsWithoutBuilding(t *testing.T) {
-	cases := []struct {
-		name    string
-		payload map[string]any
-	}{
+type malformedSnapshotCase struct {
+	name    string
+	payload map[string]any
+}
+
+func malformedSnapshotCases() []malformedSnapshotCase {
+	return []malformedSnapshotCase{
 		{"corrupt resolved_config", map[string]any{"snapshot_version": float64(1), "resolved_config": "not-a-config"}},
 		{"unsupported version", map[string]any{"snapshot_version": float64(99), "resolved_config": map[string]any{"roles": map[string]any{"w": map[string]any{"model": "m"}}}}},
 		{"version missing resolved_config", map[string]any{"snapshot_version": float64(1)}},
 	}
-	for _, tc := range cases {
+}
+
+func TestOrchestrate_ResumeMalformedSnapshotFailsBothPathsWithoutBuilding(t *testing.T) {
+	for _, tc := range malformedSnapshotCases() {
 		t.Run(tc.name, func(t *testing.T) {
-			projectDir := t.TempDir()
-			rootDir := filepath.Join(projectDir, ".goa", "orchestrator")
-			cfg := templateTestConfig()
-
-			seed := func(id string) {
-				store := orchestrator.NewFileEventStore(rootDir, id)
-				p := map[string]any{"objective": "obj", "topology": "fanout"}
-				for k, v := range tc.payload {
-					p[k] = v
-				}
-				if err := store.Append(orchestrator.Event{Type: orchestrator.EventRunStarted, RunID: id, Payload: p}); err != nil {
-					t.Fatalf("seed: %v", err)
-				}
-			}
-			seed("run-bad-int")
-			seed("run-bad-head")
-
-			b := &snapTestBuilder{}
-			cmd := &commands.OrchestrateCommand{Builder: b, Active: orchestrator.NewActiveRuntime(), RootDir: rootDir}
-			errInt := cmd.Run(core.Context{Config: cfg}, []string{"resume", "id=run-bad-int"})
-			if errInt == nil || !strings.Contains(errInt.Error(), "resume run-bad-int") {
-				t.Errorf("interactive malformed resume error = %v, want explicit resume error", errInt)
-			}
-
-			subs := &subsystems{cfg: cfg, projectDir: projectDir, orchActive: orchestrator.NewActiveRuntime()}
-			h := &HeadlessApp{subs: subs, opts: RuntimeOptions{Orchestrate: "run-bad-head"}, renderer: noopHeadlessRenderer{}}
-			_, errHead := h.startOrchestrate(context.Background(), "run-bad-head", b)
-			if errHead == nil || !strings.Contains(errHead.Error(), "resume run-bad-head") {
-				t.Errorf("headless malformed resume error = %v, want explicit resume error", errHead)
-			}
-			if len(b.snapshotBuilt()) != 0 {
-				t.Errorf("NewRuntime was called %d times for malformed snapshot; must fail before runtime/agent creation", len(b.snapshotBuilt()))
-			}
+			runMalformedSnapshotCase(t, tc.payload)
 		})
 	}
+}
+
+func runMalformedSnapshotCase(t *testing.T, payload map[string]any) {
+	t.Helper()
+	projectDir := t.TempDir()
+	rootDir := filepath.Join(projectDir, ".goa", "orchestrator")
+	cfg := templateTestConfig()
+	seedMalformedRun(t, rootDir, "run-bad-int", payload)
+	seedMalformedRun(t, rootDir, "run-bad-head", payload)
+
+	b := &snapTestBuilder{}
+	cmd := &commands.OrchestrateCommand{Builder: b, Active: orchestrator.NewActiveRuntime(), RootDir: rootDir}
+	errInt := cmd.Run(core.Context{Config: cfg}, []string{"resume", "id=run-bad-int"})
+	if errInt == nil || !strings.Contains(errInt.Error(), "resume run-bad-int") {
+		t.Errorf("interactive malformed resume error = %v, want explicit resume error", errInt)
+	}
+
+	errHead := runHeadlessMalformedResume(t, cfg, projectDir, "run-bad-head", b)
+	if errHead == nil || !strings.Contains(errHead.Error(), "resume run-bad-head") {
+		t.Errorf("headless malformed resume error = %v, want explicit resume error", errHead)
+	}
+	if len(b.snapshotBuilt()) != 0 {
+		t.Errorf("NewRuntime was called %d times for malformed snapshot; must fail before runtime/agent creation", len(b.snapshotBuilt()))
+	}
+}
+
+func seedMalformedRun(t *testing.T, rootDir, id string, payload map[string]any) {
+	t.Helper()
+	store := orchestrator.NewFileEventStore(rootDir, id)
+	p := map[string]any{"objective": "obj", "topology": "fanout"}
+	for k, v := range payload {
+		p[k] = v
+	}
+	if err := store.Append(orchestrator.Event{Type: orchestrator.EventRunStarted, RunID: id, Payload: p}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+}
+
+func runHeadlessMalformedResume(t *testing.T, cfg *config.Config, projectDir, runID string, b *snapTestBuilder) error {
+	t.Helper()
+	subs := &subsystems{cfg: cfg, projectDir: projectDir, orchActive: orchestrator.NewActiveRuntime()}
+	h := &HeadlessApp{subs: subs, opts: RuntimeOptions{Orchestrate: runID}, renderer: noopHeadlessRenderer{}}
+	_, err := h.startOrchestrate(context.Background(), runID, b)
+	return err
 }
 
 func assertOnlyExpectedRunDirs(t *testing.T, rootDir string, want ...string) {
@@ -594,6 +641,41 @@ func assertOnlyExpectedRunDirs(t *testing.T, rootDir string, want ...string) {
 // StreamOptionsForRole, ProviderModelFactory, multiagent.AgentConfig, and the
 // effective orchestrator AgentHandle — even after the template is deleted.
 func TestOrchestratorAdapter_RestoredSnapshotBindingsReachPoolAndHandles(t *testing.T) {
+	fx := seedAdapterResumeFixture(t)
+	rec := newRecordingAgentPool(t, fx.fullCfg)
+	adapter := NewOrchestratorAdapter(rec.AgentPool, fx.fullCfg, "")
+	rt, err := adapter.NewRuntime(fx.oCfg, fx.rootDir)
+	if err != nil {
+		t.Fatalf("adapter.NewRuntime: %v", err)
+	}
+	rt.Resume(fx.store, fx.snap)
+	assertRestoredRuntimeConfig(t, rt, fx.resolvedCfg)
+
+	// Acquire worker handle through the real bounded pool + adapter factory.
+	h, err := rt.Pool().Acquire(context.Background(), "worker", orchestrator.AcquireOptions{Fresh: true})
+	if err != nil {
+		t.Fatalf("pool.Acquire(worker): %v", err)
+	}
+	defer rt.Pool().Release(h)
+	assertWorkerHandleBinding(t, h.Model, h.Provider, h.Thinking)
+	assertRecordedStreamCalls(t, rec, fx.fullCfg.ActiveModel)
+	assertRecordedProviderModelCalls(t, rec)
+	assertAgentConfigBindings(t, adapter, fx.oCfg, &rt)
+}
+
+// adapterResumeFixture is a project whose run_started carries a resolved
+// template snapshot, with the template deleted and the live config changed.
+type adapterResumeFixture struct {
+	fullCfg     *config.Config
+	rootDir     string
+	store       *orchestrator.FileEventStore
+	resolvedCfg config.OrchestratorConfig
+	snap        *orchestrator.RunSnapshot
+	oCfg        config.OrchestratorConfig
+}
+
+func seedAdapterResumeFixture(t *testing.T) adapterResumeFixture {
+	t.Helper()
 	// Build a real resolved template config via the pure command resolver, then
 	// persist its run_started and delete the template.
 	fullCfg := templateTestConfig()
@@ -601,12 +683,35 @@ func TestOrchestratorAdapter_RestoredSnapshotBindingsReachPoolAndHandles(t *test
 	if err != nil || needsPicker {
 		t.Fatalf("ResolveOrchestrateConfig: err=%v needsPicker=%v", err, needsPicker)
 	}
-
 	projectDir := t.TempDir()
 	rootDir := filepath.Join(projectDir, ".goa", "orchestrator")
 	store := orchestrator.NewFileEventStore(rootDir, "run-adapter-resume")
-
 	resolvedCfg := orchestrator.CanonicalResolvedConfig(res.Config)
+	seedAdapterRunStarted(t, store, resolvedCfg)
+	snap, err := orchestrator.ReplaySnapshot(store)
+	if err != nil {
+		t.Fatalf("ReplaySnapshot: %v", err)
+	}
+	// Delete template and change current global config before resume.
+	delete(fullCfg.Orchestrator.Templates, "review-tmpl")
+	fullCfg.Orchestrator.Roles = map[string]config.OrchestratorRole{"wrong": {Model: "wrong-model"}}
+	fullCfg.Orchestrator.Defaults.Topology = "pipeline"
+	oCfg, err := orchestrator.RestoreResumeConfig(snap, fullCfg.Orchestrator)
+	if err != nil {
+		t.Fatalf("RestoreResumeConfig: %v", err)
+	}
+	return adapterResumeFixture{
+		fullCfg:     fullCfg,
+		rootDir:     rootDir,
+		store:       store,
+		resolvedCfg: resolvedCfg,
+		snap:        snap,
+		oCfg:        oCfg,
+	}
+}
+
+func seedAdapterRunStarted(t *testing.T, store *orchestrator.FileEventStore, resolvedCfg config.OrchestratorConfig) {
+	t.Helper()
 	if err := store.Append(orchestrator.Event{Type: orchestrator.EventRunStarted, RunID: "run-adapter-resume", Payload: map[string]any{
 		"objective":                         "adapter resume obj",
 		"topology":                          resolvedCfg.Defaults.Topology,
@@ -618,95 +723,112 @@ func TestOrchestratorAdapter_RestoredSnapshotBindingsReachPoolAndHandles(t *test
 	}}); err != nil {
 		t.Fatalf("seed run_started: %v", err)
 	}
-	snap, err := orchestrator.ReplaySnapshot(store)
-	if err != nil {
-		t.Fatalf("ReplaySnapshot: %v", err)
-	}
+}
 
-	// Delete template and change current global config before resume.
-	delete(fullCfg.Orchestrator.Templates, "review-tmpl")
-	fullCfg.Orchestrator.Roles = map[string]config.OrchestratorRole{"wrong": {Model: "wrong-model"}}
-	fullCfg.Orchestrator.Defaults.Topology = "pipeline"
+// recordingAgentPool wires a real multiagent.AgentPool with recording hooks (no
+// network calls).
+type recordingAgentPool struct {
+	*multiagent.AgentPool
+	mu             sync.Mutex
+	streamCalls    [][3]string
+	provModelCalls [][2]string
+}
 
-	oCfg, err := orchestrator.RestoreResumeConfig(snap, fullCfg.Orchestrator)
-	if err != nil {
-		t.Fatalf("RestoreResumeConfig: %v", err)
-	}
-
-	// Wire a real multiagent.AgentPool with recording hooks (no network calls).
+func newRecordingAgentPool(t *testing.T, fullCfg *config.Config) *recordingAgentPool {
+	t.Helper()
 	mdl := agenticprovider.Model{ID: "default-model", Name: "default-model", Api: schema.Api("mock")}
-	maPool := multiagent.NewAgentPool(mdl, agenticprovider.StreamOptions{}, nil)
-	maPool.SetGoaConfig(fullCfg)
-
-	var mu sync.Mutex
-	var streamCalls [][3]string
-	var provModelCalls [][2]string
-	maPool.StreamOptionsForRole = func(providerID, modelID, roleThinking string) agenticprovider.StreamOptions {
-		mu.Lock()
-		streamCalls = append(streamCalls, [3]string{providerID, modelID, roleThinking})
-		mu.Unlock()
+	r := &recordingAgentPool{AgentPool: multiagent.NewAgentPool(mdl, agenticprovider.StreamOptions{}, nil)}
+	r.AgentPool.SetGoaConfig(fullCfg)
+	r.AgentPool.StreamOptionsForRole = func(providerID, modelID, roleThinking string) agenticprovider.StreamOptions {
+		r.mu.Lock()
+		r.streamCalls = append(r.streamCalls, [3]string{providerID, modelID, roleThinking})
+		r.mu.Unlock()
 		return agenticprovider.StreamOptions{}
 	}
-	maPool.ProviderModelFactory = func(providerID, modelName string) (agenticprovider.Model, error) {
-		mu.Lock()
-		provModelCalls = append(provModelCalls, [2]string{providerID, modelName})
-		mu.Unlock()
+	r.AgentPool.ProviderModelFactory = func(providerID, modelName string) (agenticprovider.Model, error) {
+		r.mu.Lock()
+		r.provModelCalls = append(r.provModelCalls, [2]string{providerID, modelName})
+		r.mu.Unlock()
 		return agenticprovider.Model{ID: modelName, Name: modelName, Provider: schema.Provider(providerID), Api: schema.Api("mock")}, nil
 	}
+	return r
+}
 
-	adapter := NewOrchestratorAdapter(maPool, fullCfg, "")
-	rt, err := adapter.NewRuntime(oCfg, rootDir)
-	if err != nil {
-		t.Fatalf("adapter.NewRuntime: %v", err)
-	}
-	rt.Resume(store, snap)
-	if !reflect.DeepEqual(rt.Config().Roles, resolvedCfg.Roles) || rt.Topology() != orchestrator.Topology(resolvedCfg.Defaults.Topology) {
+func assertRestoredRuntimeConfig(t *testing.T, rt *orchestrator.Runtime, resolvedCfg config.OrchestratorConfig) {
+	t.Helper()
+	if !reflect.DeepEqual(rt.Config().Roles, resolvedCfg.Roles) {
 		t.Errorf("runtime config after Resume not restored from snapshot: %+v", rt.Config())
 	}
-
-	// Acquire worker handle through the real bounded pool + adapter factory.
-	h, err := rt.Pool().Acquire(context.Background(), "worker", orchestrator.AcquireOptions{Fresh: true})
-	if err != nil {
-		t.Fatalf("pool.Acquire(worker): %v", err)
+	if rt.Topology() != orchestrator.Topology(resolvedCfg.Defaults.Topology) {
+		t.Errorf("runtime config after Resume not restored from snapshot: %+v", rt.Config())
 	}
-	defer rt.Pool().Release(h)
+}
 
-	if h.Model != "model-worker-v1" || h.Provider != "prov-worker" || h.Thinking != "xhigh" {
-		t.Errorf("handle binding = model=%q provider=%q thinking=%q, want model-worker-v1/prov-worker/xhigh", h.Model, h.Provider, h.Thinking)
+func assertWorkerHandleBinding(t *testing.T, model, provider, thinking string) {
+	t.Helper()
+	if model != "model-worker-v1" {
+		t.Errorf("handle binding = model=%q provider=%q thinking=%q, want model-worker-v1/prov-worker/xhigh", model, provider, thinking)
 	}
+	if provider != "prov-worker" {
+		t.Errorf("handle binding = model=%q provider=%q thinking=%q, want model-worker-v1/prov-worker/xhigh", model, provider, thinking)
+	}
+	if thinking != "xhigh" {
+		t.Errorf("handle binding = model=%q provider=%q thinking=%q, want model-worker-v1/prov-worker/xhigh", model, provider, thinking)
+	}
+}
 
-	mu.Lock()
-	defer mu.Unlock()
+func assertRecordedStreamCalls(t *testing.T, r *recordingAgentPool, activeModel string) {
+	t.Helper()
+	r.mu.Lock()
+	calls := append([][3]string(nil), r.streamCalls...)
+	r.mu.Unlock()
 	wantTriple := [3]string{"prov-worker", "model-worker-v1", "xhigh"}
 	foundStream := false
-	for _, c := range streamCalls {
+	for _, c := range calls {
 		if c == wantTriple {
 			foundStream = true
 		}
-		if c[1] == "wrong-model" || c[1] == fullCfg.ActiveModel {
+		if c[1] == "wrong-model" || c[1] == activeModel {
 			t.Errorf("role fell back to wrong/active model: %v", c)
 		}
 	}
 	if !foundStream {
-		t.Errorf("StreamOptionsForRole did not receive restored snapshot binding %v; got %v", wantTriple, streamCalls)
+		t.Errorf("StreamOptionsForRole did not receive restored snapshot binding %v; got %v", wantTriple, calls)
 	}
+}
+
+func assertRecordedProviderModelCalls(t *testing.T, r *recordingAgentPool) {
+	t.Helper()
+	r.mu.Lock()
+	calls := append([][2]string(nil), r.provModelCalls...)
+	r.mu.Unlock()
 	wantPair := [2]string{"prov-worker", "model-worker-v1"}
 	foundPair := false
-	for _, p := range provModelCalls {
+	for _, p := range calls {
 		if p == wantPair {
 			foundPair = true
 		}
 	}
 	if !foundPair {
-		t.Errorf("ProviderModelFactory did not receive restored provider/model %v; got %v", wantPair, provModelCalls)
+		t.Errorf("ProviderModelFactory did not receive restored provider/model %v; got %v", wantPair, calls)
 	}
+}
 
+func assertAgentConfigBindings(t *testing.T, adapter *OrchestratorAdapter, oCfg config.OrchestratorConfig, rtp **orchestrator.Runtime) {
+	t.Helper()
 	// Also assert multiagent.AgentConfig translation directly (prompt + tools).
-	fac := newRuntimeAgentFactory(adapter, oCfg, &rt)
+	fac := newRuntimeAgentFactory(adapter, oCfg, rtp)
 	maCfg := fac.agentConfig("worker", oCfg.Roles["worker"].Model)
-	if maCfg.ProviderID != "prov-worker" || maCfg.ModelName != "model-worker-v1" ||
-		string(maCfg.ReasoningEffort) != "xhigh" || !reflect.DeepEqual(maCfg.AllowedTools, []string{"read", "write"}) ||
-		!strings.Contains(maCfg.SystemPrompt, "WORKER ORIGINAL PROMPT") {
+	if maCfg.ProviderID != "prov-worker" || maCfg.ModelName != "model-worker-v1" {
+		t.Errorf("multiagent.AgentConfig missing snapshot role bindings: %+v (prompt=%q)", maCfg, maCfg.SystemPrompt)
+	}
+	if string(maCfg.ReasoningEffort) != "xhigh" {
+		t.Errorf("multiagent.AgentConfig missing snapshot role bindings: %+v (prompt=%q)", maCfg, maCfg.SystemPrompt)
+	}
+	if !reflect.DeepEqual(maCfg.AllowedTools, []string{"read", "write"}) {
+		t.Errorf("multiagent.AgentConfig missing snapshot role bindings: %+v (prompt=%q)", maCfg, maCfg.SystemPrompt)
+	}
+	if !strings.Contains(maCfg.SystemPrompt, "WORKER ORIGINAL PROMPT") {
 		t.Errorf("multiagent.AgentConfig missing snapshot role bindings: %+v (prompt=%q)", maCfg, maCfg.SystemPrompt)
 	}
 }

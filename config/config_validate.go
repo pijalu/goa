@@ -692,32 +692,38 @@ func validateRoles(ve *internal.ValidationError, prefix string, roles map[string
 	if dup, ok := DuplicateOrchestratorRoleName(roles); ok {
 		ve.Add(fmt.Sprintf("%s: duplicate role name %q (role names are case-insensitive)", prefix, dup))
 	}
+	for _, name := range sortedRoleNames(roles) {
+		validateRole(ve, prefix+"."+name, roles[name], known, skipModelCheck)
+	}
+}
+
+func sortedRoleNames(roles map[string]OrchestratorRole) []string {
 	names := make([]string, 0, len(roles))
 	for name := range roles {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	for _, name := range names {
-		role := roles[name]
-		rolePath := prefix + "." + name
-		if role.Model == "" {
-			ve.Add(fmt.Sprintf("%s.model: must be set", rolePath))
-			continue
+	return names
+}
+
+func validateRole(ve *internal.ValidationError, rolePath string, role OrchestratorRole, known map[string]struct{}, skipModelCheck bool) {
+	if role.Model == "" {
+		ve.Add(fmt.Sprintf("%s.model: must be set", rolePath))
+		return
+	}
+	if !skipModelCheck && role.Model != ModelMain {
+		if _, ok := known[role.Model]; !ok {
+			ve.Add(fmt.Sprintf("%s.model: model %q not found in models list", rolePath, role.Model))
 		}
-		if !skipModelCheck && role.Model != ModelMain {
-			if _, ok := known[role.Model]; !ok {
-				ve.Add(fmt.Sprintf("%s.model: model %q not found in models list", rolePath, role.Model))
-			}
-		}
-		if role.ContextWindow < 0 {
-			ve.Add(fmt.Sprintf("%s.context_window: must be >= 0 (got %d)", rolePath, role.ContextWindow))
-		}
-		if role.MaxTokens < 0 {
-			ve.Add(fmt.Sprintf("%s.max_tokens: must be >= 0 (got %d)", rolePath, role.MaxTokens))
-		}
-		if err := validateThinkingLevelValue(role.ThinkingLevel); err != nil {
-			ve.Add(fmt.Sprintf("%s.thinking_level: %v", rolePath, err))
-		}
+	}
+	if role.ContextWindow < 0 {
+		ve.Add(fmt.Sprintf("%s.context_window: must be >= 0 (got %d)", rolePath, role.ContextWindow))
+	}
+	if role.MaxTokens < 0 {
+		ve.Add(fmt.Sprintf("%s.max_tokens: must be >= 0 (got %d)", rolePath, role.MaxTokens))
+	}
+	if err := validateThinkingLevelValue(role.ThinkingLevel); err != nil {
+		ve.Add(fmt.Sprintf("%s.thinking_level: %v", rolePath, err))
 	}
 }
 

@@ -10,11 +10,19 @@ import (
 )
 
 func TestSupervisorServerArgs(t *testing.T) {
-	cases := []struct {
-		name string
-		opts RuntimeOptions
-		want []string
-	}{
+	for _, tc := range supervisorServerArgsCases() {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+type supervisorServerArgsCase struct {
+	name string
+	opts RuntimeOptions
+	want []string
+}
+
+func supervisorServerArgsCases() []supervisorServerArgsCase {
+	return []supervisorServerArgsCase{
 		{"defaults empty", RuntimeOptions{}, nil},
 		{"chat and read-only", RuntimeOptions{ServerUI: "chat", ServerReadOnly: true}, []string{"--server-ui", "chat", "--server-read-only"}},
 		{"read-only only", RuntimeOptions{ServerReadOnly: true}, []string{"--server-read-only"}},
@@ -23,34 +31,42 @@ func TestSupervisorServerArgs(t *testing.T) {
 		{"legacy server-cells forwarded when UI unset", RuntimeOptions{ServerCells: true}, []string{"--server-cells"}},
 		{"server-cells and explicit cells UI not duplicated", RuntimeOptions{ServerCells: true, ServerUI: "cells"}, []string{"--server-ui", "cells"}},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := supervisorServerArgs(tc.opts)
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("supervisorServerArgs(%+v) = %v, want %v", tc.opts, got, tc.want)
-			}
-			// Every produced argument set must itself pass child RuntimeOptions validation
-			// and validateServerUI rules for consistency.
-			if tc.opts.ServerCells && tc.opts.ServerUI != "" && tc.opts.ServerUI != "cells" {
-				return
-			}
-			probe := RuntimeOptions{Server: true}
-			for i := 0; i < len(got); i++ {
-				switch got[i] {
-				case "--server-ui":
-					i++
-					probe.ServerUI = got[i]
-				case "--server-cells":
-					probe.ServerCells = true
-				case "--server-read-only":
-					probe.ServerReadOnly = true
-				}
-			}
-			if err := probe.Validate(); err != nil {
-				t.Fatalf("forwarded args %v fail RuntimeOptions.Validate: %v", got, err)
-			}
-		})
+}
+
+func (c supervisorServerArgsCase) run(t *testing.T) {
+	got := supervisorServerArgs(c.opts)
+	if !reflect.DeepEqual(got, c.want) {
+		t.Fatalf("supervisorServerArgs(%+v) = %v, want %v", c.opts, got, c.want)
 	}
+	// Every produced argument set must itself pass child RuntimeOptions validation
+	// and validateServerUI rules for consistency.
+	if forwardsExplicitServerUI(c.opts) {
+		return
+	}
+	probe := probeForwardedServerOptions(got)
+	if err := probe.Validate(); err != nil {
+		t.Fatalf("forwarded args %v fail RuntimeOptions.Validate: %v", got, err)
+	}
+}
+
+func forwardsExplicitServerUI(opts RuntimeOptions) bool {
+	return opts.ServerCells && opts.ServerUI != "" && opts.ServerUI != "cells"
+}
+
+func probeForwardedServerOptions(got []string) RuntimeOptions {
+	probe := RuntimeOptions{Server: true}
+	for i := 0; i < len(got); i++ {
+		switch got[i] {
+		case "--server-ui":
+			i++
+			probe.ServerUI = got[i]
+		case "--server-cells":
+			probe.ServerCells = true
+		case "--server-read-only":
+			probe.ServerReadOnly = true
+		}
+	}
+	return probe
 }
 
 func TestSupervisorRunValidatesRuntimeOptions(t *testing.T) {

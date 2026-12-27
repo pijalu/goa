@@ -110,9 +110,38 @@ type wsDialOpts struct {
 }
 
 func dialChatWS(rawBaseURL, sid string, opts wsDialOpts) (*chatWS, *http.Response, error) {
-	u, err := url.Parse(rawBaseURL)
+	wsURL, err := wsDialURL(rawBaseURL, sid)
 	if err != nil {
 		return nil, nil, err
+	}
+	conn, resp, err := wsDialer(opts).Dial(wsURL, wsDialHeaders(opts))
+	if err != nil {
+		return nil, resp, err
+	}
+
+	cw := &chatWS{conn: conn, closed: make(chan struct{})}
+	if err := sendChatHello(cw, opts); err != nil {
+		conn.Close()
+		return nil, resp, err
+	}
+
+	// Read frames until first hello_ack (or timeout/close). Catch-up snapshot/events
+	// follow hello_ack in server order; we keep reading in a goroutine after ack.
+	deadline := time.Now().Add(wsDialTimeout(opts))
+	if err := awaitHelloAck(cw, conn, deadline); err != nil {
+		conn.Close()
+		return nil, resp, err
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+	go cw.readLoop()
+	return cw, resp, nil
+}
+
+// wsDialURL builds the chat WebSocket URL for the given base URL and session.
+func wsDialURL(rawBaseURL, sid string) (string, error) {
+	u, err := url.Parse(rawBaseURL)
+	if err != nil {
+		return "", err
 	}
 	scheme := "ws"
 	if u.Scheme == "https" {
@@ -122,7 +151,11 @@ func dialChatWS(rawBaseURL, sid string, opts wsDialOpts) (*chatWS, *http.Respons
 	if sid != "" {
 		wsURL += "&s=" + url.QueryEscape(sid)
 	}
+	return wsURL, nil
+}
 
+// wsDialHeaders copies the extra headers and applies the Origin override.
+func wsDialHeaders(opts wsDialOpts) http.Header {
 	headers := http.Header{}
 	for k, vs := range opts.headers {
 		for _, v := range vs {
@@ -132,7 +165,11 @@ func dialChatWS(rawBaseURL, sid string, opts wsDialOpts) (*chatWS, *http.Respons
 	if opts.origin != "" {
 		headers.Set("Origin", opts.origin)
 	}
+	return headers
+}
 
+// wsDialer builds the WebSocket dialer, honouring the optional TCP read buffer.
+func wsDialer(opts wsDialOpts) *websocket.Dialer {
 	d := &websocket.Dialer{
 		Proxy:            nil,
 		HandshakeTimeout: 10 * time.Second,
@@ -151,17 +188,19 @@ func dialChatWS(rawBaseURL, sid string, opts wsDialOpts) (*chatWS, *http.Respons
 			return c, nil
 		}
 	}
+	return d
+}
 
-	timeout := opts.timeout
-	if timeout <= 0 {
-		timeout = 10 * time.Second
+// wsDialTimeout applies the default dial timeout when none was requested.
+func wsDialTimeout(opts wsDialOpts) time.Duration {
+	if opts.timeout <= 0 {
+		return 10 * time.Second
 	}
-	conn, resp, err := d.Dial(wsURL, headers)
-	if err != nil {
-		return nil, resp, err
-	}
+	return opts.timeout
+}
 
-	cw := &chatWS{conn: conn, closed: make(chan struct{})}
+// sendChatHello writes the chat.hello handshake frame for the dial options.
+func sendChatHello(cw *chatWS, opts wsDialOpts) error {
 	helloID := "ci_" + randHex32()
 	cid := opts.clientID
 	if cid == "" {
@@ -174,46 +213,46 @@ func dialChatWS(rawBaseURL, sid string, opts wsDialOpts) (*chatWS, *http.Respons
 		"force_snapshot": opts.forceSnap,
 	})
 	helloEnv := map[string]any{"v": 1, "t": "chat.hello", "data": json.RawMessage(hd)}
-	if err := conn.WriteJSON(helloEnv); err != nil {
-		conn.Close()
-		return nil, resp, fmt.Errorf("send chat.hello: %w", err)
+	if err := cw.conn.WriteJSON(helloEnv); err != nil {
+		return fmt.Errorf("send chat.hello: %w", err)
 	}
+	return nil
+}
 
-	// Read frames until first hello_ack (or timeout/close). Catch-up snapshot/events
-	// follow hello_ack in server order; we keep reading in a goroutine after ack.
-	deadline := time.Now().Add(timeout)
+// wsChatError formats a server chat.error frame as a handshake error.
+func wsChatError(env wsEnvelope) error {
+	var ed struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(env.Data, &ed)
+	return fmt.Errorf("server chat.error before hello_ack: %s (%s)", ed.Code, ed.Message)
+}
+
+// awaitHelloAck reads frames until the first chat.hello_ack, reporting a server
+// chat.error as a handshake failure.
+func awaitHelloAck(cw *chatWS, conn *websocket.Conn, deadline time.Time) error {
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(time.Until(deadline)))
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
-			conn.Close()
-			return nil, resp, fmt.Errorf("read chat.hello_ack: %w", err)
+			return fmt.Errorf("read chat.hello_ack: %w", err)
 		}
 		var env wsEnvelope
 		if json.Unmarshal(raw, &env) != nil {
 			continue
 		}
 		if env.T == "chat.error" {
-			var ed struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			}
-			_ = json.Unmarshal(env.Data, &ed)
-			conn.Close()
-			return nil, resp, fmt.Errorf("server chat.error before hello_ack: %s (%s)", ed.Code, ed.Message)
+			return wsChatError(env)
 		}
 		if env.T == "chat.hello_ack" {
 			if err := json.Unmarshal(env.Data, &cw.hello); err != nil {
-				conn.Close()
-				return nil, resp, err
+				return err
 			}
 			cw.pushFrame(env)
-			break
+			return nil
 		}
 	}
-	_ = conn.SetReadDeadline(time.Time{})
-	go cw.readLoop()
-	return cw, resp, nil
 }
 
 func (c *chatWS) pushFrame(env wsEnvelope) {

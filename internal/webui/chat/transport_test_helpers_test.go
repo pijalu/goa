@@ -474,43 +474,49 @@ func (st *sseTestStream) readLoop(body io.Reader) {
 	defer close(st.done)
 	defer close(st.events)
 	br := bufio.NewReaderSize(body, 64*1024)
-	var cur sseEvent
-	var dataLines []string
-	flush := func() {
-		if len(dataLines) == 0 {
-			cur = sseEvent{}
-			return
-		}
-		raw := strings.Join(dataLines, "\n")
-		var env Envelope
-		if err := json.Unmarshal([]byte(raw), &env); err == nil {
-			cur.env = env
-			st.events <- cur
-		}
-		cur = sseEvent{}
-		dataLines = nil
-	}
+	parser := &sseLineParser{}
 	for {
 		line, err := br.ReadString('\n')
 		if err != nil {
 			return
 		}
-		line = strings.TrimRight(line, "\r\n")
-		if line == "" {
-			flush()
-			continue
-		}
-		if strings.HasPrefix(line, ":") || strings.HasPrefix(line, "retry:") {
-			continue
-		}
-		if strings.HasPrefix(line, "id:") {
-			cur.hasID = true
-			cur.id = strings.TrimPrefix(strings.TrimPrefix(line, "id:"), " ")
-			continue
-		}
-		if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
-		}
+		parser.handleLine(st, strings.TrimRight(line, "\r\n"))
+	}
+}
+
+// sseLineParser accumulates SSE field lines into one sseEvent at a time on
+// behalf of an sseTestStream.
+type sseLineParser struct {
+	cur       sseEvent
+	dataLines []string
+}
+
+func (p *sseLineParser) flush(st *sseTestStream) {
+	if len(p.dataLines) == 0 {
+		p.cur = sseEvent{}
+		return
+	}
+	raw := strings.Join(p.dataLines, "\n")
+	var env Envelope
+	if err := json.Unmarshal([]byte(raw), &env); err == nil {
+		p.cur.env = env
+		st.events <- p.cur
+	}
+	p.cur = sseEvent{}
+	p.dataLines = nil
+}
+
+func (p *sseLineParser) handleLine(st *sseTestStream, line string) {
+	switch {
+	case line == "":
+		p.flush(st)
+	case strings.HasPrefix(line, ":"), strings.HasPrefix(line, "retry:"):
+		return
+	case strings.HasPrefix(line, "id:"):
+		p.cur.hasID = true
+		p.cur.id = strings.TrimPrefix(strings.TrimPrefix(line, "id:"), " ")
+	case strings.HasPrefix(line, "data:"):
+		p.dataLines = append(p.dataLines, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
 	}
 }
 

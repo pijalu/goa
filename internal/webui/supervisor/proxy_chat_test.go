@@ -236,6 +236,14 @@ func TestProxyChatOriginLoginAndCrossOriginGuards(t *testing.T) {
 
 	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+	assertLoginFormServed(t, ts)
+	authCookie := loginPostAndCookie(t, ts, sid, noRedirect)
+	assertSameOriginPostAllowed(t, ts, sid, authCookie)
+	assertCrossOriginPostRefused(t, ts, sid, authCookie)
+}
+
+func assertLoginFormServed(t *testing.T, ts *httptest.Server) {
+	t.Helper()
 	// (5a) GET /login unauthenticated returns 200 login form.
 	resp, err := ts.Client().Get(ts.URL + "/login")
 	if err != nil {
@@ -246,7 +254,10 @@ func TestProxyChatOriginLoginAndCrossOriginGuards(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(bodyBytes), `name="token"`) {
 		t.Fatalf("GET /login = %d, want 200 login form (body=%s)", resp.StatusCode, string(bodyBytes))
 	}
+}
 
+func loginPostAndCookie(t *testing.T, ts *httptest.Server, sid string, noRedirect *http.Client) *http.Cookie {
+	t.Helper()
 	// (5b) POST /login with supervisor token returns 303 and sets goa_auth cookie.
 	form := url.Values{"token": {testSupToken}, "next": {"/s/" + sid}}
 	loginReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/login", strings.NewReader(form.Encode()))
@@ -273,36 +284,44 @@ func TestProxyChatOriginLoginAndCrossOriginGuards(t *testing.T) {
 	if authCookie == nil || authCookie.Value != testSupToken || !authCookie.HttpOnly {
 		t.Fatalf("goa_auth cookie = %+v, want value %q HttpOnly", authCookie, testSupToken)
 	}
+	return authCookie
+}
 
+func postChatInput(t *testing.T, ts *httptest.Server, sid string, authCookie *http.Cookie, origin string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/input?s="+sid, strings.NewReader(`{"data":"abc"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(authCookie)
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	r, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	return r.StatusCode, string(b)
+}
+
+func assertSameOriginPostAllowed(t *testing.T, ts *httptest.Server, sid string, authCookie *http.Cookie) {
+	t.Helper()
 	// (3) Browser-like POST with Origin matching supervisor host and goa_auth cookie:
 	// must reach child and succeed (non-403), proving X-Forwarded-Host + ChildProxyHost sameOrigin.
-	postInput := func(origin string) (int, string) {
-		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/input?s="+sid, strings.NewReader(`{"data":"abc"}`))
-		req.Header.Set("Content-Type", "application/json")
-		req.AddCookie(authCookie)
-		if origin != "" {
-			req.Header.Set("Origin", origin)
-		}
-		r, err := ts.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := io.ReadAll(r.Body)
-		r.Body.Close()
-		return r.StatusCode, string(b)
-	}
-
-	code, body := postInput(ts.URL)
+	code, body := postChatInput(t, ts, sid, authCookie, ts.URL)
 	if code != http.StatusOK {
 		t.Fatalf("browser-like same-origin POST /input = %d body=%s, want 200", code, body)
 	}
+}
 
+func assertCrossOriginPostRefused(t *testing.T, ts *httptest.Server, sid string, authCookie *http.Cookie) {
+	t.Helper()
 	// (6) Evil cross-origin POST is refused with 403 by supervisor originGuard.
-	code, _ = postInput("http://evil.example")
+	code, _ := postChatInput(t, ts, sid, authCookie, "http://evil.example")
 	if code != http.StatusForbidden {
 		t.Fatalf("evil cross-origin POST /input = %d, want 403", code)
 	}
-	code, _ = postInput("http://evil.example:80")
+	code, _ = postChatInput(t, ts, sid, authCookie, "http://evil.example:80")
 	if code != http.StatusForbidden {
 		t.Fatalf("evil host:port POST /input = %d, want 403", code)
 	}
@@ -322,22 +341,40 @@ func TestProxyChatOriginLoginAndCrossOriginGuards(t *testing.T) {
 	}
 }
 
+// proxiedChildReq is what the child saw on the proxied request.
+type proxiedChildReq struct {
+	auth    string
+	host    string
+	xfh     string
+	xfProto string
+	upgrade string
+	conn    string
+}
+
 // (4) Connection: Authorization hop-by-hop client header still results in child
 // Bearer token, Upgrade/Connection preserved, X-Forwarded-Host set, fallback CSP.
 func TestChildProxyAuthOverwriteAndUpgradePreservation(t *testing.T) {
-	type seenReq struct {
-		auth    string
-		host    string
-		xfh     string
-		xfProto string
-		upgrade string
-		conn    string
-	}
-	seenCh := make(chan seenReq, 4)
+	seenCh := make(chan proxiedChildReq, 4)
+	sock, closeChild := startUnixHTTPServer(t, capturingChildHandler(seenCh))
+	defer closeChild()
 
+	proxy := newChildProxy(sock, testChildToken)
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, smugglingProxyRequest())
+
+	assertCapturedChildReq(t, seenCh)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proxy response status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Values("Content-Security-Policy"); len(got) != 1 || got[0] != proxyFallbackCSP {
+		t.Fatalf("fallback CSP = %v, want single %q", got, proxyFallbackCSP)
+	}
+}
+
+func capturingChildHandler(seenCh chan<- proxiedChildReq) http.Handler {
 	childMux := http.NewServeMux()
 	childMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		seenCh <- seenReq{
+		seenCh <- proxiedChildReq{
 			auth:    r.Header.Get("Authorization"),
 			host:    r.Host,
 			xfh:     r.Header.Get("X-Forwarded-Host"),
@@ -350,12 +387,10 @@ func TestChildProxyAuthOverwriteAndUpgradePreservation(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
+	return childMux
+}
 
-	sock, closeChild := startUnixHTTPServer(t, childMux)
-	defer closeChild()
-
-	proxy := newChildProxy(sock, testChildToken)
-
+func smugglingProxyRequest() *http.Request {
 	req := httptest.NewRequest(http.MethodGet, "http://sup.example:8080/s/sid/page", nil)
 	req.Host = "sup.example:8080"
 	// Client tries to smuggle its supervisor Authorization as hop-by-hop.
@@ -364,39 +399,38 @@ func TestChildProxyAuthOverwriteAndUpgradePreservation(t *testing.T) {
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("X-Forwarded-Host", "spoofed.example")
 	req.Header.Set("X-Forwarded-For", "1.2.3.4")
+	return req
+}
 
-	rec := httptest.NewRecorder()
-	proxy.ServeHTTP(rec, req)
-
+func assertCapturedChildReq(t *testing.T, seenCh <-chan proxiedChildReq) {
+	t.Helper()
 	select {
 	case got := <-seenCh:
-		if got.auth != "Bearer "+testChildToken {
-			t.Fatalf("child Authorization = %q, want Bearer child token (not client token)", got.auth)
-		}
-		if got.host != webui.ChildProxyHost {
-			t.Fatalf("child Host = %q, want %q", got.host, webui.ChildProxyHost)
-		}
-		if got.xfh != "sup.example:8080" {
-			t.Fatalf("child X-Forwarded-Host = %q, want sup.example:8080", got.xfh)
-		}
-		if got.xfProto != "http" {
-			t.Fatalf("child X-Forwarded-Proto = %q, want http", got.xfProto)
-		}
-		if got.upgrade != "websocket" {
-			t.Fatalf("child Upgrade header = %q, want websocket", got.upgrade)
-		}
-		if !strings.Contains(strings.ToLower(got.conn), "upgrade") {
-			t.Fatalf("child Connection header = %q, want to contain upgrade", got.conn)
-		}
+		assertChildReqFields(t, got)
 	case <-time.After(3 * time.Second):
 		t.Fatal("child never received proxied request")
 	}
+}
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("proxy response status = %d, want 200", rec.Code)
+func assertChildReqFields(t *testing.T, got proxiedChildReq) {
+	t.Helper()
+	if got.auth != "Bearer "+testChildToken {
+		t.Fatalf("child Authorization = %q, want Bearer child token (not client token)", got.auth)
 	}
-	if got := rec.Header().Values("Content-Security-Policy"); len(got) != 1 || got[0] != proxyFallbackCSP {
-		t.Fatalf("fallback CSP = %v, want single %q", got, proxyFallbackCSP)
+	if got.host != webui.ChildProxyHost {
+		t.Fatalf("child Host = %q, want %q", got.host, webui.ChildProxyHost)
+	}
+	if got.xfh != "sup.example:8080" {
+		t.Fatalf("child X-Forwarded-Host = %q, want sup.example:8080", got.xfh)
+	}
+	if got.xfProto != "http" {
+		t.Fatalf("child X-Forwarded-Proto = %q, want http", got.xfProto)
+	}
+	if got.upgrade != "websocket" {
+		t.Fatalf("child Upgrade header = %q, want websocket", got.upgrade)
+	}
+	if !strings.Contains(strings.ToLower(got.conn), "upgrade") {
+		t.Fatalf("child Connection header = %q, want to contain upgrade", got.conn)
 	}
 }
 
@@ -468,7 +502,33 @@ func TestProxyChatSSEStreamingFlushAndCSP(t *testing.T) {
 	openGate := func() { gateOnce.Do(func() { close(secondGate) }) }
 	defer openGate() // safety net: never leave handler blocked on failure
 
-	childHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	childHandler := sseChildHandler(t, childCSP, secondGate)
+
+	sock, closeChild := startUnixHTTPServer(t, childHandler)
+	defer closeChild()
+
+	sup := newTokenSupervisor(t)
+	c := attachChildToSupervisor(sup, "sess-sse", sock, testChildToken, "/proj/sse")
+	_ = c
+	ts := httptest.NewServer(sup.Handler())
+	t.Cleanup(ts.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	resp := openSSEStream(t, ts, ctx)
+	defer resp.Body.Close()
+	assertSSEStreamHeaders(t, resp, childCSP)
+
+	br := bufio.NewReader(resp.Body)
+	assertFirstSSEChunkFlushed(t, br)
+
+	// Release second chunk and read it cleanly before closing.
+	openGate()
+	assertSecondSSEChunk(t, resp)
+}
+
+func sseChildHandler(t *testing.T, childCSP string, secondGate chan struct{}) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", childCSP)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")
@@ -487,28 +547,22 @@ func TestProxyChatSSEStreamingFlushAndCSP(t *testing.T) {
 		_, _ = fmt.Fprint(w, "data: second-chunk\n\n")
 		fl.Flush()
 	})
+}
 
-	sock, closeChild := startUnixHTTPServer(t, childHandler)
-	defer closeChild()
-
-	sup := newTokenSupervisor(t)
-	c := attachChildToSupervisor(sup, "sess-sse", sock, testChildToken, "/proj/sse")
-	_ = c
-	ts := httptest.NewServer(sup.Handler())
-	t.Cleanup(ts.Close)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+func openSSEStream(t *testing.T, ts *httptest.Server, ctx context.Context) *http.Response {
+	t.Helper()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/events?s=sess-sse", nil)
 	req.Header.Set("Authorization", "Bearer "+testSupToken)
 	req.Header.Set("Accept", "text/event-stream")
-
 	resp, err := ts.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	return resp
+}
 
+func assertSSEStreamHeaders(t *testing.T, resp *http.Response, childCSP string) {
+	t.Helper()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("SSE status = %d, want 200", resp.StatusCode)
 	}
@@ -518,8 +572,10 @@ func TestProxyChatSSEStreamingFlushAndCSP(t *testing.T) {
 	if csp := resp.Header.Values("Content-Security-Policy"); !reflect.DeepEqual(csp, []string{childCSP}) {
 		t.Fatalf("SSE CSP = %v, want exactly [%s]", csp, childCSP)
 	}
+}
 
-	br := bufio.NewReader(resp.Body)
+func assertFirstSSEChunkFlushed(t *testing.T, br *bufio.Reader) {
+	t.Helper()
 	firstLineCh := make(chan string, 1)
 	readErrCh := make(chan error, 1)
 	go func() {
@@ -541,9 +597,10 @@ func TestProxyChatSSEStreamingFlushAndCSP(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("SSE first chunk was not flushed to client while stream is open (proxy buffered it)")
 	}
+}
 
-	// Release second chunk and read it cleanly before closing.
-	openGate()
+func assertSecondSSEChunk(t *testing.T, resp *http.Response) {
+	t.Helper()
 	restCh := make(chan string, 1)
 	go func() {
 		var sb strings.Builder

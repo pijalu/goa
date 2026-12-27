@@ -58,25 +58,56 @@ func (p *sessionCapturingProvider) recordedSessions() []string {
 // Every distinct agent context gets its OWN session id (Hard Rule 7), the id
 // stays stable across append-only turns, and rotates on non-append rewrites.
 func TestAgentStreamStampsSessionIDFallback(t *testing.T) {
-	p := &sessionCapturingProvider{api: provider.Api(fmt.Sprintf("test-session-fallback-%d", time.Now().UnixNano()))}
-	provider.RegisterApiProvider(p)
+	p := newSessionCapturingProvider()
 	model := provider.Model{ID: "m", Api: p.API(), Provider: provider.ProviderCustom}
 
 	a1 := NewAgent(Config{Model: model, SystemPrompt: "sys", Logger: NewLogger(Error)})
 	a2 := NewAgent(Config{Model: model, SystemPrompt: "sys", Logger: NewLogger(Error)})
 
 	for _, a := range []*Agent{a1, a2} {
-		s, err := a.stream(model, provider.Context{}, provider.StreamOptions{})
-		if err != nil {
-			t.Fatalf("stream: %v", err)
-		}
-		_ = s.Result()
+		mustStreamAndDrain(t, a, model, "stream", provider.StreamOptions{})
 	}
+	assertOpenCodeHeaderStamped(t, p, a2, model)
+	assertTwoDistinctNonEmptySessions(t, p)
 
-	if p.lastOpenCodeHeader == "" || p.lastOpenCodeHeader != a2.cacheSeqID(model) {
-		t.Fatalf("OpenCode x-opencode-session header = %q, want stamped SessionID %q", p.lastOpenCodeHeader, a2.cacheSeqID(model))
+	// Append-only turn on a1: same SessionID.
+	mustStreamAndDrain(t, a1, model, "append stream", provider.StreamOptions{})
+
+	// Non-append rewrite on a1: generation bumps, SessionID must rotate.
+	a1.SetHistory([]Message{{Role: User, Content: "replacement context"}})
+	mustStreamAndDrain(t, a1, model, "post-rewrite stream", provider.StreamOptions{})
+	assertRewriteRotation(t, p)
+
+	// Explicit SessionID is never overwritten.
+	mustStreamAndDrain(t, a1, model, "explicit stream", provider.StreamOptions{SessionID: "explicit-session"})
+	assertExplicitSessionIDPreserved(t, p)
+}
+
+func newSessionCapturingProvider() *sessionCapturingProvider {
+	p := &sessionCapturingProvider{api: provider.Api(fmt.Sprintf("test-session-fallback-%d", time.Now().UnixNano()))}
+	provider.RegisterApiProvider(p)
+	return p
+}
+
+func mustStreamAndDrain(t *testing.T, a *Agent, model provider.Model, label string, opts provider.StreamOptions) {
+	t.Helper()
+	s, err := a.stream(model, provider.Context{}, opts)
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
 	}
+	_ = s.Result()
+}
 
+func assertOpenCodeHeaderStamped(t *testing.T, p *sessionCapturingProvider, a *Agent, model provider.Model) {
+	t.Helper()
+	want := a.cacheSeqID(model)
+	if p.lastOpenCodeHeader == "" || p.lastOpenCodeHeader != want {
+		t.Fatalf("OpenCode x-opencode-session header = %q, want stamped SessionID %q", p.lastOpenCodeHeader, want)
+	}
+}
+
+func assertTwoDistinctNonEmptySessions(t *testing.T, p *sessionCapturingProvider) {
+	t.Helper()
 	got := p.recordedSessions()
 	if len(got) != 2 || got[0] == "" || got[1] == "" {
 		t.Fatalf("expected two non-empty SessionIDs, got %v", got)
@@ -84,37 +115,22 @@ func TestAgentStreamStampsSessionIDFallback(t *testing.T) {
 	if got[0] == got[1] {
 		t.Fatalf("two distinct agents shared SessionID %q (Rule 7 violation)", got[0])
 	}
+}
 
-	// Append-only turn on a1: same SessionID.
-	s, err := a1.stream(model, provider.Context{}, provider.StreamOptions{})
-	if err != nil {
-		t.Fatalf("append stream: %v", err)
-	}
-	_ = s.Result()
-
-	// Non-append rewrite on a1: generation bumps, SessionID must rotate.
-	a1.SetHistory([]Message{{Role: User, Content: "replacement context"}})
-	s, err = a1.stream(model, provider.Context{}, provider.StreamOptions{})
-	if err != nil {
-		t.Fatalf("post-rewrite stream: %v", err)
-	}
-	_ = s.Result()
-
-	got = p.recordedSessions()
+func assertRewriteRotation(t *testing.T, p *sessionCapturingProvider) {
+	t.Helper()
+	got := p.recordedSessions()
 	if got[2] != got[0] {
 		t.Fatalf("append-only turn changed SessionID: %q -> %q", got[0], got[2])
 	}
 	if got[3] == got[2] {
 		t.Fatalf("generation bump did not rotate SessionID %q", got[3])
 	}
+}
 
-	// Explicit SessionID is never overwritten.
-	s, err = a1.stream(model, provider.Context{}, provider.StreamOptions{SessionID: "explicit-session"})
-	if err != nil {
-		t.Fatalf("explicit stream: %v", err)
-	}
-	_ = s.Result()
-	got = p.recordedSessions()
+func assertExplicitSessionIDPreserved(t *testing.T, p *sessionCapturingProvider) {
+	t.Helper()
+	got := p.recordedSessions()
 	if got[4] != "explicit-session" {
 		t.Fatalf("explicit SessionID overwritten: got %q", got[4])
 	}

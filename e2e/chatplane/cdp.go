@@ -62,45 +62,65 @@ func (c *cdpClient) readLoop() {
 	for {
 		_, data, err := c.conn.ReadMessage()
 		if err != nil {
-			c.mu.Lock()
-			for id, ch := range c.pending {
-				ch <- cdpReply{err: err}
-				delete(c.pending, id)
-			}
-			c.mu.Unlock()
+			c.failPending(err)
 			return
 		}
-		var msg struct {
-			ID        int             `json:"id"`
-			Method    string          `json:"method"`
-			Params    json.RawMessage `json:"params"`
-			SessionID string          `json:"sessionId"`
-			Result    json.RawMessage `json:"result"`
-			Error     *struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal(data, &msg); err != nil {
-			continue
-		}
-		if msg.ID != 0 {
-			c.mu.Lock()
-			ch := c.pending[msg.ID]
-			delete(c.pending, msg.ID)
-			c.mu.Unlock()
-			if ch != nil {
-				if msg.Error != nil {
-					ch <- cdpReply{err: errors.New(msg.Error.Message)}
-				} else {
-					ch <- cdpReply{result: msg.Result}
-				}
-			}
-			continue
-		}
-		if msg.Method != "" && c.onEvent != nil {
-			c.onEvent(msg.Method, msg.Params, msg.SessionID)
-		}
+		c.dispatchMessage(data)
 	}
+}
+
+// failPending delivers err to every waiting call and clears the pending map.
+func (c *cdpClient) failPending(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, ch := range c.pending {
+		ch <- cdpReply{err: err}
+		delete(c.pending, id)
+	}
+}
+
+// cdpMessage is the union of every CDP wire message shape we care about.
+type cdpMessage struct {
+	ID        int             `json:"id"`
+	Method    string          `json:"method"`
+	Params    json.RawMessage `json:"params"`
+	SessionID string          `json:"sessionId"`
+	Result    json.RawMessage `json:"result"`
+	Error     *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// dispatchMessage routes one wire message: replies to waiting calls, events to
+// the registered handler.
+func (c *cdpClient) dispatchMessage(data []byte) {
+	var msg cdpMessage
+	if err := json.Unmarshal(data, &msg); err != nil {
+		return
+	}
+	if msg.ID != 0 {
+		c.deliverReply(msg)
+		return
+	}
+	if msg.Method != "" && c.onEvent != nil {
+		c.onEvent(msg.Method, msg.Params, msg.SessionID)
+	}
+}
+
+// deliverReply hands a reply to the call waiting on its id, if any.
+func (c *cdpClient) deliverReply(msg cdpMessage) {
+	c.mu.Lock()
+	ch := c.pending[msg.ID]
+	delete(c.pending, msg.ID)
+	c.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	if msg.Error != nil {
+		ch <- cdpReply{err: errors.New(msg.Error.Message)}
+		return
+	}
+	ch <- cdpReply{result: msg.Result}
 }
 
 func (c *cdpClient) call(method string, params any, sessionID string) (json.RawMessage, error) {
@@ -445,119 +465,175 @@ func originOfURL(raw string) string {
 }
 
 func (b *browser) newPage(rawURL string) (*page, error) {
-	raw, err := b.client.call("Target.createTarget", map[string]any{
-		"url": "about:blank",
-	}, "")
+	targetID, err := b.createTarget()
 	if err != nil {
-		return nil, fmt.Errorf("Target.createTarget: %w", err)
+		return nil, err
 	}
-	var created struct {
-		TargetID string `json:"targetId"`
-	}
-	if err := json.Unmarshal(raw, &created); err != nil || created.TargetID == "" {
-		return nil, fmt.Errorf("createTarget decode: %v %s", err, raw)
-	}
-	raw, err = b.client.call("Target.attachToTarget", map[string]any{
-		"targetId": created.TargetID, "flatten": true,
-	}, "")
+	sessID, err := b.attachToTarget(targetID)
 	if err != nil {
-		return nil, fmt.Errorf("Target.attachToTarget: %w", err)
+		return nil, err
 	}
-	var att struct {
-		SessionID string `json:"sessionId"`
-	}
-	if err := json.Unmarshal(raw, &att); err != nil || att.SessionID == "" {
-		return nil, fmt.Errorf("attach decode: %v", err)
-	}
-	pg := &page{br: b, targetID: created.TargetID, sessID: att.SessionID}
-	b.mu.Lock()
-	b.pages[pg.targetID] = pg
-	b.bySess[pg.sessID] = pg
-	b.mu.Unlock()
+	pg := &page{br: b, targetID: targetID, sessID: sessID}
+	b.registerPage(pg)
 
 	if err := pg.enableDomains(); err != nil {
 		_ = pg.close()
 		return nil, err
 	}
-	if _, err := b.client.call("Emulation.setDeviceMetricsOverride", map[string]any{
-		"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false,
-	}, pg.sessID); err != nil {
-		_ = pg.close()
-		return nil, fmt.Errorf("setDeviceMetricsOverride: %w", err)
-	}
-	if _, err := b.client.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": initScript}, pg.sessID); err != nil {
-		_ = pg.close()
-		return nil, fmt.Errorf("addScriptToEvaluateOnNewDocument: %w", err)
-	}
-	if o := originOfURL(rawURL); o != "" {
-		if _, err := b.client.call("Browser.grantPermissions", map[string]any{
-			"origin":      o,
-			"permissions": []string{"clipboardReadWrite", "clipboardSanitizedWrite"},
-		}, ""); err != nil {
-			_ = pg.close()
-			return nil, fmt.Errorf("Browser.grantPermissions %s: %w", o, err)
-		}
-	}
-	if _, err := b.client.call("Emulation.setFocusEmulationEnabled", map[string]any{"enabled": true}, pg.sessID); err != nil {
+	if err := b.configurePage(pg, rawURL); err != nil {
 		_ = pg.close()
 		return nil, err
-	}
-	if _, err := b.client.call("Page.bringToFront", map[string]any{}, pg.sessID); err != nil {
-		_ = pg.close()
-		return nil, err
-	}
-	if rawURL != "" && rawURL != "about:blank" {
-		if err := pg.navigate(rawURL); err != nil {
-			_ = pg.close()
-			return nil, err
-		}
 	}
 	return pg, nil
 }
 
-func (b *browser) close() error {
+// createTarget opens an about:blank page target and returns its target id.
+func (b *browser) createTarget() (string, error) {
+	raw, err := b.client.call("Target.createTarget", map[string]any{
+		"url": "about:blank",
+	}, "")
+	if err != nil {
+		return "", fmt.Errorf("Target.createTarget: %w", err)
+	}
+	var created struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := json.Unmarshal(raw, &created); err != nil || created.TargetID == "" {
+		return "", fmt.Errorf("createTarget decode: %v %s", err, raw)
+	}
+	return created.TargetID, nil
+}
+
+// attachToTarget attaches a flattened CDP session to targetID.
+func (b *browser) attachToTarget(targetID string) (string, error) {
+	raw, err := b.client.call("Target.attachToTarget", map[string]any{
+		"targetId": targetID, "flatten": true,
+	}, "")
+	if err != nil {
+		return "", fmt.Errorf("Target.attachToTarget: %w", err)
+	}
+	var att struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(raw, &att); err != nil || att.SessionID == "" {
+		return "", fmt.Errorf("attach decode: %v", err)
+	}
+	return att.SessionID, nil
+}
+
+// registerPage indexes pg by its target and session ids.
+func (b *browser) registerPage(pg *page) {
 	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
+	b.pages[pg.targetID] = pg
+	b.bySess[pg.sessID] = pg
+	b.mu.Unlock()
+}
+
+// configurePage applies the emulation/permission setup every page needs and
+// navigates to rawURL when it names a real document.
+func (b *browser) configurePage(pg *page, rawURL string) error {
+	if _, err := b.client.call("Emulation.setDeviceMetricsOverride", map[string]any{
+		"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false,
+	}, pg.sessID); err != nil {
+		return fmt.Errorf("setDeviceMetricsOverride: %w", err)
+	}
+	if _, err := b.client.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": initScript}, pg.sessID); err != nil {
+		return fmt.Errorf("addScriptToEvaluateOnNewDocument: %w", err)
+	}
+	if o := originOfURL(rawURL); o != "" {
+		if err := b.grantClipboard(o); err != nil {
+			return err
+		}
+	}
+	if _, err := b.client.call("Emulation.setFocusEmulationEnabled", map[string]any{"enabled": true}, pg.sessID); err != nil {
+		return err
+	}
+	if _, err := b.client.call("Page.bringToFront", map[string]any{}, pg.sessID); err != nil {
+		return err
+	}
+	if rawURL != "" && rawURL != "about:blank" {
+		return pg.navigate(rawURL)
+	}
+	return nil
+}
+
+// grantClipboard grants clipboard permissions for origin o.
+func (b *browser) grantClipboard(o string) error {
+	if _, err := b.client.call("Browser.grantPermissions", map[string]any{
+		"origin":      o,
+		"permissions": []string{"clipboardReadWrite", "clipboardSanitizedWrite"},
+	}, ""); err != nil {
+		return fmt.Errorf("Browser.grantPermissions %s: %w", o, err)
+	}
+	return nil
+}
+
+func (b *browser) close() error {
+	pages, ok := b.markClosed()
+	if !ok {
 		return nil
 	}
-	b.closed = true
-	pages := make([]*page, 0, len(b.pages))
-	for _, p := range b.pages {
-		pages = append(pages, p)
-	}
-	b.mu.Unlock()
-
 	for _, p := range pages {
 		_ = p.close()
 	}
 
 	// w4 cleanup discipline, ported to Go:
 	// 1. Close only our named agent-browser session.
-	_, _ = runAB(context.Background(), b.abBin, b.sockDir, b.session, "close")
-	time.Sleep(900 * time.Millisecond)
+	b.stopAgentBrowser()
 
 	// 2. Escalate owned --headless Chrome root if still alive and matching UDD.
-	killOwnedChrome := func() {
-		if b.chromePID == "" || b.chromeUDD == "" {
-			return
-		}
-		argsBytes, err := exec.Command("ps", "-p", b.chromePID, "-o", "args=").CombinedOutput()
-		if err != nil {
-			return
-		}
-		argsStr := string(argsBytes)
-		if strings.Contains(argsStr, b.chromeUDD) && strings.Contains(argsStr, "--headless") {
-			_ = exec.Command("kill", "-9", b.chromePID).Run()
-		}
-	}
 	// Kill any stray processes carrying our exact user-data-dir first.
 	killByUDD(b.chromeUDD)
-	killOwnedChrome()
+	killOwnedChrome(b.chromePID, b.chromeUDD)
 	time.Sleep(300 * time.Millisecond)
 	killByUDD(b.chromeUDD)
 
 	// 3. Stop agent-browser daemons bound to our dedicated AGENT_BROWSER_SOCKET_DIR.
+	return b.stopDaemons()
+}
+
+// markClosed flips the closed flag under the lock and snapshots the open pages.
+// ok=false means the browser was already closed.
+func (b *browser) markClosed() (pages []*page, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, false
+	}
+	b.closed = true
+	pages = make([]*page, 0, len(b.pages))
+	for _, p := range b.pages {
+		pages = append(pages, p)
+	}
+	return pages, true
+}
+
+// stopAgentBrowser closes only our named agent-browser session and lets it
+// settle.
+func (b *browser) stopAgentBrowser() {
+	_, _ = runAB(context.Background(), b.abBin, b.sockDir, b.session, "close")
+	time.Sleep(900 * time.Millisecond)
+}
+
+// killOwnedChrome escalates to SIGKILL on our own --headless Chrome root when
+// the live process args still carry our user-data-dir.
+func killOwnedChrome(chromePID, chromeUDD string) {
+	if chromePID == "" || chromeUDD == "" {
+		return
+	}
+	argsBytes, err := exec.Command("ps", "-p", chromePID, "-o", "args=").CombinedOutput()
+	if err != nil {
+		return
+	}
+	argsStr := string(argsBytes)
+	if strings.Contains(argsStr, chromeUDD) && strings.Contains(argsStr, "--headless") {
+		_ = exec.Command("kill", "-9", chromePID).Run()
+	}
+}
+
+// stopDaemons stops the agent-browser daemons bound to our socket dir, closes
+// the CDP client, removes the scratch dir and verifies the cleanup.
+func (b *browser) stopDaemons() error {
 	out, err := exec.Command("python3", "-c", abDaemonStopPy, b.sockDir).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("agent-browser daemon cleanup failed: %v: %s", err, out)
@@ -566,7 +642,11 @@ func (b *browser) close() error {
 		b.client.close()
 	}
 	_ = os.RemoveAll(b.sockDir)
+	return b.verifyCleanup()
+}
 
+// verifyCleanup checks the owned Chrome root is dead and the CDP port is free.
+func (b *browser) verifyCleanup() error {
 	// Verify chrome root is dead via ps.
 	if b.chromePID != "" {
 		if processAlive(b.chromePID) {

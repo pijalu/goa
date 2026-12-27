@@ -71,8 +71,8 @@ func assertAllChatContrastPairs(t *testing.T, label string, vars map[string]stri
 	}
 }
 
-func TestEnsureContrastFloor(t *testing.T) {
-	input := map[string]string{
+func contrastFloorOverrides() map[string]string {
+	return map[string]string{
 		"--gchat-fg":           "#777777", // lifted against default dark bg
 		"--gchat-fg-muted":     "not-hex", // invalid hex ignored -> base fallback
 		"--gchat-selection-bg": "#0969da", // low-contrast pair on coherent dark surfaces
@@ -86,6 +86,20 @@ func TestEnsureContrastFloor(t *testing.T) {
 		"fg":                   "white",
 		"data-theme":           "dark",
 	}
+}
+
+func TestEnsureContrastFloor(t *testing.T) {
+	assertContrastFloorSanitizesOverrides(t)
+	assertSelectionPairLift(t)
+	rng := rand.New(rand.NewSource(0xC0FFEE))
+	assertEnsureContrastProperties(t, rng)
+	assertRandomPalettesConverge(t, rng)
+	assertThemePayloadsConverge(t)
+}
+
+func assertContrastFloorSanitizesOverrides(t *testing.T) {
+	t.Helper()
+	input := contrastFloorOverrides()
 	before := cloneStringMap(input)
 	out := EnsureContrastFloor(input)
 	if !reflect.DeepEqual(input, before) {
@@ -107,7 +121,10 @@ func TestEnsureContrastFloor(t *testing.T) {
 	}
 	assertAllChatContrastPairs(t, "dark base floor with overrides", out)
 	assertAllChatContrastPairs(t, "light base floor", EnsureContrastFloor(chatBaseLightVars))
+}
 
+func assertSelectionPairLift(t *testing.T) {
+	t.Helper()
 	if got := contrastRatio("#0969da", "#1f2328"); got >= 4.5 {
 		t.Fatalf("test premise broken: selection pair already meets 4.5 (ratio %.3f)", got)
 	}
@@ -116,7 +133,10 @@ func TestEnsureContrastFloor(t *testing.T) {
 		"--gchat-selection-fg": "#1f2328",
 	})
 	assertAllChatContrastPairs(t, "selection pair lift", lifted)
+}
 
+func assertEnsureContrastProperties(t *testing.T, rng *rand.Rand) {
+	t.Helper()
 	if got := contrastRatio(EnsureContrast("#777777", "#777777", 4.5), "#777777"); got < 4.5 {
 		t.Fatalf("EnsureContrast(#777,#777,4.5) ratio = %.4f < 4.5", got)
 	}
@@ -128,14 +148,8 @@ func TestEnsureContrastFloor(t *testing.T) {
 	}
 	// Single-pair contrast adjustment is guaranteed >= 4.5 for ANY background,
 	// because max(contrast(black,bg), contrast(white,bg)) >= 4.58 everywhere.
-	rng := rand.New(rand.NewSource(0xC0FFEE))
 	for _, bg := range []string{"#000000", "#ffffff", "#777777", "#123456", "#fedcba", "#00ff00"} {
-		for _, fg := range []string{"#777777", "#808080", bg} {
-			c := EnsureContrast(fg, bg, 4.5)
-			if r := contrastRatio(c, bg); r < 4.5 {
-				t.Errorf("EnsureContrast(%s, %s) = %s ratio %.4f < 4.5", fg, bg, c, r)
-			}
-		}
+		assertEnsureContrastLiftsAnyForeground(t, bg)
 	}
 	for trial := 0; trial < 400; trial++ {
 		fg := fmt.Sprintf("#%06x", rng.Intn(1<<24))
@@ -145,7 +159,20 @@ func TestEnsureContrastFloor(t *testing.T) {
 			t.Errorf("random EnsureContrast(%s, %s) = %s ratio %.4f", fg, bg, c, r)
 		}
 	}
+}
 
+func assertEnsureContrastLiftsAnyForeground(t *testing.T, bg string) {
+	t.Helper()
+	for _, fg := range []string{"#777777", "#808080", bg} {
+		c := EnsureContrast(fg, bg, 4.5)
+		if r := contrastRatio(c, bg); r < 4.5 {
+			t.Errorf("EnsureContrast(%s, %s) = %s ratio %.4f < 4.5", fg, bg, c, r)
+		}
+	}
+}
+
+func assertRandomPalettesConverge(t *testing.T, rng *rand.Rand) {
+	t.Helper()
 	// Randomized foreground/accent tokens on coherent dark and light surface
 	// palettes: every cross-surface pair converges above the WCAG floor.
 	for bi, base := range []map[string]string{chatBaseDarkVars, chatBaseLightVars} {
@@ -159,7 +186,10 @@ func TestEnsureContrastFloor(t *testing.T) {
 			assertAllChatContrastPairs(t, fmt.Sprintf("base %d random fg palette %d", bi, trial), got)
 		}
 	}
+}
 
+func assertThemePayloadsConverge(t *testing.T) {
+	t.Helper()
 	customTh := *tui.DarkTheme()
 	customTh.Name = "custom-dark"
 	customTh.Colors = make(map[string]tui.ColorToken, len(tui.DarkTheme().Colors))
@@ -180,39 +210,56 @@ func TestEnsureContrastFloor(t *testing.T) {
 		{"light theme", tui.LightTheme(), "light"},
 		{"custom dark theme low-contrast tokens", &customTh, "dark"},
 	} {
-		p := ChatThemePayload(tc.th)
-		if p.Mode != tc.mode {
-			t.Errorf("ChatThemePayload(%s).Mode = %q, want %q", tc.name, p.Mode, tc.mode)
-		}
-		if p.ThemeName == "" {
-			t.Errorf("ChatThemePayload(%s).ThemeName empty", tc.name)
-		}
-		assertAllChatContrastPairs(t, tc.name, p.Vars)
-		vars := ChatThemeVars(tc.th)
-		if len(vars) != len(p.Vars) {
-			t.Errorf("ChatThemeVars(%s) len = %d, want %d", tc.name, len(vars), len(p.Vars))
-		}
-		for i := 1; i < len(vars); i++ {
-			if vars[i-1].Name >= vars[i].Name {
-				t.Errorf("ChatThemeVars not sorted at %d: %q >= %q", i, vars[i-1].Name, vars[i].Name)
-			}
-		}
-		css := string(ChatThemeCSS(tc.th))
-		if !strings.HasPrefix(css, ":root{") || !strings.HasSuffix(css, "}") || !strings.Contains(css, "--gchat-bg:") {
-			t.Errorf("ChatThemeCSS(%s) malformed: %q", tc.name, css[:min(80, len(css))])
-		}
-		cssForP := string(ChatThemeCSSForPayload(p))
-		if !strings.HasPrefix(cssForP, ":root{") || cssForP != string(ChatThemeCSS(tc.th)) {
-			t.Errorf("ChatThemeCSSForPayload(ChatThemePayload(th)) differs from ChatThemeCSS(th)")
+		assertThemePayloadAndCSS(t, tc.name, tc.th, tc.mode)
+	}
+}
+
+func assertThemePayloadAndCSS(t *testing.T, name string, th *tui.Theme, mode string) {
+	t.Helper()
+	p := ChatThemePayload(th)
+	if p.Mode != mode {
+		t.Errorf("ChatThemePayload(%s).Mode = %q, want %q", name, p.Mode, mode)
+	}
+	if p.ThemeName == "" {
+		t.Errorf("ChatThemePayload(%s).ThemeName empty", name)
+	}
+	assertAllChatContrastPairs(t, name, p.Vars)
+	vars := ChatThemeVars(th)
+	if len(vars) != len(p.Vars) {
+		t.Errorf("ChatThemeVars(%s) len = %d, want %d", name, len(vars), len(p.Vars))
+	}
+	assertThemeVarsSorted(t, name, vars)
+	css := string(ChatThemeCSS(th))
+	assertThemeCSSShape(t, name, css)
+	cssForP := string(ChatThemeCSSForPayload(p))
+	if !strings.HasPrefix(cssForP, ":root{") || cssForP != css {
+		t.Errorf("ChatThemeCSSForPayload(ChatThemePayload(th)) differs from ChatThemeCSS(th)")
+	}
+}
+
+func assertThemeVarsSorted(t *testing.T, name string, vars []CSSVar) {
+	t.Helper()
+	for i := 1; i < len(vars); i++ {
+		if vars[i-1].Name >= vars[i].Name {
+			t.Errorf("ChatThemeVars not sorted at %d: %q >= %q", i, vars[i-1].Name, vars[i].Name)
 		}
 	}
 }
 
-func TestChatSniffMatchesInternalSniff(t *testing.T) {
-	tmpHome := t.TempDir()
-	t.Setenv("HOME", tmpHome)
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpHome, ".cache"))
+func assertThemeCSSShape(t *testing.T, name, css string) {
+	t.Helper()
+	if !strings.HasPrefix(css, ":root{") || !strings.HasSuffix(css, "}") || !strings.Contains(css, "--gchat-bg:") {
+		t.Errorf("ChatThemeCSS(%s) malformed: %q", name, css[:min(80, len(css))])
+	}
+}
 
+type sniffCase struct {
+	name string
+	head []byte
+	want string
+}
+
+func sniffImageCorpus() []sniffCase {
 	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0x01}, 32)...)
 	jpg := append([]byte("\xff\xd8\xff\xe0"), bytes.Repeat([]byte{0x02}, 24)...)
 	gif87 := append([]byte("GIF87a"), bytes.Repeat([]byte{0x03}, 24)...)
@@ -220,11 +267,7 @@ func TestChatSniffMatchesInternalSniff(t *testing.T) {
 	webp := append([]byte("RIFF\x24\x00\x00\x00WEBPVP8 "), []byte("payload-bytes")...)
 	webpBare := append([]byte("12345678WEBP"), []byte("tail")...) // WEBP magic at offset 8 without RIFF
 
-	corpus := []struct {
-		name string
-		head []byte
-		want string
-	}{
+	return []sniffCase{
 		{"png", png, ".png"},
 		{"jpg", jpg, ".jpg"},
 		{"gif87a", gif87, ".gif"},
@@ -240,6 +283,33 @@ func TestChatSniffMatchesInternalSniff(t *testing.T) {
 		{"nil", nil, ""},
 		{"empty", []byte{}, ""},
 	}
+}
+
+func sniffHeadByName(corpus []sniffCase, name string) []byte {
+	for _, tc := range corpus {
+		if tc.name == name {
+			return tc.head
+		}
+	}
+	return nil
+}
+
+func TestChatSniffMatchesInternalSniff(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpHome, ".cache"))
+
+	corpus := sniffImageCorpus()
+	assertSniffMatchesInternal(t, corpus)
+
+	store := NewChatImageStore()
+	assertStoreRejectsNonImagesLeavingNoFiles(t, store, corpus)
+	assertStoreAcceptsImagesWithSniffedExt(t, store, corpus)
+	assertStoreRejectsOversize(t, store, corpus)
+}
+
+func assertSniffMatchesInternal(t *testing.T, corpus []sniffCase) {
+	t.Helper()
 	for _, tc := range corpus {
 		gotChat := chat.SniffImageExt(tc.head)
 		gotInternal := internal.SniffImageExt(tc.head)
@@ -250,24 +320,17 @@ func TestChatSniffMatchesInternalSniff(t *testing.T) {
 			t.Errorf("webui detectImageExt(%s) = %q, internal = %q", tc.name, gotWeb, gotInternal)
 		}
 	}
+}
 
-	store := NewChatImageStore()
+func assertStoreRejectsNonImagesLeavingNoFiles(t *testing.T, store *ChatImageStore, corpus []sniffCase) {
+	t.Helper()
 	// Bad magic before any valid upload: sniff-before-create leaves zero files.
 	for _, tc := range corpus {
 		if tc.want != "" {
 			continue
 		}
 		// Non-nil non-empty bad heads and empty/nil all fail ErrNotImage.
-		path, n, err := store.Store(bytes.NewReader(tc.head))
-		if err == nil {
-			t.Fatalf("Store(%s) unexpectedly succeeded: path=%q size=%d", tc.name, path, n)
-		}
-		if !errors.Is(err, chat.ErrNotImage) {
-			t.Errorf("Store(%s) error %v not errors.Is chat.ErrNotImage", tc.name, err)
-		}
-		if len(tc.head) > 0 && !errors.Is(err, errNotImage) {
-			t.Errorf("Store(%s) should wrap webui errNotImage via %%w: %v", tc.name, err)
-		}
+		assertStoreRejectsHead(t, store, tc)
 	}
 	if p, n, err := store.Store(nil); err == nil || !errors.Is(err, chat.ErrNotImage) || p != "" || n != 0 {
 		t.Fatalf("Store(nil) = (%q, %d, %v), want chat.ErrNotImage", p, n, err)
@@ -283,45 +346,77 @@ func TestChatSniffMatchesInternalSniff(t *testing.T) {
 	if fi, err := os.Stat(storeDir); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("store dir mode: fi=%v err=%v, want 0700", fi, err)
 	}
+}
 
+func assertStoreRejectsHead(t *testing.T, store *ChatImageStore, tc sniffCase) {
+	t.Helper()
+	path, n, err := store.Store(bytes.NewReader(tc.head))
+	if err == nil {
+		t.Fatalf("Store(%s) unexpectedly succeeded: path=%q size=%d", tc.name, path, n)
+	}
+	if !errors.Is(err, chat.ErrNotImage) {
+		t.Errorf("Store(%s) error %v not errors.Is chat.ErrNotImage", tc.name, err)
+	}
+	if len(tc.head) > 0 && !errors.Is(err, errNotImage) {
+		t.Errorf("Store(%s) should wrap webui errNotImage via %%w: %v", tc.name, err)
+	}
+}
+
+func assertStoreAcceptsImagesWithSniffedExt(t *testing.T, store *ChatImageStore, corpus []sniffCase) {
+	t.Helper()
+	storeDir := store.Dir()
 	// Valid images: extension follows magic bytes, file mode 0600, size matches.
 	for _, tc := range corpus {
 		if tc.want == "" {
 			continue
 		}
-		path, n, err := store.Store(bytes.NewReader(tc.head))
-		if err != nil {
-			t.Fatalf("Store(%s) failed: %v", tc.name, err)
-		}
-		if n != int64(len(tc.head)) {
-			t.Errorf("Store(%s) size = %d, want %d", tc.name, n, len(tc.head))
-		}
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			t.Fatalf("EvalSymlinks(%q): %v", path, err)
-		}
-		if filepath.Dir(resolved) != storeDir {
-			t.Errorf("Store(%s) wrote outside store dir: %q (dir %q, want %q)", tc.name, resolved, filepath.Dir(resolved), storeDir)
-		}
-		if strings.ToLower(filepath.Ext(path)) != tc.want {
-			t.Errorf("Store(%s) ext = %q, want sniffed %q", tc.name, filepath.Ext(path), tc.want)
-		}
-		fi, err := os.Stat(resolved)
-		if err != nil || fi.Mode().Perm() != 0o600 {
-			t.Errorf("stored file %q mode = %v (err %v), want 0600", resolved, fi, err)
-		}
-		body, err := os.ReadFile(resolved)
-		if err != nil || !bytes.Equal(body, tc.head) {
-			t.Errorf("stored file %q content mismatch (err=%v, len=%d want %d)", resolved, err, len(body), len(tc.head))
-		}
+		assertStoredImageMatchesSniff(t, store, storeDir, tc)
 	}
+}
 
+func assertStoredImageMatchesSniff(t *testing.T, store *ChatImageStore, storeDir string, tc sniffCase) {
+	t.Helper()
+	path, n, err := store.Store(bytes.NewReader(tc.head))
+	if err != nil {
+		t.Fatalf("Store(%s) failed: %v", tc.name, err)
+	}
+	if n != int64(len(tc.head)) {
+		t.Errorf("Store(%s) size = %d, want %d", tc.name, n, len(tc.head))
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", path, err)
+	}
+	if filepath.Dir(resolved) != storeDir {
+		t.Errorf("Store(%s) wrote outside store dir: %q (dir %q, want %q)", tc.name, resolved, filepath.Dir(resolved), storeDir)
+	}
+	if strings.ToLower(filepath.Ext(path)) != tc.want {
+		t.Errorf("Store(%s) ext = %q, want sniffed %q", tc.name, filepath.Ext(path), tc.want)
+	}
+	assertStoredFilePermAndContent(t, resolved, tc)
+}
+
+func assertStoredFilePermAndContent(t *testing.T, resolved string, tc sniffCase) {
+	t.Helper()
+	fi, err := os.Stat(resolved)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("stored file %q mode = %v (err %v), want 0600", resolved, fi, err)
+	}
+	body, err := os.ReadFile(resolved)
+	if err != nil || !bytes.Equal(body, tc.head) {
+		t.Errorf("stored file %q content mismatch (err=%v, len=%d want %d)", resolved, err, len(body), len(tc.head))
+	}
+}
+
+func assertStoreRejectsOversize(t *testing.T, store *ChatImageStore, corpus []sniffCase) {
+	t.Helper()
+	storeDir := store.Dir()
 	// Oversize stream rejected with ErrImageTooLarge wrapped via %w and no leftover file.
 	beforeEntries, err := os.ReadDir(storeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	oversize := io.MultiReader(bytes.NewReader(png), io.LimitReader(zeroByteReader{}, chat.MaxUploadBytes))
+	oversize := io.MultiReader(bytes.NewReader(sniffHeadByName(corpus, "png")), io.LimitReader(zeroByteReader{}, chat.MaxUploadBytes))
 	opath, on, err := store.Store(oversize)
 	if err == nil {
 		t.Fatalf("Store(oversize) unexpectedly succeeded: path=%q size=%d", opath, on)
@@ -376,6 +471,19 @@ func (p *p3HubPort) snapshot() ([]Control, int) {
 }
 
 func TestChatHubBridgeAndBridgeClient(t *testing.T) {
+	assertNilHubBridgeFailsClosed(t)
+	assertBridgeClientDirectBehaviour(t)
+	f := newRealHubFixture(t)
+	assertRealHubPlaneIsolation(t, f)
+	assertRealHubRoleFallback(t, f)
+	detFill := assertRealHubCapacityRefusal(t, f)
+	assertRealHubDetachOnce(t, f, detFill)
+	assertClosedHubFailsClosed(t)
+	assertServerSharesChatHub(t)
+}
+
+func assertNilHubBridgeFailsClosed(t *testing.T) {
+	t.Helper()
 	// Nil hub fails closed and detach is once-guarded.
 	nilBridge := NewChatHubBridge(nil)
 	pNilHub := &p3HubPort{}
@@ -411,7 +519,10 @@ func TestChatHubBridgeAndBridgeClient(t *testing.T) {
 	if _, closes := pFresh.snapshot(); closes != 1 {
 		t.Fatalf("nil *ChatHubBridge detach closes = %d, want 1", closes)
 	}
+}
 
+func assertBridgeClientDirectBehaviour(t *testing.T) {
+	t.Helper()
 	// bridgeClient direct behavior.
 	if (&bridgeClient{}).Send(&Payload{}) {
 		t.Fatal("bridgeClient.Send must return false (fail closed)")
@@ -445,70 +556,100 @@ func TestChatHubBridgeAndBridgeClient(t *testing.T) {
 	if got, closes := pDirect.snapshot(); !reflect.DeepEqual(got, wantCtrls) || closes != 1 {
 		t.Fatalf("bridgeClient forwarded controls=%+v closes=%d, want %+v / 1", got, closes, wantCtrls)
 	}
+}
 
+// realHubFixture holds a real Hub with one accepted chat driver attached.
+type realHubFixture struct {
+	hub    *Hub
+	bridge *ChatHubBridge
+	p1     *p3HubPort
+	det1   func()
+}
+
+func newRealHubFixture(t *testing.T) *realHubFixture {
+	t.Helper()
 	// Accepted path on a real Hub shared across planes.
 	hub := NewHub(2)
-	defer hub.Close()
+	t.Cleanup(hub.Close)
 	bridge := NewChatHubBridge(hub)
 	p1 := &p3HubPort{}
 	det1, mode1, ref1 := bridge.AttachChat(p1)
 	if ref1 || mode1 != AttachDriver.String() || hub.Clients() != 1 {
 		t.Fatalf("first AttachChat: mode=%q refused=%v clients=%d, want driver/false/1", mode1, ref1, hub.Clients())
 	}
+	return &realHubFixture{hub: hub, bridge: bridge, p1: p1, det1: det1}
+}
+
+func assertRealHubPlaneIsolation(t *testing.T, f *realHubFixture) {
+	t.Helper()
 	// Publish on legacy planes must neither deliver nor drop the PlaneChat slot.
-	hub.Publish(PlaneBlocks, &Frame{Seq: 1, Cols: 80, Rows: 24, Full: true})
-	hub.Publish(PlaneCells, &Frame{Seq: 2, Cols: 80, Rows: 24, Full: true})
-	if got, closes := p1.snapshot(); len(got) != 0 || closes != 0 {
+	f.hub.Publish(PlaneBlocks, &Frame{Seq: 1, Cols: 80, Rows: 24, Full: true})
+	f.hub.Publish(PlaneCells, &Frame{Seq: 2, Cols: 80, Rows: 24, Full: true})
+	if got, closes := f.p1.snapshot(); len(got) != 0 || closes != 0 {
 		t.Fatalf("chat bridge client received frames/controls on Publish: controls=%+v closes=%d", got, closes)
 	}
-	if hub.Clients() != 1 {
-		t.Fatalf("chat slot dropped by Publish: hub.Clients() = %d, want 1", hub.Clients())
+	if f.hub.Clients() != 1 {
+		t.Fatalf("chat slot dropped by Publish: hub.Clients() = %d, want 1", f.hub.Clients())
 	}
-	hub.Broadcast(Control{Kind: CtrlError, Session: "sess", Text: "hello"})
-	if got, _ := p1.snapshot(); len(got) != 1 || got[0] != (Control{Kind: CtrlError, Session: "sess", Text: "hello"}) {
+	f.hub.Broadcast(Control{Kind: CtrlError, Session: "sess", Text: "hello"})
+	if got, _ := f.p1.snapshot(); len(got) != 1 || got[0] != (Control{Kind: CtrlError, Session: "sess", Text: "hello"}) {
 		t.Fatalf("Broadcast not forwarded to chat port: %+v", got)
 	}
+}
 
+func assertRealHubRoleFallback(t *testing.T, f *realHubFixture) {
+	t.Helper()
 	// Viewer then capacity refusal on real hub (maxClients=2 -> maxTotal=4, drivers capped at 2).
 	p2 := &p3HubPort{}
-	_, mode2, ref2 := bridge.AttachChat(p2)
+	_, mode2, ref2 := f.bridge.AttachChat(p2)
 	if ref2 || mode2 != AttachDriver.String() {
 		t.Fatalf("second AttachChat: mode=%q refused=%v, want driver", mode2, ref2)
 	}
 	p3 := &p3HubPort{}
-	_, mode3, ref3 := bridge.AttachChat(p3)
+	_, mode3, ref3 := f.bridge.AttachChat(p3)
 	if ref3 || mode3 != AttachViewer.String() {
 		t.Fatalf("third AttachChat: mode=%q refused=%v, want viewer", mode3, ref3)
 	}
+}
+
+func assertRealHubCapacityRefusal(t *testing.T, f *realHubFixture) func() {
+	t.Helper()
 	// Fill remaining viewer capacity (maxTotal=4 -> 1 more slot).
 	pFill := &p3HubPort{}
-	detFill, _, refFill := bridge.AttachChat(pFill)
+	detFill, _, refFill := f.bridge.AttachChat(pFill)
 	if refFill {
 		t.Fatal("4th AttachChat (maxTotal=4) should not be refused")
 	}
 	pOver := &p3HubPort{}
-	detOver, modeOver, refOver := bridge.AttachChat(pOver)
+	detOver, modeOver, refOver := f.bridge.AttachChat(pOver)
 	if !refOver || modeOver != AttachRefused.String() {
 		t.Fatalf("5th AttachChat over maxTotal: mode=%q refused=%v, want refused", modeOver, refOver)
 	}
 	detOver()
 	detOver()
-	if hub.Clients() != 4 {
-		t.Fatalf("refused detach changed hub.Clients(): got %d want 4", hub.Clients())
+	if f.hub.Clients() != 4 {
+		t.Fatalf("refused detach changed hub.Clients(): got %d want 4", f.hub.Clients())
 	}
 	if _, closes := pOver.snapshot(); closes != 1 {
 		t.Fatalf("refused real-hub detach HandleHubClose count = %d, want 1", closes)
 	}
+	return detFill
+}
 
-	det1()
-	det1()
-	det1()
+func assertRealHubDetachOnce(t *testing.T, f *realHubFixture, detFill func()) {
+	t.Helper()
+	f.det1()
+	f.det1()
+	f.det1()
 	detFill()
 	detFill()
-	if _, closes := p1.snapshot(); closes != 1 {
+	if _, closes := f.p1.snapshot(); closes != 1 {
 		t.Fatalf("accepted once detach HandleHubClose count = %d, want 1", closes)
 	}
+}
 
+func assertClosedHubFailsClosed(t *testing.T) {
+	t.Helper()
 	// Closed hub fails closed.
 	closedHub := NewHub(1)
 	closedHub.Close()
@@ -523,7 +664,10 @@ func TestChatHubBridgeAndBridgeClient(t *testing.T) {
 	if _, closes := pClosed.snapshot(); closes != 1 {
 		t.Fatalf("closed hub detach HandleHubClose count = %d, want 1", closes)
 	}
+}
 
+func assertServerSharesChatHub(t *testing.T) {
+	t.Helper()
 	// Shared Hub wired into webui.Server via ServerOptions.ChatHub.
 	sharedHub := NewHub(4)
 	srv := NewServer(NewVirtualTerminal(80, 24), 80, 24, ServerOptions{
@@ -549,18 +693,19 @@ func TestChatHubBridgeAndBridgeClient(t *testing.T) {
 
 func TestChatHTMLPageAndSharedAssets(t *testing.T) {
 	page := NewChatHTMLPage()
-	if len(page.AssetV()) != 12 {
-		t.Fatalf("AssetV length = %d, want 12", len(page.AssetV()))
-	}
-	if _, err := fmt.Sscanf(page.AssetV(), "%x", new(uint64)); err != nil {
-		t.Fatalf("AssetV not hex: %q (%v)", page.AssetV(), err)
-	}
-	if strings.Trim(page.AssetV(), "0123456789abcdef") != "" {
-		t.Fatalf("AssetV contains non-lowercase-hex chars: %q", page.AssetV())
-	}
+	assertChatAssetVersion(t, page)
+	shell, hdr := renderChatShell(t, page)
+	assertChatShellHeaders(t, hdr)
+	assertChatShellMarkup(t, shell)
+	assertChatShellScripts(t, page, shell)
+	assertChatThemeFallback(t, page)
+	assertChatAssetAllowlist(t, page)
+	assertSharedAssetHandler(t)
+}
 
+func renderChatShell(t *testing.T, page *ChatHTMLPage) (string, http.Header) {
+	t.Helper()
 	lightPayload := ChatThemePayload(tui.LightTheme())
-	var buf bytes.Buffer
 	rec := httptest.NewRecorder()
 	err := page.Render(rec, ChatPageData{
 		SessionID:      "sess-42",
@@ -572,15 +717,34 @@ func TestChatHTMLPageAndSharedAssets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	buf.WriteString(rec.Body.String())
-	shell := buf.String()
+	return rec.Body.String(), rec.Header()
+}
 
-	if rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
-		t.Errorf("shell Content-Type = %q", rec.Header().Get("Content-Type"))
+func assertChatAssetVersion(t *testing.T, page *ChatHTMLPage) {
+	t.Helper()
+	if len(page.AssetV()) != 12 {
+		t.Fatalf("AssetV length = %d, want 12", len(page.AssetV()))
 	}
-	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+	if _, err := fmt.Sscanf(page.AssetV(), "%x", new(uint64)); err != nil {
+		t.Fatalf("AssetV not hex: %q (%v)", page.AssetV(), err)
+	}
+	if strings.Trim(page.AssetV(), "0123456789abcdef") != "" {
+		t.Fatalf("AssetV contains non-lowercase-hex chars: %q", page.AssetV())
+	}
+}
+
+func assertChatShellHeaders(t *testing.T, hdr http.Header) {
+	t.Helper()
+	if hdr.Get("Content-Type") != "text/html; charset=utf-8" {
+		t.Errorf("shell Content-Type = %q", hdr.Get("Content-Type"))
+	}
+	if hdr.Get("X-Content-Type-Options") != "nosniff" {
 		t.Errorf("shell missing nosniff")
 	}
+}
+
+func assertChatShellMarkup(t *testing.T, shell string) {
+	t.Helper()
 	for _, want := range []string{
 		`<html lang="en" data-theme="light" data-theme-pref="system">`,
 		`<style nonce="NONCE123" id="gchat-theme">`,
@@ -606,7 +770,10 @@ func TestChatHTMLPageAndSharedAssets(t *testing.T) {
 	if strings.Contains(shell, "innerHTML") {
 		t.Error("chat shell contains innerHTML")
 	}
+}
 
+func assertChatShellScripts(t *testing.T, page *ChatHTMLPage, shell string) {
+	t.Helper()
 	// Four deferred scripts in exact load order, stamped with AssetV, after #gchat-app.
 	scripts := []string{"chat-md.js", "chat-modal.js", "chat-ui.js", "chat.js"}
 	lastIdx := strings.Index(shell, `id="gchat-app"`)
@@ -627,32 +794,26 @@ func TestChatHTMLPageAndSharedAssets(t *testing.T) {
 	if strings.Count(shell, `<script `) != 5 { // 1 inline + 4 deferred
 		t.Errorf("expected 5 <script tags total, found %d", strings.Count(shell, `<script `))
 	}
+}
 
+func assertChatThemeFallback(t *testing.T, page *ChatHTMLPage) {
+	t.Helper()
 	// Default theme normalization and ThemeVars fallback path.
 	recDark := httptest.NewRecorder()
 	if err := page.Render(recDark, ChatPageData{Theme: "bogus", ThemeVars: ChatThemeVars(tui.DarkTheme())}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(recDark.Body.String(), `data-theme="dark"`) || !strings.Contains(recDark.Body.String(), `--gchat-bg:`) {
+	body := recDark.Body.String()
+	if !strings.Contains(body, `data-theme="dark"`) || !strings.Contains(body, `--gchat-bg:`) {
 		t.Error("Render fallback ThemeVars / default dark theme not applied")
 	}
+}
 
+func assertChatAssetAllowlist(t *testing.T, page *ChatHTMLPage) {
+	t.Helper()
 	// Asset allowlist: exactly the five static files, never chat.html or paths.
 	for _, name := range chatStaticAssetNames {
-		data, ctype, ok := page.Asset(name)
-		if !ok || len(data) == 0 {
-			t.Fatalf("Asset(%q) failed: ok=%v len=%d", name, ok, len(data))
-		}
-		wantCT := "text/javascript; charset=utf-8"
-		if strings.HasSuffix(name, ".css") {
-			wantCT = "text/css; charset=utf-8"
-		}
-		if ctype != wantCT {
-			t.Errorf("Asset(%q) ctype = %q, want %q", name, ctype, wantCT)
-		}
-		if strings.Contains(string(data), "innerHTML") {
-			t.Errorf("chat asset %s contains innerHTML", name)
-		}
+		assertChatAssetServed(t, page, name)
 	}
 	for _, bad := range []string{"chat.html", "index.html", "../chat.html", "./chat.js", "sub/chat.js", `sub\chat.js`, "chat.css/../chat.html", "app.js", ""} {
 		if _, _, ok := page.Asset(bad); ok {
@@ -663,30 +824,35 @@ func TestChatHTMLPageAndSharedAssets(t *testing.T) {
 	if _, _, ok := nilPage.Asset("chat.css"); ok {
 		t.Error("nil ChatHTMLPage.Asset must fail closed")
 	}
+}
 
+func assertChatAssetServed(t *testing.T, page *ChatHTMLPage, name string) {
+	t.Helper()
+	data, ctype, ok := page.Asset(name)
+	if !ok || len(data) == 0 {
+		t.Fatalf("Asset(%q) failed: ok=%v len=%d", name, ok, len(data))
+	}
+	wantCT := "text/javascript; charset=utf-8"
+	if strings.HasSuffix(name, ".css") {
+		wantCT = "text/css; charset=utf-8"
+	}
+	if ctype != wantCT {
+		t.Errorf("Asset(%q) ctype = %q, want %q", name, ctype, wantCT)
+	}
+	if strings.Contains(string(data), "innerHTML") {
+		t.Errorf("chat asset %s contains innerHTML", name)
+	}
+}
+
+func assertSharedAssetHandler(t *testing.T) {
+	t.Helper()
 	// SharedAssetHandler serves shared app/chat assets, never HTML templates.
 	shared := SharedAssetHandler()
 	for _, name := range []string{"chat.css", "chat-md.js", "chat-modal.js", "chat-ui.js", "chat.js", "app.js", "app.css"} {
-		r := httptest.NewRequest(http.MethodGet, "/assets/"+name, nil)
-		r.SetPathValue("name", name)
-		w := httptest.NewRecorder()
-		shared.ServeHTTP(w, r)
-		if w.Code != http.StatusOK {
-			t.Errorf("SharedAssetHandler /assets/%s status = %d, want 200", name, w.Code)
-			continue
-		}
-		if w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
-			t.Errorf("SharedAssetHandler /assets/%s missing nosniff/immutable headers: %v", name, w.Header())
-		}
+		assertSharedAssetServed(t, shared, name)
 	}
 	for _, name := range []string{"chat.html", "index.html", "missing.js"} {
-		r := httptest.NewRequest(http.MethodGet, "/assets/"+name, nil)
-		r.SetPathValue("name", name)
-		w := httptest.NewRecorder()
-		shared.ServeHTTP(w, r)
-		if w.Code != http.StatusNotFound {
-			t.Errorf("SharedAssetHandler /assets/%s status = %d, want 404", name, w.Code)
-		}
+		assertSharedAssetNotFound(t, shared, name)
 	}
 	// Also without PathValue populated (mounted under a prefix without {name}).
 	rPlain := httptest.NewRequest(http.MethodGet, "/assets/chat.css", nil)
@@ -695,6 +861,33 @@ func TestChatHTMLPageAndSharedAssets(t *testing.T) {
 	if wPlain.Code != http.StatusOK {
 		t.Errorf("SharedAssetHandler fallback path lookup failed: %d", wPlain.Code)
 	}
+}
+
+func assertSharedAssetServed(t *testing.T, shared http.Handler, name string) {
+	t.Helper()
+	w := sharedAssetGet(shared, name)
+	if w.Code != http.StatusOK {
+		t.Errorf("SharedAssetHandler /assets/%s status = %d, want 200", name, w.Code)
+		return
+	}
+	if w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
+		t.Errorf("SharedAssetHandler /assets/%s missing nosniff/immutable headers: %v", name, w.Header())
+	}
+}
+
+func assertSharedAssetNotFound(t *testing.T, shared http.Handler, name string) {
+	t.Helper()
+	if w := sharedAssetGet(shared, name); w.Code != http.StatusNotFound {
+		t.Errorf("SharedAssetHandler /assets/%s status = %d, want 404", name, w.Code)
+	}
+}
+
+func sharedAssetGet(shared http.Handler, name string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, "/assets/"+name, nil)
+	r.SetPathValue("name", name)
+	w := httptest.NewRecorder()
+	shared.ServeHTTP(w, r)
+	return w
 }
 
 // --- chat.Server + webui.Server integration --------------------------------
@@ -1231,7 +1424,22 @@ func buildP3Multipart(t *testing.T, field, filename string, content []byte) ([]b
 	return buf.Bytes(), w.FormDataContentType()
 }
 
-func TestChatAttachmentEndToEndWebUI(t *testing.T) {
+// p3AttachmentEnv bundles the state shared across the attachment e2e assertions.
+type p3AttachmentEnv struct {
+	ts     *httptest.Server
+	store  *ChatImageStore
+	cs     *chat.Server
+	root   string
+	client *http.Client
+	sid    string
+	token  string
+	png    []byte
+	mpBody []byte
+	mpCT   string
+}
+
+func newP3AttachmentEnv(t *testing.T) *p3AttachmentEnv {
+	t.Helper()
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpHome, ".cache"))
@@ -1255,7 +1463,6 @@ func TestChatAttachmentEndToEndWebUI(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	stream, cancelStream := openP3ChatSSE(t, ts, "/events?plane=chat&s="+url.QueryEscape(sid))
-	defer cancelStream()
 	t.Cleanup(cancelStream)
 	helloEnv := stream.nextMatching(t, func(e chat.Envelope) bool { return e.T == chat.TypeChatHelloAck })
 	var hello chat.HelloAckData
@@ -1263,48 +1470,74 @@ func TestChatAttachmentEndToEndWebUI(t *testing.T) {
 		t.Fatalf("decode hello_ack: %v", err)
 	}
 
-	httpClient := &http.Client{Timeout: 10 * time.Second}
 	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0xAB}, 96)...)
 	mpBody, mpCT := buildP3Multipart(t, "file", "../..my photo.PNG.", png)
-
-	postUpload := func(target string, body []byte, ct, token string, extra map[string]string) (*http.Response, []byte) {
-		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, ts.URL+target, bytes.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Content-Type", ct)
-		if token != "" {
-			req.Header.Set("X-Goa-Client-Token", token)
-		}
-		for k, v := range extra {
-			req.Header.Set(k, v)
-		}
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			t.Fatalf("POST %s: %v", target, err)
-		}
-		b, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if err != nil {
-			t.Fatalf("read POST %s body: %v", target, err)
-		}
-		return resp, b
+	return &p3AttachmentEnv{
+		ts:     ts,
+		store:  store,
+		cs:     cs,
+		root:   root,
+		client: &http.Client{Timeout: 10 * time.Second},
+		sid:    sid,
+		token:  hello.ClientToken,
+		png:    png,
+		mpBody: mpBody,
+		mpCT:   mpCT,
 	}
+}
 
+func (e *p3AttachmentEnv) post(t *testing.T, target string, body []byte, ct, token string, extra map[string]string) (*http.Response, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, e.ts.URL+target, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", ct)
+	if token != "" {
+		req.Header.Set("X-Goa-Client-Token", token)
+	}
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", target, err)
+	}
+	b, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read POST %s body: %v", target, err)
+	}
+	return resp, b
+}
+
+func TestChatAttachmentEndToEndWebUI(t *testing.T) {
+	env := newP3AttachmentEnv(t)
+	assertAttachmentUploadGuards(t, env)
+	ref := assertAttachmentUploadSucceeds(t, env)
+	assertAttachmentDownload(t, env, ref)
+	assertAttachmentRejectsBadMagic(t, env)
+	assertStoredImageRefParity(t, env)
+}
+
+func assertAttachmentUploadGuards(t *testing.T, env *p3AttachmentEnv) {
+	t.Helper()
 	// Cross-origin POST refused by webui originGuard before reaching chat.
-	respX, _ := postUpload("/chat/attachments?s="+sid, mpBody, mpCT, hello.ClientToken, map[string]string{"Origin": "https://evil.example"})
+	respX, _ := env.post(t, "/chat/attachments?s="+env.sid, env.mpBody, env.mpCT, env.token, map[string]string{"Origin": "https://evil.example"})
 	if respX.StatusCode != http.StatusForbidden {
 		t.Fatalf("cross-origin upload status = %d, want 403", respX.StatusCode)
 	}
 	// Missing token -> 401 client_token_required JSON error.
-	respNoTok, bodyNoTok := postUpload("/chat/attachments?s="+sid, mpBody, mpCT, "", nil)
+	respNoTok, bodyNoTok := env.post(t, "/chat/attachments?s="+env.sid, env.mpBody, env.mpCT, "", nil)
 	if respNoTok.StatusCode != http.StatusUnauthorized || !bytes.Contains(bodyNoTok, []byte("client_token_required")) {
 		t.Fatalf("no-token upload = %d %s, want 401 client_token_required", respNoTok.StatusCode, bodyNoTok)
 	}
+}
 
+func assertAttachmentUploadSucceeds(t *testing.T, env *p3AttachmentEnv) chat.AttachmentRef {
+	t.Helper()
 	// Valid PNG upload (filename is NOT trusted for extension/MIME).
-	respUp, bodyUp := postUpload("/chat/attachments?s="+url.QueryEscape(sid), mpBody, mpCT, hello.ClientToken, nil)
+	respUp, bodyUp := env.post(t, "/chat/attachments?s="+url.QueryEscape(env.sid), env.mpBody, env.mpCT, env.token, nil)
 	if respUp.StatusCode != http.StatusOK {
 		t.Fatalf("valid upload status = %d body=%s", respUp.StatusCode, bodyUp)
 	}
@@ -1318,73 +1551,93 @@ func TestChatAttachmentEndToEndWebUI(t *testing.T) {
 	if matched, _ := regexp.MatchString(`^[0-9a-f]{32}$`, ref.AttachmentID); !matched {
 		t.Fatalf("attachment_id = %q, want 32 lowercase hex (opaque D9 id)", ref.AttachmentID)
 	}
-	if ref.MIME != "image/png" || ref.SizeBytes != int64(len(png)) {
-		t.Errorf("ref MIME/size = %q/%d, want image/png/%d", ref.MIME, ref.SizeBytes, len(png))
+	if ref.MIME != "image/png" || ref.SizeBytes != int64(len(env.png)) {
+		t.Errorf("ref MIME/size = %q/%d, want image/png/%d", ref.MIME, ref.SizeBytes, len(env.png))
 	}
 	if ref.Name != "my photo.PNG" {
 		t.Errorf("sanitized ref.Name = %q, want %q", ref.Name, "my photo.PNG")
 	}
-	wantURL := "/chat/attachments/" + ref.AttachmentID + "?s=" + url.QueryEscape(sid)
+	wantURL := "/chat/attachments/" + ref.AttachmentID + "?s=" + url.QueryEscape(env.sid)
 	if ref.URL != wantURL {
 		t.Errorf("ref.URL = %q, want %q (no filesystem path leak)", ref.URL, wantURL)
 	}
+	return ref
+}
 
+func assertAttachmentDownload(t *testing.T, env *p3AttachmentEnv, ref chat.AttachmentRef) {
+	t.Helper()
 	// Serve back bytes with fixed MIME, nosniff, inline disposition, private cache.
-	codeGet, hdrGet, gotBytes := p3HTTPGet(t, httpClient, ts.URL+ref.URL, nil)
+	codeGet, hdrGet, gotBytes := p3HTTPGet(t, env.client, env.ts.URL+ref.URL, nil)
 	if codeGet != http.StatusOK {
 		t.Fatalf("GET attachment status = %d body=%s", codeGet, gotBytes)
 	}
-	if !bytes.Equal(gotBytes, png) {
-		t.Errorf("served attachment bytes mismatch: got %d bytes, want %d", len(gotBytes), len(png))
+	if !bytes.Equal(gotBytes, env.png) {
+		t.Errorf("served attachment bytes mismatch: got %d bytes, want %d", len(gotBytes), len(env.png))
 	}
-	if hdrGet.Get("Content-Type") != "image/png" || hdrGet.Get("X-Content-Type-Options") != "nosniff" {
-		t.Errorf("GET attachment Content-Type=%q nosniff=%q", hdrGet.Get("Content-Type"), hdrGet.Get("X-Content-Type-Options"))
-	}
-	if hdrGet.Get("Cache-Control") != "private, max-age=3600" || !strings.Contains(hdrGet.Get("Content-Disposition"), "inline") {
-		t.Errorf("GET attachment cache/disposition: cache=%q disp=%q", hdrGet.Get("Cache-Control"), hdrGet.Get("Content-Disposition"))
-	}
+	assertAttachmentDownloadHeaders(t, hdrGet)
+}
 
+func assertAttachmentDownloadHeaders(t *testing.T, hdr http.Header) {
+	t.Helper()
+	if hdr.Get("Content-Type") != "image/png" || hdr.Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("GET attachment Content-Type=%q nosniff=%q", hdr.Get("Content-Type"), hdr.Get("X-Content-Type-Options"))
+	}
+	if hdr.Get("Cache-Control") != "private, max-age=3600" || !strings.Contains(hdr.Get("Content-Disposition"), "inline") {
+		t.Errorf("GET attachment cache/disposition: cache=%q disp=%q", hdr.Get("Cache-Control"), hdr.Get("Content-Disposition"))
+	}
+}
+
+func assertAttachmentRejectsBadMagic(t *testing.T, env *p3AttachmentEnv) {
+	t.Helper()
 	// Bad magic upload rejected with 415 unsupported_media_type and leaves no file on disk.
-	filesBefore, err := os.ReadDir(store.Dir())
+	filesBefore, err := os.ReadDir(env.store.Dir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	badBody, badCT := buildP3Multipart(t, "file", "evil.png", []byte("<svg><script>alert(1)</script></svg>"))
-	respBad, bodyBad := postUpload("/chat/attachments?s="+sid, badBody, badCT, hello.ClientToken, nil)
+	respBad, bodyBad := env.post(t, "/chat/attachments?s="+env.sid, badBody, badCT, env.token, nil)
 	if respBad.StatusCode != http.StatusUnsupportedMediaType || !bytes.Contains(bodyBad, []byte("unsupported_media_type")) {
 		t.Fatalf("SVG-as-png upload = %d %s, want 415 unsupported_media_type", respBad.StatusCode, bodyBad)
 	}
-	filesAfter, err := os.ReadDir(store.Dir())
+	filesAfter, err := os.ReadDir(env.store.Dir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(filesAfter) != len(filesBefore) {
 		t.Fatalf("rejected upload left files on disk: before=%d after=%d", len(filesBefore), len(filesAfter))
 	}
+}
 
+func assertStoredImageRefParity(t *testing.T, env *p3AttachmentEnv) {
+	t.Helper()
 	// RefForStoredImagePath parity and dedup for store-produced paths.
-	storedPath, storedSize, err := store.Store(bytes.NewReader(png))
+	storedPath, storedSize, err := env.store.Store(bytes.NewReader(env.png))
 	if err != nil {
 		t.Fatalf("store.Store: %v", err)
 	}
-	refA, okA := cs.RefForStoredImagePath(storedPath)
+	refA, okA := env.cs.RefForStoredImagePath(storedPath)
 	if !okA || refA.MIME != "image/png" || refA.SizeBytes != storedSize || refA.AttachmentID == "" {
 		t.Fatalf("RefForStoredImagePath = (%+v, %v)", refA, okA)
 	}
-	refB, okB := cs.RefForStoredImagePath(storedPath)
+	refB, okB := env.cs.RefForStoredImagePath(storedPath)
 	if !okB || refB.AttachmentID != refA.AttachmentID {
 		t.Fatalf("RefForStoredImagePath not deduplicated by canonical path: %+v vs %+v", refA, refB)
 	}
-	resolved, err := cs.ResolveForPrompt([]string{refA.AttachmentID}, sid)
+	assertAttachmentPromptResolve(t, env, refA)
+	// Non-image path refused by RefForStoredImagePath.
+	if _, ok := env.cs.RefForStoredImagePath(filepath.Join(env.root, "not-an-image.txt")); ok {
+		t.Error("RefForStoredImagePath accepted nonexistent file")
+	}
+}
+
+func assertAttachmentPromptResolve(t *testing.T, env *p3AttachmentEnv, refA chat.AttachmentRef) {
+	t.Helper()
+	resolved, err := env.cs.ResolveForPrompt([]string{refA.AttachmentID}, env.sid)
 	if err != nil || len(resolved) != 1 || resolved[0].Ref.AttachmentID != refA.AttachmentID {
 		t.Fatalf("ResolveForPrompt = (%+v, %v)", resolved, err)
 	}
 	if resolved[0].Path == "" || filepath.Ext(resolved[0].Path) != ".png" {
 		t.Errorf("ResolveForPrompt Path = %q", resolved[0].Path)
-	}
-	// Non-image path refused by RefForStoredImagePath.
-	if _, ok := cs.RefForStoredImagePath(filepath.Join(root, "not-an-image.txt")); ok {
-		t.Error("RefForStoredImagePath accepted nonexistent file")
 	}
 }
 

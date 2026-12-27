@@ -220,7 +220,20 @@ func (a *App) refreshFooterFromConfig() {
 	subs.tuiEngine.RequestRender()
 }
 
+// handleChatEvent dispatches a chat-plane event to its viewport/overlay
+// handler. ChatEvent is a union (producers set exactly one field); the two
+// halves below keep the field declaration order, so a multi-field event still
+// resolves to the earliest matching field, exactly like one flat switch.
 func (a *App) handleChatEvent(ev event.ChatEvent) {
+	if a.handleChatMessageEvent(ev) {
+		return
+	}
+	a.handleChatOverlayEvent(ev)
+}
+
+// handleChatMessageEvent handles the message/transcript half of ChatEvent and
+// reports whether ev carried one of its fields.
+func (a *App) handleChatMessageEvent(ev event.ChatEvent) bool {
 	switch {
 	case ev.ClearChat:
 		a.clearChat()
@@ -234,6 +247,15 @@ func (a *App) handleChatEvent(ev event.ChatEvent) {
 		a.showDiagnostic(ev.Diagnostic)
 	case ev.ShowOutputModal != nil:
 		a.showOutputModal(ev.ShowOutputModal)
+	default:
+		return false
+	}
+	return true
+}
+
+// handleChatOverlayEvent handles the overlay/progress half of ChatEvent.
+func (a *App) handleChatOverlayEvent(ev event.ChatEvent) {
+	switch {
 	case ev.ShowReviewPager != nil:
 		a.showReviewPager(ev.ShowReviewPager)
 	case ev.ShowFileReviewPager != nil:

@@ -105,6 +105,21 @@ func TestServerUIEnvAndCLIPrecedence(t *testing.T) {
 
 func TestServerUIValidationRejectsInvalidWithoutCoercing(t *testing.T) {
 	// Direct validation table on the server section.
+	assertServerUIValidValuesAccepted(t)
+	assertServerUIInvalidValuesRejected(t)
+
+	// Invalid YAML layer: cascade reports fallback to defaults, never chat,
+	// and records the server.ui validation failure.
+	assertServerUIInvalidYAMLLayerFallsBack(t)
+
+	// Invalid GOA_SERVER_UI applies to the fallback cascade too, so the load
+	// returns a real error naming server.ui, and an invalid CLI server_ui
+	// likewise fails loudly.
+	assertServerUIInvalidEnvAndCLIError(t)
+}
+
+func assertServerUIValidValuesAccepted(t *testing.T) {
+	t.Helper()
 	for _, valid := range []string{"", "blocks", "chat", "cells", "CHAT"} {
 		c := &Config{Server: ServerConfig{UI: valid}}
 		ve := &internal.ValidationError{}
@@ -113,6 +128,10 @@ func TestServerUIValidationRejectsInvalidWithoutCoercing(t *testing.T) {
 			t.Errorf("valid server.ui %q rejected: %v", valid, ve)
 		}
 	}
+}
+
+func assertServerUIInvalidValuesRejected(t *testing.T) {
+	t.Helper()
 	for _, invalid := range []string{"fancy", "plain", "console", "terminal"} {
 		c := &Config{Server: ServerConfig{UI: invalid}}
 		err := c.Validate()
@@ -120,9 +139,10 @@ func TestServerUIValidationRejectsInvalidWithoutCoercing(t *testing.T) {
 			t.Errorf("invalid server.ui %q: err = %v, want error naming server.ui", invalid, err)
 		}
 	}
+}
 
-	// Invalid YAML layer: cascade reports fallback to defaults, never chat,
-	// and records the server.ui validation failure.
+func assertServerUIInvalidYAMLLayerFallsBack(t *testing.T) {
+	t.Helper()
 	proj := t.TempDir()
 	writeProjectConfigYAML(t, proj, "server:\n  ui: \"fancy\"\n")
 	cl := isolatedServerUICascade(t, proj, nil)
@@ -136,17 +156,16 @@ func TestServerUIValidationRejectsInvalidWithoutCoercing(t *testing.T) {
 	if cfg.Server.UI != "chat" {
 		t.Fatalf("fallback Server.UI = %q, want chat (the documented default)", cfg.Server.UI)
 	}
+}
 
-	// Invalid GOA_SERVER_UI applies to the fallback cascade too, so the load
-	// returns a real error naming server.ui.
+func assertServerUIInvalidEnvAndCLIError(t *testing.T) {
+	t.Helper()
 	t.Setenv("GOA_SERVER_UI", "fancy")
-	_, err = NewCascadeLoader(t.TempDir(), "", nil).Load()
+	_, err := NewCascadeLoader(t.TempDir(), "", nil).Load()
 	if err == nil || !strings.Contains(err.Error(), "server.ui") {
 		t.Fatalf("invalid GOA_SERVER_UI err = %v, want non-nil naming server.ui", err)
 	}
 	t.Setenv("GOA_SERVER_UI", "")
-
-	// Invalid CLI server_ui likewise fails loudly.
 	_, err = NewCascadeLoader(t.TempDir(), "", map[string]string{"server_ui": "fancy"}).Load()
 	if err == nil || !strings.Contains(err.Error(), "server.ui") {
 		t.Fatalf("invalid CLI server_ui err = %v, want non-nil naming server.ui", err)

@@ -75,40 +75,70 @@ func TestBrowser_Navigation(t *testing.T) {
 }
 
 func TestBrowser_ExactBoxGeometryWidthsAndStates(t *testing.T) {
-	now := time.Date(2026, 12, 23, 23, 57, 1, 0, time.UTC)
-	ansiObjective := "\x1b[32mrefactor auth\x1b[0m — \x1b[1m日本語の長い目的🚀🚀🚀🚀🚀\x1b[0m with trailing padding text to overflow narrow panes"
+	for _, c := range browserGeometryCases() {
+		t.Run(fmt.Sprintf("w%d/runs%d", c.width, c.runCount), c.run)
+	}
+}
+
+// browserGeometryCase is one width/runCount combination for the box geometry test.
+type browserGeometryCase struct {
+	width    int
+	runCount int
+}
+
+func browserGeometryCases() []browserGeometryCase {
+	var cases []browserGeometryCase
 	for _, width := range []int{20, 30, 40, 60, 80, 153} {
 		for _, runCount := range []int{0, 1, 20} {
-			name := fmt.Sprintf("w%d/runs%d", width, runCount)
-			t.Run(name, func(t *testing.T) {
-				b := NewBrowser(t.TempDir(), nil)
-				b.loadedAt = now
-				b.runs = make([]orchestrator.RunSummary, runCount)
-				for i := range b.runs {
-					b.runs[i] = orchestrator.RunSummary{
-						RunID:      fmt.Sprintf("run-%02d", i),
-						Name:       fmt.Sprintf("run-%02d-名前がとても長いケース🚀", i),
-						Finished:   i%2 == 0,
-						Topology:   orchestrator.TopologyFanout,
-						Objective:  ansiObjective,
-						AgentCount: 3,
-						UpdatedAt:  now,
-					}
-				}
-				lines := b.Render(width)
-				assertBrowserBoxGeometry(t, lines, width, runCount)
-				joined := strings.Join(lines, "\n")
-				if runCount == 0 && !strings.Contains(joined, "no runs") {
-					t.Errorf("expected lowercase 'no runs' on empty browser:\n%s", joined)
-				}
-				if width == 80 && runCount >= 1 {
-					for _, want := range []string{"fanout", "refactor auth"} {
-						if !strings.Contains(joined, want) {
-							t.Errorf("width 80 missing required string %q:\n%s", want, joined)
-						}
-					}
-				}
-			})
+			cases = append(cases, browserGeometryCase{width: width, runCount: runCount})
+		}
+	}
+	return cases
+}
+
+// browserGeometryLoadedAt is the fixed timestamp the geometry test renders with.
+func browserGeometryLoadedAt() time.Time {
+	return time.Date(2026, 12, 23, 23, 57, 1, 0, time.UTC)
+}
+
+// browserGeometryObjective is an ANSI/wide-glyph objective used to stress wrapping.
+func browserGeometryObjective() string {
+	return "\x1b[32mrefactor auth\x1b[0m — \x1b[1m日本語の長い目的🚀🚀🚀🚀🚀\x1b[0m with trailing padding text to overflow narrow panes"
+}
+
+// browserGeometryRuns builds runCount fake runs for the geometry test.
+func browserGeometryRuns(runCount int) []orchestrator.RunSummary {
+	now := browserGeometryLoadedAt()
+	runs := make([]orchestrator.RunSummary, runCount)
+	for i := range runs {
+		runs[i] = orchestrator.RunSummary{
+			RunID:      fmt.Sprintf("run-%02d", i),
+			Name:       fmt.Sprintf("run-%02d-名前がとても長いケース🚀", i),
+			Finished:   i%2 == 0,
+			Topology:   orchestrator.TopologyFanout,
+			Objective:  browserGeometryObjective(),
+			AgentCount: 3,
+			UpdatedAt:  now,
+		}
+	}
+	return runs
+}
+
+func (c browserGeometryCase) run(t *testing.T) {
+	b := NewBrowser(t.TempDir(), nil)
+	b.loadedAt = browserGeometryLoadedAt()
+	b.runs = browserGeometryRuns(c.runCount)
+	lines := b.Render(c.width)
+	assertBrowserBoxGeometry(t, lines, c.width, c.runCount)
+	joined := strings.Join(lines, "\n")
+	if c.runCount == 0 && !strings.Contains(joined, "no runs") {
+		t.Errorf("expected lowercase 'no runs' on empty browser:\n%s", joined)
+	}
+	if c.width == 80 && c.runCount >= 1 {
+		for _, want := range []string{"fanout", "refactor auth"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("width 80 missing required string %q:\n%s", want, joined)
+			}
 		}
 	}
 }
@@ -182,6 +212,29 @@ func assertBrowserBoxGeometry(t *testing.T, lines []string, width, runCount int)
 	if len(lines) != wantRows {
 		t.Fatalf("line count = %d, want %d", len(lines), wantRows)
 	}
+	assertBoxLinesValid(t, lines, width)
+	assertBoxRule(t, lines[0], "┌", "┬", "┐", lw+1, width)
+	assertBoxRule(t, lines[2], "├", "┼", "┤", lw+1, width)
+	assertBoxRule(t, lines[len(lines)-1], "└", "┴", "┘", lw+1, width)
+
+	// Every pane row (header row at index 1 and body rows at 3..len-3) must be
+	// exactly "│" + leftCell(lw) + "│" + rightCell(rw) + "│". Header divider is
+	// index 2 (├...┼...┤) and footer is full-width inside the box (len-2).
+	for i := 1; i < len(lines)-1; i++ {
+		if i == 2 || i == len(lines)-2 {
+			continue // header divider and full-width footer verified separately
+		}
+		assertPaneRowSeparators(t, i, lines[i], lw, rw)
+	}
+
+	assertBoxFooterAndBottom(t, lines)
+	_ = runCount
+}
+
+// assertBoxLinesValid checks every rendered line for valid UTF-8, exact display
+// width and absence of rounded border glyphs.
+func assertBoxLinesValid(t *testing.T, lines []string, width int) {
+	t.Helper()
 	for i, line := range lines {
 		if !utf8.ValidString(line) {
 			t.Fatalf("line %d is not valid UTF-8: %q", i, line)
@@ -195,31 +248,29 @@ func assertBrowserBoxGeometry(t *testing.T, lines []string, width, runCount int)
 			}
 		}
 	}
+}
 
-	assertBoxRule(t, lines[0], "┌", "┬", "┐", lw+1, width)
-	assertBoxRule(t, lines[2], "├", "┼", "┤", lw+1, width)
-	assertBoxRule(t, lines[len(lines)-1], "└", "┴", "┘", lw+1, width)
-
-	// Every pane row (header row at index 1 and body rows at 3..len-3) must be
-	// exactly "│" + leftCell(lw) + "│" + rightCell(rw) + "│". Header divider is
-	// index 2 (├...┼...┤) and footer is full-width inside the box (len-2).
-	for i := 1; i < len(lines)-1; i++ {
-		if i == 2 || i == len(lines)-2 {
-			continue // header divider and full-width footer verified separately
-		}
-		stripped := ansi.Strip(lines[i])
-		parts := strings.Split(stripped, ansi.BoxVertical)
-		if len(parts) != 4 {
-			t.Fatalf("pane row %d has %d vertical separators (want 3 at aligned columns): %q", i, len(parts)-1, stripped)
-		}
-		if parts[0] != "" || parts[3] != "" {
-			t.Fatalf("pane row %d not enclosed by │...│: %q", i, stripped)
-		}
-		if gotL, gotR := ansi.Width(parts[1]), ansi.Width(parts[2]); gotL != lw || gotR != rw {
-			t.Fatalf("pane row %d cell widths = (%d, %d), want (%d, %d): %q", i, gotL, gotR, lw, rw, stripped)
-		}
+// assertPaneRowSeparators checks one pane row carries exactly three aligned
+// vertical separators enclosing cells of width lw and rw.
+func assertPaneRowSeparators(t *testing.T, i int, line string, lw, rw int) {
+	t.Helper()
+	stripped := ansi.Strip(line)
+	parts := strings.Split(stripped, ansi.BoxVertical)
+	if len(parts) != 4 {
+		t.Fatalf("pane row %d has %d vertical separators (want 3 at aligned columns): %q", i, len(parts)-1, stripped)
 	}
+	if parts[0] != "" || parts[3] != "" {
+		t.Fatalf("pane row %d not enclosed by │...│: %q", i, stripped)
+	}
+	if gotL, gotR := ansi.Width(parts[1]), ansi.Width(parts[2]); gotL != lw || gotR != rw {
+		t.Fatalf("pane row %d cell widths = (%d, %d), want (%d, %d): %q", i, gotL, gotR, lw, rw, stripped)
+	}
+}
 
+// assertBoxFooterAndBottom checks the footer sits inside the box and nothing
+// renders below the bottom border.
+func assertBoxFooterAndBottom(t *testing.T, lines []string) {
+	t.Helper()
 	footer := ansi.Strip(lines[len(lines)-2])
 	if !strings.HasPrefix(footer, "│") || !strings.Contains(footer, "loaded") || !strings.HasSuffix(footer, "│") {
 		t.Errorf("footer line must contain 'loaded' inside │...│ and end with │: %q", footer)
@@ -228,7 +279,6 @@ func assertBrowserBoxGeometry(t *testing.T, lines []string, width, runCount int)
 	if !strings.HasPrefix(bottom, "└") {
 		t.Errorf("last rendered line must be bottom border (nothing below box): %q", bottom)
 	}
-	_ = runCount
 }
 
 func bExpectedHeight(width int) int {

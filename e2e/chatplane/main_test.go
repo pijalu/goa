@@ -37,22 +37,120 @@ func repoRootPath() string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
-func TestMain(m *testing.M) {
-	repoRoot := repoRootPath()
-	rootDir := os.Getenv("W5_CHATPLANE_ROOT")
-	if rootDir == "" {
-		var err error
-		rootDir, err = os.MkdirTemp("/tmp", "gw5-e2e-*")
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Mktemp failed: %v\n", err)
-			os.Exit(2)
-		}
-	} else {
+// resolveRunRootDir picks (or creates) the run root directory for this process.
+func resolveRunRootDir() (string, error) {
+	if rootDir := os.Getenv("W5_CHATPLANE_ROOT"); rootDir != "" {
 		rootDir = filepath.Join(rootDir, "chatplane")
 		if err := os.MkdirAll(rootDir, 0o755); err != nil {
-			fmt.Fprintf(os.Stderr, "MkdirAll root failed: %v\n", err)
-			os.Exit(2)
+			return "", fmt.Errorf("MkdirAll root failed: %v", err)
 		}
+		return rootDir, nil
+	}
+	rootDir, err := os.MkdirTemp("/tmp", "gw5-e2e-*")
+	if err != nil {
+		return "", fmt.Errorf("Mktemp failed: %v", err)
+	}
+	return rootDir, nil
+}
+
+// resolveGoaBinaryPath locates GOA_BIN or builds the goa binary into rootDir.
+func resolveGoaBinaryPath(repoRoot, rootDir string) (string, error) {
+	if goaBin := os.Getenv("GOA_BIN"); goaBin != "" {
+		if st, err := os.Stat(goaBin); err != nil || st.IsDir() {
+			return "", fmt.Errorf("GOA_BIN %s invalid", goaBin)
+		}
+		if abs, err := filepath.Abs(goaBin); err == nil {
+			goaBin = abs
+		}
+		return goaBin, nil
+	}
+	goaBin := filepath.Join(rootDir, "bin", "goa")
+	_ = os.MkdirAll(filepath.Dir(goaBin), 0o755)
+	fmt.Fprintf(os.Stderr, "[w5] building goa -> %s\n", goaBin)
+	cmd := exec.Command("go", "build", "-o", goaBin, "./cmd/goa/")
+	cmd.Dir = repoRoot
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("go build failed: %v\n%s", err, out.String())
+	}
+	return goaBin, nil
+}
+
+// isLeakedProcessLine reports whether one ps row is a live process matching a needle.
+func isLeakedProcessLine(trim, selfPID string, needles []string) bool {
+	f := strings.Fields(trim)
+	if len(f) < 3 || f[0] == selfPID {
+		return false
+	}
+	if strings.HasPrefix(f[1], "Z") {
+		return false
+	}
+	for _, n := range needles {
+		if n != "" && strings.Contains(trim, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// scanLeakedProcesses returns ps lines still referencing the test run root,
+// built binary or agent-browser socket dir.
+func scanLeakedProcesses(rootDir, goaBin, sockDir string) ([]string, error) {
+	out, psErr := exec.Command("ps", "-axo", "pid=,stat=,args=").CombinedOutput()
+	selfPID := strconv.Itoa(os.Getpid())
+	needles := []string{rootDir, sockDir}
+	if strings.HasPrefix(goaBin, rootDir) {
+		needles = append(needles, goaBin)
+	}
+	leaked := make([]string, 0)
+	for _, ln := range strings.Split(string(out), "\n") {
+		trim := strings.TrimSpace(ln)
+		if isLeakedProcessLine(trim, selfPID, needles) {
+			leaked = append(leaked, trim)
+		}
+	}
+	return leaked, psErr
+}
+
+// teardownAndVerify stops the browser and mock LLM, then verifies no process
+// leaked. It returns the cleanup notes with teardown evidence appended.
+func teardownAndVerify(notes []string, br *browser, mock *mockLLM, rootDir, goaBin string, noteFail func(string, ...any)) []string {
+	leakedCount, _ := cleanupAllLeakedServers()
+	if leakedCount > 0 {
+		noteFail("TestMain cleaned %d leaked goa server(s) left by tests", leakedCount)
+	}
+	if err := br.close(); err != nil {
+		noteFail("browser close: %v", err)
+	} else {
+		notes = append(notes, "browser_cleanup_ok=true")
+	}
+	if err := mock.stop(); err != nil {
+		noteFail("mock stop: %v", err)
+	} else {
+		notes = append(notes, fmt.Sprintf("mock_stopped_ok=true port_free=%v", portFree(strconv.Itoa(mock.port))))
+	}
+	// Final ps sweep: no live non-zombie process may reference our run root, our
+	// built binary path, or our agent-browser socket dir.
+	leakedProcs, psErr := scanLeakedProcesses(rootDir, goaBin, br.sockDir)
+	if psErr != nil {
+		noteFail("final ps failed: %v", psErr)
+	}
+	if len(leakedProcs) > 0 {
+		noteFail("processes still alive referencing test run root after cleanup:\n  %s", strings.Join(leakedProcs, "\n  "))
+	} else {
+		notes = append(notes, "final_ps_leaked_processes=0")
+	}
+	return notes
+}
+
+func TestMain(m *testing.M) {
+	repoRoot := repoRootPath()
+	rootDir, err := resolveRunRootDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	env.repoRoot = repoRoot
 	env.rootDir = rootDir
@@ -67,29 +165,10 @@ func TestMain(m *testing.M) {
 	}
 
 	// 1. Locate or build the goa binary once for all tests in this process.
-	goaBin := os.Getenv("GOA_BIN")
-	if goaBin != "" {
-		if st, err := os.Stat(goaBin); err != nil || st.IsDir() {
-			fmt.Fprintf(os.Stderr, "GOA_BIN %s invalid\n", goaBin)
-			os.Exit(2)
-		}
-		abs, err := filepath.Abs(goaBin)
-		if err == nil {
-			goaBin = abs
-		}
-	} else {
-		goaBin = filepath.Join(rootDir, "bin", "goa")
-		_ = os.MkdirAll(filepath.Dir(goaBin), 0o755)
-		fmt.Fprintf(os.Stderr, "[w5] building goa -> %s\n", goaBin)
-		cmd := exec.Command("go", "build", "-o", goaBin, "./cmd/goa/")
-		cmd.Dir = repoRoot
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		cmd.Stderr = &out
-		if err := cmd.Run(); err != nil {
-			fmt.Fprintf(os.Stderr, "go build failed: %v\n%s\n", err, out.String())
-			os.Exit(2)
-		}
+	goaBin, err := resolveGoaBinaryPath(repoRoot, rootDir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	env.goaBin = goaBin
 
@@ -116,58 +195,7 @@ func TestMain(m *testing.M) {
 	rc := m.Run()
 
 	// 4. Teardown and process/port verification — mandatory, never best-effort-only.
-	leakedCount, _ := cleanupAllLeakedServers()
-	if leakedCount > 0 {
-		noteFail("TestMain cleaned %d leaked goa server(s) left by tests", leakedCount)
-	}
-	if err := br.close(); err != nil {
-		noteFail("browser close: %v", err)
-	} else {
-		cleanupNotes = append(cleanupNotes, "browser_cleanup_ok=true")
-	}
-	if err := mock.stop(); err != nil {
-		noteFail("mock stop: %v", err)
-	} else {
-		cleanupNotes = append(cleanupNotes, fmt.Sprintf("mock_stopped_ok=true port_free=%v", portFree(strconv.Itoa(mock.port))))
-	}
-
-	// Final ps sweep: no live non-zombie process may reference our run root, our
-	// built binary path, or our agent-browser socket dir.
-	out, psErr := exec.Command("ps", "-axo", "pid=,stat=,args=").CombinedOutput()
-	if psErr != nil {
-		noteFail("final ps failed: %v", psErr)
-	}
-	selfPID := strconv.Itoa(os.Getpid())
-	leakedProcs := make([]string, 0)
-	needles := []string{rootDir, br.sockDir}
-	if strings.HasPrefix(env.goaBin, rootDir) {
-		needles = append(needles, env.goaBin)
-	}
-	for _, ln := range strings.Split(string(out), "\n") {
-		trim := strings.TrimSpace(ln)
-		f := strings.Fields(trim)
-		if len(f) < 3 || f[0] == selfPID {
-			continue
-		}
-		if strings.HasPrefix(f[1], "Z") {
-			continue
-		}
-		matched := false
-		for _, n := range needles {
-			if n != "" && strings.Contains(trim, n) {
-				matched = true
-				break
-			}
-		}
-		if matched {
-			leakedProcs = append(leakedProcs, trim)
-		}
-	}
-	if len(leakedProcs) > 0 {
-		noteFail("processes still alive referencing test run root after cleanup:\n  %s", strings.Join(leakedProcs, "\n  "))
-	} else {
-		cleanupNotes = append(cleanupNotes, "final_ps_leaked_processes=0")
-	}
+	cleanupNotes = teardownAndVerify(cleanupNotes, br, mock, rootDir, goaBin, noteFail)
 
 	cleanupNotes = append(cleanupNotes, fmt.Sprintf("evidence_dir=%s", rootDir))
 	report := strings.Join(cleanupNotes, "\n") + "\n"

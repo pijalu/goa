@@ -26,146 +26,199 @@ func TestSteeringFollowupQueueAfterTurnAndCancel(t *testing.T) {
 	p := openLiveChatPage(t, srv, "", "")
 
 	t.Run("steering_strip_remove_sendnow_and_followup_queue_after_turn", func(t *testing.T) {
-		if err := p.typeInto("#gchat-input", "W5-SLOW begin long response"); err != nil {
-			t.Fatal(err)
-		}
-		p.pressEnter()
-		if err := p.waitFor("slow turn busy", 10*time.Second,
-			`GoaChat.getState().status && GoaChat.getState().status.busy === true && !document.getElementById('gchat-stop').hidden`); err != nil {
-			t.Fatalf("turn never became busy: %v", err)
-		}
-
-		// Steer item then Remove it via steering strip button.
-		setBusyMode(t, p, "steer")
-		p.typeInto("#gchat-input", "STEER-DROP-ME temporary")
-		p.click("#gchat-send")
-		if err := p.waitFor("steering strip shows item", 8*time.Second,
-			`GoaChat.getState().steering.length === 1 && !document.getElementById('gchat-steering-strip').hidden`); err != nil {
-			t.Fatalf("steering strip did not show queued item: %v\n%s", err, p.diag())
-		}
-		if err := clickExpr(p, `document.querySelector('#gchat-steering-strip button[aria-label="Remove item"]')`); err != nil {
-			t.Fatal(err)
-		}
-		if err := p.waitFor("steering item removed", 8*time.Second,
-			`GoaChat.getState().steering.length === 0 && document.getElementById('gchat-steering-strip').hidden`); err != nil {
-			t.Fatalf("steering remove failed: %v", err)
-		}
-		if v := p.evalStringOrEmpty(`document.getElementById('gchat-input').value`); strings.Contains(v, "STEER-DROP-ME") {
-			t.Fatalf("return_to_composer=false Remove leaked text to composer: %q", v)
-		}
-
-		// Queue a follow-up while busy (mode=queue) — must NOT run yet.
-		setBusyMode(t, p, "queue")
-		p.typeInto("#gchat-input", "FOLLOWUP-MARK queued after turn")
-		p.click("#gchat-send")
-		if err := p.waitFor("followup strip shows queued item", 8*time.Second,
-			`GoaChat.getState().followups.length === 1 && !document.getElementById('gchat-followups-strip').hidden`); err != nil {
-			t.Fatalf("followup queue strip missing item: %v", err)
-		}
-		// Followup must not have produced its reply yet while original turn still streams.
-		time.Sleep(300 * time.Millisecond)
-		if hasAssistantMarkdown(p, "FOLLOWUP-REPLY-OK") {
-			t.Fatal("follow-up executed before current turn finished (queue-after-turn violated)")
-		}
-
-		// Add steering item and Send now -> delivers steering into live run.
-		setBusyMode(t, p, "steer")
-		p.typeInto("#gchat-input", "STEER-MARK steer the live run")
-		p.click("#gchat-send")
-		if err := p.waitFor("second steering item queued", 8*time.Second,
-			`GoaChat.getState().steering.length === 1`); err != nil {
-			t.Fatal(err)
-		}
-		if err := clickExpr(p, `document.querySelector('#gchat-steering-strip button[aria-label="Send steering now"]')`); err != nil {
-			t.Fatal(err)
-		}
-
-		// Both STEER-REPLY-OK and FOLLOWUP-REPLY-OK (drained after turn) appear, queues drain, idle.
-		bothDone := `(function(){
-  var st = GoaChat.getState();
-  if (!st || st.status.busy || st.steering.length !== 0 || st.followups.length !== 0) return false;
-  var hasSteer = false, hasFollow = false;
-  for (var i = 0; i < st.items.length; i++) {
-    var it = st.items[i];
-    if (!it || it.kind !== 'assistant') continue;
-    var m = it.markdown || '';
-    if (m.indexOf('STEER-REPLY-OK') >= 0) hasSteer = true;
-    if (m.indexOf('FOLLOWUP-REPLY-OK') >= 0) hasFollow = true;
-  }
-  return hasSteer && hasFollow && document.getElementById('gchat-stop').hidden;
-})()`
-		if err := p.waitFor("steering + follow-up-after-turn completion", 40*time.Second, bothDone); err != nil {
-			detail := p.evalStringOrEmpty(`JSON.stringify((function(){var s=GoaChat.getState();return {busy:s.status.busy,steer:s.steering,follow:s.followups,stopHidden:document.getElementById('gchat-stop').hidden,lastSeq:s.lastSeq};})())`)
-			t.Fatalf("steering/followup flow did not converge: %v\nstate=%s\n%s", err, detail, p.diag())
-		}
+		runSteeringStripRemoveAndFollowup(t, p)
 	})
 
 	t.Run("escape_from_focused_composer_cancels_and_stop_button", func(t *testing.T) {
-		// Fresh server/session so subtest 1's W5-SLOW/STEER/FOLLOWUP markers in user
-		// history cannot shadow W5-CANCEL in mockllm rule matching.
-		srv2 := newTestServer(t, serverSpec{label: "cancel", extraArgs: []string{"--server-ui", "chat"}})
-		p := openLiveChatPage(t, srv2, "", "")
-		p.bringToFront()
-		p.click("#gchat-input")
-		p.insertText("W5-CANCEL turn one for escape")
-		p.pressEnter()
-		if err := p.waitFor("cancel turn 1 streaming", 10*time.Second,
-			`GoaChat.getState().status.busy === true && (document.querySelector('#gchat-stream').textContent || '').length > 120`); err != nil {
-			t.Fatal(err)
-		}
-		p.click("#gchat-input")
-		if !p.evalBool(`document.activeElement && document.activeElement.id === 'gchat-input'`) {
-			t.Fatal("composer not focused before Escape")
-		}
-		start := time.Now()
-		p.pressEscape()
-		if err := p.waitFor("Escape cancels running turn", 15*time.Second,
-			`GoaChat.getState().status.busy === false && !GoaChat.getState().status.stopping && document.getElementById('gchat-stop').hidden`); err != nil {
-			t.Fatalf("Escape did not cancel turn: %v\n%s", err, p.diag())
-		}
-		cancelDur := time.Since(start)
-		t.Logf("Escape cancelled turn in %s", cancelDur)
-		if hasAssistantMarkdown(p, "CANCEL-END-SENTINEL") {
-			t.Fatal("turn ran to completion sentinel instead of cancelling")
-		}
-		if !p.evalBool(`__w5.sent.some(function(s){ return s.kind === 'turn.cancel'; })`) {
-			t.Fatal("Escape on busy composer did not send turn.cancel action")
-		}
-
-		// No further assistant deltas after cancel settles.
-		scriptLen1 := p.evalStringOrEmpty(`(function(){ var st=GoaChat.getState(), s=''; for (var i=0;i<st.items.length;i++) if (st.items[i].kind==='assistant') s=st.items[i].markdown||''; return s; })()`)
-		time.Sleep(500 * time.Millisecond)
-		scriptLen2 := p.evalStringOrEmpty(`(function(){ var st=GoaChat.getState(), s=''; for (var i=0;i<st.items.length;i++) if (st.items[i].kind==='assistant') s=st.items[i].markdown||''; return s; })()`)
-		if scriptLen1 != scriptLen2 {
-			t.Fatalf("assistant markdown kept changing after cancel completed (%d -> %d bytes)", len(scriptLen1), len(scriptLen2))
-		}
-
-		// Idle Escape on focused composer must NOT send turn.cancel.
-		cancelSentBefore := countSentKind(p, "turn.cancel")
-		p.click("#gchat-input")
-		p.pressEscape()
-		time.Sleep(200 * time.Millisecond)
-		if after := countSentKind(p, "turn.cancel"); after != cancelSentBefore {
-			t.Fatalf("idle Escape sent turn.cancel (%d -> %d)", cancelSentBefore, after)
-		}
-
-		// Stop button path also cancels a busy turn (clear restored composer text first).
-		_, _ = p.eval(`(function(){ var el = document.getElementById('gchat-input'); el.value = ''; el.dispatchEvent(new Event('input', {bubbles: true})); return true; })()`)
-		p.click("#gchat-input")
-		p.insertText("W5-CANCEL turn two for stop button")
-		p.pressEnter()
-		if err := p.waitFor("cancel turn 2 busy", 10*time.Second, `GoaChat.getState().status.busy === true && !document.getElementById('gchat-stop').hidden`); err != nil {
-			t.Fatalf("turn 2 never became busy: %v\n%s", err, p.diag())
-		}
-		p.click("#gchat-stop")
-		if err := p.waitFor("Stop button cancels turn 2", 15*time.Second, `GoaChat.getState().status.busy === false && document.getElementById('gchat-stop').hidden`); err != nil {
-			t.Fatalf("Stop button did not cancel turn 2: %v", err)
-		}
-		// Restore tokens dedup array never contains duplicates.
-		if !p.evalBool(`(function(){ var a = GoaChat.getState().appliedRestoreTokens || []; return new Set(a).size === a.length; })()`) {
-			t.Fatal("appliedRestoreTokens contains duplicate tokens")
-		}
+		runEscapeCancelsTurnAndStopButton(t)
 	})
+}
+
+func runSteeringStripRemoveAndFollowup(t *testing.T, p *page) {
+	t.Helper()
+	startSlowTurn(t, p)
+	queueSteeringItemAndRemove(t, p)
+	assertFollowupQueuedWhileBusy(t, p)
+	sendPendingSteeringNow(t, p)
+	waitSteeringAndFollowupComplete(t, p)
+}
+
+func startSlowTurn(t *testing.T, p *page) {
+	t.Helper()
+	if err := p.typeInto("#gchat-input", "W5-SLOW begin long response"); err != nil {
+		t.Fatal(err)
+	}
+	p.pressEnter()
+	if err := p.waitFor("slow turn busy", 10*time.Second,
+		`GoaChat.getState().status && GoaChat.getState().status.busy === true && !document.getElementById('gchat-stop').hidden`); err != nil {
+		t.Fatalf("turn never became busy: %v", err)
+	}
+}
+
+func queueSteeringItemAndRemove(t *testing.T, p *page) {
+	t.Helper()
+	// Steer item then Remove it via steering strip button.
+	setBusyMode(t, p, "steer")
+	p.typeInto("#gchat-input", "STEER-DROP-ME temporary")
+	p.click("#gchat-send")
+	if err := p.waitFor("steering strip shows item", 8*time.Second,
+		`GoaChat.getState().steering.length === 1 && !document.getElementById('gchat-steering-strip').hidden`); err != nil {
+		t.Fatalf("steering strip did not show queued item: %v\n%s", err, p.diag())
+	}
+	if err := clickExpr(p, `document.querySelector('#gchat-steering-strip button[aria-label="Remove item"]')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.waitFor("steering item removed", 8*time.Second,
+		`GoaChat.getState().steering.length === 0 && document.getElementById('gchat-steering-strip').hidden`); err != nil {
+		t.Fatalf("steering remove failed: %v", err)
+	}
+	if v := p.evalStringOrEmpty(`document.getElementById('gchat-input').value`); strings.Contains(v, "STEER-DROP-ME") {
+		t.Fatalf("return_to_composer=false Remove leaked text to composer: %q", v)
+	}
+}
+
+func assertFollowupQueuedWhileBusy(t *testing.T, p *page) {
+	t.Helper()
+	// Queue a follow-up while busy (mode=queue) — must NOT run yet.
+	setBusyMode(t, p, "queue")
+	p.typeInto("#gchat-input", "FOLLOWUP-MARK queued after turn")
+	p.click("#gchat-send")
+	if err := p.waitFor("followup strip shows queued item", 8*time.Second,
+		`GoaChat.getState().followups.length === 1 && !document.getElementById('gchat-followups-strip').hidden`); err != nil {
+		t.Fatalf("followup queue strip missing item: %v", err)
+	}
+	// Followup must not have produced its reply yet while original turn still streams.
+	time.Sleep(300 * time.Millisecond)
+	if hasAssistantMarkdown(p, "FOLLOWUP-REPLY-OK") {
+		t.Fatal("follow-up executed before current turn finished (queue-after-turn violated)")
+	}
+}
+
+func sendPendingSteeringNow(t *testing.T, p *page) {
+	t.Helper()
+	// Add steering item and Send now -> delivers steering into live run.
+	setBusyMode(t, p, "steer")
+	p.typeInto("#gchat-input", "STEER-MARK steer the live run")
+	p.click("#gchat-send")
+	if err := p.waitFor("second steering item queued", 8*time.Second,
+		`GoaChat.getState().steering.length === 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := clickExpr(p, `document.querySelector('#gchat-steering-strip button[aria-label="Send steering now"]')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitSteeringAndFollowupComplete(t *testing.T, p *page) {
+	t.Helper()
+	// Both STEER-REPLY-OK and FOLLOWUP-REPLY-OK (drained after turn) appear, queues drain, idle.
+	bothDone := `(function(){
+ var st = GoaChat.getState();
+ if (!st || st.status.busy || st.steering.length !== 0 || st.followups.length !== 0) return false;
+ var hasSteer = false, hasFollow = false;
+ for (var i = 0; i < st.items.length; i++) {
+   var it = st.items[i];
+   if (!it || it.kind !== 'assistant') continue;
+   var m = it.markdown || '';
+   if (m.indexOf('STEER-REPLY-OK') >= 0) hasSteer = true;
+   if (m.indexOf('FOLLOWUP-REPLY-OK') >= 0) hasFollow = true;
+ }
+ return hasSteer && hasFollow && document.getElementById('gchat-stop').hidden;
+})()`
+	if err := p.waitFor("steering + follow-up-after-turn completion", 40*time.Second, bothDone); err != nil {
+		detail := p.evalStringOrEmpty(`JSON.stringify((function(){var s=GoaChat.getState();return {busy:s.status.busy,steer:s.steering,follow:s.followups,stopHidden:document.getElementById('gchat-stop').hidden,lastSeq:s.lastSeq};})())`)
+		t.Fatalf("steering/followup flow did not converge: %v\nstate=%s\n%s", err, detail, p.diag())
+	}
+}
+
+func runEscapeCancelsTurnAndStopButton(t *testing.T) {
+	t.Helper()
+	// Fresh server/session so subtest 1's W5-SLOW/STEER/FOLLOWUP markers in user
+	// history cannot shadow W5-CANCEL in mockllm rule matching.
+	srv2 := newTestServer(t, serverSpec{label: "cancel", extraArgs: []string{"--server-ui", "chat"}})
+	p := openLiveChatPage(t, srv2, "", "")
+	p.bringToFront()
+	assertEscapeCancelsBusyTurn(t, p)
+	assertStopButtonCancelsTurn(t, p)
+	assertRestoreTokensUnique(t, p)
+}
+
+func assertEscapeCancelsBusyTurn(t *testing.T, p *page) {
+	t.Helper()
+	p.click("#gchat-input")
+	p.insertText("W5-CANCEL turn one for escape")
+	p.pressEnter()
+	if err := p.waitFor("cancel turn 1 streaming", 10*time.Second,
+		`GoaChat.getState().status.busy === true && (document.querySelector('#gchat-stream').textContent || '').length > 120`); err != nil {
+		t.Fatal(err)
+	}
+	p.click("#gchat-input")
+	if !p.evalBool(`document.activeElement && document.activeElement.id === 'gchat-input'`) {
+		t.Fatal("composer not focused before Escape")
+	}
+	start := time.Now()
+	p.pressEscape()
+	if err := p.waitFor("Escape cancels running turn", 15*time.Second,
+		`GoaChat.getState().status.busy === false && !GoaChat.getState().status.stopping && document.getElementById('gchat-stop').hidden`); err != nil {
+		t.Fatalf("Escape did not cancel turn: %v\n%s", err, p.diag())
+	}
+	cancelDur := time.Since(start)
+	t.Logf("Escape cancelled turn in %s", cancelDur)
+	if hasAssistantMarkdown(p, "CANCEL-END-SENTINEL") {
+		t.Fatal("turn ran to completion sentinel instead of cancelling")
+	}
+	if !p.evalBool(`__w5.sent.some(function(s){ return s.kind === 'turn.cancel'; })`) {
+		t.Fatal("Escape on busy composer did not send turn.cancel action")
+	}
+	assertNoDeltasAfterCancel(t, p)
+	assertIdleEscapeSendsNoCancel(t, p)
+}
+
+func assertNoDeltasAfterCancel(t *testing.T, p *page) {
+	t.Helper()
+	// No further assistant deltas after cancel settles.
+	scriptLen1 := p.evalStringOrEmpty(`(function(){ var st=GoaChat.getState(), s=''; for (var i=0;i<st.items.length;i++) if (st.items[i].kind==='assistant') s=st.items[i].markdown||''; return s; })()`)
+	time.Sleep(500 * time.Millisecond)
+	scriptLen2 := p.evalStringOrEmpty(`(function(){ var st=GoaChat.getState(), s=''; for (var i=0;i<st.items.length;i++) if (st.items[i].kind==='assistant') s=st.items[i].markdown||''; return s; })()`)
+	if scriptLen1 != scriptLen2 {
+		t.Fatalf("assistant markdown kept changing after cancel completed (%d -> %d bytes)", len(scriptLen1), len(scriptLen2))
+	}
+}
+
+func assertIdleEscapeSendsNoCancel(t *testing.T, p *page) {
+	t.Helper()
+	// Idle Escape on focused composer must NOT send turn.cancel.
+	cancelSentBefore := countSentKind(p, "turn.cancel")
+	p.click("#gchat-input")
+	p.pressEscape()
+	time.Sleep(200 * time.Millisecond)
+	if after := countSentKind(p, "turn.cancel"); after != cancelSentBefore {
+		t.Fatalf("idle Escape sent turn.cancel (%d -> %d)", cancelSentBefore, after)
+	}
+}
+
+func assertStopButtonCancelsTurn(t *testing.T, p *page) {
+	t.Helper()
+	// Stop button path also cancels a busy turn (clear restored composer text first).
+	_, _ = p.eval(`(function(){ var el = document.getElementById('gchat-input'); el.value = ''; el.dispatchEvent(new Event('input', {bubbles: true})); return true; })()`)
+	p.click("#gchat-input")
+	p.insertText("W5-CANCEL turn two for stop button")
+	p.pressEnter()
+	if err := p.waitFor("cancel turn 2 busy", 10*time.Second, `GoaChat.getState().status.busy === true && !document.getElementById('gchat-stop').hidden`); err != nil {
+		t.Fatalf("turn 2 never became busy: %v\n%s", err, p.diag())
+	}
+	p.click("#gchat-stop")
+	if err := p.waitFor("Stop button cancels turn 2", 15*time.Second, `GoaChat.getState().status.busy === false && document.getElementById('gchat-stop').hidden`); err != nil {
+		t.Fatalf("Stop button did not cancel turn 2: %v", err)
+	}
+}
+
+func assertRestoreTokensUnique(t *testing.T, p *page) {
+	t.Helper()
+	// Restore tokens dedup array never contains duplicates.
+	if !p.evalBool(`(function(){ var a = GoaChat.getState().appliedRestoreTokens || []; return new Set(a).size === a.length; })()`) {
+		t.Fatal("appliedRestoreTokens contains duplicate tokens")
+	}
 }
 
 func setBusyMode(t *testing.T, p *page, mode string) {
@@ -195,122 +248,141 @@ func TestSlashAndAtCompletionWithEmojiUTF16(t *testing.T) {
 	tok := cw.hello.ClientToken
 
 	t.Run("http_complete_utf16_spans_and_surrogate_guard", func(t *testing.T) {
-		res := postComplete(t, srv, sid, map[string]any{
-			"text": "🙂🙂 @alp", "cursor_utf16": 9, "client_seq": 1,
-		}, tok)
-		if res.Status != 200 {
-			t.Fatalf("complete status=%d body=%s", res.Status, res.Body)
-		}
-		var cr struct {
-			Items []struct {
-				Value   string `json:"value"`
-				Display string `json:"display"`
-			} `json:"items"`
-			ReplaceFrom int    `json:"replace_from"`
-			ReplaceTo   int    `json:"replace_to"`
-			Trigger     string `json:"trigger"`
-		}
-		if err := json.Unmarshal(res.Body, &cr); err != nil {
-			t.Fatal(err)
-		}
-		if cr.Trigger != "at" || cr.ReplaceFrom != 5 || cr.ReplaceTo != 9 {
-			t.Fatalf("UTF-16 replace span wrong for emoji prefix: trigger=%q replace_from=%d replace_to=%d (want at/5/9)",
-				cr.Trigger, cr.ReplaceFrom, cr.ReplaceTo)
-		}
-		foundAlpha := false
-		for _, it := range cr.Items {
-			if strings.Contains(it.Value, "alpha.txt") || strings.Contains(it.Display, "alpha.txt") {
-				foundAlpha = true
-			}
-		}
-		if !foundAlpha {
-			t.Fatalf("alpha.txt not found in @ completion items: %+v", cr.Items)
-		}
-
-		// Surrogate-pair-splitting cursor is refused 400 invalid_cursor.
-		bad := postComplete(t, srv, sid, map[string]any{
-			"text": "🙂 @alp", "cursor_utf16": 1, "client_seq": 2,
-		}, tok)
-		if bad.Status != 400 || bad.errorCode() != "invalid_cursor" {
-			t.Fatalf("surrogate-splitting cursor not rejected: status=%d code=%q body=%s", bad.Status, bad.errorCode(), bad.Body)
-		}
-
-		// Slash completion direct.
-		slash := postComplete(t, srv, sid, map[string]any{
-			"text": "/model", "cursor_utf16": 6, "client_seq": 3,
-		}, tok)
-		if slash.Status != 200 {
-			t.Fatalf("slash complete status=%d body=%s", slash.Status, slash.Body)
-		}
-		var sr struct {
-			Items []struct {
-				Value string `json:"value"`
-			} `json:"items"`
-			Trigger string `json:"trigger"`
-		}
-		_ = json.Unmarshal(slash.Body, &sr)
-		hasModelCmd := false
-		for _, it := range sr.Items {
-			if strings.Contains(it.Value, "model") {
-				hasModelCmd = true
-			}
-		}
-		if sr.Trigger != "slash" || !hasModelCmd {
-			t.Fatalf("slash completion for /model wrong: trigger=%q items=%+v", sr.Trigger, sr.Items)
-		}
+		runHTTPCompleteUTF16Spans(t, srv, sid, tok)
 	})
 
 	t.Run("browser_popup_utf16_accept_and_ctrl_period", func(t *testing.T) {
-		p := openLiveChatPage(t, srv, sid, "")
-		p.bringToFront()
-
-		// Type emoji prefix via IME-style insertText then real final 'p' key.
-		p.click("#gchat-input")
-		p.insertText("🙂🙂 @al")
-		p.pressKey("p", "KeyP", 80, "p", 0)
-		if err := p.waitFor("input value has emoji @alp", 3*time.Second, `document.getElementById('gchat-input').value === '🙂🙂 @alp'`); err != nil {
-			t.Fatal(err)
-		}
-		if err := p.waitFor("@file completion popup open", 8*time.Second,
-			`!document.getElementById('gchat-complete-popup').hidden && (document.getElementById('gchat-complete-list').textContent || '').indexOf('alpha.txt') >= 0`); err != nil {
-			t.Fatalf("@file popup did not list alpha.txt: %v\n%s", err, p.diag())
-		}
-		p.pressEnter()
-		if err := p.waitFor("@file completion accepted", 5*time.Second, `(function(){
-  var i = document.getElementById('gchat-input');
-  return i.value.indexOf('@alpha.txt') >= 0 && i.value.indexOf('🙂🙂 ') === 0 && i.selectionStart === i.value.length;
-})()`); err != nil {
-			t.Fatalf("Enter did not accept @file completion cleanly: val=%q sel=%v", p.evalStringOrEmpty(`document.getElementById('gchat-input').value`), mustEval(p, `document.getElementById('gchat-input').selectionStart`))
-		}
-
-		// Slash completion: real '/' key opens popup, filter, ArrowUp/ArrowDown nav, Enter accept.
-		p.eval(`(function(){ var i=document.getElementById('gchat-input'); i.value=''; i.dispatchEvent(new Event('input',{bubbles:true})); i.focus(); return true; })()`)
-		p.pressEscape()
-		p.pressKey("/", "Slash", 191, "/", 0)
-		p.insertText("model")
-		if err := p.waitFor("slash popup lists /model", 8*time.Second,
-			`!document.getElementById('gchat-complete-popup').hidden && (document.getElementById('gchat-complete-list').textContent || '').indexOf('model') >= 0`); err != nil {
-			t.Fatal(err)
-		}
-		p.pressKey("ArrowDown", "ArrowDown", 40, "", 0)
-		p.pressKey("ArrowUp", "ArrowUp", 38, "", 0)
-		p.pressKey("ArrowUp", "ArrowUp", 38, "", 0)
-		p.pressKey("ArrowDown", "ArrowDown", 40, "", 0)
-		p.pressEnter()
-		if err := p.waitFor("slash command inserted", 5*time.Second,
-			`document.getElementById('gchat-input').value.length > 1 && document.getElementById('gchat-input').value.charAt(0) === '/'`); err != nil {
-			t.Fatalf("slash completion accept failed: %q", p.evalStringOrEmpty(`document.getElementById('gchat-input').value`))
-		}
-
-		// Ctrl+. manual completion re-opens popup.
-		p.eval(`(function(){ var i=document.getElementById('gchat-input'); i.value='🙂 @alp'; i.selectionStart=i.selectionEnd=i.value.length; i.focus(); i.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`)
-		p.pressEscape()
-		p.pressKey(".", "Period", 190, "", 2)
-		if err := p.waitFor("Ctrl+. manual completion popup", 8*time.Second,
-			`!document.getElementById('gchat-complete-popup').hidden && document.getElementById('gchat-complete-list').children.length > 0`); err != nil {
-			t.Fatalf("Ctrl+. did not open manual completion: %v", err)
-		}
+		runBrowserPopupUTF16Accept(t, srv, sid)
 	})
+}
+
+func runHTTPCompleteUTF16Spans(t *testing.T, srv *chatServer, sid, tok string) {
+	t.Helper()
+	assertAtCompleteUTF16Span(t, srv, sid, tok)
+	assertSlashCompleteModel(t, srv, sid, tok)
+}
+
+func assertAtCompleteUTF16Span(t *testing.T, srv *chatServer, sid, tok string) {
+	t.Helper()
+	res := postComplete(t, srv, sid, map[string]any{
+		"text": "🙂🙂 @alp", "cursor_utf16": 9, "client_seq": 1,
+	}, tok)
+	if res.Status != 200 {
+		t.Fatalf("complete status=%d body=%s", res.Status, res.Body)
+	}
+	var cr struct {
+		Items []struct {
+			Value   string `json:"value"`
+			Display string `json:"display"`
+		} `json:"items"`
+		ReplaceFrom int    `json:"replace_from"`
+		ReplaceTo   int    `json:"replace_to"`
+		Trigger     string `json:"trigger"`
+	}
+	if err := json.Unmarshal(res.Body, &cr); err != nil {
+		t.Fatal(err)
+	}
+	if cr.Trigger != "at" || cr.ReplaceFrom != 5 || cr.ReplaceTo != 9 {
+		t.Fatalf("UTF-16 replace span wrong for emoji prefix: trigger=%q replace_from=%d replace_to=%d (want at/5/9)",
+			cr.Trigger, cr.ReplaceFrom, cr.ReplaceTo)
+	}
+	foundAlpha := false
+	for _, it := range cr.Items {
+		if strings.Contains(it.Value, "alpha.txt") || strings.Contains(it.Display, "alpha.txt") {
+			foundAlpha = true
+		}
+	}
+	if !foundAlpha {
+		t.Fatalf("alpha.txt not found in @ completion items: %+v", cr.Items)
+	}
+
+	// Surrogate-pair-splitting cursor is refused 400 invalid_cursor.
+	bad := postComplete(t, srv, sid, map[string]any{
+		"text": "🙂 @alp", "cursor_utf16": 1, "client_seq": 2,
+	}, tok)
+	if bad.Status != 400 || bad.errorCode() != "invalid_cursor" {
+		t.Fatalf("surrogate-splitting cursor not rejected: status=%d code=%q body=%s", bad.Status, bad.errorCode(), bad.Body)
+	}
+}
+
+func assertSlashCompleteModel(t *testing.T, srv *chatServer, sid, tok string) {
+	t.Helper()
+	// Slash completion direct.
+	slash := postComplete(t, srv, sid, map[string]any{
+		"text": "/model", "cursor_utf16": 6, "client_seq": 3,
+	}, tok)
+	if slash.Status != 200 {
+		t.Fatalf("slash complete status=%d body=%s", slash.Status, slash.Body)
+	}
+	var sr struct {
+		Items []struct {
+			Value string `json:"value"`
+		} `json:"items"`
+		Trigger string `json:"trigger"`
+	}
+	_ = json.Unmarshal(slash.Body, &sr)
+	hasModelCmd := false
+	for _, it := range sr.Items {
+		if strings.Contains(it.Value, "model") {
+			hasModelCmd = true
+		}
+	}
+	if sr.Trigger != "slash" || !hasModelCmd {
+		t.Fatalf("slash completion for /model wrong: trigger=%q items=%+v", sr.Trigger, sr.Items)
+	}
+}
+
+func runBrowserPopupUTF16Accept(t *testing.T, srv *chatServer, sid string) {
+	t.Helper()
+	p := openLiveChatPage(t, srv, sid, "")
+	p.bringToFront()
+
+	// Type emoji prefix via IME-style insertText then real final 'p' key.
+	p.click("#gchat-input")
+	p.insertText("🙂🙂 @al")
+	p.pressKey("p", "KeyP", 80, "p", 0)
+	if err := p.waitFor("input value has emoji @alp", 3*time.Second, `document.getElementById('gchat-input').value === '🙂🙂 @alp'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.waitFor("@file completion popup open", 8*time.Second,
+		`!document.getElementById('gchat-complete-popup').hidden && (document.getElementById('gchat-complete-list').textContent || '').indexOf('alpha.txt') >= 0`); err != nil {
+		t.Fatalf("@file popup did not list alpha.txt: %v\n%s", err, p.diag())
+	}
+	p.pressEnter()
+	if err := p.waitFor("@file completion accepted", 5*time.Second, `(function(){
+ var i = document.getElementById('gchat-input');
+ return i.value.indexOf('@alpha.txt') >= 0 && i.value.indexOf('🙂🙂 ') === 0 && i.selectionStart === i.value.length;
+})()`); err != nil {
+		t.Fatalf("Enter did not accept @file completion cleanly: val=%q sel=%v", p.evalStringOrEmpty(`document.getElementById('gchat-input').value`), mustEval(p, `document.getElementById('gchat-input').selectionStart`))
+	}
+
+	// Slash completion: real '/' key opens popup, filter, ArrowUp/ArrowDown nav, Enter accept.
+	p.eval(`(function(){ var i=document.getElementById('gchat-input'); i.value=''; i.dispatchEvent(new Event('input',{bubbles:true})); i.focus(); return true; })()`)
+	p.pressEscape()
+	p.pressKey("/", "Slash", 191, "/", 0)
+	p.insertText("model")
+	if err := p.waitFor("slash popup lists /model", 8*time.Second,
+		`!document.getElementById('gchat-complete-popup').hidden && (document.getElementById('gchat-complete-list').textContent || '').indexOf('model') >= 0`); err != nil {
+		t.Fatal(err)
+	}
+	p.pressKey("ArrowDown", "ArrowDown", 40, "", 0)
+	p.pressKey("ArrowUp", "ArrowUp", 38, "", 0)
+	p.pressKey("ArrowUp", "ArrowUp", 38, "", 0)
+	p.pressKey("ArrowDown", "ArrowDown", 40, "", 0)
+	p.pressEnter()
+	if err := p.waitFor("slash command inserted", 5*time.Second,
+		`document.getElementById('gchat-input').value.length > 1 && document.getElementById('gchat-input').value.charAt(0) === '/'`); err != nil {
+		t.Fatalf("slash completion accept failed: %q", p.evalStringOrEmpty(`document.getElementById('gchat-input').value`))
+	}
+
+	// Ctrl+. manual completion re-opens popup.
+	p.eval(`(function(){ var i=document.getElementById('gchat-input'); i.value='🙂 @alp'; i.selectionStart=i.selectionEnd=i.value.length; i.focus(); i.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`)
+	p.pressEscape()
+	p.pressKey(".", "Period", 190, "", 2)
+	if err := p.waitFor("Ctrl+. manual completion popup", 8*time.Second,
+		`!document.getElementById('gchat-complete-popup').hidden && document.getElementById('gchat-complete-list').children.length > 0`); err != nil {
+		t.Fatalf("Ctrl+. did not open manual completion: %v", err)
+	}
 }
 
 func postComplete(t *testing.T, srv *chatServer, sid string, body map[string]any, token string) chatHTTPResult {
@@ -338,22 +410,32 @@ func TestImageUploadD9OpaqueIDsAndSniffing(t *testing.T) {
 	p := openLiveChatPage(t, srv, "", "")
 
 	pngPath, pngBytes := writeTestPNG(t, srv.dir)
+	refURL := uploadPNGUntilReady(t, p, pngPath)
+	assertCommittedAttachmentRef(t, p, refURL, pngBytes)
+	assertNoPathLeakIntoItems(t, p, srv)
+	assertAttachmentHTTPRoundTrip(t, srv, refURL, pngBytes)
+	assertPendingAttachmentsCleared(t, p)
+	assertNonImageUploadRejected(t, srv, p)
+	assertBogusAttachmentIDsRejected(t, srv, p)
+}
+
+func uploadPNGUntilReady(t *testing.T, p *page, pngPath string) string {
+	t.Helper()
 	if err := p.setFileInput("#gchat-file-input", pngPath); err != nil {
 		t.Fatalf("DOM.setFileInputFiles failed: %v", err)
 	}
-
 	readyCond := `(function(){
-  var pa = GoaChat.getState().pendingAttachments || [];
-  for (var i = 0; i < pa.length; i++) if (pa[i] && pa[i].status === 'ready' && pa[i].ref && /^[0-9a-f]{32}$/.test(pa[i].ref.attachment_id || '')) return true;
-  return false;
+ var pa = GoaChat.getState().pendingAttachments || [];
+ for (var i = 0; i < pa.length; i++) if (pa[i] && pa[i].status === 'ready' && pa[i].ref && /^[0-9a-f]{32}$/.test(pa[i].ref.attachment_id || '')) return true;
+ return false;
 })()`
 	if err := p.waitFor("image attachment uploaded and chip ready", 20*time.Second, readyCond); err != nil {
 		t.Fatalf("image upload did not reach ready state: %v\n%s", err, p.diag())
 	}
 	refURL := p.evalStringOrEmpty(`(function(){
-  var pa = GoaChat.getState().pendingAttachments || [];
-  for (var i=0;i<pa.length;i++) if (pa[i] && pa[i].status === 'ready') return pa[i].ref.url || '';
-  return '';
+ var pa = GoaChat.getState().pendingAttachments || [];
+ for (var i=0;i<pa.length;i++) if (pa[i] && pa[i].status === 'ready') return pa[i].ref.url || '';
+ return '';
 })()`)
 	if !strings.HasPrefix(refURL, "/chat/attachments/") {
 		t.Fatalf("upload ref url = %q", refURL)
@@ -368,7 +450,11 @@ func TestImageUploadD9OpaqueIDsAndSniffing(t *testing.T) {
 	}
 	p.click("#gchat-send")
 	waitAssistantText(t, p, "IMG-REPLY-OK", 25*time.Second)
+	return refURL
+}
 
+func assertCommittedAttachmentRef(t *testing.T, p *page, refURL string, pngBytes []byte) {
+	t.Helper()
 	// Inspect committed user item attachment ref on wire: opaque 32-hex ID, no fs path.
 	var attInfo struct {
 		ID   string `json:"attachment_id"`
@@ -377,30 +463,37 @@ func TestImageUploadD9OpaqueIDsAndSniffing(t *testing.T) {
 		Size int64  `json:"size_bytes"`
 	}
 	if err := p.evalInto(`(function(){
-  var st = GoaChat.getState();
-  for (var i = 0; i < st.items.length; i++) {
-    var it = st.items[i];
-    if (it && Array.isArray(it.attachments) && it.attachments.length > 0) {
-      return { attachment_id: it.attachments[0].attachment_id, url: it.attachments[0].url, mime: it.attachments[0].mime, size_bytes: it.attachments[0].size_bytes };
-    }
-  }
-  return null;
+ var st = GoaChat.getState();
+ for (var i = 0; i < st.items.length; i++) {
+   var it = st.items[i];
+   if (it && Array.isArray(it.attachments) && it.attachments.length > 0) {
+     return { attachment_id: it.attachments[0].attachment_id, url: it.attachments[0].url, mime: it.attachments[0].mime, size_bytes: it.attachments[0].size_bytes };
+   }
+ }
+ return null;
 })()`, &attInfo); err != nil || attInfo.ID == "" {
 		t.Fatalf("committed user item has no attachment ref: err=%v %+v", err, attInfo)
 	}
 	if attInfo.MIME != "image/png" || attInfo.URL != refURL || attInfo.Size != int64(len(pngBytes)) {
 		t.Fatalf("attachment ref mismatch: %+v (want url %s mime image/png size %d)", attInfo, refURL, len(pngBytes))
 	}
+}
+
+func assertNoPathLeakIntoItems(t *testing.T, p *page, srv *chatServer) {
+	t.Helper()
 	noPathLeak := p.evalBool(`(function(){
-  var s = JSON.stringify(GoaChat.getState().items);
-  return s.indexOf(` + jsonString(srv.dir) + `) < 0 && s.indexOf(` + jsonString(srv.homeDir) + `) < 0 && s.indexOf("/tmp/gw5") < 0;
-  })()`)
+ var s = JSON.stringify(GoaChat.getState().items);
+ return s.indexOf(` + jsonString(srv.dir) + `) < 0 && s.indexOf(` + jsonString(srv.homeDir) + `) < 0 && s.indexOf("/tmp/gw5") < 0;
+ })()`)
 	if !noPathLeak {
 		t.Fatal("server filesystem path leaked into client items wire state (D9 violation)")
 	}
+}
 
+func assertAttachmentHTTPRoundTrip(t *testing.T, srv *chatServer, refURL string, pngBytes []byte) {
+	t.Helper()
 	// Fetch attachment back over HTTP and verify PNG bytes round-trip.
-	imgRes, err := doHTTPRequest(srv.baseURL, http.MethodGet, attInfo.URL, nil, http.Header{"Origin": []string{srv.baseURL}}, nil, 10*time.Second)
+	imgRes, err := doHTTPRequest(srv.baseURL, http.MethodGet, refURL, nil, http.Header{"Origin": []string{srv.baseURL}}, nil, 10*time.Second)
 	if err != nil || imgRes.Status != 200 {
 		t.Fatalf("GET attachment url failed: status=%d err=%v", imgRes.Status, err)
 	}
@@ -410,10 +503,17 @@ func TestImageUploadD9OpaqueIDsAndSniffing(t *testing.T) {
 	if !bytes.Equal(imgRes.Body, pngBytes) {
 		t.Fatalf("attachment bytes mismatch: got %d bytes want %d", len(imgRes.Body), len(pngBytes))
 	}
+}
+
+func assertPendingAttachmentsCleared(t *testing.T, p *page) {
+	t.Helper()
 	if !p.evalBool(`(GoaChat.getState().pendingAttachments || []).length === 0`) {
 		t.Fatal("pending attachment chips not cleared after submit")
 	}
+}
 
+func assertNonImageUploadRejected(t *testing.T, srv *chatServer, p *page) {
+	t.Helper()
 	// Non-image upload refused 415 and counted as rejected.
 	rejBefore, _ := metricValue(srv.metricsText(), "goa_webui_chat_attachments_total", `result="rejected"`)
 	tok := p.evalStringOrEmpty(`GoaChat.getState().clientToken`)
@@ -425,7 +525,10 @@ func TestImageUploadD9OpaqueIDsAndSniffing(t *testing.T) {
 	if rejAfter < rejBefore+1 {
 		t.Fatalf("attachments_total{result=rejected} did not increment (%v -> %v)", rejBefore, rejAfter)
 	}
+}
 
+func assertBogusAttachmentIDsRejected(t *testing.T, srv *chatServer, p *page) {
+	t.Helper()
 	// Arbitrary paths / bogus IDs as attachment_ids never exfiltrate local files.
 	cw := openChatConn(t, srv, wsDialOpts{})
 	for _, badIDs := range [][]string{{"../../../../etc/passwd"}, {"0000000000000000000000000000dead"}} {

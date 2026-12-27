@@ -132,30 +132,7 @@ func TestRuntime_PersistsResolvedSnapshotBeforeAgentsExecute(t *testing.T) {
 	wantDigest := CanonicalConfigDigest(cfg)
 
 	var sawSnapshotOnDisk atomic.Bool
-	factory := func(role, model string, _ AcquireOptions) (*AgentHandle, error) {
-		h := NewAgentHandle("", role, model)
-		h.Run = func(_ context.Context, _ string) error {
-			// Read via a separate store instance straight from disk: run_started
-			// must already be durable here.
-			events, err := NewFileEventStore(dir, runID).Replay()
-			if err != nil {
-				return err
-			}
-			for _, e := range events {
-				if e.Type != EventRunStarted {
-					continue
-				}
-				if e.Payload["config_source"] == SourceTemplate &&
-					e.Payload["template"] == "kimi-review" &&
-					e.Payload["config_digest"] == wantDigest {
-					sawSnapshotOnDisk.Store(true)
-				}
-			}
-			h.AppendMessage("done by " + role)
-			return nil
-		}
-		return h, nil
-	}
+	factory := snapshotOnDiskFactory(dir, runID, wantDigest, &sawSnapshotOnDisk)
 	pool := NewBoundedAgentPool(cfg, factory)
 	rt, err := NewRuntime(cfg, pool, store, dir)
 	if err != nil {
@@ -168,22 +145,13 @@ func TestRuntime_PersistsResolvedSnapshotBeforeAgentsExecute(t *testing.T) {
 	// Mutating the caller's config after NewRuntime must not alter runtime snapshot.
 	cfg.Roles["worker"] = config.OrchestratorRole{Model: "mutated-after-construction"}
 
-	var busTypes []EventType
-	doneCollect := make(chan struct{})
-	go func() {
-		defer close(doneCollect)
-		for ev := range rt.Events() {
-			busTypes = append(busTypes, ev.Type)
-		}
-	}()
+	busTypes := make(chan []EventType, 1)
+	go drainEventTypes(rt, busTypes)
 
 	if err := rt.Run(context.Background(), "ship the feature"); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	<-doneCollect
-	if len(busTypes) == 0 || busTypes[0] != EventRunStarted {
-		t.Fatalf("first live bus event = %v, want run_started", busTypes)
-	}
+	assertFirstBusEventIsRunStarted(t, <-busTypes)
 	if !sawSnapshotOnDisk.Load() {
 		t.Fatal("run_started provenance/snapshot was not durable on disk before agent turns executed")
 	}
@@ -194,7 +162,66 @@ func TestRuntime_PersistsResolvedSnapshotBeforeAgentsExecute(t *testing.T) {
 	}
 	assertReplayedProvenance(t, snap, wantDigest)
 	assertNoSecretKeysInSnapshot(t, store)
+	assertReplayDeepCopyIsolated(t, dir, runID, snap)
+}
 
+// snapshotOnDiskFactory builds an agent factory whose turns assert that
+// run_started is already durable on disk when a turn executes.
+func snapshotOnDiskFactory(dir, runID, wantDigest string, sawSnapshotOnDisk *atomic.Bool) AgentFactory {
+	return func(role, model string, _ AcquireOptions) (*AgentHandle, error) {
+		h := NewAgentHandle("", role, model)
+		h.Run = func(_ context.Context, _ string) error {
+			// Read via a separate store instance straight from disk: run_started
+			// must already be durable here.
+			durable, err := snapshotDurableOnDisk(dir, runID, wantDigest)
+			if err != nil {
+				return err
+			}
+			if durable {
+				sawSnapshotOnDisk.Store(true)
+			}
+			h.AppendMessage("done by " + role)
+			return nil
+		}
+		return h, nil
+	}
+}
+
+func snapshotDurableOnDisk(dir, runID, wantDigest string) (bool, error) {
+	events, err := NewFileEventStore(dir, runID).Replay()
+	if err != nil {
+		return false, err
+	}
+	for _, e := range events {
+		if e.Type != EventRunStarted {
+			continue
+		}
+		if e.Payload["config_source"] == SourceTemplate &&
+			e.Payload["template"] == "kimi-review" &&
+			e.Payload["config_digest"] == wantDigest {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func drainEventTypes(rt *Runtime, out chan<- []EventType) {
+	var types []EventType
+	for ev := range rt.Events() {
+		types = append(types, ev.Type)
+	}
+	out <- types
+}
+
+func assertFirstBusEventIsRunStarted(t *testing.T, busTypes []EventType) {
+	t.Helper()
+	if len(busTypes) == 0 || busTypes[0] != EventRunStarted {
+		t.Fatalf("first live bus event = %v, want run_started", busTypes)
+	}
+}
+
+func assertReplayDeepCopyIsolated(t *testing.T, dir, runID string, snap *RunSnapshot) {
+	t.Helper()
 	// Deep-copy isolation: mutating replayed snapshot or source must not leak
 	// into a fresh replay from disk.
 	snap.ResolvedConfig.Roles["worker"] = config.OrchestratorRole{Model: "tampered"}
@@ -351,6 +378,18 @@ func TestRuntime_PersistFailureAbortsBeforeAgentsAndClosesDone(t *testing.T) {
 func TestReplaySnapshot_OldLogsFallBackSafely(t *testing.T) {
 	dir := t.TempDir()
 	store := NewFileEventStore(dir, "run-old")
+	appendOldLogEvents(t, store)
+
+	snap, err := ReplaySnapshot(store)
+	if err != nil {
+		t.Fatalf("old log must decode without error: %v", err)
+	}
+	assertOldLogLeavesSnapshotFieldsZero(t, snap)
+	assertLegacyFallbackResumeConfig(t, snap)
+}
+
+func appendOldLogEvents(t *testing.T, store *FileEventStore) {
+	t.Helper()
 	mustAppend := func(e Event) {
 		t.Helper()
 		if err := store.Append(e); err != nil {
@@ -362,18 +401,23 @@ func TestReplaySnapshot_OldLogsFallBackSafely(t *testing.T) {
 	}})
 	mustAppend(Event{Type: EventAgentStarted, RunID: "run-old", AgentID: "a-1", Role: "worker", Model: "old-model"})
 	mustAppend(Event{Type: EventAgentFinished, RunID: "run-old", AgentID: "a-1", Role: "worker", Payload: map[string]any{"outcome": "ok"}})
+}
 
-	snap, err := ReplaySnapshot(store)
-	if err != nil {
-		t.Fatalf("old log must decode without error: %v", err)
+func assertOldLogLeavesSnapshotFieldsZero(t *testing.T, snap *RunSnapshot) {
+	t.Helper()
+	if snap.HasResolvedConfig() || snap.ResolvedConfig != nil {
+		t.Errorf("old log unexpectedly gained snapshot fields: %+v", snap)
 	}
-	if snap.HasResolvedConfig() || snap.ResolvedConfig != nil || snap.Source != "" || snap.SchemaVersion != 0 || snap.Digest != "" {
+	if snap.Source != "" || snap.SchemaVersion != 0 || snap.Digest != "" {
 		t.Errorf("old log unexpectedly gained snapshot fields: %+v", snap)
 	}
 	if snap.Topology != TopologyPipeline || snap.Objective != "legacy objective" || snap.Finished {
 		t.Errorf("old log fields wrong: %+v", snap)
 	}
+}
 
+func assertLegacyFallbackResumeConfig(t *testing.T, snap *RunSnapshot) {
+	t.Helper()
 	// Legacy fallback config keeps current roles + old snapshot topology.
 	current := config.OrchestratorConfig{
 		Roles:    map[string]config.OrchestratorRole{"worker": {Model: "current-model"}},
@@ -392,13 +436,14 @@ func TestReplaySnapshot_OldLogsFallBackSafely(t *testing.T) {
 	}
 }
 
-func TestReplaySnapshot_MalformedSnapshotDataFailsExplicitly(t *testing.T) {
-	validResolved := richOrchestratorConfig()
-	cases := []struct {
-		name    string
-		payload map[string]any
-		wantSub string
-	}{
+type malformedSnapshotPayload struct {
+	name    string
+	payload map[string]any
+	wantSub string
+}
+
+func malformedSnapshotPayloads(validResolved config.OrchestratorConfig) []malformedSnapshotPayload {
+	return []malformedSnapshotPayload{
 		{"string config", map[string]any{"snapshot_version": 1, "resolved_config": "garbage"}, "resolved_config"},
 		{"array config", map[string]any{"resolved_config": []any{1, 2}}, "resolved_config"},
 		{"null config", map[string]any{"snapshot_version": 1, "resolved_config": json.RawMessage("null")}, "resolved_config"},
@@ -413,46 +458,60 @@ func TestReplaySnapshot_MalformedSnapshotDataFailsExplicitly(t *testing.T) {
 		{"non-string source", map[string]any{"config_source": 42}, "config_source"},
 		{"non-string digest", map[string]any{"config_digest": 7}, "config_digest"},
 	}
-	for _, tc := range cases {
+}
+
+func TestReplaySnapshot_MalformedSnapshotDataFailsExplicitly(t *testing.T) {
+	validResolved := richOrchestratorConfig()
+	for _, tc := range malformedSnapshotPayloads(validResolved) {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			store := NewFileEventStore(dir, "run-bad")
-			p := map[string]any{"objective": "obj", "topology": "fanout"}
-			for k, v := range tc.payload {
-				p[k] = v
-			}
-			if err := store.Append(Event{Type: EventRunStarted, RunID: "run-bad", Payload: p}); err != nil {
-				t.Fatalf("Append: %v", err)
-			}
-			// Replay keeps the run listable/resolvable/deletable while recording
-			// ConfigError so resume fails explicitly rather than with "not found".
-			snap, err := ReplaySnapshot(store)
-			if err != nil {
-				t.Fatalf("ReplaySnapshot should keep run replayable for listing, got %v", err)
-			}
-			if snap.ConfigError == nil || !strings.Contains(snap.ConfigError.Error(), tc.wantSub) {
-				t.Fatalf("expected ConfigError containing %q, got %v", tc.wantSub, snap.ConfigError)
-			}
-			if _, rerr := RestoreResumeConfig(snap, config.OrchestratorConfig{}); rerr == nil || !strings.Contains(rerr.Error(), tc.wantSub) {
-				t.Errorf("RestoreResumeConfig error = %v, want containing %q", rerr, tc.wantSub)
-			}
-			// Direct runtime Resume must also refuse malformed snapshots.
-			cfg := config.OrchestratorConfig{Roles: map[string]config.OrchestratorRole{"w": {Model: "m"}}}
-			rt, nerr := NewRuntime(cfg, NewBoundedAgentPool(cfg, nopFactory()), nil, "")
-			if nerr != nil {
-				t.Fatalf("NewRuntime: %v", nerr)
-			}
-			if rerr := rt.Resume(store, snap); rerr == nil || !strings.Contains(rerr.Error(), tc.wantSub) {
-				t.Errorf("Runtime.Resume error = %v, want containing %q", rerr, tc.wantSub)
-			}
-			if resolvedID, rerr := ResolveRunID(dir, "run-bad"); rerr != nil || resolvedID != "run-bad" {
-				t.Errorf("ResolveRunID on malformed run = (%q, %v), should still resolve run id", resolvedID, rerr)
-			}
+			runMalformedSnapshotPayload(t, tc.payload, tc.wantSub)
 		})
 	}
 
 	if _, err := RestoreResumeConfig(nil, config.OrchestratorConfig{}); err == nil {
 		t.Error("nil snapshot should return error")
+	}
+}
+
+func runMalformedSnapshotPayload(t *testing.T, payload map[string]any, wantSub string) {
+	t.Helper()
+	dir := t.TempDir()
+	store := NewFileEventStore(dir, "run-bad")
+	p := map[string]any{"objective": "obj", "topology": "fanout"}
+	for k, v := range payload {
+		p[k] = v
+	}
+	if err := store.Append(Event{Type: EventRunStarted, RunID: "run-bad", Payload: p}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	// Replay keeps the run listable/resolvable/deletable while recording
+	// ConfigError so resume fails explicitly rather than with "not found".
+	snap, err := ReplaySnapshot(store)
+	if err != nil {
+		t.Fatalf("ReplaySnapshot should keep run replayable for listing, got %v", err)
+	}
+	if snap.ConfigError == nil || !strings.Contains(snap.ConfigError.Error(), wantSub) {
+		t.Fatalf("expected ConfigError containing %q, got %v", wantSub, snap.ConfigError)
+	}
+	assertMalformedResumeRefused(t, dir, store, snap, wantSub)
+}
+
+func assertMalformedResumeRefused(t *testing.T, dir string, store *FileEventStore, snap *RunSnapshot, wantSub string) {
+	t.Helper()
+	if _, rerr := RestoreResumeConfig(snap, config.OrchestratorConfig{}); rerr == nil || !strings.Contains(rerr.Error(), wantSub) {
+		t.Errorf("RestoreResumeConfig error = %v, want containing %q", rerr, wantSub)
+	}
+	// Direct runtime Resume must also refuse malformed snapshots.
+	cfg := config.OrchestratorConfig{Roles: map[string]config.OrchestratorRole{"w": {Model: "m"}}}
+	rt, nerr := NewRuntime(cfg, NewBoundedAgentPool(cfg, nopFactory()), nil, "")
+	if nerr != nil {
+		t.Fatalf("NewRuntime: %v", nerr)
+	}
+	if rerr := rt.Resume(store, snap); rerr == nil || !strings.Contains(rerr.Error(), wantSub) {
+		t.Errorf("Runtime.Resume error = %v, want containing %q", rerr, wantSub)
+	}
+	if resolvedID, rerr := ResolveRunID(dir, "run-bad"); rerr != nil || resolvedID != "run-bad" {
+		t.Errorf("ResolveRunID on malformed run = (%q, %v), should still resolve run id", resolvedID, rerr)
 	}
 }
 
@@ -512,8 +571,39 @@ func ptrConfig(c config.OrchestratorConfig) *config.OrchestratorConfig { return 
 // runtime and pool execute snapshot roles/topology rather than stale roles.
 func TestRuntime_ResumeRestoresSnapshotOntoPrebuiltRuntime(t *testing.T) {
 	dir := t.TempDir()
-	store := NewFileEventStore(dir, "run-resume")
+	store, snapRoles, snap := seedResumeSnapshotRun(t, dir)
 
+	// Prebuild runtime + pool with completely different current roles/topology.
+	stale := config.OrchestratorConfig{
+		Roles:    map[string]config.OrchestratorRole{"stale-role": {Model: "stale-model"}},
+		Defaults: config.OrchestratorDefaultsConfig{Topology: "fanout"},
+	}
+	var ranRoles, ranModels []string
+	rt, err := NewRuntime(stale, NewBoundedAgentPool(stale, recordingFactory(&ranRoles, &ranModels)), nil, dir)
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	if err := rt.Resume(store, snap); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if rt.Topology() != TopologyPipeline {
+		t.Errorf("restored runtime topology = %q, want pipeline", rt.Topology())
+	}
+	if err := rt.Run(context.Background(), snap.Objective); err != nil {
+		t.Fatalf("resumed Run: %v", err)
+	}
+
+	if !reflect.DeepEqual(ranRoles, []string{"beta"}) || !reflect.DeepEqual(ranModels, []string{"orig-beta"}) {
+		t.Fatalf("resumed execution used (%v, %v), want (beta, orig-beta) from snapshot", ranRoles, ranModels)
+	}
+	assertResumedLogProvenance(t, dir, snapRoles)
+}
+
+// seedResumeSnapshotRun appends a run_started with resolved config where alpha
+// already finished before the crash and beta never ran.
+func seedResumeSnapshotRun(t *testing.T, dir string) (*FileEventStore, map[string]config.OrchestratorRole, *RunSnapshot) {
+	t.Helper()
+	store := NewFileEventStore(dir, "run-resume")
 	snapRoles := map[string]config.OrchestratorRole{
 		"alpha": {Model: "orig-alpha", Provider: "prov-a", ThinkingLevel: "xhigh", Prompt: "orig prompt"},
 		"beta":  {Model: "orig-beta", Provider: "prov-b", ThinkingLevel: "low"},
@@ -534,50 +624,37 @@ func TestRuntime_ResumeRestoresSnapshotOntoPrebuiltRuntime(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("Append run_started: %v", err)
 	}
-	// Alpha already finished before crash; beta never ran.
-	_ = store.Append(Event{Type: EventAgentStarted, RunID: "run-resume", AgentID: "alpha-1", Role: "alpha", Model: "orig-alpha"})
-	_ = store.Append(Event{Type: EventAgentMessage, RunID: "run-resume", AgentID: "alpha-1", Role: "alpha", Payload: map[string]any{"text": "alpha done"}})
-	_ = store.Append(Event{Type: EventAgentFinished, RunID: "run-resume", AgentID: "alpha-1", Role: "alpha", Payload: map[string]any{"outcome": "ok", "text": "alpha done"}})
-
+	seedFinishedAlphaEvents(t, store)
 	snap, err := ReplaySnapshot(store)
 	if err != nil {
 		t.Fatalf("ReplaySnapshot: %v", err)
 	}
+	return store, snapRoles, snap
+}
 
-	// Prebuild runtime + pool with completely different current roles/topology.
-	stale := config.OrchestratorConfig{
-		Roles:    map[string]config.OrchestratorRole{"stale-role": {Model: "stale-model"}},
-		Defaults: config.OrchestratorDefaultsConfig{Topology: "fanout"},
-	}
-	var ranRoles, ranModels []string
-	factory := func(role, model string, _ AcquireOptions) (*AgentHandle, error) {
+func seedFinishedAlphaEvents(t *testing.T, store *FileEventStore) {
+	t.Helper()
+	// Alpha already finished before crash; beta never ran.
+	_ = store.Append(Event{Type: EventAgentStarted, RunID: "run-resume", AgentID: "alpha-1", Role: "alpha", Model: "orig-alpha"})
+	_ = store.Append(Event{Type: EventAgentMessage, RunID: "run-resume", AgentID: "alpha-1", Role: "alpha", Payload: map[string]any{"text": "alpha done"}})
+	_ = store.Append(Event{Type: EventAgentFinished, RunID: "run-resume", AgentID: "alpha-1", Role: "alpha", Payload: map[string]any{"outcome": "ok", "text": "alpha done"}})
+}
+
+func recordingFactory(ranRoles, ranModels *[]string) AgentFactory {
+	return func(role, model string, _ AcquireOptions) (*AgentHandle, error) {
 		h := NewAgentHandle("", role, model)
 		h.Run = func(_ context.Context, _ string) error {
-			ranRoles = append(ranRoles, role)
-			ranModels = append(ranModels, model)
+			*ranRoles = append(*ranRoles, role)
+			*ranModels = append(*ranModels, model)
 			h.AppendMessage("beta output")
 			return nil
 		}
 		return h, nil
 	}
-	rt, err := NewRuntime(stale, NewBoundedAgentPool(stale, factory), nil, dir)
-	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
-	}
-	if err := rt.Resume(store, snap); err != nil {
-		t.Fatalf("Resume: %v", err)
-	}
-	if rt.Topology() != TopologyPipeline {
-		t.Errorf("restored runtime topology = %q, want pipeline", rt.Topology())
-	}
-	if err := rt.Run(context.Background(), snap.Objective); err != nil {
-		t.Fatalf("resumed Run: %v", err)
-	}
+}
 
-	if !reflect.DeepEqual(ranRoles, []string{"beta"}) || !reflect.DeepEqual(ranModels, []string{"orig-beta"}) {
-		t.Fatalf("resumed execution used (%v, %v), want (beta, orig-beta) from snapshot", ranRoles, ranModels)
-	}
-
+func assertResumedLogProvenance(t *testing.T, dir string, snapRoles map[string]config.OrchestratorRole) {
+	t.Helper()
 	// Replayed continued log must still carry original provenance + resolved config.
 	after, err := ReplaySnapshot(NewFileEventStore(dir, "run-resume"))
 	if err != nil {

@@ -521,6 +521,29 @@ func cleanServerEnv(homeDir, osHomeDir string, extra []string) []string {
 }
 
 func prepareServerDirs(spec *serverSpec, baseDir string, mockPort int) (projDir, homeDir, osHomeDir string, err error) {
+	projDir, homeDir, osHomeDir = resolveServerDirs(spec, baseDir)
+	for _, d := range []string{projDir, filepath.Join(homeDir, ".goa"), osHomeDir} {
+		if err = os.MkdirAll(d, 0o755); err != nil {
+			return
+		}
+	}
+	homeCfg, projCfg := serverConfigMaps(mockPort, spec.configUI, spec.extraModels...)
+	if err = writeJSONFile(filepath.Join(homeDir, ".goa", "config.yaml"), homeCfg); err != nil {
+		return
+	}
+	projCfgPath := filepath.Join(projDir, ".goa", "config.yaml")
+	mergeExistingProjConfig(projCfgPath, projCfg)
+	if err = writeJSONFile(projCfgPath, projCfg); err != nil {
+		return
+	}
+	if err = writeTrustConfig(homeDir, spec); err != nil {
+		return
+	}
+	writeServerFixtures(projDir, spec)
+	return
+}
+
+func resolveServerDirs(spec *serverSpec, baseDir string) (projDir, homeDir, osHomeDir string) {
 	projDir = spec.projDir
 	if projDir == "" {
 		projDir = filepath.Join(baseDir, "proj")
@@ -533,58 +556,57 @@ func prepareServerDirs(spec *serverSpec, baseDir string, mockPort int) (projDir,
 	if osHomeDir == "" {
 		osHomeDir = filepath.Join(baseDir, "os_home")
 	}
-	for _, d := range []string{projDir, filepath.Join(homeDir, ".goa"), osHomeDir} {
-		if err = os.MkdirAll(d, 0o755); err != nil {
-			return
-		}
-	}
-	homeCfg, projCfg := serverConfigMaps(mockPort, spec.configUI, spec.extraModels...)
-	if err = writeJSONFile(filepath.Join(homeDir, ".goa", "config.yaml"), homeCfg); err != nil {
+	return projDir, homeDir, osHomeDir
+}
+
+// mergeExistingProjConfig merges a pre-populated .goa/config.yaml with the mock
+// provider settings, so caller-supplied projDir keys survive.
+func mergeExistingProjConfig(projCfgPath string, projCfg map[string]any) {
+	existing, rerr := os.ReadFile(projCfgPath)
+	if rerr != nil {
 		return
 	}
-	// If caller supplied a custom projDir they may have pre-populated .goa/config.yaml;
-	// merge our mock provider settings with any existing keys in that file.
-	projCfgPath := filepath.Join(projDir, ".goa", "config.yaml")
-	if existing, rerr := os.ReadFile(projCfgPath); rerr == nil {
-		var cur map[string]any
-		if json.Unmarshal(existing, &cur) == nil {
-			for k, v := range cur {
-				projCfg[k] = v
-			}
-			if m1, ok := projCfg["tools"].(map[string]any); ok {
-				if m0, ok := cur["tools"].(map[string]any); ok {
-					for tk, tv := range m0 {
-						m1[tk] = tv
-					}
-				}
-			}
-		}
-	}
-	if err = writeJSONFile(projCfgPath, projCfg); err != nil {
+	var cur map[string]any
+	if json.Unmarshal(existing, &cur) != nil {
 		return
 	}
+	for k, v := range cur {
+		projCfg[k] = v
+	}
+	mergeExistingTools(cur, projCfg)
+}
+
+func mergeExistingTools(cur, projCfg map[string]any) {
+	m1, ok := projCfg["tools"].(map[string]any)
+	if !ok {
+		return
+	}
+	m0, ok := cur["tools"].(map[string]any)
+	if !ok {
+		return
+	}
+	for tk, tv := range m0 {
+		m1[tk] = tv
+	}
+}
+
+func writeTrustConfig(homeDir string, spec *serverSpec) error {
+	tj := spec.trustJSON
 	if spec.skipTrustPreset {
-		tj := spec.trustJSON
 		if tj == nil {
 			tj = map[string]any{"decisions": map[string]any{}, "default": "prompt", "project_trust_prompted": false}
 		}
-		err = writeJSONFile(filepath.Join(homeDir, ".goa", "trust.json"), tj)
-		if err != nil {
-			return
-		}
-	} else if spec.trustJSON != nil {
-		err = writeJSONFile(filepath.Join(homeDir, ".goa", "trust.json"), spec.trustJSON)
-		if err != nil {
-			return
-		}
-	} else {
-		err = writeJSONFile(filepath.Join(homeDir, ".goa", "trust.json"), map[string]any{
-			"decisions": map[string]any{}, "default": "trusted", "project_trust_prompted": true,
-		})
-		if err != nil {
-			return
-		}
+		return writeJSONFile(filepath.Join(homeDir, ".goa", "trust.json"), tj)
 	}
+	if tj != nil {
+		return writeJSONFile(filepath.Join(homeDir, ".goa", "trust.json"), tj)
+	}
+	return writeJSONFile(filepath.Join(homeDir, ".goa", "trust.json"), map[string]any{
+		"decisions": map[string]any{}, "default": "trusted", "project_trust_prompted": true,
+	})
+}
+
+func writeServerFixtures(projDir string, spec *serverSpec) {
 	if !spec.noFixtureFiles {
 		_ = writeTextFile(filepath.Join(projDir, "alpha.txt"), "alpha file W5 content\n")
 		_ = writeTextFile(filepath.Join(projDir, "beta.go"), "package fixture\n// beta fixture\n")
@@ -595,7 +617,19 @@ func prepareServerDirs(spec *serverSpec, baseDir string, mockPort int) (projDir,
 		_ = writeTextFile(filepath.Join(projDir, ".agents", "skills", "w5demo", "SKILL.md"),
 			"---\nname: w5demo\ndescription: W5 e2e trust skill\n---\n# W5 demo skill\n")
 	}
-	return
+}
+
+// sanitizeServerLabel normalizes a server label into a filesystem-safe slug.
+func sanitizeServerLabel(label string) string {
+	if label == "" {
+		label = "srv"
+	}
+	return strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(label))
 }
 
 func startServer(spec serverSpec) (*chatServer, error) {
@@ -603,16 +637,7 @@ func startServer(spec serverSpec) (*chatServer, error) {
 	if baseRoot == "" {
 		baseRoot = "/tmp"
 	}
-	label := spec.label
-	if label == "" {
-		label = "srv"
-	}
-	label = strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			return r
-		}
-		return '-'
-	}, strings.ToLower(label))
+	label := sanitizeServerLabel(spec.label)
 	baseDir := filepath.Join(baseRoot, "srv-"+label+"-"+randHex16()[:6])
 
 	projDir, homeDir, osHomeDir, err := prepareServerDirs(&spec, baseDir, env.mock.port)
@@ -685,22 +710,34 @@ func (s *chatServer) waitReady(timeout time.Duration) error {
 		if !processAlive(strconv.Itoa(s.pid)) {
 			return fmt.Errorf("process %d exited during startup", s.pid)
 		}
-		res, err := doHTTPRequest(s.baseURL, "GET", "/healthz", nil, s.authHeaders(), nil, 1500*time.Millisecond)
-		if err == nil && res.Status == 200 {
-			var hz map[string]any
-			if json.Unmarshal(res.Body, &hz) == nil {
-				if s.spec.supervisor {
-					if _, ok := hz["sessions"]; ok && hz["ok"] == true {
-						return nil
-					}
-				} else if sid, ok := hz["session"].(string); ok && sid != "" {
-					return nil
-				}
-			}
+		if s.healthyNow() {
+			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	return errors.New("readiness timeout")
+}
+
+// healthyNow probes /healthz once and reports whether the server is ready.
+func (s *chatServer) healthyNow() bool {
+	res, err := doHTTPRequest(s.baseURL, "GET", "/healthz", nil, s.authHeaders(), nil, 1500*time.Millisecond)
+	if err != nil || res.Status != 200 {
+		return false
+	}
+	var hz map[string]any
+	if json.Unmarshal(res.Body, &hz) != nil {
+		return false
+	}
+	return readyHealthPayload(s.spec.supervisor, hz)
+}
+
+func readyHealthPayload(supervisor bool, hz map[string]any) bool {
+	if supervisor {
+		_, ok := hz["sessions"]
+		return ok && hz["ok"] == true
+	}
+	sid, ok := hz["session"].(string)
+	return ok && sid != ""
 }
 
 func (s *chatServer) healthJSON() map[string]any {
@@ -806,35 +843,58 @@ func urlPathEscape(s string) string {
 // metricValue extracts a Prometheus text sample by metric name + exact label substrings.
 func metricValue(text, name string, labelSubstrs ...string) (float64, bool) {
 	for _, ln := range strings.Split(text, "\n") {
-		ln = strings.TrimSpace(ln)
-		if ln == "" || strings.HasPrefix(ln, "#") {
-			continue
-		}
-		sp := strings.LastIndexByte(ln, ' ')
-		if sp < 0 {
-			continue
-		}
-		head, valStr := ln[:sp], ln[sp+1:]
-		if head != name {
-			okPrefix := strings.HasPrefix(head, name+"{") && strings.HasSuffix(head, "}")
-			if !okPrefix {
-				continue
-			}
-		}
-		matchAll := true
-		for _, want := range labelSubstrs {
-			if !strings.Contains(head, want) {
-				matchAll = false
-				break
-			}
-		}
-		if !matchAll {
-			continue
-		}
-		v, err := strconv.ParseFloat(strings.TrimSpace(valStr), 64)
-		if err == nil && !math.IsNaN(v) {
+		if v, ok := metricSampleValue(strings.TrimSpace(ln), name, labelSubstrs); ok {
 			return v, true
 		}
 	}
 	return 0, false
+}
+
+func metricSampleValue(ln, name string, labelSubstrs []string) (float64, bool) {
+	if ln == "" || strings.HasPrefix(ln, "#") {
+		return 0, false
+	}
+	head, valStr, ok := splitMetricSample(ln)
+	if !ok {
+		return 0, false
+	}
+	if !metricHeadMatches(head, name) {
+		return 0, false
+	}
+	if !allLabelsMatch(head, labelSubstrs) {
+		return 0, false
+	}
+	return parseMetricValue(valStr)
+}
+
+func splitMetricSample(ln string) (head, valStr string, ok bool) {
+	sp := strings.LastIndexByte(ln, ' ')
+	if sp < 0 {
+		return "", "", false
+	}
+	return ln[:sp], ln[sp+1:], true
+}
+
+func metricHeadMatches(head, name string) bool {
+	if head == name {
+		return true
+	}
+	return strings.HasPrefix(head, name+"{") && strings.HasSuffix(head, "}")
+}
+
+func allLabelsMatch(head string, labelSubstrs []string) bool {
+	for _, want := range labelSubstrs {
+		if !strings.Contains(head, want) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseMetricValue(valStr string) (float64, bool) {
+	v, err := strconv.ParseFloat(strings.TrimSpace(valStr), 64)
+	if err != nil || math.IsNaN(v) {
+		return 0, false
+	}
+	return v, true
 }

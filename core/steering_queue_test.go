@@ -16,7 +16,22 @@ import (
 
 func TestSteeringQueueSnapshotRemoveAtPrependTagged(t *testing.T) {
 	sq := NewSteeringQueue()
+	assertSteeringQueueEmptyBehavior(t, sq)
+	assertSteeringQueuePrependOrderAndAliasing(t, sq)
+	assertSteeringQueueMetaCopy(t, sq)
+	assertSteeringQueueRemoveAt(t, sq)
 
+	// FlushEntries still drains everything (mixed Append/Prepend work together).
+	drained := sq.FlushEntries()
+	if len(drained) != 3 || sq.Len() != 0 {
+		t.Fatalf("FlushEntries drained %d, remaining %d", len(drained), sq.Len())
+	}
+}
+
+// assertSteeringQueueEmptyBehavior checks an empty queue snapshots empty and
+// refuses out-of-range removals.
+func assertSteeringQueueEmptyBehavior(t *testing.T, sq *SteeringQueue) {
+	t.Helper()
 	// Empty-queue behavior.
 	if snap := sq.Snapshot(); len(snap) != 0 {
 		t.Fatalf("empty Snapshot len = %d, want 0", len(snap))
@@ -27,7 +42,12 @@ func TestSteeringQueueSnapshotRemoveAtPrependTagged(t *testing.T) {
 	if _, ok := sq.RemoveAt(-1); ok {
 		t.Fatal("RemoveAt(-1) returned true")
 	}
+}
 
+// assertSteeringQueuePrependOrderAndAliasing checks Prepend/Append ordering,
+// nil metadata handling, and that snapshots neither alias nor drain the queue.
+func assertSteeringQueuePrependOrderAndAliasing(t *testing.T, sq *SteeringQueue) {
+	t.Helper()
 	sq.PrependTagged("first", map[string]string{"k": "v1"})
 	sq.AppendTagged("second", map[string]string{"k": "v2"})
 	sq.PrependTagged("zeroth", nil)
@@ -50,16 +70,24 @@ func TestSteeringQueueSnapshotRemoveAtPrependTagged(t *testing.T) {
 	if sq.Len() != 3 {
 		t.Fatal("Snapshot drained queue")
 	}
+}
 
-	// PrependTagged defensively copies input meta map.
+// assertSteeringQueueMetaCopy checks PrependTagged defensively copies the
+// caller's metadata map.
+func assertSteeringQueueMetaCopy(t *testing.T, sq *SteeringQueue) {
+	t.Helper()
 	meta := map[string]string{"a": "b"}
 	sq.PrependTagged("tagged", meta)
 	meta["a"] = "changed"
 	if got := sq.Snapshot()[0].Metadata["a"]; got != "b" {
 		t.Fatalf("PrependTagged aliased caller meta: got %q, want b", got)
 	}
+}
 
-	// RemoveAt removes exact index and preserves relative order of others.
+// assertSteeringQueueRemoveAt checks RemoveAt drops the exact index and keeps
+// the relative order of the rest.
+func assertSteeringQueueRemoveAt(t *testing.T, sq *SteeringQueue) {
+	t.Helper()
 	removed, ok := sq.RemoveAt(1)
 	if !ok || removed.Text != "zeroth" {
 		t.Fatalf("RemoveAt(1) = %+v, %v, want zeroth", removed, ok)
@@ -71,19 +99,34 @@ func TestSteeringQueueSnapshotRemoveAtPrependTagged(t *testing.T) {
 	if _, ok := sq.RemoveAt(len(after)); ok {
 		t.Fatal("RemoveAt(len) out-of-range returned true")
 	}
-
-	// FlushEntries still drains everything (mixed Append/Prepend work together).
-	drained := sq.FlushEntries()
-	if len(drained) != 3 || sq.Len() != 0 {
-		t.Fatalf("FlushEntries drained %d, remaining %d", len(drained), sq.Len())
-	}
 }
 
 func TestSteeringQueueConservationUnderRace(t *testing.T) {
 	sq := NewSteeringQueue()
+	initial, expectedSet := steeringRaceCorpus()
+	for _, tok := range initial {
+		sq.AppendTagged(tok, map[string]string{"origin": "init"})
+	}
 
-	expectedSet := make(map[string]bool)
-	var initial []string
+	h := newSteeringRaceHarness(sq)
+	wgDrain := h.startDrainers(3)
+	var wgProd sync.WaitGroup
+	h.startProducers(&wgProd)
+	var wgMove sync.WaitGroup
+	h.startMovers(&wgMove)
+
+	wgProd.Wait()
+	wgMove.Wait()
+	h.stop.Store(true)
+	wgDrain.Wait()
+
+	h.assertConserved(t, expectedSet)
+}
+
+// steeringRaceCorpus returns the tokens appended up front and the full set of
+// tokens the race must conserve.
+func steeringRaceCorpus() (initial []string, expectedSet map[string]bool) {
+	expectedSet = make(map[string]bool)
 	for i := 0; i < 400; i++ {
 		tok := fmt.Sprintf("init-%d", i)
 		initial = append(initial, tok)
@@ -94,109 +137,132 @@ func TestSteeringQueueConservationUnderRace(t *testing.T) {
 			expectedSet[fmt.Sprintf("gen-%d-%d", g, i)] = true
 		}
 	}
-	for _, tok := range initial {
-		sq.AppendTagged(tok, map[string]string{"origin": "init"})
+	return initial, expectedSet
+}
+
+// steeringRaceHarness collects what the concurrent drainers, producers and
+// movers observed so the conservation check can run after they join.
+type steeringRaceHarness struct {
+	sq           *SteeringQueue
+	recMu        sync.Mutex
+	drained      []string
+	removedFinal []string
+	removedOK    atomic.Int64
+	reprepended  atomic.Int64
+	drainOps     atomic.Int64
+	stop         atomic.Bool
+}
+
+func newSteeringRaceHarness(sq *SteeringQueue) *steeringRaceHarness {
+	return &steeringRaceHarness{sq: sq}
+}
+
+func (h *steeringRaceHarness) recordDrain(entries []agentic.SteeringEntry) {
+	if len(entries) == 0 {
+		return
 	}
-
-	var (
-		recMu        sync.Mutex
-		drained      []string
-		removedFinal []string
-		removedOK    atomic.Int64
-		reprepended  atomic.Int64
-		drainOps     atomic.Int64
-		stop         atomic.Bool
-	)
-
-	recordDrain := func(entries []agentic.SteeringEntry) {
-		if len(entries) == 0 {
-			return
-		}
-		drainOps.Add(1)
-		recMu.Lock()
-		for _, e := range entries {
-			drained = append(drained, e.Text)
-		}
-		recMu.Unlock()
+	h.drainOps.Add(1)
+	h.recMu.Lock()
+	for _, e := range entries {
+		h.drained = append(h.drained, e.Text)
 	}
+	h.recMu.Unlock()
+}
 
-	var wgDrain sync.WaitGroup
-	for d := 0; d < 3; d++ {
-		wgDrain.Add(1)
+// startDrainers launches n goroutines that flush until stop, then flush once
+// more; the returned WaitGroup covers all of them.
+func (h *steeringRaceHarness) startDrainers(n int) *sync.WaitGroup {
+	var wg sync.WaitGroup
+	for d := 0; d < n; d++ {
+		wg.Add(1)
 		go func() {
-			defer wgDrain.Done()
-			for !stop.Load() {
-				recordDrain(sq.FlushEntries())
+			defer wg.Done()
+			for !h.stop.Load() {
+				h.recordDrain(h.sq.FlushEntries())
 			}
-			recordDrain(sq.FlushEntries())
+			h.recordDrain(h.sq.FlushEntries())
 		}()
 	}
+	return &wg
+}
 
-	var wgProd sync.WaitGroup
+// startProducers launches the two token producers (100 tokens each).
+func (h *steeringRaceHarness) startProducers(wg *sync.WaitGroup) {
 	for g := 0; g < 2; g++ {
-		wgProd.Add(1)
+		wg.Add(1)
 		go func(id int) {
-			defer wgProd.Done()
+			defer wg.Done()
 			for i := 0; i < 100; i++ {
-				sq.AppendTagged(fmt.Sprintf("gen-%d-%d", id, i), map[string]string{"origin": "gen"})
+				h.sq.AppendTagged(fmt.Sprintf("gen-%d-%d", id, i), map[string]string{"origin": "gen"})
 			}
 		}(g)
 	}
+}
 
-	var wgMove sync.WaitGroup
+// startMovers launches the four goroutines that randomly remove, re-prepend or
+// drop entries.
+func (h *steeringRaceHarness) startMovers(wg *sync.WaitGroup) {
 	for m := 0; m < 4; m++ {
-		wgMove.Add(1)
+		wg.Add(1)
 		go func(seed int64) {
-			defer wgMove.Done()
-			r := rand.New(rand.NewSource(seed))
-			for iter := 0; iter < 600; iter++ {
-				snap := sq.Snapshot()
-				if len(snap) == 0 {
-					continue
-				}
-				idx := r.Intn(len(snap))
-				entry, ok := sq.RemoveAt(idx)
-				if !ok {
-					continue
-				}
-				removedOK.Add(1)
-				if r.Intn(3) != 0 {
-					sq.PrependTagged(entry.Text, entry.Metadata)
-					reprepended.Add(1)
-					continue
-				}
-				recMu.Lock()
-				removedFinal = append(removedFinal, entry.Text)
-				recMu.Unlock()
-			}
+			defer wg.Done()
+			h.moveLoop(seed)
 		}(int64(1000 + m))
 	}
+}
 
-	wgProd.Wait()
-	wgMove.Wait()
-	stop.Store(true)
-	wgDrain.Wait()
+func (h *steeringRaceHarness) moveLoop(seed int64) {
+	r := rand.New(rand.NewSource(seed))
+	for iter := 0; iter < 600; iter++ {
+		h.moveOnce(r)
+	}
+}
 
-	remaining := sq.Snapshot()
+func (h *steeringRaceHarness) moveOnce(r *rand.Rand) {
+	snap := h.sq.Snapshot()
+	if len(snap) == 0 {
+		return
+	}
+	idx := r.Intn(len(snap))
+	entry, ok := h.sq.RemoveAt(idx)
+	if !ok {
+		return
+	}
+	h.removedOK.Add(1)
+	if r.Intn(3) != 0 {
+		h.sq.PrependTagged(entry.Text, entry.Metadata)
+		h.reprepended.Add(1)
+		return
+	}
+	h.recMu.Lock()
+	h.removedFinal = append(h.removedFinal, entry.Text)
+	h.recMu.Unlock()
+}
+
+// assertConserved checks the race exercised both moves and that every expected
+// token was observed exactly once across remaining, drained and dropped sets.
+func (h *steeringRaceHarness) assertConserved(t *testing.T, expectedSet map[string]bool) {
+	t.Helper()
+	remaining := h.sq.Snapshot()
 	counts := make(map[string]int)
 	for _, e := range remaining {
 		counts[e.Text]++
 	}
-	for _, tok := range drained {
+	for _, tok := range h.drained {
 		counts[tok]++
 	}
-	for _, tok := range removedFinal {
+	for _, tok := range h.removedFinal {
 		counts[tok]++
 	}
 
-	if removedOK.Load() == 0 || reprepended.Load() == 0 {
+	if h.removedOK.Load() == 0 || h.reprepended.Load() == 0 {
 		t.Fatalf("test did not exercise RemoveAt/PrependTagged: removed=%d reprepended=%d",
-			removedOK.Load(), reprepended.Load())
+			h.removedOK.Load(), h.reprepended.Load())
 	}
-	if len(remaining)+len(drained)+len(removedFinal) != len(expectedSet) {
+	if len(remaining)+len(h.drained)+len(h.removedFinal) != len(expectedSet) {
 		t.Fatalf("conservation count mismatch: remaining=%d drained=%d removed=%d total=%d want=%d",
-			len(remaining), len(drained), len(removedFinal),
-			len(remaining)+len(drained)+len(removedFinal), len(expectedSet))
+			len(remaining), len(h.drained), len(h.removedFinal),
+			len(remaining)+len(h.drained)+len(h.removedFinal), len(expectedSet))
 	}
 	for tok := range expectedSet {
 		if counts[tok] != 1 {
@@ -218,10 +284,38 @@ func TestAgentManagerSteerNowOnlyWhenBusy(t *testing.T) {
 		t.Fatalf("SteerNow enqueued %d items while idle", sq.Len())
 	}
 
-	am.mu.Lock()
-	am.running = true
-	am.mu.Unlock()
+	assertSteerNowPrependsWhileBusy(t, am, sq, meta)
+	assertSteerNowPutFrontOfQueue(t, am, sq)
 
+	setAgentRunning(am, false)
+	beforeLen := sq.Len()
+	if am.SteerNow("after-idle", nil) {
+		t.Fatal("SteerNow returned true after turn finished")
+	}
+	if sq.Len() != beforeLen {
+		t.Fatal("SteerNow mutated queue after turn finished")
+	}
+
+	// nil steering queue safety.
+	amNil := &AgentManager{}
+	setAgentRunning(amNil, true)
+	if amNil.SteerNow("x", nil) {
+		t.Fatal("SteerNow with nil SteeringQueue returned true")
+	}
+}
+
+// setAgentRunning toggles the manager's busy flag under its lock.
+func setAgentRunning(am *AgentManager, running bool) {
+	am.mu.Lock()
+	am.running = running
+	am.mu.Unlock()
+}
+
+// assertSteerNowPrependsWhileBusy checks SteerNow accepts entries while a turn
+// is running, prepends them, and copies metadata defensively.
+func assertSteerNowPrependsWhileBusy(t *testing.T, am *AgentManager, sq *SteeringQueue, meta map[string]string) {
+	t.Helper()
+	setAgentRunning(am, true)
 	if !am.SteerNow("now-1", meta) {
 		t.Fatal("SteerNow returned false while busy")
 	}
@@ -236,36 +330,20 @@ func TestAgentManagerSteerNowOnlyWhenBusy(t *testing.T) {
 	if snap[1].Metadata["client_id"] != "c1" {
 		t.Fatalf("SteerNow meta not defensively copied: %+v", snap[1].Metadata)
 	}
+}
 
-	// Busy agent with a pre-existing queued entry: SteerNow puts its entry at front.
+// assertSteerNowPutFrontOfQueue checks a busy agent with a pre-existing queued
+// entry gets the SteerNow entry at the front.
+func assertSteerNowPutFrontOfQueue(t *testing.T, am *AgentManager, sq *SteeringQueue) {
+	t.Helper()
 	sq.Append("already-queued")
 	am.SteerNow("front", nil)
-	snap = sq.Snapshot()
+	snap := sq.Snapshot()
 	gotOrder := make([]string, len(snap))
 	for i, e := range snap {
 		gotOrder[i] = e.Text
 	}
 	if !reflect.DeepEqual(gotOrder, []string{"front", "now-2", "now-1", "already-queued"}) {
 		t.Fatalf("unexpected queue order after SteerNow: %+v", snap)
-	}
-
-	am.mu.Lock()
-	am.running = false
-	am.mu.Unlock()
-	beforeLen := sq.Len()
-	if am.SteerNow("after-idle", nil) {
-		t.Fatal("SteerNow returned true after turn finished")
-	}
-	if sq.Len() != beforeLen {
-		t.Fatal("SteerNow mutated queue after turn finished")
-	}
-
-	// nil steering queue safety.
-	amNil := &AgentManager{}
-	amNil.mu.Lock()
-	amNil.running = true
-	amNil.mu.Unlock()
-	if amNil.SteerNow("x", nil) {
-		t.Fatal("SteerNow with nil SteeringQueue returned true")
 	}
 }
