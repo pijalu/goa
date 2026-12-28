@@ -124,16 +124,16 @@ func TestTitlebarIconControlsUseInlineSVGAndAccessibleNames(t *testing.T) {
   var bar = doc.getElementById("gchat-topbar");
   var sidebar = doc.getElementById("gchat-sidebar");
   if (!bar || !sidebar) return T.fail("title bar or sidebar missing");
-  if (!doc.getElementById("gchat-sidebar-controls")) return T.fail("configuration controls must be hosted in sidebar");
+  var statusBar = doc.getElementById("gchat-status-bar");
+  if (!statusBar) return T.fail("chat status bar missing");
   var svgs = sidebar.querySelectorAll("svg");
   if (svgs.length < 2) return T.fail("sidebar must render tools and diagnostics icons, got " + svgs.length);
-  // The persona/autonomy selects live in the sidebar controls panel
-  // (TUI-parity modeline block); the title bar keeps no selects.
+  // The persona/autonomy selects live in the chat status bar above the
+  // composer (issue 3); the title bar keeps no selects.
   var selects = bar.querySelectorAll("select");
   if (selects.length !== 0) return T.fail("title bar must not carry configuration selects");
-  var panel = doc.getElementById("gchat-sidebar-controls");
-  if (!panel.querySelector("#gchat-mode-select") || !panel.querySelector("#gchat-autonomy-select")) {
-    return T.fail("sidebar controls panel must host the persona and autonomy selects");
+  if (!statusBar.querySelector("#gchat-mode-select") || !statusBar.querySelector("#gchat-autonomy-select")) {
+    return T.fail("chat status bar must host the persona and autonomy selects");
   }
   var all = bar.querySelectorAll("*");
   for (var i = 0; i < all.length; i++) {
@@ -143,8 +143,12 @@ func TestTitlebarIconControlsUseInlineSVGAndAccessibleNames(t *testing.T) {
       if (an.indexOf("on") === 0 || an === "style") {
         return T.fail("title bar element has policy-blocked attribute " + an);
       }
-      if (an === "src" || an === "href") {
-        return T.fail("title bar element must not load a resource: " + an);
+      if (an === "href") {
+        return T.fail("title bar element must not link out: " + an);
+      }
+      // The wordmark logo is the one sanctioned same-origin asset load.
+      if (an === "src" && String(all[i].className || "").indexOf("gchat-topbar-logo") === -1) {
+        return T.fail("title bar element must not load a resource: " + an + " on ." + all[i].className);
       }
     }
   }

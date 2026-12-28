@@ -167,6 +167,7 @@ func TestModelSummaryOpensModelPicker(t *testing.T) {
 
 // The persona select lists the mode-registry majors with TUI labels and sends
 // mode.set with the raw major; the autonomy select uses the raw TUI levels.
+// Both live in the single chat status line above the composer (issue 3).
 func TestPersonaAndAutonomySelectsMatchTUI(t *testing.T) {
 	t.Parallel()
 	h := newChatHarness(t)
@@ -176,7 +177,13 @@ func TestPersonaAndAutonomySelectsMatchTUI(t *testing.T) {
   var persona = doc.getElementById("gchat-mode-select");
   var autonomy = doc.getElementById("gchat-autonomy-select");
   if (!persona || !autonomy) return T.fail("persona/autonomy selects missing");
-  if (persona.closest("#gchat-composer-region")) return T.fail("persona must live in the sidebar status block, not the composer");
+  var statusBar = doc.getElementById("gchat-status-bar");
+  if (!statusBar) return T.fail("chat status bar missing");
+  if (!statusBar.contains(persona) || !statusBar.contains(autonomy)) return T.fail("persona/autonomy must live in the chat status bar");
+  if (!persona.closest("#gchat-composer-region")) return T.fail("status bar must live in the composer region");
+  if (persona.closest(".gchat-composer-toolbar")) return T.fail("persona must not sit in the composer toolbar");
+  var sbNode = doc.getElementById("gchat-sidebar");
+  if (sbNode && sbNode.contains(persona)) return T.fail("persona must not live in the sidebar anymore");
   var labelSpan = doc.querySelector(".gchat-persona-label");
   if (labelSpan) return T.fail("no visible Persona label may remain");
 

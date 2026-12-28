@@ -57,9 +57,10 @@ func TestSidebarSessionsCSSClipsShrunkDetails(t *testing.T) {
 	}
 }
 
-// In a live DOM the controls panel must sit above the sessions box, the
-// status section below it, and no session row may render outside the details
-// element.
+// In a live DOM the sessions box must stay inside the sidebar, the status
+// section below it, and no session row may render outside the details
+// element. (The persona/autonomy controls moved to the chat status bar —
+// issue 3 — so there is no controls panel above the sessions box anymore.)
 func TestSidebarSessionsRowsStayInsideDetailsBox(t *testing.T) {
 	t.Parallel()
 	h := newChatHarness(t)
@@ -76,12 +77,10 @@ func TestSidebarSessionsRowsStayInsideDetailsBox(t *testing.T) {
   if (!list || list.children.length < 10) return T.fail("session list must be populated");
   var sb = doc.getElementById("gchat-sidebar").getBoundingClientRect();
   var det = sessions.getBoundingClientRect();
-  var ctrl = doc.getElementById("gchat-sidebar-controls").getBoundingClientRect();
   var section = doc.querySelector(".gchat-sidebar-controls-section");
   if (!section) return T.fail("status section missing");
   var sec = section.getBoundingClientRect();
   if (det.bottom > sb.bottom + 1) return T.fail("sessions details must stay inside the sidebar");
-  if (ctrl.bottom > det.top + 1) return T.fail("controls panel must sit above the sessions box");
   if (sec.top + 1 < det.bottom) return T.fail("status section must start after the sessions box");
   var content = sessions.querySelector(".gchat-sidebar-sessions-content");
   if (content.getBoundingClientRect().bottom > det.bottom + 1) {

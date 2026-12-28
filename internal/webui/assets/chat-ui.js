@@ -726,87 +726,24 @@
     var bar = doc().getElementById("gchat-topbar");
     if (!bar) return;
     clearNode(bar);
-    var g1 = el("div", "gchat-sidebar-controls");
-    var sb = doc().getElementById("gchat-sidebar");
-    if (sb) {
-      var controls = el("section", "gchat-sidebar-controls-panel");
-      controls.setAttribute("aria-label", "Chat configuration and status");
-      controls.setAttribute("id", "gchat-sidebar-controls");
-      // Controls sit at the top of the sidebar (right under the header):
-      // model/thinking/persona controls must not float over the session list.
-      var sessionsEl = doc().getElementById("gchat-sidebar-sessions");
-      if (sessionsEl) sb.insertBefore(controls, sessionsEl);
-      else sb.appendChild(controls);
-      g1 = controls;
-    }
 
     var sbBtn = iconBtn("menu", "gchat-icon-btn", "Toggle sidebar");
     sbBtn.setAttribute("id", "gchat-sidebar-toggle");
     sbBtn.addEventListener("click", function () { toggleSidebar(); });
     bar.appendChild(sbBtn);
 
-    // Model summary button: the TUI status-bar model line as one control —
-    // "(provider) model • level • [quota]" plus the usage line underneath.
-    // Clicking it opens the model picker (search + model list + effort).
-    var summary = btn("", "gchat-model-summary", "Model, effort and usage — open model picker");
-    summary.setAttribute("id", "gchat-model-summary");
-    summary.addEventListener("click", function () {
-      if (G.modal && G.modal.openModelPicker) G.modal.openModelPicker(getCtx());
-    });
-    var line1 = el("span", "gchat-model-line");
-    line1.setAttribute("id", "gchat-model-line");
-    var mProv = el("span", "gchat-model-provider");
-    mProv.setAttribute("id", "gchat-model-line-provider");
-    var mName = el("span", "gchat-model-name");
-    mName.setAttribute("id", "gchat-model-line-name");
-    var mLevel = el("span", "gchat-model-level");
-    mLevel.setAttribute("id", "gchat-model-line-level");
-    var mQuota = el("span", "gchat-model-quota-inline");
-    mQuota.setAttribute("id", "gchat-model-line-quota");
-    line1.appendChild(mProv);
-    line1.appendChild(mName);
-    line1.appendChild(mLevel);
-    line1.appendChild(mQuota);
-    summary.appendChild(line1);
-    var usageLine = el("span", "gchat-usage-line");
-    usageLine.setAttribute("id", "gchat-usage-line");
-    summary.appendChild(usageLine);
-    g1.appendChild(summary);
-
-    // Persona + autonomy mirror the TUI modeline ("coder │ YOLO"): one row,
-    // the persona select offering the mode-registry majors, the autonomy
-    // select the raw levels. No visible label — the values are the label.
-    var modeRow = el("div", "gchat-persona-row");
-    var personaSel = el("select", "gchat-select gchat-persona-select");
-    personaSel.setAttribute("id", "gchat-mode-select");
-    personaSel.setAttribute("aria-label", "Persona");
-    personaSel.setAttribute("title", "Persona");
-    personaSel.addEventListener("change", function () {
-      if (effectiveReadOnly(getState())) return;
-      if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("mode.set", { mode: personaSel.value });
-    });
-    modeRow.appendChild(personaSel);
-
-    var personaSep = el("span", "gchat-persona-sep", "│");
-    personaSep.setAttribute("aria-hidden", "true");
-    modeRow.appendChild(personaSep);
-
-    var autoSel = el("select", "gchat-select gchat-autonomy-select");
-    autoSel.setAttribute("id", "gchat-autonomy-select");
-    autoSel.setAttribute("aria-label", "Autonomy");
-    autoSel.setAttribute("title", "Autonomy");
-    autoSel.addEventListener("change", function () {
-      if (effectiveReadOnly(getState())) return;
-      if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("mode.set", { autonomy: autoSel.value });
-    });
-    modeRow.appendChild(autoSel);
-    g1.appendChild(modeRow);
-
-    var steerSlot = el("div", "gchat-steer-slot");
-    steerSlot.setAttribute("id", "gchat-steer-target-slot");
-    g1.appendChild(steerSlot);
-
-    if (!sb) bar.appendChild(g1);
+    // Brand wordmark lives in the MAIN panel topbar (not the sidebar): it
+    // stays visible whichever sidebar state the user prefers (issue 9).
+    var titleWrap = el("span", "gchat-topbar-title");
+    titleWrap.setAttribute("id", "gchat-topbar-title");
+    var logo = el("img", "gchat-topbar-logo");
+    logo.setAttribute("src", "/assets/goa-icon.png" + assetVQuery());
+    logo.setAttribute("alt", "");
+    logo.setAttribute("aria-hidden", "true");
+    logo.setAttribute("draggable", "false");
+    titleWrap.appendChild(logo);
+    titleWrap.appendChild(doc().createTextNode("goa"));
+    bar.appendChild(titleWrap);
 
     var g2 = el("div", "gchat-sidebar-controls-section");
     var statusPill = el("span", "gchat-pill");
@@ -885,16 +822,105 @@
     });
     g2.appendChild(diagBtn);
 
+    // Config/status tools live in the sidebar (sessions-only panel); when the
+    // sidebar shell is absent they fall back to the topbar.
+    var sb = doc().getElementById("gchat-sidebar");
     if (sb) sb.appendChild(g2);
     else bar.appendChild(g2);
     topbarRefs = {
-      summaryLine: line1, summaryProvider: mProv, summaryName: mName,
-      summaryLevel: mLevel, summaryQuota: mQuota, usageLine: usageLine,
-      mode: personaSel, autonomy: autoSel,
-      steer: null, steerSlot: steerSlot, statusPill: statusPill, pluginSegments: pluginSegments, ctxProg: ctxProg, ctxText: ctxText,
+      summaryLine: null, summaryProvider: null, summaryName: null,
+      summaryLevel: null, summaryQuota: null, usageLine: null,
+      mode: null, autonomy: null,
+      steer: null, steerSlot: null, statusPill: statusPill, pluginSegments: pluginSegments, ctxProg: ctxProg, ctxText: ctxText,
       roBadge: roBadge, theme: themeSel, showReasoning: reasonChk, disclosures: disclosureBtn,
       tools: toolsBtn, toolsCount: toolsCount
     };
+  }
+
+  // buildStatusBar mounts the single chat status line at the top of the
+  // composer region: the TUI modeline as one row — model summary (opens the
+  // model picker), persona │ autonomy selects, steering target. Previously
+  // this block lived at the bottom of the sidebar; it belongs to the chat
+  // view so it stays visible with the sidebar closed (issues 3+9).
+  function buildStatusBar(region) {
+    var statusBar = el("div", "gchat-status-bar");
+    statusBar.setAttribute("id", "gchat-status-bar");
+    statusBar.setAttribute("role", "status");
+    statusBar.setAttribute("aria-label", "Chat status: model, persona, autonomy and usage");
+
+    // Model summary button: the TUI status-bar model line as one control —
+    // "(provider) model • level • [quota]" plus the usage line underneath.
+    // Clicking it opens the model picker (search + model list + effort).
+    var summary = btn("", "gchat-model-summary", "Model, effort and usage — open model picker");
+    summary.setAttribute("id", "gchat-model-summary");
+    summary.addEventListener("click", function () {
+      if (G.modal && G.modal.openModelPicker) G.modal.openModelPicker(getCtx());
+    });
+    var line1 = el("span", "gchat-model-line");
+    line1.setAttribute("id", "gchat-model-line");
+    var mProv = el("span", "gchat-model-provider");
+    mProv.setAttribute("id", "gchat-model-line-provider");
+    var mName = el("span", "gchat-model-name");
+    mName.setAttribute("id", "gchat-model-line-name");
+    var mLevel = el("span", "gchat-model-level");
+    mLevel.setAttribute("id", "gchat-model-line-level");
+    var mQuota = el("span", "gchat-model-quota-inline");
+    mQuota.setAttribute("id", "gchat-model-line-quota");
+    line1.appendChild(mProv);
+    line1.appendChild(mName);
+    line1.appendChild(mLevel);
+    line1.appendChild(mQuota);
+    summary.appendChild(line1);
+    var usageLine = el("span", "gchat-usage-line");
+    usageLine.setAttribute("id", "gchat-usage-line");
+    summary.appendChild(usageLine);
+    statusBar.appendChild(summary);
+
+    // Persona + autonomy mirror the TUI modeline ("coder │ YOLO"): one row,
+    // the persona select offering the mode-registry majors, the autonomy
+    // select the raw levels. No visible label — the values are the label.
+    var modeRow = el("div", "gchat-persona-row");
+    var personaSel = el("select", "gchat-select gchat-persona-select");
+    personaSel.setAttribute("id", "gchat-mode-select");
+    personaSel.setAttribute("aria-label", "Persona");
+    personaSel.setAttribute("title", "Persona");
+    personaSel.addEventListener("change", function () {
+      if (effectiveReadOnly(getState())) return;
+      if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("mode.set", { mode: personaSel.value });
+    });
+    modeRow.appendChild(personaSel);
+
+    var personaSep = el("span", "gchat-persona-sep", "│");
+    personaSep.setAttribute("aria-hidden", "true");
+    modeRow.appendChild(personaSep);
+
+    var autoSel = el("select", "gchat-select gchat-autonomy-select");
+    autoSel.setAttribute("id", "gchat-autonomy-select");
+    autoSel.setAttribute("aria-label", "Autonomy");
+    autoSel.setAttribute("title", "Autonomy");
+    autoSel.addEventListener("change", function () {
+      if (effectiveReadOnly(getState())) return;
+      if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("mode.set", { autonomy: autoSel.value });
+    });
+    modeRow.appendChild(autoSel);
+    statusBar.appendChild(modeRow);
+
+    var steerSlot = el("div", "gchat-steer-slot");
+    steerSlot.setAttribute("id", "gchat-steer-target-slot");
+    statusBar.appendChild(steerSlot);
+
+    region.appendChild(statusBar);
+    if (!topbarRefs) topbarRefs = {};
+    topbarRefs.summaryLine = line1;
+    topbarRefs.summaryProvider = mProv;
+    topbarRefs.summaryName = mName;
+    topbarRefs.summaryLevel = mLevel;
+    topbarRefs.summaryQuota = mQuota;
+    topbarRefs.usageLine = usageLine;
+    topbarRefs.mode = personaSel;
+    topbarRefs.autonomy = autoSel;
+    topbarRefs.steer = null;
+    topbarRefs.steerSlot = steerSlot;
   }
 
   // buildSteerSelect creates the multi-target steering <select>.
@@ -1114,18 +1140,22 @@
       majors = [{ major: "coder", name: "Coder" }];
       majorVals = ["coder"];
     }
-    setSelectOptions(topbarRefs.mode, majorVals, curMajor || majorVals[0], function (v, idx) {
-      var m = majors[idx];
-      return m && m.name ? m.name : v;
-    });
-    setDisabledCtrl(topbarRefs.mode, ro, ro ? reason : undefined);
+    if (topbarRefs.mode) {
+      setSelectOptions(topbarRefs.mode, majorVals, curMajor || majorVals[0], function (v, idx) {
+        var m = majors[idx];
+        return m && m.name ? m.name : v;
+      });
+      setDisabledCtrl(topbarRefs.mode, ro, ro ? reason : undefined);
+    }
 
     // Autonomy select: the raw TUI levels (yolo/solo/confirm/review).
     var autonomyLevels = ["yolo", "solo", "confirm", "review"];
     var curAut = st.autonomyLevel || "";
     if (curAut && autonomyLevels.indexOf(curAut) < 0) autonomyLevels.unshift(curAut);
-    setSelectOptions(topbarRefs.autonomy, autonomyLevels, curAut || autonomyLevels[0]);
-    setDisabledCtrl(topbarRefs.autonomy, ro, ro ? reason : undefined);
+    if (topbarRefs.autonomy) {
+      setSelectOptions(topbarRefs.autonomy, autonomyLevels, curAut || autonomyLevels[0]);
+      setDisabledCtrl(topbarRefs.autonomy, ro, ro ? reason : undefined);
+    }
 
     renderPluginSegments(st.pluginSegments);
     var targets = Array.isArray(st.steerTargets) && st.steerTargets.length ?
@@ -1280,17 +1310,9 @@
     var sb = doc().getElementById("gchat-sidebar");
     if (!sb) return;
     clearNode(sb);
-    var head = el("div", "gchat-sidebar-header");
-    var titleWrap = el("span", "gchat-sidebar-title");
-    titleWrap.setAttribute("id", "gchat-sidebar-title");
-    var logo = el("img", "gchat-sidebar-logo");
-    logo.setAttribute("src", "/assets/goa-icon.png" + assetVQuery());
-    logo.setAttribute("alt", "");
-    logo.setAttribute("aria-hidden", "true");
-    logo.setAttribute("draggable", "false");
-    titleWrap.appendChild(logo);
-    titleWrap.appendChild(doc().createTextNode("goa"));
-    head.appendChild(titleWrap);
+    // The brand wordmark moved to the main-panel topbar (always visible);
+    // the sidebar header keeps only the session actions.
+    var head = el("div", "gchat-sidebar-header gchat-sidebar-header-actions");
     var newB = iconBtn("plus", "gchat-icon-btn gchat-icon-btn-accent", "New session");
     newB.setAttribute("id", "gchat-new-session-btn");
     newB.addEventListener("click", function () { requestNewSession(); });
@@ -1846,6 +1868,11 @@
     if (!region) return;
     clearNode(region);
 
+    // Single chat status line first (model/persona/autonomy/usage), then the
+    // inline banner for composer_prompt (created/managed by chat-modal.js
+    // above the wrapper) and the composer itself.
+    buildStatusBar(region);
+
     // Inline banner for composer_prompt is created/managed by chat-modal.js above wrapper.
     var wrap = el("div", "gchat-composer gchat-composer-wrap");
     region.appendChild(wrap);
@@ -1962,8 +1989,8 @@
     right.appendChild(stopB);
 
     toolbar.appendChild(right);
-    // Persona/autonomy live in the sidebar status block (TUI modeline parity);
-    // the composer toolbar carries only send/stop.
+    // Persona/autonomy/usage live in the chat status bar above the composer
+    // (TUI modeline parity); the composer toolbar carries only send/stop.
     wrap.appendChild(toolbar);
 
     // Jump latest button is in shell (#gchat-jump-latest); bind click.

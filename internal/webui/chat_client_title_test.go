@@ -11,8 +11,9 @@ import (
 )
 
 // TestChatShellTitlesGoaWithIcon pins the shell title ("goa" + gopher icon
-// favicon) and the sidebar header wordmark: the top of the chat is the product
-// name, lowercase, with the mascot.
+// favicon) and the main-panel topbar wordmark: the top of the chat is the
+// product name, lowercase, with the mascot (issue 9 — always visible, never
+// inside the collapsible sidebar).
 func TestChatShellTitlesGoaWithIcon(t *testing.T) {
 	t.Parallel()
 	shell := chatHTMLTemplateText
@@ -29,12 +30,12 @@ func TestChatShellTitlesGoaWithIcon(t *testing.T) {
 	}
 	js := string(ui)
 	for _, needle := range []string{
-		`"gchat-sidebar-title"`,
-		`"gchat-sidebar-logo"`,
+		`"gchat-topbar-title"`,
+		`"gchat-topbar-logo"`,
 		`"/assets/goa-icon.png"`,
 	} {
 		if !strings.Contains(js, needle) {
-			t.Errorf("chat-ui.js sidebar header missing %q", needle)
+			t.Errorf("chat-ui.js topbar wordmark missing %q", needle)
 		}
 	}
 }
@@ -65,18 +66,23 @@ func TestGoaIconAssetServed(t *testing.T) {
 	}
 }
 
-// TestSidebarHeaderShowsLowercaseGoa drives the real scripts: the sidebar
-// header wordmark is "goa" (lowercase) with the gopher logo img in front.
-func TestSidebarHeaderShowsLowercaseGoa(t *testing.T) {
+// TestTopbarShowsLowercaseGoa drives the real scripts: the main-panel topbar
+// carries the "goa" wordmark (lowercase) with the gopher logo img in front,
+// and the sidebar no longer duplicates the brand.
+func TestTopbarShowsLowercaseGoa(t *testing.T) {
 	t.Parallel()
 	h := newChatHarness(t)
 	h.bootDriver()
 	chatExpectModalJS(t, h, `
   var T = window.__t, doc = window.document;
-  var title = doc.getElementById("gchat-sidebar-title");
-  if (!title) return T.fail("sidebar title missing");
-  if (title.textContent !== "goa") return T.fail("sidebar wordmark must be lowercase goa, got " + JSON.stringify(title.textContent));
-  var logo = title.querySelector("img.gchat-sidebar-logo");
+  var title = doc.getElementById("gchat-topbar-title");
+  if (!title) return T.fail("topbar title missing");
+  var bar = doc.getElementById("gchat-topbar");
+  if (!bar || !bar.contains(title)) return T.fail("wordmark must live in the main topbar");
+  var sb = doc.getElementById("gchat-sidebar");
+  if (sb && sb.contains(title)) return T.fail("wordmark must not live in the sidebar");
+  if (title.textContent !== "goa") return T.fail("topbar wordmark must be lowercase goa, got " + JSON.stringify(title.textContent));
+  var logo = title.querySelector("img.gchat-topbar-logo");
   if (!logo) return T.fail("gopher logo img missing");
   if (logo.getAttribute("src").indexOf("/assets/goa-icon.png") !== 0) return T.fail("logo must point at /assets/goa-icon.png, got " + logo.getAttribute("src"));
   if (logo.getAttribute("aria-hidden") !== "true") return T.fail("logo must be aria-hidden decorative");
