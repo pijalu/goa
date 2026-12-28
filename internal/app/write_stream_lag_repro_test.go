@@ -133,7 +133,17 @@ func TestExceedsPerDeltaGrowth(t *testing.T) {
 // An O(n^2) regression slows EVERY delta in the tail bucket, so its median
 // still grows with args size and is caught here. Uniformly-slow regressions are
 // caught by the absolute per-content-byte backstop below.
+//
+// minGrowthTailMedian is an absolute floor the tail median must clear before the
+// growth ratio is consulted. On the flat path the head bucket median sits at
+// 0.3–0.8 µs, where scheduler noise alone swings the head/tail ratio past 4x
+// (observed: head 292 ns vs tail 1.25 µs = 4.3x on an unchanged O(1) path).
+// A genuine O(n^2) regression puts the tail median in the millisecond range
+// (2.3 ms measured on the original bug), three orders of magnitude above this
+// floor, so the gate keeps full detection power while ignoring sub-µs noise.
 const maxPerDeltaGrowth = 4.0
+
+const minGrowthTailMedian = 5 * time.Microsecond
 
 // maxEngineNsPerContentByte is an absolute backstop on total engine-loop work
 // per content byte, sized to fail on the original bug even under -race (which
@@ -174,10 +184,12 @@ func medianDuration(samples []time.Duration) time.Duration {
 }
 
 // exceedsPerDeltaGrowth reports whether tail median per-delta latency exceeds
-// maxGrowth times head median per-delta latency (head median 0 never exceeds).
+// maxGrowth times head median per-delta latency AND clears minGrowthTailMedian
+// (head median 0 never exceeds; a sub-floor tail median is scheduler noise on
+// the flat path, not algorithmic growth).
 func exceedsPerDeltaGrowth(head, tail []time.Duration, maxGrowth float64) (medHead, medTail time.Duration, exceeded bool) {
 	medHead, medTail = medianDuration(head), medianDuration(tail)
-	exceeded = medHead > 0 && float64(medTail) > maxGrowth*float64(medHead)
+	exceeded = medHead > 0 && medTail >= minGrowthTailMedian && float64(medTail) > maxGrowth*float64(medHead)
 	return medHead, medTail, exceeded
 }
 
