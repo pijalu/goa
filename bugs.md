@@ -48,3 +48,8 @@ per item with a short title, the observed behavior, and the expected behavior.
 
 - Observed: The tool-call title is generic or sparse, omitting target filenames for edit/write calls and search parameters; long or multiline details are not summarized usefully.
 - Expected: Titles include concise identifying details (such as edit/write filename or search parameters), truncating long or multiline content with an ellipsis.
+
+## WebUI action buttons rely on text labels
+
+- Observed: Action buttons such as Send use visible text labels, taking space in the composer and other controls.
+- Expected: Replace text labels with icon buttons, with hover tooltips and accessible names that preserve discoverability.
