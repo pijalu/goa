@@ -417,8 +417,19 @@ samp {
 }
 
 .gchat-sidebar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-weight: 600;
   font-size: 14px;
+}
+
+.gchat-sidebar-logo {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .gchat-sidebar-search {

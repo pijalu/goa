@@ -1251,12 +1251,30 @@
   // Sidebar: sessions + branches + preview drawer.
   // ---------------------------------------------------------------------------
 
+  // assetVQuery returns the "?v=<asset hash>" cache-buster from the shell's
+  // data-asset-v attribute (empty when absent, e.g. under the DOM test stub).
+  function assetVQuery() {
+    try {
+      var v = doc().body && doc().body.dataset ? doc().body.dataset.assetV : "";
+      return v ? "?v=" + encodeURIComponent(String(v)) : "";
+    } catch (e) { return ""; }
+  }
+
   function buildSidebar() {
     var sb = doc().getElementById("gchat-sidebar");
     if (!sb) return;
     clearNode(sb);
     var head = el("div", "gchat-sidebar-header");
-    head.appendChild(el("span", "gchat-sidebar-title", "Goa Chat"));
+    var titleWrap = el("span", "gchat-sidebar-title");
+    titleWrap.setAttribute("id", "gchat-sidebar-title");
+    var logo = el("img", "gchat-sidebar-logo");
+    logo.setAttribute("src", "/assets/goa-icon.png" + assetVQuery());
+    logo.setAttribute("alt", "");
+    logo.setAttribute("aria-hidden", "true");
+    logo.setAttribute("draggable", "false");
+    titleWrap.appendChild(logo);
+    titleWrap.appendChild(doc().createTextNode("goa"));
+    head.appendChild(titleWrap);
     var newB = btn("+ New", "gchat-btn gchat-btn-primary", "New session");
     newB.setAttribute("id", "gchat-new-session-btn");
     newB.addEventListener("click", function () { requestNewSession(); });

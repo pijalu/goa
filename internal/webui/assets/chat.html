@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Goa Chat</title>
+  <title>goa</title>
+  <link rel="icon" type="image/png" href="/assets/goa-icon.png?v={{.ChatAssetV}}">
   <link rel="stylesheet" href="/assets/chat.css?v={{.ChatAssetV}}">
   <style nonce="{{.Nonce}}" id="gchat-theme">{{.ThemeCSS}}</style>
   <script nonce="{{.Nonce}}">(function(){try{var d=document.documentElement,L=localStorage,t=L.getItem("goa.chat.theme");if(t!=="dark"&&t!=="light"&&t!=="system"){if(t!==null)L.setItem("goa.chat.theme","system");t="system";}d.dataset.themePref=t;d.dataset.theme=t==="system"?(window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):t;}catch(e){}})();</script>

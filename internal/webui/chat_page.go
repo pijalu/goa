@@ -21,10 +21,10 @@ import (
 //go:embed assets/chat.html
 var chatHTMLTemplateText string
 
-//go:embed assets/chat.css assets/chat-md.js assets/chat-modal.js assets/chat-ui.js assets/chat.js
+//go:embed assets/chat.css assets/chat-md.js assets/chat-modal.js assets/chat-ui.js assets/chat.js assets/goa-icon.png
 var chatStaticAssets embed.FS
 
-// chatStaticAssetNames is the closed 5-file allowlist served as chat static
+// chatStaticAssetNames is the closed 6-file allowlist served as chat static
 // assets. chat.html is deliberately absent: only ChatHTMLPage.Render serves it.
 var chatStaticAssetNames = []string{
 	"chat.css",
@@ -32,6 +32,7 @@ var chatStaticAssetNames = []string{
 	"chat-modal.js",
 	"chat-ui.js",
 	"chat.js",
+	"goa-icon.png",
 }
 
 var chatStaticAllowlist = func() map[string]bool {
@@ -128,6 +129,8 @@ func chatAssetContentType(name string) string {
 		return "text/css; charset=utf-8"
 	case strings.HasSuffix(name, ".js"):
 		return "text/javascript; charset=utf-8"
+	case strings.HasSuffix(name, ".png"):
+		return "image/png"
 	default:
 		return "application/octet-stream"
 	}

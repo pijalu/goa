@@ -19,11 +19,11 @@ func newBlocksMirrorServer(t *testing.T, cols, rows int, defaultPlane Plane) (*S
 	vt := NewVirtualTerminal(cols, rows)
 	vt.Start(func(string) {}, func() {})
 	srv := NewServer(vt, cols, rows, ServerOptions{
-		SessionID:  func() string { return "sess-1" },
-		Plane:      defaultPlane,
-		DefaultUI:  defaultPlane.String(),
-		Logger:     discardLogger(),
-		ChatHub:    NewHub(8),
+		SessionID: func() string { return "sess-1" },
+		Plane:     defaultPlane,
+		DefaultUI: defaultPlane.String(),
+		Logger:    discardLogger(),
+		ChatHub:   NewHub(8),
 	})
 	t.Cleanup(func() { _ = srv.Close() })
 	return srv, vt

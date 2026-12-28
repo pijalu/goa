@@ -836,6 +836,9 @@ func assertChatAssetServed(t *testing.T, page *ChatHTMLPage, name string) {
 	if strings.HasSuffix(name, ".css") {
 		wantCT = "text/css; charset=utf-8"
 	}
+	if strings.HasSuffix(name, ".png") {
+		wantCT = "image/png"
+	}
 	if ctype != wantCT {
 		t.Errorf("Asset(%q) ctype = %q, want %q", name, ctype, wantCT)
 	}
