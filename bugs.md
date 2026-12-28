@@ -43,3 +43,8 @@ per item with a short title, the observed behavior, and the expected behavior.
 
 - Observed: Disclosure cards and tool-call sections must be collapsed or expanded individually.
 - Expected: A WebUI control collapses or uncollapses all applicable cards and disclosures together.
+
+## Tool-call title details are insufficient
+
+- Observed: The tool-call title is generic or sparse, omitting target filenames for edit/write calls and search parameters; long or multiline details are not summarized usefully.
+- Expected: Titles include concise identifying details (such as edit/write filename or search parameters), truncating long or multiline content with an ellipsis.
