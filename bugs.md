@@ -28,3 +28,23 @@ Describe the bug or feature request under `# To fix` below. Keep one section
 per item with a short title, the observed behavior, and the expected behavior.
 
 # To fix
+
+## WebUI sidebar controls overlap the session list
+
+- Observed: The sidebar controls panel (model, thinking, autonomy) renders on top of the session list content — the sessions `<details>` is flex-shrunk below its content height while its inner scroll container keeps a larger fixed `max-height`, so session rows overflow visibly under/behind the selects and clicks on lower rows land on the controls instead.
+- Expected: Every sidebar control is a normal element of the sidebar flow; the session list clips and scrolls within its own box and never overlaps or is overlapped by other sidebar sections.
+
+## WebUI composer still shows the steering "When busy" dropdown
+
+- Observed: The composer toolbar renders a select whose visible value reads "Steer (default)" (aria-label "When busy"), which reads as a leftover steering control.
+- Expected: No steering-labelled dropdown in the composer toolbar.
+
+## WebUI persona control is not identifiable
+
+- Observed: The persona (mode) select in the composer toolbar shows only the raw mode value ("normal") with no visible label, so the requested Persona control is not present as far as the user can tell.
+- Expected: A visible, identifiable Persona select in the composer toolbar.
+
+## WebUI quota status renders raw ANSI escapes
+
+- Observed: The sidebar plugin status area prints quota segments verbatim, e.g. `[ [38;2;63;185;80m11% [0m]`, showing SGR RGB escape sequences instead of colored text.
+- Expected: Quota segments render as readable colored text (SGR RGB parsed into styled spans), matching the model-details dialog.
