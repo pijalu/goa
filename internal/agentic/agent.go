@@ -219,6 +219,18 @@ type Agent struct {
 	// turn in prepareTurn.
 	lastStopReason provider.StopReason
 
+	// markupIns inspects raw model output for tool-call markup (the
+	// ToolCallMarkupInspector seam — agent_toolmarkup.go). Wired in NewAgent;
+	// the accessor substitutes the package default when nil so struct
+	// literals in tests keep working. This is the ONLY tool-call-recovery
+	// dependency the agent holds: every wire-dialect detail lives behind it.
+	markupIns ToolCallMarkupInspector
+
+	// droppedCallSeq generates unique ids for synthetic dropped-call tool
+	// results (rejectDroppedTextToolCalls). Agent-scoped so ids never repeat
+	// within or across turns of one conversation.
+	droppedCallSeq int
+
 	// steeringSource, when set, is polled between stream rounds (after a round's
 	// tool results are appended, before the next runStreamRound) so mid-turn
 	// steering is woven into the CURRENT turn instead of delivered as a late,

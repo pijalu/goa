@@ -58,6 +58,15 @@ func (a *Agent) completeStreamTurn(ctx context.Context) bool {
 			a.stopBatchAfterThis = false
 			a.toolCollapseNextRound = true
 		}
+		// A round the provider cut at the OUTPUT token limit must leave the
+		// model a compact-continuation steer even when its (healed) calls
+		// executed: the results go back alone otherwise, and the model —
+		// having burned its budget on reasoning — starts the next round by
+		// re-deriving the same 24k tokens and re-emitting the same call
+		// (export goa-export-20261228-193551: nine identical retries).
+		if hadRealExecution && a.lastStopReason == provider.StopReasonMaxTokens {
+			a.InjectEphemeralSystemMessage(prematureStopMaxTokens.steerNote())
+		}
 		turnContinues := hadRealExecution
 		if !turnContinues {
 			a.emitEvent(OutputEvent{Type: EventEnd})

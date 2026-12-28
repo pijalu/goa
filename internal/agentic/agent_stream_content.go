@@ -3,7 +3,6 @@
 package agentic
 
 import (
-	"strings"
 	"time"
 
 	"github.com/pijalu/goa/internal/agentic/provider"
@@ -20,9 +19,9 @@ func (a *Agent) handleTextDelta(event provider.AssistantMessageEvent) {
 
 	// Display path: stream live until a tool-call markup signal appears; from
 	// then on, buffer and emit only markup-free text so multi-delta tool-call
-	// markup (DSML on tool_choice:"none" collapse rounds, or healed XML) is
+	// markup (native text dialects on collapsed rounds, or healed XML) is
 	// never rendered raw. The raw contentBuf is untouched for healing/finalize.
-	if !a.contentMarkupSeen && hasToolSignal(event.Delta) {
+	if !a.contentMarkupSeen && a.markup().RecoverableSignal(event.Delta, true) {
 		a.contentMarkupSeen = true
 	}
 	if !a.contentMarkupSeen {
@@ -30,8 +29,8 @@ func (a *Agent) handleTextDelta(event provider.AssistantMessageEvent) {
 		return
 	}
 	a.contentDisplayBuf.WriteString(event.Delta)
-	clean := stripToolMarkup(a.contentDisplayBuf.String(), true)
-	if clean != "" && !containsToolXMLTag(clean) {
+	clean := a.markup().Strip(a.contentDisplayBuf.String(), true)
+	if clean != "" && !a.markup().ContainsRawTag(clean) {
 		a.emitEvent(OutputEvent{Type: EventContent, State: StateContent, Role: Assistant, Text: clean, IsDelta: true})
 		a.contentDisplayBuf.Reset()
 	}
@@ -83,13 +82,13 @@ func (a *Agent) handleThinkingDelta(event provider.AssistantMessageEvent) {
 		a.armThinkingStallTimers(now, warnAfter, stopAfter)
 	}
 
-	// Strip tool-call XML from the visible thinking stream. Local
-	// models sometimes emit <tool_call> or <function=> markup inside
-	// reasoning_content; without this, raw XML is rendered in the thinking
-	// block. The raw thinking buffer is still accumulated for auto-heal.
+	// Strip tool-call markup from the visible thinking stream. Models
+	// sometimes emit tool-call markup inside reasoning_content; without
+	// this, raw markup is rendered in the thinking block. The raw thinking
+	// buffer is still accumulated for auto-heal.
 	a.thinkingDisplayBuf.WriteString(event.Delta)
-	clean := stripToolMarkup(a.thinkingDisplayBuf.String(), true)
-	if clean != "" && !containsToolXMLTag(clean) {
+	clean := a.markup().Strip(a.thinkingDisplayBuf.String(), true)
+	if clean != "" && !a.markup().ContainsRawTag(clean) {
 		a.emitEvent(OutputEvent{Type: EventContent, State: StateThinking, Role: Assistant, Text: clean, IsDelta: true})
 		a.thinkingDisplayBuf.Reset()
 	}
@@ -200,25 +199,6 @@ func (a *Agent) indexStreamingToolCall(contentIndex int, ptc *partialToolCall) {
 		a.streamingToolCallsByIndex = make(map[int]*partialToolCall)
 	}
 	a.streamingToolCallsByIndex[contentIndex] = ptc
-}
-
-// containsToolXMLTag reports whether text still contains any raw tool-call XML
-// tag (open or close). It is used while streaming thinking text so that
-// multi-line tool-call markup that spans multiple deltas is suppressed until
-// the whole block is closed and stripped.
-func containsToolXMLTag(text string) bool {
-	text = normalizeDSMLMarkup(text)
-	for _, tag := range []string{
-		"<tool_call>", "</tool_call>",
-		"<function=", "</function>",
-		"<parameter=", "</parameter>",
-		"<｜｜DSML｜｜", // any DSML delimiter (open or close) suppresses display
-	} {
-		if strings.Contains(text, tag) {
-			return true
-		}
-	}
-	return false
 }
 
 // armThinkingStallTimers records a thinking delta as forward progress and

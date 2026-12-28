@@ -76,6 +76,15 @@ var (
 	// whitespace spelling, open or close, so detection can never be stricter
 	// than the parser.
 	dsmlSignalRE = regexp.MustCompile(`</?｜｜DSML｜｜\s*(invoke|tool_calls)`)
+
+	// Fragment recognizers for the orphan-fragment check (toolCallMarkup.
+	// OrphanFragments): wrapper/parameter remnants and bare delimiters that
+	// carry no call identity. The bare delimiter runs LAST in every removal
+	// sequence so it only consumes leftovers whose keyword a previous
+	// pattern already removed.
+	dsmlToolCallsTagRE  = regexp.MustCompile(`</?｜｜DSML｜｜\s*tool_calls>`)
+	dsmlEmptyTagRE      = regexp.MustCompile(`</?｜｜DSML｜｜>`)
+	dsmlBareDelimiterRE = regexp.MustCompile(`</?｜｜DSML｜｜\s*`)
 )
 
 func init() {
