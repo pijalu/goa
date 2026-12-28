@@ -8,6 +8,21 @@ import (
 	"time"
 )
 
+func TestProjectorPluginSegmentsChanged(t *testing.T) {
+	p := NewProjector(newFakeClock())
+	p.Emit([]Op{opPayload(t, OpPluginSegmentsChanged, map[string]any{"segments": []PluginSegmentView{
+		{ID: "quota", Text: "[5h:42%]", Priority: 10},
+	}})})
+	got := p.Snapshot().PluginSegments
+	if len(got) != 1 || got[0].ID != "quota" || got[0].Text != "[5h:42%]" {
+		t.Fatalf("plugin segments snapshot = %+v", got)
+	}
+	p.Emit([]Op{opPayload(t, OpPluginSegmentsChanged, map[string]any{"segments": []PluginSegmentView{}})})
+	if got := p.Snapshot().PluginSegments; got == nil || len(got) != 0 {
+		t.Fatalf("empty plugin segments = %#v, want non-nil empty", got)
+	}
+}
+
 func TestProjectorMessageUpsertAndAppendOps(t *testing.T) {
 	t.Run("upsert-order-hints", checkMessageUpsertOrdering)
 	t.Run("append-utf16", checkMessageAppendUTF16)

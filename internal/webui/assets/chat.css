@@ -433,6 +433,16 @@ samp {
   line-height: 1.5;
 }
 
+.gchat-plugin-segments:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--gchat-fg-muted, var(--gchat-fg));
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .gchat-pill[data-readonly="true"],
 .gchat-badge-readonly {
   border-color: var(--gchat-warning);

@@ -74,6 +74,21 @@ func TestGoalIndicatorMarkersTooltipAndDetails(t *testing.T) {
   `)
 }
 
+func TestPluginSegmentsRenderInWebUIStatusArea(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	h.bootDriver()
+	chatExpectModalJS(t, h, `
+ var T = window.__t, doc = window.document;
+ T.batch("plugin_segments.changed", { segments: [{ id: "quota", text: "[5h:42%]", priority: 10 }] });
+ var area = doc.getElementById("gchat-plugin-segments");
+ if (!area || area.hidden || area.textContent !== "[5h:42%]") return T.fail("quota plugin status missing from WebUI: " + (area && area.textContent));
+ T.batch("plugin_segments.changed", { segments: [] });
+ if (!area.hidden || area.textContent !== "") return T.fail("empty plugin segment update must clear status area");
+ return T.ok();
+ `)
+}
+
 func TestContextUsageShowsPercentInChatWithTokenTooltip(t *testing.T) {
 	t.Parallel()
 	h := newChatHarness(t)

@@ -193,6 +193,7 @@ func (s Snapshot) DeepCopy() Snapshot {
 		c.Theme.Vars = map[string]string{}
 	}
 	c.PluginHotkeys = nonNilSlice(s.PluginHotkeys)
+	c.PluginSegments = cloneSlice(s.PluginSegments)
 	c.RecentModals = cloneSlice(s.RecentModals)
 	return c
 }

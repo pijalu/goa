@@ -24,6 +24,7 @@ import (
 	"github.com/pijalu/goa/internal/agentic/provider/models"
 	"github.com/pijalu/goa/internal/event"
 	"github.com/pijalu/goa/internal/usage"
+	"github.com/pijalu/goa/internal/webui/chat"
 	"github.com/pijalu/goa/skills"
 	"github.com/pijalu/goa/tui"
 )
@@ -503,6 +504,13 @@ func (a *App) pushPluginSegments(engine *tui.TUI) {
 	data := a.subs.footer.Data()
 	data.PluginSegments = segs
 	a.subs.footer.SetData(data)
+	if rtChat := a.subs.chatRT; rtChat != nil && rtChat.proj != nil {
+		views := make([]chat.PluginSegmentView, 0, len(segs))
+		for _, segment := range segs {
+			views = append(views, chat.PluginSegmentView{ID: segment.ID, Text: segment.Text, Priority: segment.Priority})
+		}
+		rtChat.proj.Emit([]chat.Op{{Op: chat.OpPluginSegmentsChanged, Data: mustRawJSON(map[string]any{"segments": views})}})
+	}
 	// Plugin refresh ticks also refresh orchestration row quota segments so
 	// quota changes appear even when no orchestration model event arrives.
 	if a.subs.footer.OrchestrationActive() || (a.subs.agentView != nil && a.subs.agentView.Active()) {

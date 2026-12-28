@@ -782,6 +782,11 @@
     statusPill.setAttribute("id", "gchat-status-pill");
     g2.appendChild(statusPill);
 
+      var pluginSegments = el("span", "gchat-plugin-segments");
+      pluginSegments.setAttribute("id", "gchat-plugin-segments");
+      pluginSegments.setAttribute("aria-label", "Plugin status");
+      g2.appendChild(pluginSegments);
+
     var ctxWrap = el("span", "gchat-context-indicator");
     ctxWrap.setAttribute("id", "gchat-context-indicator");
     ctxWrap.setAttribute("aria-label", "Context usage");
@@ -850,7 +855,7 @@
     else bar.appendChild(g2);
     topbarRefs = {
       model: modelSel, thinking: thinkSel, mode: modeSel, autonomy: autoSel,
-      steer: null, steerSlot: steerSlot, statusPill: statusPill, ctxProg: ctxProg, ctxText: ctxText,
+      steer: null, steerSlot: steerSlot, statusPill: statusPill, pluginSegments: pluginSegments, ctxProg: ctxProg, ctxText: ctxText,
       roBadge: roBadge, theme: themeSel, showReasoning: reasonChk,
       tools: toolsBtn, toolsCount: toolsCount
     };
@@ -872,6 +877,18 @@
   // when there is a single target (no <select> element at all), a <select>
   // when multiple targets exist. The node is rebuilt only when the shape or the
   // option set changes, so an open dropdown survives routine re-renders.
+  function renderPluginSegments(segments) {
+    if (!topbarRefs || !topbarRefs.pluginSegments) return;
+    var list = Array.isArray(segments) ? segments : [];
+    var labels = [];
+    for (var i = 0; i < list.length; i++) {
+      var segment = list[i];
+      if (segment && typeof segment.text === "string" && segment.text.trim()) labels.push(segment.text);
+    }
+    topbarRefs.pluginSegments.textContent = labels.join(" · ");
+    topbarRefs.pluginSegments.hidden = labels.length === 0;
+  }
+
   function renderSteerTarget(targets, ro, reason) {
     if (!topbarRefs || !topbarRefs.steerSlot) return;
     var names = [];
@@ -1032,6 +1049,7 @@
     setSelectOptions(topbarRefs.autonomy, autos, st.autonomy || "manual");
     setDisabledCtrl(topbarRefs.autonomy, ro, ro ? reason : undefined);
 
+    renderPluginSegments(st.pluginSegments);
     var targets = Array.isArray(st.steerTargets) && st.steerTargets.length ?
       st.steerTargets : [{ name: "main", role: "main", status: "main" }];
     renderSteerTarget(targets, ro, reason);

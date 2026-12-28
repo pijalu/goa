@@ -65,6 +65,7 @@ type RotationSeed struct {
 	Sessions        []SessionEntryMeta
 	Branches        []BranchNode
 	PluginHotkeys   []string
+	PluginSegments  []PluginSegmentView
 	Theme           ThemePayload
 }
 
@@ -822,6 +823,7 @@ func (s *Server) buildRotationSeed() RotationSeed {
 		SteerTargets:    st.SteerTargets,
 		Sessions:        st.Sessions,
 		Branches:        st.Branches,
+		PluginSegments:  st.PluginSegments,
 		PluginHotkeys:   st.PluginHotkeys,
 		Theme:           st.Theme,
 	}
@@ -858,6 +860,9 @@ func (s *Server) applyRotationLocked(hintReason, liveSID string, theme ThemePayl
 	p.state.SteerTargets = nonNilSlice(seed.SteerTargets)
 	p.state.Sessions = nonNilSlice(seed.Sessions)
 	p.state.Branches = nonNilSlice(seed.Branches)
+	if seed.PluginSegments != nil {
+		p.state.PluginSegments = cloneSlice(seed.PluginSegments)
+	}
 	if seed.PluginHotkeys != nil {
 		p.state.PluginHotkeys = nonNilSlice(seed.PluginHotkeys)
 	}

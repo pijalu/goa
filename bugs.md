@@ -29,10 +29,6 @@ per item with a short title, the observed behavior, and the expected behavior.
 
 # To fix
 
-## Quota plugin unavailable or not visible in WebUI
-
-- Observed: The quota plugin does not work or is not shown in the WebUI.
-- Expected: The quota plugin is available and functional in the WebUI, with its controls and quota information visible where appropriate.
 
 ## WebUI cannot collapse or expand all cards
 

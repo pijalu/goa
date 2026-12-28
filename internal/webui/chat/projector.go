@@ -66,6 +66,7 @@ func NewProjector(clock Clock) *Projector {
 			Branches:            []BranchNode{},
 			Theme:               ThemePayload{Mode: "dark", ThemeName: "goa-dark", Vars: map[string]string{}},
 			PluginHotkeys:       []string{},
+			PluginSegments:      []PluginSegmentView{},
 		},
 		itemPos:            make(map[string]int),
 		toolByCallID:       make(map[string]string),

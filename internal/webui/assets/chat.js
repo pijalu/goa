@@ -45,7 +45,7 @@
     "model.changed", "mode.changed", "status.changed", "theme.changed",
     "interaction.requested", "interaction.updated", "interaction.resolved",
     "composer.prefill", "composer.restore_steering", "completion.invalidate",
-    "sessions.changed", "tools.changed", "ui.modal", "notice"
+    "sessions.changed", "tools.changed", "ui.modal", "plugin_segments.changed", "notice"
   ];
 
   var CTRL_OP_ALLOWLIST = {
@@ -216,6 +216,7 @@
       optimisticItems: [],
       appliedRestoreTokens: [],
       pluginHotkeys: [],
+    pluginSegments: [],
       steerTargets: defaultSteerTargets(),
       steering: [],
       followups: [],
@@ -294,6 +295,7 @@
     next.gapBuf = new Map(s.gapBuf || []);
     next.outbox = new Map(s.outbox || []);
     next.optimisticItems = Array.isArray(s.optimisticItems) ? s.optimisticItems.slice() : [];
+    next.pluginSegments = Array.isArray(s.pluginSegments) ? s.pluginSegments.slice() : [];
     next.appliedRestoreTokens = Array.isArray(s.appliedRestoreTokens) ? s.appliedRestoreTokens.slice() : [];
     next.pluginHotkeys = Array.isArray(s.pluginHotkeys) ? s.pluginHotkeys.slice() : [];
     next.steerTargets = Array.isArray(s.steerTargets) ? s.steerTargets.slice() : defaultSteerTargets();
@@ -828,6 +830,15 @@
         return true;
       }
 
+      case "plugin_segments.changed": {
+        if (!Array.isArray(d.segments)) return opDataError(draft, name, intents);
+        draft.pluginSegments = d.segments.filter(function (segment) {
+          return segment && typeof segment.id === "string" && segment.id.length > 0 && typeof segment.text === "string";
+        }).slice();
+        intents.push({ type: "plugin_segments_changed" });
+        return true;
+      }
+
       case "interaction.requested": {
         var iv = isPlainObj(d.interaction) ? d.interaction : null;
         if (!iv || typeof iv.request_id !== "string" || !iv.request_id) return opDataError(draft, name, intents);
@@ -1284,6 +1295,7 @@
     next.model = d.model;
     next.availableModels = Array.isArray(d.available_models) ? d.available_models.slice() : [];
     next.thinkingLevels = Array.isArray(d.thinking_levels) ? d.thinking_levels.slice() : [];
+    next.pluginSegments = Array.isArray(d.plugin_segments) ? d.plugin_segments.slice() : [];
     if (typeof d.mode === "string" && d.mode) next.mode = d.mode;
     if (typeof d.autonomy === "string" && d.autonomy) next.autonomy = d.autonomy;
     next.activeGoal = d.active_goal || null;

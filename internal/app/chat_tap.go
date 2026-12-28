@@ -341,6 +341,7 @@ func (t *chatTap) rotationSeedOnLoop() chat.RotationSeed {
 		Sessions:        sessionsForApp(t.app),
 		Branches:        branchNodesForApp(subs),
 		PluginHotkeys:   pluginHotkeysForApp(subs),
+		PluginSegments:  pluginSegmentsForApp(subs),
 		Theme:           theme,
 	}
 }
@@ -399,6 +400,17 @@ func sessionsForApp(app *App) []chat.SessionEntryMeta {
 		return []chat.SessionEntryMeta{}
 	}
 	return app.chatActions.sessionsSnapshot()
+}
+func pluginSegmentsForApp(subs *subsystems) []chat.PluginSegmentView {
+	if subs == nil || subs.footer == nil {
+		return []chat.PluginSegmentView{}
+	}
+	segments := subs.footer.Data().PluginSegments
+	views := make([]chat.PluginSegmentView, 0, len(segments))
+	for _, segment := range segments {
+		views = append(views, chat.PluginSegmentView{ID: segment.ID, Text: segment.Text, Priority: segment.Priority})
+	}
+	return views
 }
 
 func pluginHotkeysForApp(subs *subsystems) []string {

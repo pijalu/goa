@@ -294,29 +294,36 @@ type UIModalData struct {
 	Format  string `json:"format,omitempty"` // markdown | plain | pre (default plain)
 }
 
+type PluginSegmentView struct {
+	ID       string `json:"id"`
+	Text     string `json:"text"`
+	Priority int    `json:"priority"`
+}
+
 type Snapshot struct {
-	SessionID           string             `json:"session_id"`
-	Epoch               string             `json:"epoch"`
-	Seq                 uint64             `json:"seq"`                     // equals Envelope.seq (cutSeq)
-	Items               []ChatItem         `json:"items"`                   // newest historyTailLimit (100) in chronological order
-	OldestCursor        string             `json:"oldest_cursor,omitempty"` // opaque cursor encoding exclusive boundary before items[0] (encodes items[0].ID); "" when no older items exist
-	Status              StatusView         `json:"status"`
-	Model               ModelView          `json:"model"`
-	AvailableModels     []ModelOption      `json:"available_models"`
-	Tools               []ToolOption       `json:"tools"` // authoritative configurable-tool catalogue, non-nil
-	ThinkingLevels      []string           `json:"thinking_levels"`
-	Mode                string             `json:"mode"`     // normal | plan | auto | orchestrator (active Goa mode label)
-	Autonomy            string             `json:"autonomy"` // manual | supervised | autonomous (mapped from session mode flags)
-	ActiveGoal          *GoalCard          `json:"active_goal,omitempty"`
-	Steering            []SteeringItem     `json:"steering"`
-	Followups           []SteeringItem     `json:"followups"`
-	SteerTargets        []AgentInfo        `json:"steer_targets"`        // ["main"] plus active orchestration targets; non-nil
-	PendingInteractions []InteractionView  `json:"pending_interactions"` // non-nil; authoritative broker view mirror
-	Sessions            []SessionEntryMeta `json:"sessions"`             // newest 200 from ListSessions, non-nil
-	Branches            []BranchNode       `json:"branches"`             // flat session-tree nodes (client builds tree by parent_id), non-nil
-	Theme               ThemePayload       `json:"theme"`
-	PluginHotkeys       []string           `json:"plugin_hotkeys"`          // InvokePluginHotkey-accepted key names, non-nil
-	RecentModals        []UIModalData      `json:"recent_modals,omitempty"` // last <= 5 ShowOutputModal payloads for reload continuity
+	SessionID           string              `json:"session_id"`
+	Epoch               string              `json:"epoch"`
+	Seq                 uint64              `json:"seq"`                     // equals Envelope.seq (cutSeq)
+	Items               []ChatItem          `json:"items"`                   // newest historyTailLimit (100) in chronological order
+	OldestCursor        string              `json:"oldest_cursor,omitempty"` // opaque cursor encoding exclusive boundary before items[0] (encodes items[0].ID); "" when no older items exist
+	Status              StatusView          `json:"status"`
+	Model               ModelView           `json:"model"`
+	AvailableModels     []ModelOption       `json:"available_models"`
+	Tools               []ToolOption        `json:"tools"` // authoritative configurable-tool catalogue, non-nil
+	ThinkingLevels      []string            `json:"thinking_levels"`
+	Mode                string              `json:"mode"`     // normal | plan | auto | orchestrator (active Goa mode label)
+	Autonomy            string              `json:"autonomy"` // manual | supervised | autonomous (mapped from session mode flags)
+	ActiveGoal          *GoalCard           `json:"active_goal,omitempty"`
+	Steering            []SteeringItem      `json:"steering"`
+	Followups           []SteeringItem      `json:"followups"`
+	SteerTargets        []AgentInfo         `json:"steer_targets"`        // ["main"] plus active orchestration targets; non-nil
+	PendingInteractions []InteractionView   `json:"pending_interactions"` // non-nil; authoritative broker view mirror
+	Sessions            []SessionEntryMeta  `json:"sessions"`             // newest 200 from ListSessions, non-nil
+	Branches            []BranchNode        `json:"branches"`             // flat session-tree nodes (client builds tree by parent_id), non-nil
+	Theme               ThemePayload        `json:"theme"`
+	PluginHotkeys       []string            `json:"plugin_hotkeys"` // InvokePluginHotkey-accepted key names, non-nil
+	PluginSegments      []PluginSegmentView `json:"plugin_segments"`
+	RecentModals        []UIModalData       `json:"recent_modals,omitempty"` // last <= 5 ShowOutputModal payloads for reload continuity
 }
 
 type OptionItem struct {

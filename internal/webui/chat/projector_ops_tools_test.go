@@ -165,12 +165,16 @@ func TestRotationSeedCarriesToolsCatalog(t *testing.T) {
 				{Name: "agent", Label: "Agent", Description: overlong, Enabled: true, Available: true},
 				{Name: "verify", Label: "Verify", Description: "Run the test suite", Enabled: false},
 			},
+			PluginSegments: []PluginSegmentView{{ID: "quota", Text: "[5h:42%]", Priority: 10}},
 		}
 	})
 	s.NotifySessionGenerationChanged("new")
 	got := s.proj.Snapshot().Tools
 	if len(got) != 2 || got[0].Name != "agent" || got[1].Name != "verify" {
 		t.Fatalf("rotation seed tools = %+v", got)
+	}
+	if got := s.proj.Snapshot().PluginSegments; len(got) != 1 || got[0].ID != "quota" || got[0].Text != "[5h:42%]" {
+		t.Fatalf("rotation seed plugin segments = %+v", got)
 	}
 	if utf8.RuneCountInString(got[0].Description) != toolDescMaxRunes {
 		t.Fatalf("rotation seed tools must be normalized: %d runes", utf8.RuneCountInString(got[0].Description))

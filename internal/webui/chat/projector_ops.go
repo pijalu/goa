@@ -5,36 +5,37 @@ import (
 	"strconv"
 )
 
-// projectorOpHandlers is the closed 27-op dispatch table for p.state mirror
+// projectorOpHandlers is the closed 28-op dispatch table for p.state mirror
 // updates. Targeted ops are filtered out before dispatch by EmitWithToolOutputs.
 var projectorOpHandlers = map[string]func(*Projector, json.RawMessage){
-	OpMessageUpsert:        applyOpMessageUpsert,
-	OpMessageAppend:        applyOpMessageAppend,
-	OpMessageRemove:        applyOpMessageRemove,
-	OpHistoryReset:         applyOpHistoryReset,
-	OpToolUpsert:           applyOpToolUpsert,
-	OpToolAppend:           applyOpToolAppend,
-	OpTurnStarted:          applyOpTurnStarted,
-	OpTurnFinished:         applyOpTurnFinished,
-	OpGoalUpsert:           applyOpGoalUpsert,
-	OpOrchestrationUpsert:  applyOpOrchestrationUpsert,
-	OpSteeringChanged:      applyOpSteeringChanged,
-	OpSteerTargetsChanged:  applyOpSteerTargetsChanged,
-	OpFollowupsChanged:     applyOpFollowupsChanged,
-	OpModelChanged:         applyOpModelChanged,
-	OpModeChanged:          applyOpModeChanged,
-	OpStatusChanged:        applyOpStatusChanged,
-	OpThemeChanged:         applyOpThemeChanged,
-	OpInteractionRequested: applyOpInteractionRequested,
-	OpInteractionUpdated:   applyOpInteractionUpdated,
-	OpInteractionResolved:  applyOpInteractionResolved,
-	OpComposerPrefill:      applyOpNoStateMirror,
-	OpComposerRestoreSteer: applyOpNoStateMirror,
-	OpCompletionInvalidate: applyOpNoStateMirror,
-	OpSessionsChanged:      applyOpSessionsChanged,
-	OpToolsChanged:         applyOpToolsChanged,
-	OpUIModal:              applyOpUIModal,
-	OpNotice:               applyOpNoStateMirror,
+	OpMessageUpsert:         applyOpMessageUpsert,
+	OpMessageAppend:         applyOpMessageAppend,
+	OpMessageRemove:         applyOpMessageRemove,
+	OpHistoryReset:          applyOpHistoryReset,
+	OpToolUpsert:            applyOpToolUpsert,
+	OpToolAppend:            applyOpToolAppend,
+	OpTurnStarted:           applyOpTurnStarted,
+	OpTurnFinished:          applyOpTurnFinished,
+	OpGoalUpsert:            applyOpGoalUpsert,
+	OpOrchestrationUpsert:   applyOpOrchestrationUpsert,
+	OpSteeringChanged:       applyOpSteeringChanged,
+	OpSteerTargetsChanged:   applyOpSteerTargetsChanged,
+	OpFollowupsChanged:      applyOpFollowupsChanged,
+	OpModelChanged:          applyOpModelChanged,
+	OpModeChanged:           applyOpModeChanged,
+	OpStatusChanged:         applyOpStatusChanged,
+	OpThemeChanged:          applyOpThemeChanged,
+	OpInteractionRequested:  applyOpInteractionRequested,
+	OpInteractionUpdated:    applyOpInteractionUpdated,
+	OpInteractionResolved:   applyOpInteractionResolved,
+	OpComposerPrefill:       applyOpNoStateMirror,
+	OpComposerRestoreSteer:  applyOpNoStateMirror,
+	OpCompletionInvalidate:  applyOpNoStateMirror,
+	OpSessionsChanged:       applyOpSessionsChanged,
+	OpToolsChanged:          applyOpToolsChanged,
+	OpUIModal:               applyOpUIModal,
+	OpPluginSegmentsChanged: applyOpPluginSegmentsChanged,
+	OpNotice:                applyOpNoStateMirror,
 }
 
 func (p *Projector) applyOpLocked(op Op) {
@@ -391,6 +392,23 @@ func applyOpThemeChanged(p *Projector, raw json.RawMessage) {
 	}
 	d.Theme.Vars = vars
 	p.state.Theme = d.Theme
+}
+
+func applyOpPluginSegmentsChanged(p *Projector, raw json.RawMessage) {
+	var d struct {
+		Segments []PluginSegmentView `json:"segments"`
+	}
+	if json.Unmarshal(raw, &d) != nil || d.Segments == nil {
+		return
+	}
+	segments := make([]PluginSegmentView, 0, len(d.Segments))
+	for _, segment := range d.Segments {
+		if segment.ID == "" {
+			continue
+		}
+		segments = append(segments, segment)
+	}
+	p.state.PluginSegments = segments
 }
 
 func applyOpInteractionRequested(p *Projector, raw json.RawMessage) {

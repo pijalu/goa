@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pijalu/goa/internal/agentic"
+	"github.com/pijalu/goa/internal/webui/chat"
 	"github.com/pijalu/goa/plugins"
 )
 
@@ -18,6 +19,20 @@ import (
 // that the footer DOM node renders the segment in the live component tree on
 // every frame. This is the event→UI validation the unit tests can't provide:
 // it proves the segment survives the real render path under a moving turn.
+func TestPluginSegmentsProjectIntoWebUISnapshot(t *testing.T) {
+	sc := newUIScenario(t, 100, 24)
+	proj := chat.NewProjector(nil)
+	sc.app.subs.chatRT = &chatAppRuntime{proj: proj}
+	rt := newPluginRuntime(sc.app.subs)
+	rt.ui.AddSegment(plugins.UISegmentDef{ID: "quota", Priority: 10, Render: func() (string, bool) { return "5h:42%", true }})
+	sc.app.subs.setPluginRT(rt)
+	sc.engine.ApplySync(func() { sc.app.pushPluginSegments(sc.engine) })
+	got := proj.Snapshot().PluginSegments
+	if len(got) != 1 || got[0].ID != "quota" || got[0].Text != "5h:42%" {
+		t.Fatalf("WebUI plugin segments = %+v", got)
+	}
+}
+
 func TestFilmstrip_PluginSegmentVisibleInFooterAcrossTurn(t *testing.T) {
 	sc := newUIScenario(t, 100, 24)
 

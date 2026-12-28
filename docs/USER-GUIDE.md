@@ -1039,6 +1039,10 @@ projected to run out · white = still pending. Auth problems show as
 | `/quota:<provider>` | Force-refresh one provider |
 
 `Ctrl+Shift+Q` force-refreshes quota data without typing a command.
+In the WebUI, the compact quota segment appears in the status area when data is
+available. Enter `/quota` in the composer to open the full quota breakdown; use
+`/quota:refresh` to refresh it. The keyboard-shortcuts dialog also lists plugin
+hotkeys as buttons when available, including quota refresh.
 
 ### Authentication
 

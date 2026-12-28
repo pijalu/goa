@@ -483,6 +483,18 @@ func TestReducer25OpsTable(t *testing.T) {
 			`,
 		},
 		{
+			op:   "plugin_segments.changed",
+			name: "plugin quota segment update reaches client state",
+			script: `
+				var s = base();
+				var r = P.reduceEnvelope(s, evBatch(1, [{ op: "plugin_segments.changed", data: { segments: [{ id: "quota", text: "[5h:42%]", priority: 10 }] } }]), { nowMs: 31 });
+				if (r.state.pluginSegments.length !== 1 || r.state.pluginSegments[0].text !== "[5h:42%]") return "plugin segment missing from state";
+				var r2 = P.reduceEnvelope(r.state, evBatch(2, [{ op: "plugin_segments.changed", data: { segments: [] } }]), { nowMs: 32 });
+				if (r2.state.pluginSegments.length !== 0) return "empty plugin segment update did not clear state";
+				return "";
+			`,
+		},
+		{
 			op:   "sessions.changed",
 			name: "23 sessions.changed replaces sessions and fills active flag",
 			script: `
@@ -581,8 +593,8 @@ func TestReducer25OpsTable(t *testing.T) {
 	}
 	var opNames []string
 	h.jsonInto("window.GoaChat.protocol.OP_NAMES", &opNames)
-	if len(opNames) != 27 || len(covered) != 27 {
-		t.Fatalf("expected coverage of all 27 distinct ops (catalog=%d covered=%d)", len(opNames), len(covered))
+	if len(opNames) != 28 || len(covered) != 28 {
+		t.Fatalf("expected coverage of all 28 distinct ops (catalog=%d covered=%d)", len(opNames), len(covered))
 	}
 	for _, name := range opNames {
 		if !covered[name] {
@@ -1033,8 +1045,8 @@ func TestReducer25OpsTableCoversEveryCatalogName(t *testing.T) {
 	// Verify OP_NAMES closed set is exactly 27 distinct entries with no duplicates.
 	h := newChatHarness(t)
 	n := h.intVal("(function(){ var a = window.GoaChat.protocol.OP_NAMES; var m = {}; for (var i=0;i<a.length;i++) m[a[i]] = true; return Object.keys(m).length; })()")
-	if n != 27 {
-		t.Fatalf("OP_NAMES must contain 27 distinct op names, got %d", n)
+	if n != 28 {
+		t.Fatalf("OP_NAMES must contain 28 distinct op names, got %d", n)
 	}
 }
 
