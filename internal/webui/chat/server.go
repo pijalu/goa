@@ -58,6 +58,9 @@ type RotationSeed struct {
 	ThinkingLevels  []string
 	Mode            string
 	Autonomy        string
+	Major           string
+	AutonomyLevel   string
+	Majors          []MajorOption
 	ActiveGoal      *GoalCard
 	Steering        []SteeringItem
 	Followups       []SteeringItem
@@ -817,6 +820,9 @@ func (s *Server) buildRotationSeed() RotationSeed {
 		ThinkingLevels:  st.ThinkingLevels,
 		Mode:            st.Mode,
 		Autonomy:        st.Autonomy,
+		Major:           st.Major,
+		AutonomyLevel:   st.AutonomyLevel,
+		Majors:          st.Majors,
 		ActiveGoal:      st.ActiveGoal,
 		Steering:        st.Steering,
 		Followups:       st.Followups,
@@ -854,6 +860,15 @@ func (s *Server) applyRotationLocked(hintReason, liveSID string, theme ThemePayl
 	if p.state.Autonomy == "" {
 		p.state.Autonomy = "manual"
 	}
+	p.state.Major = seed.Major
+	if p.state.Major == "" {
+		p.state.Major = "coder"
+	}
+	p.state.AutonomyLevel = seed.AutonomyLevel
+	if p.state.AutonomyLevel == "" {
+		p.state.AutonomyLevel = "confirm"
+	}
+	p.state.Majors = nonNilSlice(seed.Majors)
 	p.state.ActiveGoal = cloneGoalPtr(seed.ActiveGoal)
 	p.state.Steering = nonNilSlice(seed.Steering)
 	p.state.Followups = nonNilSlice(seed.Followups)

@@ -355,8 +355,10 @@ func applyOpModelChanged(p *Projector, raw json.RawMessage) {
 
 func applyOpModeChanged(p *Projector, raw json.RawMessage) {
 	var d struct {
-		Mode     string `json:"mode"`
-		Autonomy string `json:"autonomy"`
+		Mode          string `json:"mode"`
+		Autonomy      string `json:"autonomy"`
+		Major         string `json:"major"`
+		AutonomyLevel string `json:"autonomy_level"`
 	}
 	if json.Unmarshal(raw, &d) != nil {
 		return
@@ -364,6 +366,12 @@ func applyOpModeChanged(p *Projector, raw json.RawMessage) {
 	p.state.Mode = d.Mode
 	if d.Autonomy != "" {
 		p.state.Autonomy = d.Autonomy
+	}
+	if d.Major != "" {
+		p.state.Major = d.Major
+	}
+	if d.AutonomyLevel != "" {
+		p.state.AutonomyLevel = d.AutonomyLevel
 	}
 }
 

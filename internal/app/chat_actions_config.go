@@ -222,6 +222,15 @@ func (ca *chatActions) SetMode(ctx context.Context, req chat.ModeRequest) error 
 	wireReqMode := strings.TrimSpace(req.Mode)
 	major, wireMode, ok := resolveChatMajorMode(wireReqMode)
 	if !ok {
+		// Metadata majors (prompts/mode/*.md, e.g. coding-posture) are valid
+		// personas too: the WebUI persona select offers the same set the TUI
+		// status bar renders. Wire mode stays "normal" — the wire's plan/
+		// auto/orchestrator labels have no meaning for metadata majors.
+		if ca.registryMajor(wireReqMode) != "" {
+			major, wireMode, ok = internal.MajorMode(ca.registryMajor(wireReqMode)), "normal", true
+		}
+	}
+	if !ok {
 		return chat.NewActionError("invalid_mode", "unsupported mode")
 	}
 	autReq := strings.TrimSpace(req.Autonomy)
@@ -298,6 +307,8 @@ func (ca *chatActions) emitModeChangedOnLoop(modeW, autoW string) {
 	if ca.proj != nil {
 		ca.proj.Emit([]chat.Op{
 			{Op: chat.OpModeChanged, Data: mustRawJSON(map[string]any{"mode": modeW, "autonomy": autoW})},
+			// status.changed carries major/autonomy_level (TUI wording) plus
+			// the refreshed usage figures for the WebUI status block.
 			{Op: chat.OpStatusChanged, Data: mustRawJSON(statusViewToPatch(buildStatusView(ca.app)))},
 		})
 	}

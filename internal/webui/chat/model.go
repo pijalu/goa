@@ -73,6 +73,16 @@ type ModelOption struct {
 	Tools *bool `json:"tools,omitempty"`
 }
 
+// MajorOption mirrors one mode-registry persona for the chat UI: the TUI
+// status bar renders the session major (coder, planner, coding-posture, …)
+// and the WebUI persona select must offer the same set with the same labels.
+type MajorOption struct {
+	Major           string `json:"major"`                      // raw ModeState.Major (e.g. "coding-posture")
+	Name            string `json:"name"`                       // human label from the mode spec
+	Description     string `json:"description,omitempty"`      // one-line summary from the mode spec
+	DefaultAutonomy string `json:"default_autonomy,omitempty"` // yolo/solo/confirm/review
+}
+
 // ToolOption is one row of the authoritative configurable-tool catalogue that
 // every chat surface renders (snapshot + tools.changed op). It is a read model:
 // enabling or disabling a tool is a tool.set action, never a field write.
@@ -258,6 +268,20 @@ type StatusView struct {
 	Compactions       int    `json:"compactions"`
 	InputHistory      int    `json:"input_history"` // number of prompt-history entries available for Up-arrow recall
 	Notice            string `json:"notice,omitempty"`
+
+	// Usage stats mirroring the TUI footer line
+	// (↑in ↓out N tok/s CH:avg▸last TC:n p%/max c:m-n). The WebUI status
+	// block renders the same figures with webui styling.
+	SpeedTokPerSec float64 `json:"speed_tok_per_sec"`
+	ToolCalls      int     `json:"tool_calls"`
+	CacheHitAvg    float64 `json:"cache_hit_avg"`           // session-wide token-weighted cache-hit % (0 when !cache_hit_seen)
+	CacheHitLast   float64 `json:"cache_hit_last"`          // most recent completion's cache-hit %
+	CacheHitSeen   bool    `json:"cache_hit_seen"`          // at least one cache-active round observed
+	MicroCompacts  int     `json:"micro_compacts"`          // micro-compaction rounds
+	CostUSD        float64 `json:"cost_usd,omitempty"`      // session cost when priced
+	ShowCost       bool    `json:"show_cost,omitempty"`     // pricing known for the active model
+	Major          string  `json:"major"`                   // session persona (ModeState.Major: coder, coding-posture, …)
+	AutonomyLevel  string  `json:"autonomy_level"`          // yolo/solo/confirm/review (TUI wording)
 }
 
 type StatusPatch struct {
@@ -278,6 +302,17 @@ type StatusPatch struct {
 	Compactions       *int    `json:"compactions,omitempty"`
 	InputHistory      *int    `json:"input_history,omitempty"`
 	Notice            *string `json:"notice,omitempty"`
+
+	SpeedTokPerSec *float64 `json:"speed_tok_per_sec,omitempty"`
+	ToolCalls      *int     `json:"tool_calls,omitempty"`
+	CacheHitAvg    *float64 `json:"cache_hit_avg,omitempty"`
+	CacheHitLast   *float64 `json:"cache_hit_last,omitempty"`
+	CacheHitSeen   *bool    `json:"cache_hit_seen,omitempty"`
+	MicroCompacts  *int     `json:"micro_compacts,omitempty"`
+	CostUSD        *float64 `json:"cost_usd,omitempty"`
+	ShowCost       *bool    `json:"show_cost,omitempty"`
+	Major          *string  `json:"major,omitempty"`
+	AutonomyLevel  *string  `json:"autonomy_level,omitempty"`
 }
 
 type ThemePayload struct {
@@ -313,6 +348,9 @@ type Snapshot struct {
 	ThinkingLevels      []string            `json:"thinking_levels"`
 	Mode                string              `json:"mode"`     // normal | plan | auto | orchestrator (active Goa mode label)
 	Autonomy            string              `json:"autonomy"` // manual | supervised | autonomous (mapped from session mode flags)
+	Major               string              `json:"major"`          // session persona (ModeState.Major, TUI status-bar wording)
+	AutonomyLevel       string              `json:"autonomy_level"` // yolo/solo/confirm/review (TUI wording)
+	Majors              []MajorOption       `json:"majors"`         // mode-registry personas for the persona select; non-nil
 	ActiveGoal          *GoalCard           `json:"active_goal,omitempty"`
 	Steering            []SteeringItem      `json:"steering"`
 	Followups           []SteeringItem      `json:"followups"`
@@ -568,6 +606,56 @@ var statusPatchAppliers = []func(*StatusView, StatusPatch){
 	func(d *StatusView, p StatusPatch) {
 		if p.Notice != nil {
 			d.Notice = *p.Notice
+		}
+	},
+	func(d *StatusView, p StatusPatch) {
+		if p.SpeedTokPerSec != nil {
+			d.SpeedTokPerSec = *p.SpeedTokPerSec
+		}
+	},
+	func(d *StatusView, p StatusPatch) {
+		if p.ToolCalls != nil {
+			d.ToolCalls = *p.ToolCalls
+		}
+	},
+	func(d *StatusView, p StatusPatch) {
+		if p.CacheHitAvg != nil {
+			d.CacheHitAvg = *p.CacheHitAvg
+		}
+	},
+	func(d *StatusView, p StatusPatch) {
+		if p.CacheHitLast != nil {
+			d.CacheHitLast = *p.CacheHitLast
+		}
+	},
+	func(d *StatusView, p StatusPatch) {
+		if p.CacheHitSeen != nil {
+			d.CacheHitSeen = *p.CacheHitSeen
+		}
+	},
+	func(d *StatusView, p StatusPatch) {
+		if p.MicroCompacts != nil {
+			d.MicroCompacts = *p.MicroCompacts
+		}
+	},
+	func(d *StatusView, p StatusPatch) {
+		if p.CostUSD != nil {
+			d.CostUSD = *p.CostUSD
+		}
+	},
+	func(d *StatusView, p StatusPatch) {
+		if p.ShowCost != nil {
+			d.ShowCost = *p.ShowCost
+		}
+	},
+	func(d *StatusView, p StatusPatch) {
+		if p.Major != nil {
+			d.Major = *p.Major
+		}
+	},
+	func(d *StatusView, p StatusPatch) {
+		if p.AutonomyLevel != nil {
+			d.AutonomyLevel = *p.AutonomyLevel
 		}
 	},
 }

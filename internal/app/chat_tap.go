@@ -238,12 +238,14 @@ func (t *chatTap) seedNonItemMirrorsOnLoop(_ []chat.ChatItem) {
 	st := buildStatusView(t.app)
 	mv := modelViewForApp(subs)
 	modeW, autoW := modeAndAutonomyForApp(subs)
+	majors := majorsForApp(subs)
 
 	avail := availableModelsForApp(subs)
 	var ops []chat.Op
 	ops = append(ops, chat.Op{Op: chat.OpModelChanged, Data: mustRawJSON(modelChangedOpData(mv, avail))})
 	ops = append(ops, chat.Op{Op: chat.OpModeChanged, Data: mustRawJSON(map[string]any{
 		"mode": modeW, "autonomy": autoW,
+		"major": st.Major, "autonomy_level": st.AutonomyLevel,
 	})})
 	ops = append(ops, chat.Op{Op: chat.OpStatusChanged, Data: mustRawJSON(statusViewToPatch(st))})
 	seedSteer := steeringItemsForApp(t.app)
@@ -264,6 +266,7 @@ func (t *chatTap) seedNonItemMirrorsOnLoop(_ []chat.ChatItem) {
 	t.proj.Emit(ops)
 	t.proj.SetBranches(branchNodesForApp(subs))
 	t.proj.SetPluginHotkeys(pluginHotkeysForApp(subs))
+	t.proj.SetMajors(majors)
 
 	t.lastStatus = st
 	t.lastSteerSig = steeringItemsSig(seedSteer)
@@ -315,6 +318,7 @@ func (t *chatTap) rotationSeedOnLoop() chat.RotationSeed {
 	mv := modelViewForApp(subs)
 	avail := availableModelsForApp(subs)
 	modeW, autoW := modeAndAutonomyForApp(subs)
+	majors := majorsForApp(subs)
 	t.lastStatus, t.lastModel = st, mv
 	t.lastAvailableModels = avail
 	t.lastMode, t.lastAutonomy = modeW, autoW
@@ -334,6 +338,9 @@ func (t *chatTap) rotationSeedOnLoop() chat.RotationSeed {
 		ThinkingLevels:  thinkingLevelsStrings(),
 		Mode:            modeW,
 		Autonomy:        autoW,
+		Major:           st.Major,
+		AutonomyLevel:   st.AutonomyLevel,
+		Majors:          majors,
 		ActiveGoal:      t.activeGoal,
 		Steering:        steeringItemsForApp(t.app),
 		Followups:       followupsForApp(t.app),
@@ -759,6 +766,7 @@ func (t *chatTap) buildMirrorOps(st chat.StatusView, mv chat.ModelView, avail []
 	if modeW != t.lastMode || autoW != t.lastAutonomy {
 		ops = append(ops, chat.Op{Op: chat.OpModeChanged, Data: mustRawJSON(map[string]any{
 			"mode": modeW, "autonomy": autoW,
+			"major": st.Major, "autonomy_level": st.AutonomyLevel,
 		})})
 	}
 	curSteer := steeringItemsForApp(t.app)

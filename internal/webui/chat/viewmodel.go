@@ -195,6 +195,7 @@ func (s Snapshot) DeepCopy() Snapshot {
 	c.PluginHotkeys = nonNilSlice(s.PluginHotkeys)
 	c.PluginSegments = cloneSlice(s.PluginSegments)
 	c.RecentModals = cloneSlice(s.RecentModals)
+	c.Majors = cloneSlice(s.Majors)
 	return c
 }
 

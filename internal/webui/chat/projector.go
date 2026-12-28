@@ -54,6 +54,9 @@ func NewProjector(clock Clock) *Projector {
 			Epoch:               "",
 			Mode:                "normal",
 			Autonomy:            "manual",
+			Major:               "coder",
+			AutonomyLevel:       "confirm",
+			Majors:              []MajorOption{},
 			Items:               []ChatItem{},
 			AvailableModels:     []ModelOption{},
 			Tools:               []ToolOption{},
@@ -289,6 +292,15 @@ func (p *Projector) SetBranches(branches []BranchNode) {
 func (p *Projector) SetPluginHotkeys(names []string) {
 	p.mu.Lock()
 	p.state.PluginHotkeys = nonNilSlice(names)
+	p.mu.Unlock()
+}
+
+// SetMajors updates the snapshot persona-catalogue mirror only (zero seq, no
+// ops — the registry is static for the process lifetime; status.changed and
+// mode.changed carry the live major/level).
+func (p *Projector) SetMajors(majors []MajorOption) {
+	p.mu.Lock()
+	p.state.Majors = nonNilSlice(majors)
 	p.mu.Unlock()
 }
 

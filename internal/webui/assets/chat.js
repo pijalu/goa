@@ -237,6 +237,9 @@
       thinkingLevels: [],
       mode: typeof opts.mode === "string" && opts.mode ? opts.mode : "normal",
       autonomy: typeof opts.autonomy === "string" && opts.autonomy ? opts.autonomy : "manual",
+      major: typeof opts.major === "string" && opts.major ? opts.major : "coder",
+      autonomyLevel: typeof opts.autonomyLevel === "string" && opts.autonomyLevel ? opts.autonomyLevel : "confirm",
+      majors: [],
       recentModals: [],
       lastResyncSentAt: 0,
       resyncTimer: null,
@@ -312,6 +315,7 @@
     next.dismissedModals = Array.isArray(s.dismissedModals) ? s.dismissedModals.slice() : [];
     next.availableModels = Array.isArray(s.availableModels) ? s.availableModels.slice() : [];
     next.thinkingLevels = Array.isArray(s.thinkingLevels) ? s.thinkingLevels.slice() : [];
+    next.majors = Array.isArray(s.majors) ? s.majors.slice() : [];
     next.recentModals = Array.isArray(s.recentModals) ? s.recentModals.slice() : [];
     next.unknownOpNames = Array.isArray(s.unknownOpNames) ? s.unknownOpNames.slice() : [];
     next.diagnostics = Array.isArray(s.diagnostics) ? s.diagnostics.slice() : [];
@@ -809,6 +813,8 @@
       case "mode.changed": {
         if (typeof d.mode === "string") draft.mode = d.mode;
         if (typeof d.autonomy === "string") draft.autonomy = d.autonomy;
+        if (typeof d.major === "string") draft.major = d.major;
+        if (typeof d.autonomy_level === "string") draft.autonomyLevel = d.autonomy_level;
         return true;
       }
 
@@ -1298,6 +1304,9 @@
     next.pluginSegments = Array.isArray(d.plugin_segments) ? d.plugin_segments.slice() : [];
     if (typeof d.mode === "string" && d.mode) next.mode = d.mode;
     if (typeof d.autonomy === "string" && d.autonomy) next.autonomy = d.autonomy;
+    if (typeof d.major === "string" && d.major) next.major = d.major;
+    if (typeof d.autonomy_level === "string" && d.autonomy_level) next.autonomyLevel = d.autonomy_level;
+    next.majors = Array.isArray(d.majors) ? d.majors.slice() : [];
     next.activeGoal = d.active_goal || null;
     next.steering = Array.isArray(d.steering) ? d.steering.slice() : [];
     next.followups = Array.isArray(d.followups) ? d.followups.slice() : [];

@@ -141,6 +141,47 @@ func thinkingLevelsStrings() []string {
 	return out
 }
 
+// registryMajor returns the raw major when the mode registry knows it (empty
+// string otherwise). Metadata majors from prompts/mode/*.md — e.g.
+// coding-posture — are selectable personas in the WebUI, same set as the TUI.
+func (ca *chatActions) registryMajor(raw string) string {
+	if ca == nil || ca.app == nil || ca.app.subs == nil || ca.app.subs.modeRegistry == nil {
+		return ""
+	}
+	major := internal.MajorMode(strings.TrimSpace(raw))
+	if major == "" {
+		return ""
+	}
+	if _, err := ca.app.subs.modeRegistry.Resolve(major); err != nil {
+		return ""
+	}
+	return string(major)
+}
+
+// majorsForApp lists the mode-registry personas for the chat UI persona
+// select, in registry order. The WebUI renders the same labels the TUI
+// status bar shows, so the payload carries the raw major plus the spec's
+// display name and one-line description.
+func majorsForApp(subs *subsystems) []chat.MajorOption {
+	out := make([]chat.MajorOption, 0)
+	if subs == nil || subs.modeRegistry == nil {
+		return out
+	}
+	for _, major := range subs.modeRegistry.Majors() {
+		spec, err := subs.modeRegistry.Resolve(major)
+		if err != nil {
+			continue
+		}
+		out = append(out, chat.MajorOption{
+			Major:           string(spec.Major),
+			Name:            spec.Name,
+			Description:     spec.Description,
+			DefaultAutonomy: string(spec.DefaultAutonomy),
+		})
+	}
+	return out
+}
+
 // modelViewForApp projects the session's active model. Tools is deliberately
 // left nil: no trustworthy per-model tool capability exists (provider.ModelDetails
 // carries none), so the chat must render "unknown", never "unsupported". The
@@ -334,6 +375,9 @@ func buildStatusView(a *App) chat.StatusView {
 	}
 	st.SessionID = a.liveSessionID()
 	mv := modelViewForApp(subs)
+	ms := subs.effectiveModeState()
+	st.Major = string(ms.Major)
+	st.AutonomyLevel = string(ms.Autonomy)
 	a.statsMu.Lock()
 	st.ContextTokens = a.tokenSessionProjected
 	if st.ContextTokens == 0 {
@@ -347,7 +391,16 @@ func buildStatusView(a *App) chat.StatusView {
 	st.TotalOutputTokens = a.tokenPredictedTotal
 	st.CacheReadTokens = a.tokenCacheReadTotal
 	st.Compactions = a.compacts
+	usage := a.buildFooterStatsLocked()
 	a.statsMu.Unlock()
+	st.SpeedTokPerSec = usage.SpeedTokPerSec
+	st.ToolCalls = usage.ToolCalls
+	st.CacheHitSeen = usage.LastCacheHit.Seen
+	st.CacheHitAvg = usage.LastCacheHit.GlobalPct
+	st.CacheHitLast = usage.LastCacheHit.Pct
+	st.MicroCompacts = usage.MicroCompacts
+	st.CostUSD = usage.CostUSD
+	st.ShowCost = usage.ShowCost
 	if inp := subs.getInput(); inp != nil {
 		st.InputHistory = len(inp.GetHistory())
 	}
@@ -373,6 +426,16 @@ func statusViewToPatch(st chat.StatusView) chat.StatusPatch {
 		Compactions:       ptrTo(st.Compactions),
 		InputHistory:      ptrTo(st.InputHistory),
 		Notice:            ptrTo(st.Notice),
+		SpeedTokPerSec:    ptrTo(st.SpeedTokPerSec),
+		ToolCalls:         ptrTo(st.ToolCalls),
+		CacheHitAvg:       ptrTo(st.CacheHitAvg),
+		CacheHitLast:      ptrTo(st.CacheHitLast),
+		CacheHitSeen:      ptrTo(st.CacheHitSeen),
+		MicroCompacts:     ptrTo(st.MicroCompacts),
+		CostUSD:           ptrTo(st.CostUSD),
+		ShowCost:          ptrTo(st.ShowCost),
+		Major:             ptrTo(st.Major),
+		AutonomyLevel:     ptrTo(st.AutonomyLevel),
 	}
 }
 
@@ -434,6 +497,36 @@ func statusPatchDiffMisc(old, new chat.StatusView, p *chat.StatusPatch) {
 	if old.Notice != new.Notice {
 		p.Notice = ptrTo(new.Notice)
 	}
+	if old.SpeedTokPerSec != new.SpeedTokPerSec {
+		p.SpeedTokPerSec = ptrTo(new.SpeedTokPerSec)
+	}
+	if old.ToolCalls != new.ToolCalls {
+		p.ToolCalls = ptrTo(new.ToolCalls)
+	}
+	if old.CacheHitAvg != new.CacheHitAvg {
+		p.CacheHitAvg = ptrTo(new.CacheHitAvg)
+	}
+	if old.CacheHitLast != new.CacheHitLast {
+		p.CacheHitLast = ptrTo(new.CacheHitLast)
+	}
+	if old.CacheHitSeen != new.CacheHitSeen {
+		p.CacheHitSeen = ptrTo(new.CacheHitSeen)
+	}
+	if old.MicroCompacts != new.MicroCompacts {
+		p.MicroCompacts = ptrTo(new.MicroCompacts)
+	}
+	if old.CostUSD != new.CostUSD {
+		p.CostUSD = ptrTo(new.CostUSD)
+	}
+	if old.ShowCost != new.ShowCost {
+		p.ShowCost = ptrTo(new.ShowCost)
+	}
+	if old.Major != new.Major {
+		p.Major = ptrTo(new.Major)
+	}
+	if old.AutonomyLevel != new.AutonomyLevel {
+		p.AutonomyLevel = ptrTo(new.AutonomyLevel)
+	}
 }
 
 func statusPatchDiff(old, new chat.StatusView) (chat.StatusPatch, bool) {
@@ -458,7 +551,11 @@ func statusPatchTokensEmpty(p chat.StatusPatch) bool {
 
 func statusPatchMiscEmpty(p chat.StatusPatch) bool {
 	return p.CacheReadTokens == nil && p.Compactions == nil && p.InputHistory == nil &&
-		p.Notice == nil
+		p.Notice == nil &&
+		p.SpeedTokPerSec == nil && p.ToolCalls == nil &&
+		p.CacheHitAvg == nil && p.CacheHitLast == nil && p.CacheHitSeen == nil &&
+		p.MicroCompacts == nil && p.CostUSD == nil && p.ShowCost == nil &&
+		p.Major == nil && p.AutonomyLevel == nil
 }
 
 func statusPatchDiffIsEmpty(p chat.StatusPatch) bool {
