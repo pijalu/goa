@@ -59,7 +59,9 @@ func TestQueueStripPreservesButtonNodesAcrossUnchangedRenders(t *testing.T) {
   var sel = '#gchat-steering-strip button[aria-label="Remove item"]';
   var btnBefore = window.document.querySelector(sel);
   if (!btnBefore) return T.fail("Remove item button must render for queued steering");
-  if (window.document.getElementById("gchat-steering-strip").hidden) return T.fail("steering strip must be visible");
+  var strip = window.document.getElementById("gchat-steering-strip");
+  if (strip.hidden) return T.fail("steering strip must be visible");
+  if (!strip.parentNode || strip.parentNode.id !== "gchat-composer-region") return T.fail("steering queue must sit outside composer input box, directly in composer region");
 
   // Stream deltas arrive repeatedly with identical queue contents.
   for (var i = 0; i < 3; i++) {

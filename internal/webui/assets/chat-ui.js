@@ -1677,7 +1677,7 @@
     var steerStrip = el("div", "gchat-queue-strip");
     steerStrip.setAttribute("id", "gchat-steering-strip");
     steerStrip.hidden = true;
-    wrap.appendChild(steerStrip);
+    region.appendChild(steerStrip);
 
     var followStrip = el("div", "gchat-queue-strip");
     followStrip.setAttribute("id", "gchat-followups-strip");
