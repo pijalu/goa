@@ -28,8 +28,3 @@ Describe the bug or feature request under `# To fix` below. Keep one section
 per item with a short title, the observed behavior, and the expected behavior.
 
 # To fix
-
-## WebUI action buttons rely on text labels
-
-- Observed: Action buttons such as Send use visible text labels, taking space in the composer and other controls.
-- Expected: Replace text labels with icon buttons, with hover tooltips and accessible names that preserve discoverability.

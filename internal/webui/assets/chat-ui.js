@@ -93,7 +93,11 @@
   var ICON_PATHS = {
     menu: ["M3 5h18", "M3 12h18", "M3 19h18"],
     tools: ["M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2-2z"],
-    diagnostics: ["M3 12h4l3-7 4 14 3-7h4"]
+    diagnostics: ["M3 12h4l3-7 4 14 3-7h4"],
+    send: ["M3 12l18-9-6 18-4-7-8-2z", "M11 14l10-11"],
+    stop: ["M6 6h12v12H6z"],
+    attach: ["M12 5v14", "M5 12h14"],
+    file: ["M7 3h7l4 4v14H7z", "M14 3v5h5"]
   };
 
   function svgIcon(name) {
@@ -202,7 +206,9 @@
       if (reason) node.setAttribute("title", reason);
     } else {
       node.removeAttribute("aria-disabled");
-      if (node.removeAttribute) node.removeAttribute("title");
+      var label = node.getAttribute("aria-label");
+      if (label) node.setAttribute("title", label);
+      else if (node.removeAttribute) node.removeAttribute("title");
     }
   }
 
@@ -1750,7 +1756,7 @@
 
     var toolbar = el("div", "gchat-composer-toolbar");
     var left = el("div", "gchat-topbar-group");
-    var plusB = btn("+", "gchat-btn gchat-icon-btn", "Attach image");
+    var plusB = iconBtn("attach", "gchat-btn gchat-icon-btn", "Attach image");
     plusB.setAttribute("id", "gchat-attach-btn");
     plusB.addEventListener("click", function () {
       if (effectiveReadOnly(getState())) return;
@@ -1758,7 +1764,7 @@
     });
     left.appendChild(plusB);
 
-    var atB = btn("@", "gchat-btn gchat-icon-btn", "Insert file reference");
+    var atB = iconBtn("file", "gchat-btn gchat-icon-btn", "Insert file reference");
     atB.setAttribute("id", "gchat-at-btn");
     atB.addEventListener("click", function () {
       if (effectiveReadOnly(getState())) return;
@@ -1794,12 +1800,12 @@
     busyMode.value = "auto";
     right.appendChild(busyMode);
 
-    var sendB = btn("Send", "gchat-btn gchat-btn-primary gchat-send", "Send message");
+    var sendB = iconBtn("send", "gchat-btn gchat-btn-primary gchat-send", "Send message");
     sendB.setAttribute("id", "gchat-send");
     sendB.addEventListener("click", function () { submitComposer(); });
     right.appendChild(sendB);
 
-    var stopB = btn("Stop", "gchat-btn gchat-stop", "Stop generation");
+    var stopB = iconBtn("stop", "gchat-btn gchat-stop", "Stop generation");
     stopB.setAttribute("id", "gchat-stop");
     stopB.hidden = true;
     stopB.addEventListener("click", function () { requestStopTurn(); });
@@ -2380,15 +2386,19 @@
       if (stoppingShouldClear(st)) st.stoppingLocal = false;
       var stopping = busy && (st.stoppingLocal || status.stopping);
       composerRefs.stopBtn.hidden = !busy;
-      composerRefs.stopBtn.textContent = stopping ? "Stopping…" : "Stop";
+      var stopLabel = stopping ? "Stopping generation" : "Stop generation";
+      composerRefs.stopBtn.setAttribute("aria-label", stopLabel);
+      composerRefs.stopBtn.setAttribute("title", stopLabel);
       setDisabledCtrl(composerRefs.stopBtn, ro || stopping, ro ? reason : undefined);
 
       var unfinished = hasPendingUnfinishedUploads();
       var textEmpty = (input.value || "").trim() === "";
       var sendDisabled = ro || unfinished || (textEmpty && readyChipCount() === 0);
+      var sendLabel = busy ? "Steer message" : "Send message";
+      composerRefs.sendBtn.setAttribute("aria-label", sendLabel);
+      composerRefs.sendBtn.setAttribute("title", sendLabel);
       setDisabledCtrl(composerRefs.sendBtn, sendDisabled,
         ro ? reason : (unfinished ? "Wait for uploads to finish" : undefined));
-      composerRefs.sendBtn.textContent = busy ? "Steer" : "Send";
 
       if (composerRefs.roBanner) {
         composerRefs.roBanner.hidden = !ro;
