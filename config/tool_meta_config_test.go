@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +15,7 @@ import (
 // proxy's nested-chain cap.
 func TestToolMetaDefaultsLoaded(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testenv.Home(t, dir)
 	t.Setenv("USERPROFILE", dir)
 	cfg, err := NewCascadeLoader(t.TempDir(), "", nil).Load()
 	if err != nil {
@@ -29,7 +30,7 @@ func TestToolMetaDefaultsLoaded(t *testing.T) {
 // not zero it.
 func TestToolMetaMerge(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testenv.Home(t, dir)
 	t.Setenv("USERPROFILE", dir)
 	projectDir := filepath.Join(dir, "project")
 	if err := os.MkdirAll(filepath.Join(projectDir, ".goa"), 0755); err != nil {

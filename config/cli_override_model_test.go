@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,7 +131,7 @@ func TestApplyCLIOverrides_NoProvider(t *testing.T) {
 func TestSaveHomeProvidersAndModels_StripsEphemeral(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	loader := NewCascadeLoader(projectDir, "", nil)
 	cfg := &Config{
@@ -158,13 +159,99 @@ func TestSaveHomeProvidersAndModels_StripsEphemeral(t *testing.T) {
 	}
 }
 
+// --model <configured model ID> must switch the provider with it: a model
+// entry names the provider that serves it, so sending the model's wire name to
+// the previously active provider is a request to the wrong endpoint (observed:
+// `goa --model k3-2-flash` went to opencode-go and failed with "Model
+// k3.2-flash isn't included in OpenCode Go"). Reproduces the resolved pair, not
+// just the two fields.
+func TestApplyCLIOverrides_ModelFlagPinsItsProvider(t *testing.T) {
+	cfg := &Config{
+		ActiveProvider: "opencode-go",
+		Providers: []ProviderConfig{
+			{ID: "opencode-go", Endpoint: "https://opencode.ai/zen/go/v1"},
+			{ID: "kimi-code", Endpoint: "https://api.kimi.com/coding/v1"},
+		},
+		Models: []ModelConfig{
+			{ID: "deepseek-v4.1-flash", ProviderID: "opencode-go", Model: "deepseek-v4.1-flash"},
+			{ID: "k3-2-flash", ProviderID: "kimi-code", Model: "k3.2-flash"},
+		},
+	}
+	cl := NewCascadeLoader(t.TempDir(), "", map[string]string{"model": "k3-2-flash"})
+	cl.applyCLIOverrides(cfg)
+
+	if cfg.ActiveModel != "k3-2-flash" {
+		t.Fatalf("ActiveModel = %q, want k3-2-flash", cfg.ActiveModel)
+	}
+	if cfg.ActiveProvider != "kimi-code" {
+		t.Errorf("ActiveProvider = %q, want kimi-code (the model's configured provider)", cfg.ActiveProvider)
+	}
+	p := cfg.GetActiveProviderConfig()
+	if p == nil || p.ID != "kimi-code" {
+		t.Errorf("active provider config = %+v, want kimi-code", p)
+	}
+}
+
+// A raw wire model name (one that names no configured model entry) is by
+// definition a model of the active provider: the provider must NOT move.
+func TestApplyCLIOverrides_RawModelNameKeepsProvider(t *testing.T) {
+	cfg := &Config{
+		ActiveProvider: "opencode-go",
+		Providers:      []ProviderConfig{{ID: "opencode-go"}, {ID: "kimi-code"}},
+		Models:         []ModelConfig{{ID: "k3-2-flash", ProviderID: "kimi-code", Model: "k3.2-flash"}},
+	}
+	cl := NewCascadeLoader(t.TempDir(), "", map[string]string{"model": "gpt-4o"})
+	cl.applyCLIOverrides(cfg)
+
+	if cfg.ActiveProvider != "opencode-go" {
+		t.Errorf("ActiveProvider = %q, want opencode-go held for a raw model name", cfg.ActiveProvider)
+	}
+}
+
+// A hand-edited config whose active_provider disagrees with the provider its
+// active_model is configured under is healed to the model's provider, so a
+// stale active_provider can never route the model to another endpoint.
+func TestRepairActiveProviderModel_FollowsActiveModel(t *testing.T) {
+	cfg := &Config{
+		ActiveProvider: "opencode-go",
+		ActiveModel:    "k3-2-flash",
+		Providers:      []ProviderConfig{{ID: "opencode-go"}, {ID: "kimi-code"}},
+		Models:         []ModelConfig{{ID: "k3-2-flash", ProviderID: "kimi-code", Model: "k3.2-flash"}},
+	}
+	cfg.repairActiveProviderModel()
+
+	if cfg.ActiveProvider != "kimi-code" {
+		t.Errorf("ActiveProvider = %q, want kimi-code", cfg.ActiveProvider)
+	}
+}
+
+// The model's provider may be absent from the provider list (a model entry left
+// behind by a removed provider). The pin must not leave a dangling
+// active_provider: the placeholder repair still runs afterwards.
+func TestRepairActiveProviderModel_PinsUnknownModelProvider(t *testing.T) {
+	cfg := &Config{
+		ActiveProvider: "opencode-go",
+		ActiveModel:    "k3-2-flash",
+		Providers:      []ProviderConfig{{ID: "opencode-go"}},
+		Models:         []ModelConfig{{ID: "k3-2-flash", ProviderID: "kimi-code", Model: "k3.2-flash"}},
+	}
+	cfg.repairActiveProviderModel()
+
+	if cfg.ActiveProvider != "kimi-code" {
+		t.Fatalf("ActiveProvider = %q, want kimi-code", cfg.ActiveProvider)
+	}
+	if cfg.GetProviderByID("kimi-code") == nil {
+		t.Error("kimi-code must exist as a provider entry after the repair")
+	}
+}
+
 // The in-memory scratch must stay invisible to persistence across a full
 // load→save round trip: even when it exists in memory, reloading the saved
 // file yields no cli-override model.
 func TestEphemeralScratch_NotPersistedAcrossReload(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 providers:

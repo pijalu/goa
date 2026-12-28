@@ -6,6 +6,7 @@ package provider
 
 import (
 	"context"
+	"github.com/pijalu/goa/internal/testenv"
 	"io"
 	"strings"
 	"testing"
@@ -140,7 +141,7 @@ func TestGenericStreamWithMockTransport(t *testing.T) {
 // the goal — on a transient timeout. HOME is redirected so user profile
 // overrides cannot leak into the resolution.
 func TestGenericStream408IsRetryableWithEmbeddedProfile(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	old := transport.Default()
 	defer transport.SetDefault(old)
 

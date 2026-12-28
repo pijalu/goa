@@ -6,6 +6,7 @@ package app
 
 import (
 	"fmt"
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,7 @@ import (
 func imageGenScenario(t *testing.T, cfg *config.Config) (*uiScenario, core.Context, func(), func(string), func()) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home)
 	sc := newUIScenario(t, 120, 60)

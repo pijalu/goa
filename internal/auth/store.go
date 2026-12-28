@@ -235,9 +235,15 @@ func (s *Store) SetOAuth(provider string, tokens *oauth.Tokens) error {
 	return s.Set(provider, NewOAuthCredential(provider, tokens))
 }
 
-// SetAPIKey stores an API key for a provider.
+// SetAPIKey stores an API key for a provider after validating its shape
+// (see ValidateAPIKey). A rejected value leaves any credential already stored
+// for that provider untouched — a mis-paste must never destroy a good key.
 func (s *Store) SetAPIKey(provider, key string) error {
-	return s.Set(provider, NewAPIKeyCredential(provider, key))
+	valid, err := ValidateAPIKey(key)
+	if err != nil {
+		return err
+	}
+	return s.Set(provider, NewAPIKeyCredential(provider, valid))
 }
 
 // Delete removes the credential for a provider. Like Set it holds the write

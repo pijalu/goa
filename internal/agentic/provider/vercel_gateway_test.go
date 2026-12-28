@@ -5,6 +5,7 @@
 package provider
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"strings"
 	"testing"
 
@@ -61,7 +62,7 @@ func TestProviderWithoutEndpoint_FailsActionably(t *testing.T) {
 // Authorization header derived from that env key.
 func TestVercelGateway_RequestRouting(t *testing.T) {
 	t.Setenv("AI_GATEWAY_API_KEY", "gw-env-key")
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 
 	old := transport.Default()
 	defer transport.SetDefault(old)
@@ -95,7 +96,7 @@ func TestVercelGateway_RequestRouting(t *testing.T) {
 // the three ways to add a key.
 func TestProviderRequestWithoutCredential_ActionableError(t *testing.T) {
 	t.Setenv("AI_GATEWAY_API_KEY", "")
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 
 	old := transport.Default()
 	defer transport.SetDefault(old)

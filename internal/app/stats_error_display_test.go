@@ -40,6 +40,25 @@ func TestSessionEnd_NonConnectionError_ShowsRealCause(t *testing.T) {
 	}
 }
 
+// An authentication rejection must read as an auth failure (not a connection
+// one) and point at the credential entry points that actually exist: /login and
+// the stored key's length. The incident behind this: the stored kimi-code key
+// was the literal "/provider" (9 chars) and the hint said "Run /config to
+// update your credentials", so every kimi model 401'd while the user believed a
+// key was set.
+func TestFriendlyConnectionHint_AuthRejection(t *testing.T) {
+	raw := `LLM request failed (not retryable): {"error":{"message":"The API Key appears to be invalid or may have expired.","type":"invalid_authentication_error"}}`
+	hint := friendlyConnectionHint(raw)
+	if strings.Contains(hint, "connection error") {
+		t.Errorf("auth failure mislabeled as a connection error:\n%s", hint)
+	}
+	for _, want := range []string{"auth error", "401", "/login:<provider>:apikey", "LENGTH"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("hint missing %q:\n%s", want, hint)
+		}
+	}
+}
+
 // A genuine connection error (timeout) still gets the friendly connection hint.
 func TestSessionEnd_ConnectionError_KeepsFriendlyHint(t *testing.T) {
 	sc := newUIScenario(t, 100, 24)

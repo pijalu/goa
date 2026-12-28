@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -68,7 +69,7 @@ func TestAutoSaveModel_TriStateAcrossCascade(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			project := t.TempDir()
-			t.Setenv("HOME", home)
+			testenv.Home(t, home)
 			t.Setenv("USERPROFILE", home)
 			t.Setenv("GOA_HOME", home)
 			if tc.homeYAML != "" {

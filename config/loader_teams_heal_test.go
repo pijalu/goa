@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"io"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ import (
 func TestLoadClearsDanglingTeamsActive(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	// The home config defines one team (beta); the local layer selects a
 	// team (ghost) that no longer exists — the desync the bug produced.
@@ -55,7 +56,7 @@ teams:
 func TestLoadKeepsDefinedTeamsActive(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 teams:

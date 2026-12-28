@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,7 +30,7 @@ func imageGenTestConfig(t *testing.T) (*config.Config, *config.CascadeLoader, st
 	t.Helper()
 	home := t.TempDir()
 	proj := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	goaDir := filepath.Join(proj, ".goa")
 	if err := os.MkdirAll(goaDir, 0o755); err != nil {

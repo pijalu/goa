@@ -6,6 +6,7 @@ package app
 
 import (
 	"fmt"
+	"github.com/pijalu/goa/internal/testenv"
 	"strings"
 	"testing"
 	"time"
@@ -241,7 +242,7 @@ func setupCompressionInheritSeed(t *testing.T, sc *uiScenario) *config.Config {
 	homeDir := t.TempDir()
 	projectDir := t.TempDir()
 	t.Setenv("GOA_HOME", homeDir)
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	loader := config.NewCascadeLoader(projectDir, "", nil)
 	loader.SetDiagnosticSink(func(config.Diagnostic) {})
@@ -602,7 +603,7 @@ func seedTeamInheritEnv(t *testing.T, sc *uiScenario, production bool) *teamInhe
 	homeDir := t.TempDir()
 	projectDir := t.TempDir()
 	t.Setenv("GOA_HOME", homeDir)
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	loader := config.NewCascadeLoader(projectDir, "", nil)
 	loader.SetDiagnosticSink(func(config.Diagnostic) {})

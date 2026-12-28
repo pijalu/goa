@@ -3,6 +3,7 @@ package app
 
 import (
 	"bytes"
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,7 @@ func doctorFixture(t *testing.T) (string, string, string) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	project := filepath.Join(root, "project")
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home)
 	for _, path := range []string{filepath.Join(home, ".goa", "config.yaml"), filepath.Join(project, ".goa", "config.local.yaml")} {
@@ -63,7 +64,7 @@ func TestRunDoctorConsoleNoStaleModelConfig(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	project := filepath.Join(root, "project")
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home)
 	var output bytes.Buffer

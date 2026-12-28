@@ -5,6 +5,7 @@
 package app
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,7 +30,7 @@ import (
 // no timers, no consolidation runs behind the user's back.
 func TestDreamScheduler_NilWithShippedDefaults(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	cl := config.NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := cl.Load() // embedded defaults only: no home, no project overrides

@@ -44,6 +44,23 @@ func (c *Config) GetModelByID(id string) *ModelConfig {
 	return nil
 }
 
+// ProviderIDForModel returns the provider ID the given value is configured
+// under, or "" when it names no configured model (a raw wire model name such as
+// `--model gpt-4o`, or a model whose entry declares no provider). Model config
+// IDs are unique config-wide, so this is the one answer to "which provider owns
+// this model?" — /model, /config set model, the CLI --model override and the
+// team/orchestrator role resolvers all read it from here instead of keeping
+// private copies.
+func (c *Config) ProviderIDForModel(modelID string) string {
+	if modelID == "" {
+		return ""
+	}
+	if m := c.GetModelByID(modelID); m != nil {
+		return m.ProviderID
+	}
+	return ""
+}
+
 // ClearModelReferences removes every config reference to a model ID that is
 // being deleted: team member models, orchestrator role models, per-model pool
 // caps, per-model compression overrides, and active_model. It is the shared

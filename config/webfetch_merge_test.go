@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,7 +13,7 @@ import (
 
 func TestWebFetchDefaultsNotLostOnProjectMerge(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testenv.Home(t, dir)
 	t.Setenv("USERPROFILE", dir)
 	projectDir := filepath.Join(dir, "project")
 	if err := os.MkdirAll(filepath.Join(projectDir, ".goa"), 0755); err != nil {

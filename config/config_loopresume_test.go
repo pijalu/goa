@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"path/filepath"
 	"testing"
 )
@@ -50,7 +51,7 @@ func TestMergeExecution_LoopAutoResumeMessageEmptyPreserves(t *testing.T) {
 // off, default message, default cap.
 func TestDefaultConfig_LoopAutoResume(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
@@ -119,7 +120,7 @@ func TestMergeExecution_LoopAutoResumeTriState(t *testing.T) {
 func TestLoopAutoResumeCascade_HomeTrueProjectOmits(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	writeConfig(t, filepath.Join(home, ".goa", "config.yaml"), "execution:\n  loop_auto_resume: true\n")
@@ -141,7 +142,7 @@ func TestLoopAutoResumeCascade_HomeTrueProjectOmits(t *testing.T) {
 func TestLoopAutoResumeCascade_ProjectExplicitFalseWins(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	writeConfig(t, filepath.Join(home, ".goa", "config.yaml"), "execution:\n  loop_auto_resume: true\n")

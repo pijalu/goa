@@ -4,6 +4,7 @@ package app
 
 import (
 	"bytes"
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,7 +54,7 @@ func cleanupConsoleFixture(t *testing.T) (string, string, string) {
 	if err := os.WriteFile(projectPath, []byte(cleanupConsoleProject), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home)
 	return project, homePath, projectPath
@@ -170,7 +171,7 @@ func TestCleanupConsole_DeclineIsByteIdentical(t *testing.T) {
 func TestCleanupConsole_NoCandidatesDoesNotReadInput(t *testing.T) {
 	project := t.TempDir()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("GOA_HOME", home)
 	var output bytes.Buffer
 	if err := runCleanupConsole(project, strings.NewReader(""), &output); err != nil {

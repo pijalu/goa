@@ -5,6 +5,7 @@
 package filefind
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -171,7 +172,7 @@ func checkFDBaseDirectory(t *testing.T, argv []string, root string) {
 func TestComplete_TildeExpandsToHome(t *testing.T) {
 	workdir := t.TempDir()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	seedTildeTree(t, home)
 	s := New(workdir).WithFD(false)
 	homeSlash := filepath.ToSlash(home)
@@ -198,7 +199,7 @@ func TestComplete_TildeExpandsToHome(t *testing.T) {
 	}
 
 	t.Run("no HOME yields nothing without panicking", func(t *testing.T) {
-		t.Setenv("HOME", "")
+		testenv.Home(t, "")
 		if got := s.Complete("~/x"); len(got) != 0 {
 			t.Errorf("Complete(\"~/x\") with empty HOME = %#v, want none", got)
 		}

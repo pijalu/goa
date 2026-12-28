@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -84,6 +85,71 @@ func TestStore_EncryptsAPIKey(t *testing.T) {
 	}
 	if got != "sk-abc123" {
 		t.Errorf("api key mismatch: got %q", got)
+	}
+}
+
+// TestStore_SetAPIKeyRejectsSlashCommand pins the guard against the failure
+// where the credential prompt stored the user's next command as the key:
+// kimi-code ended up with the literal "/provider" and every request to that
+// provider 401'd as "The API Key appears to be invalid or may have expired"
+// while the user believed a key was set.
+func TestStore_SetAPIKeyRejectsSlashCommand(t *testing.T) {
+	dir := t.TempDir()
+	store := mustStore(t, filepath.Join(dir, "auth.json"))
+
+	if err := store.SetAPIKey("kimi-code", "sk-good-key"); err != nil {
+		t.Fatalf("seed api key: %v", err)
+	}
+	err := store.SetAPIKey("kimi-code", "/provider")
+	if err == nil {
+		t.Fatal("SetAPIKey(\"/provider\") accepted; want rejection")
+	}
+	if !strings.Contains(err.Error(), "slash command") {
+		t.Errorf("error = %q, want it to name the slash-command shape", err)
+	}
+	// The rejected write must not have touched the good credential.
+	if got, _ := store.GetAPIKey("kimi-code"); got != "sk-good-key" {
+		t.Errorf("stored key = %q, want the previous key preserved", got)
+	}
+}
+
+// TestValidateAPIKey covers the accepted and rejected shapes: real keys (any
+// printable ASCII without spaces) pass and are trimmed; empty, whitespace-
+// bearing and slash-command values fail.
+func TestValidateAPIKey(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		want    string
+		wantErr string
+	}{
+		{name: "plain key", raw: "sk-abc123", want: "sk-abc123"},
+		{name: "surrounding whitespace trimmed", raw: "  sk-abc123\n", want: "sk-abc123"},
+		{name: "empty", raw: "", wantErr: "cannot be empty"},
+		{name: "whitespace only", raw: "   ", wantErr: "cannot be empty"},
+		{name: "embedded space", raw: "sk-abc 123", wantErr: "no spaces"},
+		{name: "slash command", raw: "/provider", wantErr: "slash command"},
+		{name: "slash command with args", raw: "/login kimi-code apikey", wantErr: "slash command"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ValidateAPIKey(tt.raw)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("ValidateAPIKey(%q) error: %v", tt.raw, err)
+				}
+				if got != tt.want {
+					t.Errorf("ValidateAPIKey(%q) = %q, want %q", tt.raw, got, tt.want)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("ValidateAPIKey(%q) accepted, want error containing %q", tt.raw, tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("error = %q, want it to contain %q", err, tt.wantErr)
+			}
+		})
 	}
 }
 

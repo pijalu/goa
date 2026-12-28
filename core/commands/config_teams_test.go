@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,7 @@ import (
 // when the deleted team is active, so a cascade reload starts cleanly.
 func TestConfigMenu_RemoveActiveTeamClearsPersistedActive(t *testing.T) {
 	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	projectDir := t.TempDir()
 

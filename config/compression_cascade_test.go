@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -107,7 +108,7 @@ func TestDeepMergeContextCompressionEnabledTriState(t *testing.T) {
 // block in a home config file survives the cascade load (not dropped).
 func TestCascadeContextCompressionStrategiesSurviveLoad(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	goaDir := filepath.Join(home, ".goa")
 	if err := os.MkdirAll(goaDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -137,7 +138,7 @@ micro_compaction: {}
 // on load (enabled: false was a no-op).
 func TestCascadeContextCompressionEnabledFalseDisables(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	goaDir := filepath.Join(home, ".goa")
 	if err := os.MkdirAll(goaDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -164,7 +165,7 @@ context_compression:
 // home file that sets only one key.
 func TestCascadeContextCompressionMicroFieldWiseAcrossLayers(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	goaDir := filepath.Join(home, ".goa")
 	if err := os.MkdirAll(goaDir, 0o755); err != nil {
 		t.Fatal(err)

@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"sync"
@@ -16,7 +17,7 @@ import (
 func setupSkillHome(t *testing.T) (homeDir, projectDir string, loader *CascadeLoader) {
 	t.Helper()
 	homeDir = t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	projectDir = t.TempDir()
 
 	cfgDir := filepath.Join(homeDir, ".goa")

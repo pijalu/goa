@@ -1,6 +1,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"io"
 	"os"
 	"path/filepath"
@@ -37,7 +38,7 @@ func captureRepairStderr(t *testing.T) (restore func() string) {
 func isolatedHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	if err := os.MkdirAll(filepath.Join(home, ".goa"), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)

@@ -5,6 +5,7 @@
 package schema
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"path"
 	"path/filepath"
 	"testing"
@@ -105,6 +106,6 @@ func TestProfileSearchSourcesUsesEmbedsOnlyWhereNeeded(t *testing.T) {
 // only HOME makes such tests pass on Linux and fail on Windows.
 func setHome(t *testing.T, dir string) {
 	t.Helper()
-	t.Setenv("HOME", dir)
+	testenv.Home(t, dir)
 	t.Setenv("USERPROFILE", dir)
 }

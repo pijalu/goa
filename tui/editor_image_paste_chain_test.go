@@ -6,6 +6,7 @@ package tui
 
 import (
 	"bytes"
+	"github.com/pijalu/goa/internal/testenv"
 	"image"
 	"image/png"
 	"os"
@@ -43,7 +44,7 @@ func imageOnlyClipboard(t *testing.T, payload []byte) *Editor {
 func isolateImageStore(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)                                   // darwin: $HOME/Library/Caches
+	testenv.Home(t, home)                                    // darwin: $HOME/Library/Caches
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache")) // linux
 	t.Setenv("LocalAppData", filepath.Join(home, "local"))   // windows
 	dir, err := internal.ImageStoreDir()

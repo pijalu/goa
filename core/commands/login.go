@@ -375,7 +375,7 @@ func (c *LoginCommand) listProviders(ctx uiWriter) error {
 		ctx.Writef("Stored providers:\n")
 		for _, p := range providers {
 			cred, _ := c.Store.Get(p)
-			ctx.Writef("  %s (%s)\n", p, string(cred.Kind))
+			ctx.Writef("  %s (%s%s)\n", p, credentialKindLabel(cred), credentialSizeNote(cred))
 		}
 		ctx.Writef("\n")
 	}
@@ -517,6 +517,26 @@ func runOffCommandLoop(ctx core.Context, what string, run func() error) {
 	}()
 }
 
+// credentialKindLabel names the stored credential kind for the /login listing.
+func credentialKindLabel(cred auth.Credential) string {
+	if cred.Kind == "" {
+		return "unknown"
+	}
+	return string(cred.Kind)
+}
+
+// credentialSizeNote renders the stored API key's length, e.g. " 9 chars", or
+// "" for OAuth credentials. Only the length is shown — never key material —
+// but it is enough to catch the failure where a prompt-time mis-paste stored a
+// word instead of a key (a real key is tens of characters; the observed
+// accident stored "/provider", 9 of them).
+func credentialSizeNote(cred auth.Credential) string {
+	if !cred.IsAPIKey() {
+		return ""
+	}
+	return fmt.Sprintf(" %d chars", len(cred.APISecret))
+}
+
 func authKindLabel(kind string) string {
 	switch kind {
 	case "oauth":
@@ -557,7 +577,7 @@ func (c *LoginCommand) handleAPIKey(ctx core.Context, provider string, rest []st
 		return fmt.Errorf("API key cannot be empty")
 	}
 	if err := c.Store.SetAPIKey(provider, key); err != nil {
-		return fmt.Errorf("store api key: %w", err)
+		return fmt.Errorf("API key for %s was not stored: %w", provider, err)
 	}
 	ctx.Writef("Stored API key for %s\n", provider)
 	return nil

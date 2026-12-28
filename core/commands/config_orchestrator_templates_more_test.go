@@ -6,6 +6,7 @@ package commands
 
 import (
 	"errors"
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -508,7 +509,7 @@ func newTemplateCRUDRealEnv(t *testing.T) (*config.Config, string, string, *conf
 	seed := templateCatalogFixture()
 	homeDir := t.TempDir()
 	projectDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	homePath := filepath.Join(homeDir, ".goa", "config.yaml")
 

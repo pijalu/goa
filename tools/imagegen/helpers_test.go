@@ -7,6 +7,7 @@ package imagegen
 import (
 	"context"
 	"encoding/base64"
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -610,7 +611,7 @@ func TestGoaHomeDirResolvesAndFallsBack(t *testing.T) {
 	// the fallback must be a real, writable directory rather than an empty string.
 	internal.SetGoaHome("")
 	t.Setenv("GOA_HOME", "")
-	t.Setenv("HOME", "")
+	testenv.Home(t, "")
 	if got := goaHomeDir(); got == "" {
 		t.Fatal("goaHomeDir() = \"\", want the working directory fallback")
 	}

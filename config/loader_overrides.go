@@ -436,7 +436,26 @@ func (c *Config) migrateProviderDefaultModels() {
 	}
 }
 
+// repairActiveProviderModel ensures ActiveProvider and ActiveModel reference
+// existing configs when CLI overrides create references without entries, and
+// that the pair is coherent: a model selected by its configured ID is served by
+// the provider that model is configured under.
+//
+// The coherence rule is what /model already enforces (it commits provider and
+// model as ONE unit, core/commands/model.go applyCoupledSwitch): without it, an
+// entry point that only names the model — `--model k3-2-flash`, a hand-edited
+// config, a project layer pinning active_model — sent that model's wire name to
+// whatever provider was active and surfaced as a bogus auth failure (401 from
+// the wrong endpoint, or "model isn't included in <provider>"). A value that
+// names no configured model (a raw wire model name) leaves the active provider
+// untouched: it is by definition a model of the current provider.
 func (c *Config) repairActiveProviderModel() {
+	// The model's provider wins over a stale active_provider. When the flag pair
+	// contradicts itself (--provider A --model <model of B>) the model is the
+	// half that carries its own endpoint, so it decides where the request goes.
+	if pid := c.ProviderIDForModel(c.ActiveModel); pid != "" {
+		c.ActiveProvider = pid
+	}
 	if c.ActiveProvider != "" && c.GetProviderByID(c.ActiveProvider) == nil {
 		c.Providers = append(c.Providers, ProviderConfig{ID: c.ActiveProvider})
 	}

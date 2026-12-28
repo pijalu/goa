@@ -5,6 +5,7 @@
 package app
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"strings"
 	"sync"
 	"testing"
@@ -67,7 +68,7 @@ func newConfigMenuHarness(t *testing.T, cfg *config.Config, startTools ...agenti
 	t.Helper()
 	home := t.TempDir()
 	proj := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	loader := config.NewCascadeLoader(proj, "", nil)

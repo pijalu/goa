@@ -221,15 +221,12 @@ func modelByID(cfg *config.Config, id string) (config.ModelConfig, bool) {
 }
 
 // providerIDForModelConfig returns the provider ID a model is configured
-// for (mirrors providerIDForModel in core/commands/model.go). Returns "" when
-// the model is not configured or names no provider — callers then fall back
-// to their legacy default.
+// for. Returns "" when the model is not configured or names no provider —
+// callers then fall back to their legacy default. The rule itself lives on
+// config.Config.ProviderIDForModel so this host never drifts from /model and
+// the CLI override path.
 func providerIDForModelConfig(cfg *config.Config, modelID string) string {
-	m, ok := modelByID(cfg, modelID)
-	if !ok {
-		return ""
-	}
-	return m.ProviderID
+	return cfg.ProviderIDForModel(modelID)
 }
 
 // teamPoolConfigurer adapts *multiagent.AgentPool to team.PoolConfigurer.

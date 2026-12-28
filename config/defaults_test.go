@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"strings"
 	"testing"
 )
@@ -35,7 +36,7 @@ func TestDefaultConfig_AutoHealToolCalls(t *testing.T) {
 	// the SHIPPED default, and home pins are legitimate overrides (they flow
 	// through mergeExecution since the AutoHealToolCalls persistence fix).
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
@@ -60,7 +61,7 @@ func TestDefaultConfig_ReadFileFuzzyMatch(t *testing.T) {
 
 func TestDefaultConfig_ContextCompressionMaxTokensAuto(t *testing.T) {
 	// Isolate from the user's home config so only embedded defaults matter.
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {
@@ -78,7 +79,7 @@ func TestDefaultConfig_ContextCompressionMaxTokensAuto(t *testing.T) {
 // bridge, B46) is opt-OUT: enabled by the embedded default config as a direct
 // non-deferred tool; users disable it explicitly via tools.enabled.mcp: false.
 func TestDefaultConfig_MCPToolEnabled(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {
@@ -93,7 +94,7 @@ func TestDefaultConfig_MCPToolEnabled(t *testing.T) {
 // "bash" — commands run bash regardless of the account's login shell;
 // "user" is an explicit opt-in.
 func TestDefaultConfig_BashShell(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {
@@ -111,7 +112,7 @@ func TestDefaultConfig_BashShell(t *testing.T) {
 // smartsearch is gated separately (tools.smartsearch.enabled) and also
 // ships off.
 func TestDefaultConfig_MinimalToolSet(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {
@@ -217,7 +218,7 @@ func TestDefaultSkillDirs(t *testing.T) {
 // enabled via the embedded config — but is opt-in per the tuned default
 // adoption: users enable it via /tools when they want machine verification.
 func TestDefaultConfig_VerifyToolEnabled(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {
@@ -234,7 +235,7 @@ func TestDefaultConfig_VerifyToolEnabled(t *testing.T) {
 // companion-active override in registerAgentDrivenTools, so a user who turns
 // companion on still gets the tools regardless of the persisted default.
 func TestDefaultConfig_AgentDrivenToolsEnabled(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {
@@ -253,7 +254,7 @@ func TestDefaultConfig_AgentDrivenToolsEnabled(t *testing.T) {
 // (bash, edit/write/read, goals, todos, webfetch, mcp); users enable it via
 // /tools or tools.enabled.python: true.
 func TestDefaultConfig_PythonToolEnabled(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {
@@ -267,7 +268,7 @@ func TestDefaultConfig_PythonToolEnabled(t *testing.T) {
 // TestDefaultConfig_StripANSI pins the default for ANSI cleanup: untrusted
 // tool output must have escape sequences removed unless the user opts out.
 func TestDefaultConfig_StripANSI(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {
@@ -286,7 +287,7 @@ func TestDefaultConfig_StripANSI(t *testing.T) {
 func TestCascadeStripANSIDisable(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	writeConfig(t, homeDir+"/.goa/config.yaml", "tools:\n  strip_ansi: false\n")
 
 	cfg, err := NewCascadeLoader(projectDir, "", nil).Load()

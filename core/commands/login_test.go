@@ -167,6 +167,41 @@ func TestLoginCommandFakeOAuthFlow(t *testing.T) {
 	}
 }
 
+// TestLoginCommand_RejectsSlashCommandAsAPIKey pins the entry-point guard: the
+// credential prompt shares the chat input line, so a command typed while it is
+// open ("/provider") must not be stored as the provider's API key. The
+// failure mode was silent: kimi-code got a 9-char "/provider" key and every
+// request 401'd while the user believed a key was set.
+func TestLoginCommand_RejectsSlashCommandAsAPIKey(t *testing.T) {
+	store := mustStore(t)
+	cmd := &LoginCommand{Store: store, prompter: &fakePrompter{value: "/provider", ok: true}}
+	err := cmd.Run(core.Context{}, []string{"kimi-code", "apikey"})
+	if err == nil {
+		t.Fatal("login accepted /provider as an API key; want an error")
+	}
+	if !strings.Contains(err.Error(), "slash command") {
+		t.Errorf("error = %q, want it to name the slash-command shape", err)
+	}
+	if _, ok := store.GetAPIKey("kimi-code"); ok {
+		t.Fatal("a slash command reached the auth store")
+	}
+}
+
+// TestLoginCommand_ListingShowsKeySize makes a wrong stored key visible: the
+// listing reports the credential's length (never the key), so the 9-char
+// "/provider" accident is obvious next to a real key's tens of characters.
+func TestLoginCommand_ListingShowsKeySize(t *testing.T) {
+	store := mustStore(t)
+	if err := store.SetAPIKey("kimi-code", "sk-1234567890"); err != nil {
+		t.Fatalf("seed key: %v", err)
+	}
+	cmd := &LoginCommand{Store: store}
+	out := runCapturing(t, cmd, nil)
+	if !strings.Contains(out, "kimi-code (apikey 13 chars)") {
+		t.Errorf("listing missing key size\n---\n%s", out)
+	}
+}
+
 type fakeOAuthFlow struct {
 	tokens *oauth.Tokens
 	err    error

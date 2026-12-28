@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"path/filepath"
 	"testing"
 	"time"
@@ -104,7 +105,7 @@ func TestSessionsRetentionCascade(t *testing.T) {
 	t.Run("embedded default keeps session logs 7 days", func(t *testing.T) {
 		homeDir, projectDir, cleanup := setupTestConfig(t)
 		defer cleanup()
-		t.Setenv("HOME", homeDir)
+		testenv.Home(t, homeDir)
 
 		cfg, err := NewCascadeLoader(projectDir, "", nil).Load()
 		if err != nil {
@@ -122,7 +123,7 @@ func TestSessionsRetentionCascade(t *testing.T) {
 	t.Run("project layer can switch it off", func(t *testing.T) {
 		homeDir, projectDir, cleanup := setupTestConfig(t)
 		defer cleanup()
-		t.Setenv("HOME", homeDir)
+		testenv.Home(t, homeDir)
 		writeConfig(t, filepath.Join(projectDir, ".goa", "config.yaml"), `
 sessions:
   retention:
@@ -141,7 +142,7 @@ sessions:
 	t.Run("project layer can widen the window", func(t *testing.T) {
 		homeDir, projectDir, cleanup := setupTestConfig(t)
 		defer cleanup()
-		t.Setenv("HOME", homeDir)
+		testenv.Home(t, homeDir)
 		writeConfig(t, filepath.Join(projectDir, ".goa", "config.yaml"), `
 sessions:
   retention:
