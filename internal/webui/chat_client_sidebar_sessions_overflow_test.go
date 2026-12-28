@@ -42,6 +42,19 @@ func TestSidebarSessionsCSSClipsShrunkDetails(t *testing.T) {
 			t.Errorf("sessions content must scroll within the details box (%q), got: %s", decl, content)
 		}
 	}
+
+	// Chrome lays <details> children out through an anonymous
+	// ::details-content slot; the slot must be a flex container or the
+	// scroll container never shrinks and rows overflow the clipped box.
+	slot := chatCSSMediaBlock(css, "\n.gchat-sidebar-sessions::details-content {")
+	if slot == "" {
+		t.Fatal("chat.css missing the .gchat-sidebar-sessions::details-content rule")
+	}
+	for _, decl := range []string{"display: flex", "flex-direction: column", "min-height: 0"} {
+		if !strings.Contains(slot, decl) {
+			t.Errorf("details-content slot must participate in the flex chain (%q), got: %s", decl, slot)
+		}
+	}
 }
 
 // In a live DOM the controls panel must sit above the sessions box, the

@@ -336,13 +336,22 @@ samp {
 }
 
 /* Persona │ autonomy: the TUI modeline as two selects around a separator. */
-.gchat-persona-row,
-.gchat-sidebar-controls-panel .gchat-persona-select,
-.gchat-sidebar-controls-panel .gchat-autonomy-select {
+.gchat-persona-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gchat-persona-row .gchat-persona-select,
+.gchat-persona-row .gchat-autonomy-select {
+  flex: 1 1 auto;
   min-width: 0;
 }
 
-.gchat-persona-select-wrap,
+.gchat-persona-row .gchat-autonomy-select {
+  flex: 0 1 auto;
+}
+
 .gchat-persona-sep {
   flex: 0 0 auto;
   color: var(--gchat-fg-muted);
@@ -407,6 +416,17 @@ samp {
 
 .gchat-sidebar-sessions:not([open]) .gchat-sidebar-sessions-content {
   display: none;
+}
+
+/* Chrome wraps <details> children in an anonymous ::details-content slot
+   that is not a flex container; make the slot flex so the inner scroll
+   container can shrink and scroll inside the shrunken details box. */
+.gchat-sidebar-sessions::details-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .gchat-sidebar-header {

@@ -772,9 +772,10 @@
     summary.appendChild(usageLine);
     g1.appendChild(summary);
 
-    // Persona + autonomy mirror the TUI modeline ("coder │ YOLO"): the
-    // persona select offers the mode-registry majors, the autonomy select the
-    // raw levels. No visible label — the values are the label.
+    // Persona + autonomy mirror the TUI modeline ("coder │ YOLO"): one row,
+    // the persona select offering the mode-registry majors, the autonomy
+    // select the raw levels. No visible label — the values are the label.
+    var modeRow = el("div", "gchat-persona-row");
     var personaSel = el("select", "gchat-select gchat-persona-select");
     personaSel.setAttribute("id", "gchat-mode-select");
     personaSel.setAttribute("aria-label", "Persona");
@@ -783,11 +784,11 @@
       if (effectiveReadOnly(getState())) return;
       if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("mode.set", { mode: personaSel.value });
     });
-    g1.appendChild(personaSel);
+    modeRow.appendChild(personaSel);
 
     var personaSep = el("span", "gchat-persona-sep", "│");
     personaSep.setAttribute("aria-hidden", "true");
-    g1.appendChild(personaSep);
+    modeRow.appendChild(personaSep);
 
     var autoSel = el("select", "gchat-select gchat-autonomy-select");
     autoSel.setAttribute("id", "gchat-autonomy-select");
@@ -797,7 +798,8 @@
       if (effectiveReadOnly(getState())) return;
       if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("mode.set", { autonomy: autoSel.value });
     });
-    g1.appendChild(autoSel);
+    modeRow.appendChild(autoSel);
+    g1.appendChild(modeRow);
 
     var steerSlot = el("div", "gchat-steer-slot");
     steerSlot.setAttribute("id", "gchat-steer-target-slot");

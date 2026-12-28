@@ -484,19 +484,9 @@ func statusPatchDiffTokens(old, new chat.StatusView, p *chat.StatusPatch) {
 	}
 }
 
-func statusPatchDiffMisc(old, new chat.StatusView, p *chat.StatusPatch) {
-	if old.CacheReadTokens != new.CacheReadTokens {
-		p.CacheReadTokens = ptrTo(new.CacheReadTokens)
-	}
-	if old.Compactions != new.Compactions {
-		p.Compactions = ptrTo(new.Compactions)
-	}
-	if old.InputHistory != new.InputHistory {
-		p.InputHistory = ptrTo(new.InputHistory)
-	}
-	if old.Notice != new.Notice {
-		p.Notice = ptrTo(new.Notice)
-	}
+// statusPatchDiffUsage diffs the session-usage figures mirrored from the TUI
+// footer (speed, cache-hit trend, tool calls, compacts, cost).
+func statusPatchDiffUsage(old, new chat.StatusView, p *chat.StatusPatch) {
 	if old.SpeedTokPerSec != new.SpeedTokPerSec {
 		p.SpeedTokPerSec = ptrTo(new.SpeedTokPerSec)
 	}
@@ -521,12 +511,33 @@ func statusPatchDiffMisc(old, new chat.StatusView, p *chat.StatusPatch) {
 	if old.ShowCost != new.ShowCost {
 		p.ShowCost = ptrTo(new.ShowCost)
 	}
+}
+
+// statusPatchDiffPersona diffs the TUI modeline persona fields.
+func statusPatchDiffPersona(old, new chat.StatusView, p *chat.StatusPatch) {
 	if old.Major != new.Major {
 		p.Major = ptrTo(new.Major)
 	}
 	if old.AutonomyLevel != new.AutonomyLevel {
 		p.AutonomyLevel = ptrTo(new.AutonomyLevel)
 	}
+}
+
+func statusPatchDiffMisc(old, new chat.StatusView, p *chat.StatusPatch) {
+	if old.CacheReadTokens != new.CacheReadTokens {
+		p.CacheReadTokens = ptrTo(new.CacheReadTokens)
+	}
+	if old.Compactions != new.Compactions {
+		p.Compactions = ptrTo(new.Compactions)
+	}
+	if old.InputHistory != new.InputHistory {
+		p.InputHistory = ptrTo(new.InputHistory)
+	}
+	if old.Notice != new.Notice {
+		p.Notice = ptrTo(new.Notice)
+	}
+	statusPatchDiffUsage(old, new, p)
+	statusPatchDiffPersona(old, new, p)
 }
 
 func statusPatchDiff(old, new chat.StatusView) (chat.StatusPatch, bool) {
@@ -549,13 +560,24 @@ func statusPatchTokensEmpty(p chat.StatusPatch) bool {
 		p.TotalInputTokens == nil && p.TotalOutputTokens == nil
 }
 
+// statusPatchUsageEmpty reports whether the usage-figure patch slots are all
+// unset.
+func statusPatchUsageEmpty(p chat.StatusPatch) bool {
+	return p.SpeedTokPerSec == nil && p.ToolCalls == nil &&
+		p.CacheHitAvg == nil && p.CacheHitLast == nil && p.CacheHitSeen == nil &&
+		p.MicroCompacts == nil && p.CostUSD == nil && p.ShowCost == nil
+}
+
+// statusPatchPersonaEmpty reports whether the persona patch slots are unset.
+func statusPatchPersonaEmpty(p chat.StatusPatch) bool {
+	return p.Major == nil && p.AutonomyLevel == nil
+}
+
 func statusPatchMiscEmpty(p chat.StatusPatch) bool {
 	return p.CacheReadTokens == nil && p.Compactions == nil && p.InputHistory == nil &&
 		p.Notice == nil &&
-		p.SpeedTokPerSec == nil && p.ToolCalls == nil &&
-		p.CacheHitAvg == nil && p.CacheHitLast == nil && p.CacheHitSeen == nil &&
-		p.MicroCompacts == nil && p.CostUSD == nil && p.ShowCost == nil &&
-		p.Major == nil && p.AutonomyLevel == nil
+		statusPatchUsageEmpty(p) &&
+		statusPatchPersonaEmpty(p)
 }
 
 func statusPatchDiffIsEmpty(p chat.StatusPatch) bool {
