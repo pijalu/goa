@@ -167,6 +167,14 @@ type Screen struct {
 	// cursor is the caret state last drawn.
 	cursor    webui.Cursor
 	cursorSet bool
+	// physAtCursor records that the terminal's physical caret is known to
+	// sit exactly at s.cursor. Painting rows moves the physical caret (a
+	// repaint ends wherever the last painted row ends), so every paint
+	// invalidates it: drawCursor must then re-emit the CUP even when the
+	// LOGICAL cursor did not change — skipping the move left the caret
+	// parked at the bottom-right (or inside the transcript) after every
+	// full repaint whose cursor was logically unchanged.
+	physAtCursor bool
 	// title is the window title last sent.
 	title string
 	// lastPatches are the row patches of the most recent frame: a late
@@ -199,6 +207,7 @@ func (s *Screen) Start() {
 	s.out.WriteString(hideCursor)
 	s.cursor = webui.Cursor{}
 	s.cursorSet = false
+	s.physAtCursor = false
 }
 
 // Stop restores the terminal for the shell: attributes off, caret on,
@@ -291,10 +300,15 @@ func (s *Screen) ensureModel(cols, rows int) {
 
 // Scrollback applies a transcript batch that arrived as its own wire
 // message, AFTER the frame it belongs to. The screen already painted that
-// frame, so the rows cannot be "pushed before the patches" — instead the
-// physical screen is scrolled here and the moved rows are repainted from
-// the frame's patches, which the server ships complete for exactly this
-// reason (every row a scroll moved is marked dirty and patched).
+// frame — its patches moved the shifted rows up — so the physical top rows
+// no longer hold what scrolled off: a blind line-feed scroll would push the
+// WRONG row into scrollback (the row under it, duplicating it there and
+// shifting the whole transcript by one). The batch carries the authoritative
+// rows, so they are stamped into scrollback one by one: each row is written
+// on the top screen line and pushed off with a line feed at the bottom of
+// the screen. The moved rows are then repainted from the frame's patches,
+// which the server ships complete for exactly this reason (every row a
+// scroll moved is marked dirty and patched).
 func (s *Screen) Scrollback(batch webui.TranscriptBatch) {
 	if len(batch.Rows) == 0 && !batch.Replace {
 		return
@@ -306,7 +320,7 @@ func (s *Screen) Scrollback(batch webui.TranscriptBatch) {
 		s.repaintAll(s.title, s.cursor)
 		return
 	}
-	s.scrollUp(len(batch.Rows))
+	s.writeTranscript(batch)
 	for _, p := range s.lastPatches {
 		if p.Row >= 0 && p.Row < s.rows {
 			s.paintRow(p.Row)
@@ -316,21 +330,24 @@ func (s *Screen) Scrollback(batch webui.TranscriptBatch) {
 }
 
 // writeTranscript pushes batch rows into the terminal's native scrollback.
-// Each row is stamped on the (disposable) top screen line and scrolled off
-// with a line feed at the bottom of the screen — the one portable way to
-// write a chosen line into scrollback. The visible screen is destroyed in
-// the process; the caller must repaint afterwards.
+// Each row is stamped on the (disposable) top screen line — erased to the
+// right margin first, so no tail of the line it overwrites survives in the
+// pushed row — and scrolled off with a line feed at the bottom of the
+// screen: the one portable way to write a chosen line into scrollback. The
+// visible screen is destroyed in the process; the caller must repaint
+// afterwards.
 func (s *Screen) writeTranscript(batch webui.TranscriptBatch) {
 	if batch.Replace {
 		s.out.WriteString(eraseScrol)
 	}
 	for _, rp := range batch.Rows {
 		s.out.WriteString(cup(1, 1))
-		s.writeRuns(rp.Runs, false)
+		s.writeRuns(rp.Runs, true)
 		s.out.WriteString(cup(s.rows, 1))
 		s.out.WriteString("\n")
 	}
 	s.out.WriteString(sgrReset)
+	s.physAtCursor = false
 }
 
 // scrollUp pushes the top k physical lines into the terminal's native
@@ -344,6 +361,7 @@ func (s *Screen) scrollUp(k int) {
 	for i := 0; i < k; i++ {
 		s.out.WriteString("\n")
 	}
+	s.physAtCursor = false
 }
 
 // repaintAll repaints every model row (geometry change, transcript
@@ -359,10 +377,13 @@ func (s *Screen) repaintAll(title string, cur webui.Cursor) {
 
 // paintRow writes one model row at its absolute position: runs with SGR
 // diffing, then reset + erase-to-end-of-line so a row that underfills the
-// width still blanks its tail and every row starts with a clean pen.
+// width still blanks its tail and every row starts with a clean pen. The
+// physical caret ends wherever the runs leave it — invalidating
+// physAtCursor (drawCursor re-emits the CUP next time it runs).
 func (s *Screen) paintRow(row int) {
 	s.out.WriteString(cup(row+1, 1))
 	s.writeRuns(s.model[row], true)
+	s.physAtCursor = false
 }
 
 // writeRuns emits runs through the pen-diffing SGR writer. tail blanks the
@@ -430,10 +451,12 @@ func (s *Screen) transitionPen(p, next pen) pen {
 }
 
 // drawCursor moves the caret to the frame's position and matches its
-// visibility (DECTCEM). Both are written only on change: the terminal has no
-// use for a caret refresh, and every stray byte is a chance to flicker.
+// visibility (DECTCEM). Position is re-emitted whenever it may have drifted
+// (any paint invalidates physAtCursor); visibility only on change: the
+// terminal has no use for a caret refresh, and every stray byte is a chance
+// to flicker.
 func (s *Screen) drawCursor(cur webui.Cursor) {
-	if !s.cursorSet || s.cursor.Row != cur.Row || s.cursor.Col != cur.Col {
+	if !s.physAtCursor || !s.cursorSet || s.cursor.Row != cur.Row || s.cursor.Col != cur.Col {
 		row, col := cur.Row, cur.Col
 		if row >= s.rows {
 			row = s.rows - 1
@@ -447,6 +470,7 @@ func (s *Screen) drawCursor(cur webui.Cursor) {
 		s.out.WriteString(cup(row+1, col+1))
 		s.cursor.Row, s.cursor.Col = row, col
 		s.cursorSet = true
+		s.physAtCursor = true
 	}
 	if !s.cursorSet || s.cursor.Visible != cur.Visible {
 		if cur.Visible {

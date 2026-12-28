@@ -261,8 +261,14 @@ func (g *CellGrid) Resize(cols, rows int) {
 	// what keeps each line in exactly one place across the geometry change
 	// (bugs.md B2; B3 dropped these rows and left the browser's copy in place,
 	// which duplicated the seam).
+	// replacePending MUST be set HERE, not only when a later re-emit runs its
+	// own CSI 3J: the retained rows are gone NOW, so the very next batch the
+	// grid ships describes the new screen — without the replacement stamp the
+	// client would APPEND those rows to the stale transcript it still holds,
+	// duplicating every line across the resize.
 	g.emu.EraseScrollback()
 	g.sentScrollback = 0
+	g.replacePending = true
 	g.mu.Unlock()
 }
 

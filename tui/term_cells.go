@@ -227,6 +227,7 @@ func (e *TermEmulator) Reset() {
 	e.curFg, e.curBg, e.curFlags, e.curLink = "", "", 0, ""
 	e.scrollTop, e.scrollBot = 0, e.h-1
 	e.cursorVisible = true
+	e.autoWrap = true
 	e.markAllDirty()
 }
 

@@ -75,6 +75,12 @@ type TermEmulator struct {
 	curBg         string // current SGR background params (e.g. "48;2;42;50;41")
 	curFg         string // current SGR foreground params (e.g. "38;2;139;148;158")
 	pendingWrap   bool   // DEC deferred wrap: last cell filled, next char wraps
+	// autoWrap models DECAWM (\x1b[?7h / \x1b[?7l). The compositor turns
+	// wrapping OFF for its own output (terminal.go Start) and positions every
+	// row absolutely, so a row that fills the last column must truncate —
+	// not wrap onto the next line. Defaults to true, like a real terminal
+	// after reset.
+	autoWrap bool
 	// escBuf holds a complete unprocessed escape tail (starting with ESC) that
 	// had no final byte or string terminator yet in this write. Holding the whole
 	// tail (including ESC) lets the next Process call resume without leaking
@@ -102,7 +108,7 @@ type TermEmulator struct {
 }
 
 func NewTermEmulator(h, w int) *TermEmulator {
-	e := &TermEmulator{w: w, h: h, scrollTop: 0, scrollBot: h - 1, cursorVisible: true}
+	e := &TermEmulator{w: w, h: h, scrollTop: 0, scrollBot: h - 1, cursorVisible: true, autoWrap: true}
 	e.screen = make([][]string, h)
 	e.screenBg = make([][]string, h)
 	e.screenFg = make([][]string, h)
@@ -260,7 +266,7 @@ func (e *TermEmulator) writeASCII(s string, i int) int {
 		if !asciiByteSafeHere(s, i) {
 			break
 		}
-		if e.pendingWrap {
+		if e.autoWrap && e.pendingWrap {
 			e.lineFeed()
 			e.col = 0
 			e.pendingWrap = false
@@ -301,7 +307,9 @@ func (e *TermEmulator) writeASCIIRow(s string, i int, flags AttrFlags) int {
 	e.markDirty(row)
 	if e.col >= w {
 		e.col = w - 1
-		e.pendingWrap = true
+		if e.autoWrap {
+			e.pendingWrap = true
+		}
 	}
 	return i
 }
@@ -323,7 +331,7 @@ func (e *TermEmulator) writePrintable(s string, i int) int {
 		return i + consumed
 	}
 	// Deferred wrap: if pending and we're about to write, wrap first.
-	if e.pendingWrap {
+	if e.autoWrap && e.pendingWrap {
 		e.lineFeed()
 		e.col = 0
 		e.pendingWrap = false
@@ -345,7 +353,9 @@ func (e *TermEmulator) writePrintable(s string, i int) int {
 	}
 	if e.col >= e.w {
 		e.col = e.w - 1
-		e.pendingWrap = true
+		if e.autoWrap {
+			e.pendingWrap = true
+		}
 	}
 	return i + consumed
 }
@@ -490,8 +500,11 @@ func (e *TermEmulator) applyCSI(params string, final byte) {
 // does with a mode it does not implement, and what keeps an unknown sequence
 // from silently changing behaviour here.
 func (e *TermEmulator) applyPrivateMode(params string, set bool) {
-	if params == "?25" {
+	switch params {
+	case "?25":
 		e.cursorVisible = set
+	case "?7":
+		e.autoWrap = set
 	}
 }
 

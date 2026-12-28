@@ -293,3 +293,43 @@ func minStr(a, b int) int {
 	}
 	return b
 }
+
+// A repaint whose cursor did not move must still re-emit the CUP: painting
+// rows leaves the terminal's physical caret wherever the last painted row
+// ended, and skipping the move parked it at the bottom-right (or inside the
+// transcript) after every full repaint — resize, resync, PublishFull.
+func TestScreenRepaintRestoresCaret(t *testing.T) {
+	var w bufWriter
+	s := NewScreen(&w, 20, 4)
+	s.Start()
+	s.Frame(&webui.Frame{
+		Seq: 1, Cols: 20, Rows: 4, Full: true,
+		Cursor:  webui.Cursor{Row: 2, Col: 5, Visible: true},
+		Patches: []webui.RowPatch{{Row: 0, Runs: []webui.Run{{Text: "one"}}}},
+	}, nil)
+	if !strings.HasSuffix(w.b.String(), cup(3, 6)+showCursor) {
+		t.Fatalf("first paint did not place the caret: %q", w.b.String())
+	}
+	w.b.Reset()
+
+	// Same cursor, full repaint: the caret must be re-positioned.
+	s.Frame(&webui.Frame{
+		Seq: 2, Cols: 20, Rows: 4, Full: true,
+		Cursor:  webui.Cursor{Row: 2, Col: 5, Visible: true},
+		Patches: []webui.RowPatch{{Row: 1, Runs: []webui.Run{{Text: "two"}}}},
+	}, nil)
+	if !strings.HasSuffix(w.b.String(), cup(3, 6)) {
+		t.Errorf("full repaint with unchanged cursor lost the caret move: %q", w.b.String())
+	}
+	w.b.Reset()
+
+	// Same cursor, partial repaint: same rule.
+	s.Frame(&webui.Frame{
+		Seq: 3, Cols: 20, Rows: 4,
+		Cursor:  webui.Cursor{Row: 2, Col: 5, Visible: true},
+		Patches: []webui.RowPatch{{Row: 0, Runs: []webui.Run{{Text: "1"}}}},
+	}, nil)
+	if !strings.HasSuffix(w.b.String(), cup(3, 6)) {
+		t.Errorf("partial repaint with unchanged cursor lost the caret move: %q", w.b.String())
+	}
+}

@@ -281,3 +281,26 @@ func trimTrailingBlanks(runs []Run) []Run {
 	}
 	return runs
 }
+
+// A resize wipes the retained transcript (history recorded at the old
+// geometry no longer describes the new screen), so the very next batch MUST
+// be flagged as a replacement: without the stamp the client appends the new
+// rows to the stale transcript it still holds and every line is duplicated
+// across the resize.
+func TestCellGrid_ResizeFlagsTranscriptReplacement(t *testing.T) {
+	g := NewCellGrid(10, 2)
+	g.Process("\x1b[1;1Htop")
+	g.Process("\x1b[2;1Hfirst\n") // LF at the bottom row scrolls "top" into the transcript
+	b := g.TakeScrollback()
+	if len(b.Rows) != 1 || b.Replace {
+		t.Fatalf("first batch = %+v, want 1 appended row", b)
+	}
+	g.Resize(20, 4)
+	b = g.TakeScrollback()
+	if !b.Replace {
+		t.Errorf("batch after resize not flagged as replacement: %+v", b)
+	}
+	if len(b.Rows) != 0 {
+		t.Errorf("batch after resize carries %d rows, want 0 (history was wiped)", len(b.Rows))
+	}
+}

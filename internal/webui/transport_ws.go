@@ -19,6 +19,16 @@ import (
 // would show the session seconds behind (spec §7.6).
 const wsQueue = 8
 
+// wsBatchQueue bounds the transcript batches buffered for one client.
+// Unlike frames, a transcript batch is NOT re-derivable: the grid marks its
+// rows shipped the moment the payload is encoded, so a batch dropped here
+// loses those rows forever — the attached transcript silently misses lines
+// and every later append lands after the gap (the reported duplicated and
+// shifted transcript across `goa attach`). Batches therefore ride their own
+// lossless queue; a client that overflows it is a slow client and is dropped
+// (and re-synced on reconnect) instead of being silently corrupted.
+const wsBatchQueue = 64
+
 // Client→server message types (spec §20).
 const (
 	MsgInput  = "input"
@@ -71,6 +81,7 @@ type wsClient struct {
 	conn    *websocket.Conn
 	codec   *FrameCodec
 	frames  chan *Payload
+	batches chan []byte
 	control chan Control
 	done    chan struct{}
 	once    sync.Once
@@ -101,6 +112,7 @@ func NewWSClient(conn *websocket.Conn, readOnly bool, ka Keepalive) *wsClient {
 		conn:        conn,
 		codec:       NewFrameCodec(),
 		frames:      make(chan *Payload, wsQueue),
+		batches:     make(chan []byte, wsBatchQueue),
 		control:     make(chan Control, 4),
 		done:        make(chan struct{}),
 		slowLimit:   DefaultSlowClientLimit,
@@ -122,12 +134,26 @@ func (c *wsClient) SetReadOnly(v bool) { c.readOnly.Store(v) }
 
 // Send queues an already-encoded payload, dropping the oldest one when the
 // queue is full. It returns false once the client has missed slowLimit frames
-// in a row.
+// in a row. A payload carrying a transcript batch is split: the frame alone
+// competes in the newest-wins queue, the batch rides the lossless batch
+// queue (see wsBatchQueue). The frame is enqueued FIRST, so the writer —
+// which prefers frames — can never send the batch before its own frame.
 func (c *wsClient) Send(p *Payload) bool {
 	if p == nil || c.closed.Load() {
 		return false
 	}
-	// Newest-wins: make room by discarding the stale head.
+	if !c.enqueueFrame(p) {
+		return false
+	}
+	return c.enqueueBatch(p.Scrollback)
+}
+
+// enqueueFrame queues the payload's frame document through the newest-wins
+// frame queue: make room by discarding the stale head. Only the frame
+// competes — a copy carrying the frame document alone, so the shared encoded
+// payload stays intact for the other clients in the fan-out.
+func (c *wsClient) enqueueFrame(p *Payload) bool {
+	frame := &Payload{Data: p.Data}
 	for {
 		select {
 		case <-c.frames:
@@ -136,13 +162,27 @@ func (c *wsClient) Send(p *Payload) bool {
 			}
 		default:
 			select {
-			case c.frames <- p:
+			case c.frames <- frame:
 				c.consecutive.Store(0)
 				return true
 			case <-c.done:
 				return false
 			}
 		}
+	}
+}
+
+// enqueueBatch queues one transcript batch losslessly: the batch bound is
+// the only tolerance this queue has, and exceeding it marks the client slow.
+func (c *wsClient) enqueueBatch(batch []byte) bool {
+	if len(batch) == 0 {
+		return true
+	}
+	select {
+	case c.batches <- batch:
+		return true
+	default:
+		return false // batch bound exceeded: this is a slow client
 	}
 }
 
@@ -272,22 +312,46 @@ func (c *wsClient) writeLoop() {
 	ping := time.NewTicker(c.pingEvery)
 	defer ping.Stop()
 	for {
-		select {
-		case <-c.done:
-			return
-		case f := <-c.frames:
-			if !c.writeFrame(f) {
-				return
-			}
-		case ctrl := <-c.control:
-			if !c.writeControl(ctrl) {
-				return
-			}
-		case <-ping.C:
-			if !c.sendPing() {
-				return
-			}
+		// A transcript batch repaints against the newest painted frame, so a
+		// ready frame always goes out first. A bare two-way select would
+		// order them randomly and flicker the moved rows with stale patches.
+		if c.writeReadyFrame() {
+			continue
 		}
+		if c.outboundIsOver(ping.C) {
+			return
+		}
+	}
+}
+
+// outboundIsOver blocks until one outbound item is ready — a frame, a
+// transcript batch, a control message or the keepalive ping — writes it, and
+// reports whether the connection is over (socket dead or client gone).
+func (c *wsClient) outboundIsOver(ping <-chan time.Time) bool {
+	select {
+	case <-c.done:
+		return true
+	case f := <-c.frames:
+		return !c.writeFrame(f)
+	case b := <-c.batches:
+		return !c.write(b)
+	case ctrl := <-c.control:
+		return !c.writeControl(ctrl)
+	case <-ping:
+		return !c.sendPing()
+	}
+}
+
+// writeReadyFrame drains one already-queued frame without blocking, so a
+// backlog of frames always outruns the batch queue. Reports whether one was
+// written (false also covers "queue empty", which the caller treats as the
+// signal to block on the full select).
+func (c *wsClient) writeReadyFrame() bool {
+	select {
+	case f := <-c.frames:
+		return c.writeFrame(f)
+	default:
+		return false
 	}
 }
 
@@ -314,9 +378,10 @@ func (c *wsClient) sendPing() bool {
 	return c.conn.WriteMessage(websocket.PingMessage, nil) == nil
 }
 
-// writeFrame sends one payload: the frame document, followed by its scrollback
-// batch when the screen scrolled. Both were encoded once by the hub, so this
-// only writes bytes. Returns false when the socket died.
+// writeFrame sends one payload: the frame document (its transcript batch,
+// when the screen scrolled, was split off into the lossless batch queue at
+// Send time). Both were encoded once by the hub, so this only writes bytes.
+// Returns false when the socket died.
 func (c *wsClient) writeFrame(p *Payload) bool {
 	if !c.write(p.Data) {
 		return false
