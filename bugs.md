@@ -29,19 +29,3 @@ per item with a short title, the observed behavior, and the expected behavior.
 
 # To fix
 
-## TUI review: multiline comment leaves stale rows the review pane never covers
-
-Observed: while typing a long (multiline) review comment on the main input
-line, the editor box grows and the review overlay clamps above it. When the
-comment request ends (cancel via Esc/Ctrl+C is the reproducible path), the
-prompt teardown restored the pre-prompt draft with `Editor.SetText` alone —
-which deliberately keeps the editor's reserved height (history-browsing
-stability). The editor box stayed as tall as the multiline comment had been;
-the stale bottom-chrome band kept the review overlay clamped above rows the
-multiline input no longer occupied, so the review pane never covered the
-place hidden by the multiline input again.
-
-Expected: when a main-input prompt ends, the editor height follows the
-restored draft — a short/empty draft collapses the box back to one content
-line, letting the review pane cover the full region again.
-
