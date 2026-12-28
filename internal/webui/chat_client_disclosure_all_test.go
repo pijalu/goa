@@ -38,6 +38,8 @@ func TestCollapseExpandAllPreservesIndividualAndStreamingState(t *testing.T) {
   if (!details("live", "details.gchat-thinking").open) return T.fail("expand all did not expand streaming disclosure");
   upsert({ id: "fresh", kind: "assistant", markdown: "", thinking: "fresh", turn_id: "tf" });
   if (!details("fresh", "details.gchat-thinking").open) return T.fail("new disclosure ignored expand-all state");
+  upsert({ id: "live", kind: "assistant", markdown: "", thinking: "stream finished", streaming: false, turn_id: "tl" });
+  if (!details("live", "details.gchat-thinking").open) return T.fail("global expanded state lost when streaming disclosure settled");
   return T.ok();
   `)
 }

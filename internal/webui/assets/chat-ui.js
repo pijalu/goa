@@ -3563,7 +3563,7 @@
   function disclosureOpenFor(key, streaming, defaultOpen) {
     var st = key ? disclosureState[key] : null;
     if (!st) return disclosuresExpanded === null ? defaultOpen : disclosuresExpanded;
-    if (st.streaming === true && !streaming) return false;
+    if (st.streaming === true && !streaming && disclosuresExpanded === null) return false;
     return !!st.open;
   }
 
