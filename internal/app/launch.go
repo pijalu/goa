@@ -47,6 +47,13 @@ func Main() {
 		return
 	}
 
+	// `goa server stop` is a plain CLI subcommand like attach: it never
+	// starts this process's session, it signals the recorded server process
+	// (issue 8 — detach must not be the only way a remote session "ends").
+	if runServerStopCLI(os.Args[1:]) {
+		return
+	}
+
 	// `goa attach` is a plain CLI subcommand with its own flag set: it never
 	// builds this process's session, it drives a remote one.
 	if runAttachCLI(os.Args[1:]) {

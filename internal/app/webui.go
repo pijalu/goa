@@ -70,11 +70,17 @@ Security:
                           0 = default, negative = keep until shutdown)
 
 Attach:
-    goa attach --server 127.0.0.1:8080 [--path DIR]
+    goa attach [--server 127.0.0.1:8080] [--path DIR]
                           drive the served session from a real terminal: the
                           same screen, colours and keystrokes, with the
                           transcript in the terminal's own scrollback.
                           Ctrl+] detaches without stopping the session.
+
+Stop:
+    goa server stop [--server ADDR]
+                          stop the recorded goa server (SIGTERM, waits for
+                          the process to exit). Detaching attach clients
+                          never stops the server — this does.
 
 Repeated wrong credentials lock the client out for a minute. Every response
 carries a strict Content-Security-Policy, and cross-origin writes are refused.
@@ -127,6 +133,10 @@ func runSupervisorServer(opts RuntimeOptions) {
 	if err := webui.CheckExposure(serverAddr(opts), authCfg, opts.InsecureNoAuth); err != nil {
 		fatalExitf("Error: %v\n", err)
 	}
+	// Record the supervisor for `goa server stop` (issue 8). The record is
+	// registered before serving and removed when ListenAndServe returns.
+	serverStateRegister(normalizeServerAddr(serverAddr(opts)), true)
+	defer serverStateUnregister()
 	sup, err := supervisor.New(supervisor.Options{
 		Root:           opts.ServerProjectsRoot,
 		Addr:           serverAddr(opts),
@@ -203,6 +213,12 @@ func serveWebUI(subs *subsystems, opts RuntimeOptions, session webSession, ctx c
 	if err != nil {
 		return err
 	}
+
+	// Record this server for `goa server stop` (issue 8): pid + bound addr,
+	// dropped again when the server exits. Detaching an attach client does
+	// not reach this path — only the server's own exit does.
+	serverStateRegister(listenAddr(srv), false)
+	defer serverStateUnregister()
 
 	serveCtx, stopServing := context.WithCancel(context.Background())
 	defer stopServing()
@@ -378,6 +394,13 @@ func serverAddr(opts RuntimeOptions) string {
 		return webui.DefaultAddr
 	}
 	return opts.ServerAddr
+}
+
+// listenAddr reduces the server's bound URL to the host:port the state file
+// records, so `goa server stop --server HOST:PORT` matches without caring
+// about the scheme.
+func listenAddr(srv *webui.Server) string {
+	return normalizeServerAddr(srv.URL())
 }
 
 // webuiAuthConfig turns the auth flags into a webui.AuthConfig, failing loudly

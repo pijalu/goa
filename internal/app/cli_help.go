@@ -150,7 +150,8 @@ const cliShortUsage = `Usage:
   goa [options]                        Interactive TUI (default mode)
   goa --prompt "<text>" [options]      Headless: run one prompt and exit
   goa server [options]                 Serve the TUI as a web page
-  goa attach --server HOST:PORT        Drive a goa server session from here
+  goa server stop [--server ADDR]      Stop a running goa server
+  goa attach [--server HOST:PORT]      Drive a goa server session from here
   goa mcp <subcommand>                 Manage MCP servers from the shell
   goa cleanup                          Clean up project configuration (no TUI)
   goa config <subcommand>              Get, validate and set config (no TUI)

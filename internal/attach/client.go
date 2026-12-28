@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -89,10 +90,14 @@ type Client struct {
 	term   Terminal
 	screen *Screen
 
-	// conn is the live socket; nil while disconnected. Guarded by wmu, which
-	// also serializes its writes.
+	// conn is the live socket; nil while disconnected. Swapped atomically so
+	// finish can close it without waiting on the writer's mutex: a write
+	// stalled on a half-dead socket holds wmu for up to its whole write
+	// deadline, and a detach that waited on it froze the exit for seconds
+	// (issue 4). wmu remains only to serialize WriteMessage calls, which
+	// gorilla requires to be single-flight; Close is safe concurrently.
 	wmu  sync.Mutex
-	conn *websocket.Conn
+	conn atomic.Pointer[websocket.Conn]
 
 	// sends carries outbound documents to the writer goroutine; bounded like
 	// every other queue on this path.
@@ -245,17 +250,16 @@ func backoff(d time.Duration) time.Duration {
 // finish ends the session: idempotent, safe from any goroutine. reason ==
 // nil means an intentional local exit (detach). Closing the live socket is
 // what unblocks the read loop — a closed done channel alone would leave it
-// in ReadMessage until the server spoke again.
+// in ReadMessage until the server spoke again. The close must not wait on
+// the writer's mutex: a stalled socket write holds it for up to the write
+// deadline, and detach (Ctrl+] or signal) has to feel instant (issue 4).
+// websocket Close is documented safe alongside a concurrent write.
 func (c *Client) finish(reason error) {
 	if reason == nil {
 		c.detached.Store(true)
 	}
-	c.wmu.Lock()
-	conn := c.conn
-	c.conn = nil
-	c.wmu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
+	if prev := c.conn.Swap(nil); prev != nil {
+		_ = prev.Close()
 	}
 	select {
 	case <-c.done:
@@ -274,8 +278,7 @@ func (c *Client) writeLoop() {
 			return
 		case data := <-c.sends:
 			c.wmu.Lock()
-			conn := c.conn
-			if conn != nil {
+			if conn := c.conn.Load(); conn != nil {
 				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 				if conn.WriteMessage(websocket.TextMessage, data) != nil {
 					_ = conn.Close()
@@ -293,14 +296,12 @@ func (c *Client) attachAndServe(ctx context.Context, base string) (err error) {
 	if err != nil {
 		return err
 	}
-	c.wmu.Lock()
-	c.conn = conn
-	c.wmu.Unlock()
+	c.conn.Store(conn)
 
 	defer func() {
-		c.wmu.Lock()
-		c.conn = nil
-		c.wmu.Unlock()
+		// Clear only our own socket: a reconnect attempt of the next loop
+		// iteration may already have stored a newer one.
+		c.conn.CompareAndSwap(conn, nil)
 		_ = conn.Close()
 	}()
 
@@ -452,13 +453,10 @@ func (c *Client) replayPending() {
 	}
 }
 
-// connHeld reports whether a socket is live. Callers hold pmu; taking wmu
-// here too would invert nothing (wmu never waits on pmu), and the peek is
+// connHeld reports whether a socket is live. Callers hold pmu; the peek is
 // what decides hold-vs-buffer.
 func (c *Client) connHeld() bool {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	return c.conn != nil
+	return c.conn.Load() != nil
 }
 
 // sendResize reports the local geometry to the server.
@@ -487,8 +485,16 @@ func asHandshakeError(err error) *HandshakeError {
 }
 
 // dial opens the WebSocket, presenting the credentials and the plane request.
+// The local geometry rides the URL: the server composes the attach frame
+// AFTER applying it, so the very first paint is already at the terminal's
+// true size and the caret lands where the server meant it (issue 7) — a
+// frame composed at the server's stale geometry painted a wrong-size screen
+// until the post-upgrade resize round-trip corrected it.
 func (c *Client) dial(ctx context.Context, base string) (*websocket.Conn, error) {
 	wsURL := wsScheme(base) + "/ws?s=" + url.QueryEscape(c.session) + "&plane=" + url.QueryEscape(c.opts.Plane)
+	if cols, rows := c.term.Size(); cols > 0 && rows > 0 {
+		wsURL += "&cols=" + strconv.Itoa(cols) + "&rows=" + strconv.Itoa(rows)
+	}
 	hdr := http.Header{}
 	c.opts.addAuth(hdr)
 	d := websocket.Dialer{HandshakeTimeout: 10 * time.Second}

@@ -613,6 +613,15 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = client.SendControl(Control{Kind: CtrlBye, Text: "viewer limit reached"})
 		return
 	}
+	// The client's geometry rode the handshake URL: apply it BEFORE the
+	// attach frame is composed, so the first paint is already at the client's
+	// true size and the caret lands where the engine meant it (issue 7).
+	// Without this the frame went out at the server's stale geometry and the
+	// client painted a wrong-size screen until the post-upgrade resize
+	// round-trip corrected it.
+	if cols, rows := sizeFromQuery(r); cols > 0 && rows > 0 {
+		s.term.Resize(cols, rows)
+	}
 	if mode.ReadOnly() || s.opts.ReadOnly {
 		client.SetReadOnly(true)
 		_ = client.SendControl(Control{Kind: CtrlReadOnly, Text: s.readOnlyReason()})
@@ -646,6 +655,21 @@ func sendFrame(client Client, f *Frame) {
 	if p, err := EncodePayload(f); err == nil {
 		client.Send(p)
 	}
+}
+
+// sizeFromQuery reads the cols/rows geometry a client announces in the
+// handshake URL. Values outside the sane terminal range are ignored (the
+// session keeps its current size) rather than trusted.
+func sizeFromQuery(r *http.Request) (cols, rows int) {
+	c, errC := strconv.Atoi(r.URL.Query().Get("cols"))
+	rw, errR := strconv.Atoi(r.URL.Query().Get("rows"))
+	if errC != nil || errR != nil {
+		return 0, 0
+	}
+	if c < 2 || c > 1024 || rw < 2 || rw > 1024 {
+		return 0, 0
+	}
+	return c, rw
 }
 
 const (
