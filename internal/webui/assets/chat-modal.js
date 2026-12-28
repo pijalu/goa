@@ -557,6 +557,7 @@
     var h = el("h2", "gchat-modal-title", titleText || "Goa Chat");
     h.setAttribute("id", "gchat-mtitle-" + rec.id);
     head.appendChild(h);
+    rec.titleEl = h;
     if (showCloseX) {
       var x = iconBtn("x", "gchat-icon-btn", "Close dialog");
       x.addEventListener("click", function () { M.requestClose(getCtx(), rec, "button"); });
@@ -1863,16 +1864,16 @@
       isViewModal: false, isLocal: true, modalId: "",
       opener: doc().activeElement || doc().getElementById("gchat-model-summary"),
       closedHandled: false, userDismissed: false, suppressFocusRestore: false,
-      pickerSearch: ""
+      pickerSearch: "",
+      // Staged selection: the pending model + level, applied only on confirm.
+      // pickerDirty marks user-diverged staging; while clean, live model/level
+      // changes from the server keep re-syncing the staged pick.
+      pickerModel: { model: model.model || "", provider: model.provider || "", label: model.label || model.model || "" },
+      pickerLevel: st.status && st.status.thinking_level ? String(st.status.thinking_level) : "",
+      pickerConfirmed: false,
+      pickerDirty: false
     };
-    createDialogShell(rec, (model.provider || "Provider") + " · " + (model.model || "model"), true);
-
-    // Provider header row (read-only summary; provider switching = filtering
-    // by typing, mirroring the reference UI's provider heading).
-    var provRow = el("div", "gchat-picker-provider");
-    provRow.setAttribute("id", "gchat-picker-provider");
-    provRow.textContent = model.provider || "Provider";
-    rec.bodyEl.appendChild(provRow);
+    createDialogShell(rec, pickerTitle(rec), true);
 
     // Models heading + search field.
     var searchRow = el("div", "gchat-picker-searchrow");
@@ -1916,14 +1917,23 @@
       var levels = pickerLevels(getState());
       var idx = Number(slider.value) || 0;
       var lv = levels[idx];
-      if (lv) effortVal.textContent = lv;
+      if (lv) {
+        rec.pickerLevel = lv;
+        rec.pickerDirty = true;
+        effortVal.textContent = lv;
+        markPickerTicks(rec);
+      }
       paintPickerSlider(rec);
     });
     slider.addEventListener("change", function () {
-      if (G.ui && G.ui.effectiveReadOnly && G.ui.effectiveReadOnly()) return;
       var levels = pickerLevels(getState());
       var lv = levels[Number(slider.value) || 0];
-      if (lv && ctxRef && ctxRef.sendAction) ctxRef.sendAction("thinking.set", { level: lv });
+      if (lv) {
+        rec.pickerLevel = lv;
+        rec.pickerDirty = true;
+        effortVal.textContent = lv;
+        markPickerTicks(rec);
+      }
     });
     sliderWrap.appendChild(slider);
     var ticks = el("div", "gchat-picker-ticks");
@@ -1936,15 +1946,68 @@
     rec.pickerEffortValue = effortVal;
     rec.renderList = function () { renderPickerList(rec); };
 
-    var closeB = btn("Close", "gchat-btn gchat-btn-primary", "Close model picker");
-    closeB.addEventListener("click", function () { M.closeDialogProgrammatic(rec.dlg); });
-    rec.footEl.appendChild(closeB);
+    // Footer: staged-selection controls — ✕ discards, ✓ applies on close.
+    var cancelB = iconBtn("x", "gchat-icon-btn gchat-picker-cancel", "Discard changes and close");
+    cancelB.addEventListener("click", function () { M.closeDialogProgrammatic(rec.dlg); });
+    rec.footEl.appendChild(cancelB);
+    var confirmB = btn("", "gchat-btn gchat-btn-primary gchat-picker-confirm", "Apply selected model and effort");
+    confirmB.setAttribute("aria-label", "Apply selected model and effort");
+    confirmB.setAttribute("title", "Apply selected model and effort");
+    if (G.ui && G.ui.svgIcon) confirmB.appendChild(G.ui.svgIcon("check"));
+    confirmB.addEventListener("click", function () {
+      rec.pickerConfirmed = true;
+      M.closeDialogProgrammatic(rec.dlg);
+    });
+    rec.footEl.appendChild(confirmB);
+
+    // Any close path (confirm ✓, cancel ✕, Esc, backdrop) funnels through
+    // onClosed: a confirmed close applies the staged selection, any other
+    // close discards it.
+    rec.onClosed = function () {
+      if (!rec.pickerConfirmed) return;
+      applyPickerSelection(rec);
+    };
 
     renderPickerList(rec);
     renderPickerEffort(rec);
     showDialog(rec, search);
     return rec;
   };
+
+  // pickerTitle renders the dialog title from the STAGED selection: the
+  // title follows the pending provider · model pick while browsing.
+  function pickerTitle(rec) {
+    var m = rec.pickerModel || {};
+    return (m.provider || "Provider") + " · " + (m.label || m.model || "model");
+  }
+
+  // applyPickerSelection sends the staged model and thinking level, skipping
+  // actions that would not change anything.
+  function applyPickerSelection(rec) {
+    if (G.ui && G.ui.effectiveReadOnly && G.ui.effectiveReadOnly()) return;
+    if (!ctxRef || !ctxRef.sendAction) return;
+    var st = getState() || {};
+    var cur = st.model || {};
+    var m = rec.pickerModel || {};
+    if (m.model && (m.model !== cur.model || (m.provider || "") !== (cur.provider || ""))) {
+      ctxRef.sendAction("model.select", { model: m.model, provider: m.provider || "" });
+    }
+    var curLevel = st.status && st.status.thinking_level ? String(st.status.thinking_level) : "";
+    if (rec.pickerLevel && rec.pickerLevel !== curLevel) {
+      ctxRef.sendAction("thinking.set", { level: rec.pickerLevel });
+    }
+  }
+
+  // markPickerTicks highlights the tick whose level matches the staged pick.
+  function markPickerTicks(rec) {
+    if (!rec || !rec.dlg) return;
+    var ticks = rec.dlg.querySelectorAll("#gchat-picker-ticks .gchat-picker-tick");
+    var levels = pickerLevels(getState());
+    for (var i = 0; i < ticks.length; i++) {
+      if (levels[i] === rec.pickerLevel) ticks[i].classList.add("is-active");
+      else ticks[i].classList.remove("is-active");
+    }
+  }
 
   // pickerLevels is the authoritative thinking-level list for the picker: the
   // state catalogue, with the live level inserted when it is missing.
@@ -1956,18 +2019,18 @@
     return levels;
   }
 
-  // renderPickerList draws the searchable model rows: name + provider for
-  // disambiguation, capability badges, and a check on the active model. The
-  // search matches name, model id and provider.
+  // renderPickerList draws the searchable model rows: label + provider for
+  // disambiguation, capability badges, and a check on the STAGED model.
+  // Clicking a row only stages the pick (and retitles the dialog); the ✓
+  // confirm button sends model.select.
   function renderPickerList(rec) {
     if (!rec || !rec.dlg || !rec.dlg.isConnected) return;
-    var st = getState() || {};
-    var model = st.model || {};
     var list = rec.dlg.querySelector("#gchat-picker-list");
     if (!list) return;
     while (list.firstChild) list.removeChild(list.firstChild);
     var q = String(rec.pickerSearch || "").trim().toLowerCase();
-    var models = Array.isArray(st.availableModels) ? st.availableModels : [];
+    var models = Array.isArray(getState() && getState().availableModels) ? getState().availableModels : [];
+    var staged = rec.pickerModel || {};
     var shown = 0;
     for (var i = 0; i < models.length; i++) {
       var m = models[i] || {};
@@ -1975,7 +2038,7 @@
       var provider = String(m.provider || "");
       if (q && (label + " " + String(m.model || "") + " " + provider).toLowerCase().indexOf(q) < 0) continue;
       (function (opt) {
-        var active = opt.model === model.model && (!model.provider || !opt.provider || opt.provider === model.provider);
+        var active = opt.model === staged.model && (!staged.provider || !opt.provider || opt.provider === staged.provider);
         var row = el("button", "gchat-picker-item" + (active ? " is-active" : ""));
         row.setAttribute("type", "button");
         row.setAttribute("role", "option");
@@ -1985,6 +2048,7 @@
         var nameWrap = el("span", "gchat-picker-item-name");
         nameWrap.textContent = label;
         row.appendChild(nameWrap);
+        if (opt.provider) row.appendChild(el("span", "gchat-picker-item-provider", opt.provider));
         if (opt.vision) row.appendChild(el("span", "gchat-picker-badge", "Vision"));
         if (opt.context_window > 0) {
           row.appendChild(el("span", "gchat-picker-ctx", Math.round(opt.context_window / 1000) + "K"));
@@ -1996,9 +2060,9 @@
         }
         row.addEventListener("click", function () {
           if (G.ui && G.ui.effectiveReadOnly && G.ui.effectiveReadOnly()) return;
-          if (ctxRef && ctxRef.sendAction) {
-            ctxRef.sendAction("model.select", { model: opt.model, provider: opt.provider || "" });
-          }
+          rec.pickerModel = { model: opt.model || "", provider: opt.provider || "", label: String(opt.label || opt.model || "") };
+          rec.pickerDirty = true;
+          if (rec.titleEl) rec.titleEl.textContent = pickerTitle(rec);
           renderPickerList(rec);
         });
         list.appendChild(row);
@@ -2014,7 +2078,8 @@
     if (!rec || !rec.dlg || !rec.dlg.isConnected || !rec.pickerSlider) return;
     var st = getState() || {};
     var levels = pickerLevels(st);
-    var cur = st.status && st.status.thinking_level ? String(st.status.thinking_level) : "";
+    var cur = rec.pickerLevel || (st.status && st.status.thinking_level ? String(st.status.thinking_level) : "");
+    if (cur && !rec.pickerLevel) rec.pickerLevel = cur;
     var idx = levels.indexOf(cur);
     if (idx < 0) idx = 0;
     rec.pickerSlider.min = "0";
@@ -2029,13 +2094,23 @@
       }
     }
     if (rec.pickerEffortValue) rec.pickerEffortValue.textContent = cur || levels[0] || "—";
+    markPickerTicks(rec);
     paintPickerSlider(rec);
   }
   // refreshModelPicker repaints the open picker's list and effort slider
-  // when state (catalogue, level) changes while the dialog is open.
+  // when state (catalogue, level) changes while the dialog is open. While the
+  // user has not diverged (pickerDirty false), live model/level changes keep
+  // re-syncing the staged pick; once the user staged their own, it stands.
   M.refreshModelPicker = function () {
     var top = M.topOpenRecord();
     if (top && top.isLocal && top.kind === "local_model_picker") {
+      if (!top.pickerDirty) {
+        var st = getState() || {};
+        var m = st.model || {};
+        top.pickerModel = { model: m.model || "", provider: m.provider || "", label: m.label || m.model || "" };
+        top.pickerLevel = st.status && st.status.thinking_level ? String(st.status.thinking_level) : "";
+        if (top.titleEl) top.titleEl.textContent = pickerTitle(top);
+      }
       if (top.renderList) top.renderList();
       renderPickerEffort(top);
     }

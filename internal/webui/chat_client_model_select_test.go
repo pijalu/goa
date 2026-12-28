@@ -7,10 +7,11 @@ package webui
 import "testing"
 
 // TestModelPickerListsCatalogueAndFollowsUpdates drives the model picker behind
-// the summary button in the real chat scripts under goja: a model.changed op
-// carrying available_models must populate every configured model row, later
+// the status-bar model segment in the real chat scripts under goja: a model.changed
+// op carrying available_models must populate every configured model row, later
 // catalogue ops must re-render the open picker, an op without available_models
-// keeps the list, and picking a row sends model.select with provider.
+// keeps the list, and picking a row only STAGES it — model.select goes out on
+// the ✓ confirm close, never on the row click.
 func TestModelPickerListsCatalogueAndFollowsUpdates(t *testing.T) {
 	t.Parallel()
 	h := newChatHarness(t)
@@ -42,6 +43,7 @@ func TestModelPickerListsCatalogueAndFollowsUpdates(t *testing.T) {
     return T.fail("picker rows wrong: " + rows[0].getAttribute("data-model") + "/" + rows[1].getAttribute("data-model"));
   }
   if (rows[0].textContent.indexOf("Model One") === -1) return T.fail("row must show the model label, got " + rows[0].textContent);
+  if (rows[0].textContent.indexOf("p1") === -1) return T.fail("row must show the provider, got " + rows[0].textContent);
   if (!rows[0].classList.contains("is-active")) return T.fail("active model m1 must carry the check");
 
   // A later model.changed with an updated catalogue re-renders the open picker,
@@ -71,15 +73,51 @@ func TestModelPickerListsCatalogueAndFollowsUpdates(t *testing.T) {
   lineText = doc.getElementById("gchat-model-line").textContent;
   if (lineText.indexOf("m1") === -1) return T.fail("summary line must reflect m1, got " + JSON.stringify(lineText));
 
-  // Picking a row sends model.select with provider.
-  var target = null;
+  // Staging: a later model.changed keeps the STAGED pick active (staged state,
+  // not the live model) until confirmed or discarded.
+  rows = dlg.querySelectorAll("#gchat-picker-list .gchat-picker-item");
+  var stagedRow = null;
   for (var i = 0; i < rows.length; i++) {
-    if (rows[i].getAttribute("data-model") === "m3") target = rows[i];
+    if (rows[i].getAttribute("data-model") === "m3") stagedRow = rows[i];
   }
-  if (!target) return T.fail("m3 row missing");
-  target.click();
+  if (!stagedRow) return T.fail("m3 row missing");
+  stagedRow.click();
+  if (T.actionsOf("model.select").length !== 0) return T.fail("row click must STAGE, not send model.select");
+  stagedRow = null;
+  rows = dlg.querySelectorAll("#gchat-picker-list .gchat-picker-item");
+  for (var k = 0; k < rows.length; k++) {
+    if (rows[k].getAttribute("data-model") === "m3") stagedRow = rows[k];
+  }
+  if (!stagedRow || !stagedRow.classList.contains("is-active")) return T.fail("staged row m3 must carry the check");
+  var titleNow = dlg.querySelector(".gchat-modal-title").textContent;
+  if (titleNow.indexOf("p2") === -1 || titleNow.indexOf("Model Three") === -1) {
+    return T.fail("title must follow staged selection, got " + JSON.stringify(titleNow));
+  }
+
+  // Cancel (✕) discards the staged pick: dialog closes, no actions sent.
+  var cancelB = dlg.querySelector(".gchat-picker-cancel");
+  if (!cancelB) return T.fail("cancel ✕ button missing");
+  cancelB.click();
+  if (dlg.open !== false) return T.fail("cancel must close the dialog");
+  if (T.actionsOf("model.select").length !== 0) return T.fail("cancel must not send model.select");
+
+  // Reopen, stage m3 again, then confirm ✓: exactly one model.select with provider.
+  summary.click();
+  dlg = doc.querySelector("dialog.gchat-modal");
+  if (!dlg || !dlg.open) return T.fail("summary click must reopen the model picker");
+  rows = dlg.querySelectorAll("#gchat-picker-list .gchat-picker-item");
+  stagedRow = null;
+  for (var j = 0; j < rows.length; j++) {
+    if (rows[j].getAttribute("data-model") === "m3") stagedRow = rows[j];
+  }
+  if (!stagedRow) return T.fail("m3 row missing on reopen");
+  stagedRow.click();
+  var confirmB = dlg.querySelector(".gchat-picker-confirm");
+  if (!confirmB) return T.fail("confirm ✓ button missing");
+  confirmB.click();
+  if (dlg.open !== false) return T.fail("confirm must close the dialog");
   var acts = T.actionsOf("model.select");
-  if (acts.length !== 1) return T.fail("model row click must send one model.select, got " + acts.length);
+  if (acts.length !== 1) return T.fail("confirm must send exactly one model.select, got " + acts.length);
   var body = acts[0].bodyData && acts[0].bodyData.body;
   if (!body || body.model !== "m3" || body.provider !== "p2") {
     return T.fail("model.select body wrong: " + JSON.stringify(body));

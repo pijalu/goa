@@ -1424,15 +1424,8 @@ dialog.gchat-modal::backdrop {
 
 .gchat-modal-head-quota { border-bottom: 2px solid var(--gchat-accent); }
 
-/* Model picker (summary button modal): provider header, searchable model
-   list, effort slider — open-webui/ZCode-inspired. */
-.gchat-picker-provider {
-  padding: 8px 2px;
-  font-size: 13px;
-  font-weight: 600;
-  border-bottom: 1px solid var(--gchat-border);
-}
-
+/* Model picker (status-bar model segment modal): searchable model list with
+   per-row provider, staged selection, effort slider. */
 .gchat-picker-searchrow {
   display: flex;
   align-items: center;
@@ -1532,7 +1525,9 @@ dialog.gchat-modal::backdrop {
   color: var(--gchat-fg-muted);
 }
 
-/* Effort slider: discrete thinking levels, green→blue fill, white thumb. */
+/* Effort slider: discrete thinking levels, green→blue fill, white thumb.
+   Level labels sit BELOW the track (not on it) and the active level is
+   highlighted so the staged effort stays readable. */
 .gchat-picker-effort {
   margin-top: 10px;
   padding-top: 10px;
@@ -1553,15 +1548,12 @@ dialog.gchat-modal::backdrop {
 
 .gchat-picker-slider {
   --gchat-picker-fill: 0%;
-  position: relative;
-  height: 32px;
+  height: 24px;
 }
 
 .gchat-picker-range {
   -webkit-appearance: none;
   appearance: none;
-  position: absolute;
-  inset: 0;
   width: 100%;
   height: 24px;
   margin: 0;
@@ -1618,18 +1610,42 @@ dialog.gchat-modal::backdrop {
 }
 
 .gchat-picker-ticks {
-  position: absolute;
-  inset: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 14px;
-  pointer-events: none;
+  margin-top: 4px;
+  padding: 0 2px;
 }
 
 .gchat-picker-tick {
   font-size: 10px;
   color: var(--gchat-fg-muted);
+}
+
+.gchat-picker-tick.is-active {
+  color: var(--gchat-fg);
+  font-weight: 700;
+}
+
+/* Picker rows: provider shown next to the label; staged ✓/confirm row. */
+.gchat-picker-item-provider {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--gchat-fg-muted);
+}
+
+.gchat-picker-confirm {
+  min-width: 38px;
+  padding: 6px 12px;
+}
+
+.gchat-picker-cancel {
+  min-width: 30px;
+  min-height: 30px;
 }
 .gchat-modal-head-quota[data-quota-tone="ok"] { border-bottom-color: var(--gchat-ok); }
 .gchat-modal-head-quota[data-quota-tone="warn"] { border-bottom-color: var(--gchat-warn); }

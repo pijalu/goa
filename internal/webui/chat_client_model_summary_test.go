@@ -66,8 +66,9 @@ func TestModelSummaryMirrorsTUIStatusLine(t *testing.T) {
   `)
 }
 
-// Clicking the summary opens the model picker: provider header, search, rows
-// with badges/check, and the effort slider.
+// Clicking the summary opens the model picker: title (provider · model),
+// search, rows with badges/staged check, and the effort slider. Picking a row
+// stages it; ✓ confirm sends model.select; the slider stages the level.
 func TestModelSummaryOpensModelPicker(t *testing.T) {
 	t.Parallel()
 	h := newChatHarness(t)
@@ -91,8 +92,10 @@ func TestModelSummaryOpensModelPicker(t *testing.T) {
   var dlg = doc.querySelector("dialog.gchat-modal");
   if (!dlg || !dlg.open) return T.fail("summary click must open the model picker dialog");
 
-  var prov = dlg.querySelector("#gchat-picker-provider");
-  if (!prov || prov.textContent !== "zai") return T.fail("provider header must show zai, got " + (prov && prov.textContent));
+  var title = dlg.querySelector(".gchat-modal-title");
+  if (!title || title.textContent.indexOf("zai") === -1 || title.textContent.indexOf("GLM-5.4") === -1) {
+    return T.fail("title must show provider · model, got " + (title && title.textContent));
+  }
   var rows = dlg.querySelectorAll("#gchat-picker-list .gchat-picker-item");
   if (rows.length !== 3) return T.fail("picker must list every configured model, got " + rows.length);
   var active = dlg.querySelector("#gchat-picker-list .gchat-picker-item.is-active");
@@ -112,7 +115,7 @@ func TestModelSummaryOpensModelPicker(t *testing.T) {
   search.value = "";
   search.dispatchEvent(new window.Event("input", { bubbles: true }));
 
-  // Selecting a row sends model.select with provider.
+  // Picking a row stages it and retitles; ✓ confirm sends model.select.
   rows = dlg.querySelectorAll("#gchat-picker-list .gchat-picker-item");
   var target = null;
   for (var i = 0; i < rows.length; i++) {
@@ -120,14 +123,26 @@ func TestModelSummaryOpensModelPicker(t *testing.T) {
   }
   if (!target) return T.fail("k3.1-pro row missing");
   target.click();
+  if (T.actionsOf("model.select").length !== 0) return T.fail("row click must STAGE, not send model.select");
+  title = dlg.querySelector(".gchat-modal-title");
+  if (!title || title.textContent.indexOf("kimi") === -1 || title.textContent.indexOf("K3.1 Pro") === -1) {
+    return T.fail("title must follow staged kimi · K3.1 Pro, got " + (title && title.textContent));
+  }
+  var confirmB = dlg.querySelector(".gchat-picker-confirm");
+  if (!confirmB) return T.fail("confirm ✓ button missing");
+  confirmB.click();
+  if (dlg.open !== false) return T.fail("confirm must close the dialog");
   var acts = T.actionsOf("model.select");
-  if (acts.length !== 1) return T.fail("model row click must send one model.select, got " + acts.length);
+  if (acts.length !== 1) return T.fail("confirm must send one model.select, got " + acts.length);
   var body = acts[0].bodyData && acts[0].bodyData.body;
   if (!body || body.model !== "k3.1-pro" || body.provider !== "kimi") {
     return T.fail("model.select body wrong: " + JSON.stringify(body));
   }
 
-  // Effort slider: discrete levels over the state catalogue.
+  // Effort slider stages the level; thinking.set goes out only on confirm.
+  summary.click();
+  dlg = doc.querySelector("dialog.gchat-modal");
+  if (!dlg || !dlg.open) return T.fail("summary click must reopen the picker");
   var slider = dlg.querySelector("#gchat-picker-range");
   var value = dlg.querySelector("#gchat-picker-effort-value");
   if (!slider || !value) return T.fail("effort slider missing");
@@ -138,8 +153,12 @@ func TestModelSummaryOpensModelPicker(t *testing.T) {
   slider.dispatchEvent(new window.Event("input", { bubbles: true }));
   if (value.textContent !== "xhigh") return T.fail("slider input must update the readout, got " + value.textContent);
   slider.dispatchEvent(new window.Event("change", { bubbles: true }));
+  if (T.actionsOf("thinking.set").length !== 0) return T.fail("slider change must STAGE, not send thinking.set");
+  var confirmB2 = dlg.querySelector(".gchat-picker-confirm");
+  if (!confirmB2) return T.fail("confirm ✓ button missing");
+  confirmB2.click();
   var think = T.actionsOf("thinking.set");
-  if (think.length !== 1) return T.fail("slider change must send one thinking.set, got " + think.length);
+  if (think.length !== 1) return T.fail("confirm must send one thinking.set, got " + think.length);
   var tbody = think[0].bodyData && think[0].bodyData.body;
   if (!tbody || tbody.level !== "xhigh") return T.fail("thinking.set body wrong: " + JSON.stringify(tbody));
   return T.ok();
