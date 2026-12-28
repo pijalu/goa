@@ -29,11 +29,6 @@ per item with a short title, the observed behavior, and the expected behavior.
 
 # To fix
 
-## TUI attach view renders incorrectly
-
-- Observed: `goa attach` opens a corrupted, jumbled, or otherwise incorrect TUI view, making the attached session difficult to read or use.
-- Expected: `goa attach` renders the session with the same correct layout, alignment, and interaction behavior as the TUI's normal attached view.
-
 ## Quota plugin unavailable or not visible in WebUI
 
 - Observed: The quota plugin does not work or is not shown in the WebUI.
