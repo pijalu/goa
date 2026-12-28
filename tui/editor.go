@@ -366,6 +366,14 @@ func (e *Editor) SetText(s string) {
 
 // setTextLocked replaces the buffer and resets position. Internal helper;
 // runs on the commandLoop like every Editor method.
+//
+// NOTE: SetText deliberately KEEPS the reserved height (stableMaxLines): the
+// hysteresis exists so history browsing and mid-edit replacements do not
+// jitter the layout. Hosts that tear down a prompt and restore a draft must
+// pair the SetText with Clear() (which resets the reserved height) when the
+// restored content is not meant to keep the prompt's grown layout — the
+// multiline review-comment restore left an oversized editor box that kept
+// the review overlay clamped above rows the input no longer occupied.
 func (e *Editor) setTextLocked(s string) {
 	e.bufMu.Lock()
 	defer e.bufMu.Unlock()

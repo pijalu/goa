@@ -1026,6 +1026,13 @@ func (a *App) clearMainInputRequestOnLoop() *inputRequest {
 		inp := a.subs.getInput()
 		if inp != nil {
 			inp.SetPromptInputMode(false)
+			// Clear() before SetText: SetText deliberately keeps the editor's
+			// reserved height, so restoring the draft over a multiline prompt
+			// (a long review comment) left the box at the grown height — the
+			// stale chrome band kept the review overlay clamped above rows the
+			// multiline input no longer occupied. Clear resets the reserved
+			// height; SetText then re-grows it if the draft itself is multiline.
+			inp.Clear()
 			inp.SetText(req.prevDraft)
 			inp.SetTitle(req.prevTitle)
 		}
