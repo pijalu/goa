@@ -1468,6 +1468,60 @@ dialog.gchat-modal::backdrop {
   border-color: var(--gchat-accent);
 }
 
+.gchat-goal-indicator {
+  position: absolute;
+  right: 12px;
+  top: 8px;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  border: 0;
+  padding: 2px 6px;
+  color: var(--gchat-accent);
+  background: transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.gchat-goal-indicator:hover,
+.gchat-goal-indicator:focus-visible {
+  background: var(--gchat-hover-bg);
+  outline: 1px solid var(--gchat-border);
+}
+
+.gchat-goal-markers,
+.gchat-goal-todo-markers {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.gchat-goal-details {
+  position: absolute;
+  z-index: 20;
+  right: 8px;
+  bottom: calc(100% + 6px);
+  width: min(460px, calc(100vw - 32px));
+  max-height: 60vh;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--gchat-border);
+  border-radius: var(--gchat-radius);
+  background: var(--gchat-bg);
+  box-shadow: var(--gchat-shadow);
+}
+
+.gchat-goal-details-list,
+.gchat-goal-details-todos {
+  margin: 8px 0 0;
+  padding-left: 22px;
+}
+
+.gchat-goal-details-item { padding: 6px 0; }
+.gchat-goal-details-title { margin-right: 8px; }
+.gchat-goal-details-status { color: var(--gchat-fg-muted); font-size: 12px; }
+.gchat-goal-details-todos .is-done { text-decoration: line-through; color: var(--gchat-fg-muted); }
+
 .gchat-composer-input,
 #gchat-input {
   width: 100%;

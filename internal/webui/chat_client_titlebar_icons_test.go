@@ -50,6 +50,30 @@ const titlebarIconControlsJS = `
   }
 `
 
+func TestGoalIndicatorMarkersTooltipAndDetails(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	h.bootDriver()
+	chatExpectModalJS(t, h, `
+  var G = window.GoaChat, T = window.__t, doc = window.document;
+  T.batch("goal.upsert", { goal: { goal_id: "g1", title: "Active plan", status: "active", updated_at_ms: 2, todos: [
+    { title: "First", status: "done" }, { title: "Second", status: "pending" }, { title: "Third", status: "pending" }, { title: "Fourth", status: "pending" }, { title: "Fifth", status: "pending" }
+  ] } });
+  T.batch("goal.upsert", { goal: { goal_id: "g2", name: "Queued plan", status: "queued", updated_at_ms: 1, todos: [] } });
+  var indicator = doc.getElementById("gchat-goal-indicator");
+  if (!indicator || indicator.hidden) return T.fail("active goal indicator missing");
+  if (indicator.getAttribute("title").indexOf("Active plan") === -1) return T.fail("hover title must show active goal: " + indicator.getAttribute("title") + " / " + JSON.stringify(G.getState().goalCardsByID));
+  if (indicator.querySelector(".gchat-goal-markers").textContent !== "◈◈") return T.fail("goal count marker mismatch");
+  if (indicator.querySelector(".gchat-goal-todo-markers").textContent !== "⬩⬩⬩+1") return T.fail("todo marker overflow mismatch");
+  indicator.click();
+  var panel = doc.getElementById("gchat-goal-details");
+  if (!panel || panel.hidden) return T.fail("click must open goal details");
+  if (panel.querySelectorAll(".gchat-goal-details-item").length !== 2) return T.fail("detail list must show both goals");
+  if (panel.textContent.indexOf("Fifth") === -1) return T.fail("detail list must show full todo titles");
+  return T.ok();
+  `)
+}
+
 func TestContextUsageShowsPercentInChatWithTokenTooltip(t *testing.T) {
 	t.Parallel()
 	h := newChatHarness(t)

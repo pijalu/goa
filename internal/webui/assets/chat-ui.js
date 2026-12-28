@@ -907,6 +907,91 @@
     if (topbarRefs.steer) setDisabledCtrl(topbarRefs.steer, ro, ro ? reason : undefined);
   }
 
+  function goalValues(st) {
+    var cards = st && st.goalCardsByID ? st.goalCardsByID : {};
+    var goals = Object.keys(cards).map(function (id) { return cards[id]; }).filter(function (g) {
+      return g && (g.status === "active" || g.status === "queued" || g.status === "paused" || g.status === "blocked");
+    });
+    goals.sort(function (a, b) {
+      var rank = function (g) { return g.status === "active" ? 0 : (g.status === "paused" ? 1 : (g.status === "blocked" ? 2 : 3)); };
+      return rank(a) - rank(b) || Number(a.updated_at_ms || 0) - Number(b.updated_at_ms || 0);
+    });
+    return goals;
+  }
+
+  function goalMarkerCount(count) {
+    if (count <= 0) return "";
+    return count > 3 ? String(count) + "◈" : new Array(count + 1).join("◈");
+  }
+
+  function todoMarkerCount(count) {
+    if (count <= 0) return "";
+    var marks = new Array(Math.min(count, 3) + 1).join("⬩");
+    return marks + (count > 3 ? "+" + (count - 3) : "");
+  }
+
+  function goalTodoCount(goal) {
+    var todos = goal && Array.isArray(goal.todos) ? goal.todos : [];
+    var n = 0;
+    for (var i = 0; i < todos.length; i++) if (todos[i] && todos[i].status !== "done") n++;
+    return n;
+  }
+
+  function renderGoalIndicator() {
+    if (!composerRefs || !composerRefs.goalIndicator) return;
+    var st = getState() || {};
+    var goals = goalValues(st);
+    var active = st.activeGoal || goals[0] || null;
+    var todos = goalTodoCount(active);
+    var indicator = composerRefs.goalIndicator;
+    indicator.hidden = goals.length === 0;
+    clearNode(indicator);
+    if (!goals.length) return;
+    indicator.appendChild(el("span", "gchat-goal-markers", goalMarkerCount(goals.length)));
+    if (todos) indicator.appendChild(el("span", "gchat-goal-todo-markers", todoMarkerCount(todos)));
+    var title = active ? (active.title || active.name || active.objective || "Active goal") : "Goals";
+    indicator.setAttribute("title", title + (todos ? " — " + todos + " pending todos" : ""));
+    indicator.setAttribute("aria-label", "" + goals.length + " goal" + (goals.length === 1 ? "" : "s") + (todos ? ", " + todos + " pending todos" : "") + ". " + title + ". Click for details.");
+  }
+
+  function openGoalDetails() {
+    var st = getState() || {};
+    var goals = goalValues(st);
+    var panel = doc().getElementById("gchat-goal-details");
+    if (!panel) {
+      panel = el("section", "gchat-goal-details");
+      panel.setAttribute("id", "gchat-goal-details");
+      panel.setAttribute("role", "dialog");
+      panel.setAttribute("aria-label", "Goals and todos");
+      var close = btn("Close", "gchat-btn", "Close goals and todos");
+      close.addEventListener("click", function () { panel.hidden = true; });
+      panel.appendChild(close);
+      var list = el("ol", "gchat-goal-details-list");
+      list.setAttribute("id", "gchat-goal-details-list");
+      panel.appendChild(list);
+      var region = doc().getElementById("gchat-composer-region");
+      if (region) region.appendChild(panel);
+    }
+    panel.hidden = false;
+    var listEl = doc().getElementById("gchat-goal-details-list");
+    clearNode(listEl);
+    for (var i = 0; i < goals.length; i++) {
+      var goal = goals[i];
+      var row = el("li", "gchat-goal-details-item");
+      row.appendChild(el("strong", "gchat-goal-details-title", goal.title || goal.name || goal.objective || "Goal"));
+      row.appendChild(el("span", "gchat-goal-details-status", cleanPlain(goal.status || "", 30)));
+      if (Array.isArray(goal.todos)) {
+        var todos = el("ul", "gchat-goal-details-todos");
+        for (var j = 0; j < goal.todos.length; j++) {
+          var todo = goal.todos[j] || {};
+          todos.appendChild(el("li", todo.status === "done" ? "is-done" : "", cleanPlain(todo.title || "Todo", 200)));
+        }
+        row.appendChild(todos);
+      }
+      listEl.appendChild(row);
+    }
+  }
+
   function renderTopbar() {
     var st = getState();
     if (!st || !topbarRefs) return;
@@ -970,6 +1055,7 @@
     topbarRefs.roBadge.hidden = !ro;
     topbarRefs.showReasoning.checked = getShowThinking();
     updateToolsButton();
+    renderGoalIndicator();
   }
 
   // The Tools button carries the enabled count as a numeric badge derived from
@@ -1604,6 +1690,14 @@
     chips.setAttribute("aria-label", "Attached images");
     wrap.appendChild(chips);
 
+    var goalsIndicator = el("button", "gchat-goal-indicator");
+    goalsIndicator.setAttribute("id", "gchat-goal-indicator");
+    goalsIndicator.setAttribute("type", "button");
+    goalsIndicator.setAttribute("aria-label", "Goals and todos");
+    goalsIndicator.hidden = true;
+    goalsIndicator.addEventListener("click", function () { openGoalDetails(); });
+    wrap.appendChild(goalsIndicator);
+
     var input = el("textarea", "gchat-composer-input gchat-rows-1");
     input.setAttribute("id", "gchat-input");
     input.setAttribute("rows", "1");
@@ -1778,7 +1872,7 @@
     composerRefs = {
       wrap: wrap, input: input, chips: chips, busyMode: busyMode, sendBtn: sendB,
       stopBtn: stopB, fileInput: fileInput, popup: popup, compList: compList,
-      byteCount: byteCount, roBanner: roBanner, roText: roText, steerStrip: steerStrip,
+      byteCount: byteCount, roBanner: roBanner, roText: roText, steerStrip: steerStrip, goalIndicator: goalsIndicator,
       followStrip: followStrip, plusBtn: plusB, atBtn: atB,
       olderBtn: olderB
     };
