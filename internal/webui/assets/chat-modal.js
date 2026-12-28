@@ -303,6 +303,15 @@
     return b;
   }
 
+  // iconBtn builds an icon-first ghost control using the shared icon factory
+  // from chat-ui (G.ui.svgIcon) — single source of truth for the icon set.
+  function iconBtn(iconName, className, label) {
+    var b = btn("", className || "gchat-icon-btn", label);
+    b.setAttribute("title", label);
+    if (G.ui && G.ui.svgIcon) b.appendChild(G.ui.svgIcon(iconName));
+    return b;
+  }
+
   function clearNode(n) {
     if (!n) return;
     if (typeof n.replaceChildren === "function") n.replaceChildren();
@@ -549,7 +558,7 @@
     h.setAttribute("id", "gchat-mtitle-" + rec.id);
     head.appendChild(h);
     if (showCloseX) {
-      var x = btn("×", "gchat-icon-btn", "Close dialog");
+      var x = iconBtn("x", "gchat-icon-btn", "Close dialog");
       x.addEventListener("click", function () { M.requestClose(getCtx(), rec, "button"); });
       head.appendChild(x);
       rec.closeXBtn = x;
@@ -828,13 +837,13 @@
 
         var actions = el("div", "gchat-option-actions");
         if (entry.can_reorder) {
-          var upB = btn("↑", "gchat-btn", "Move up " + (opt.label || opt.value));
+          var upB = iconBtn("chevronUp", "gchat-icon-btn", "Move up " + (opt.label || opt.value));
           upB.disabled = !!opt.disabled;
           upB.addEventListener("click", function (ev) {
             if (ev && ev.stopPropagation) ev.stopPropagation();
             respondWithLock(getCtx(), rec, { action: "move_up", value: opt.value });
           });
-          var downB = btn("↓", "gchat-btn", "Move down " + (opt.label || opt.value));
+          var downB = iconBtn("chevronDown", "gchat-icon-btn", "Move down " + (opt.label || opt.value));
           downB.disabled = !!opt.disabled;
           downB.addEventListener("click", function (ev) {
             if (ev && ev.stopPropagation) ev.stopPropagation();
@@ -844,7 +853,7 @@
           actions.appendChild(downB);
         }
         if (opt.can_edit) {
-          var editB = btn("Edit", "gchat-btn", "Edit " + (opt.label || opt.value));
+          var editB = iconBtn("pencil", "gchat-icon-btn", "Edit " + (opt.label || opt.value));
           editB.disabled = !!opt.disabled;
           editB.addEventListener("click", function (ev) {
             if (ev && ev.stopPropagation) ev.stopPropagation();
@@ -853,7 +862,7 @@
           actions.appendChild(editB);
         }
         if (opt.can_delete) {
-          var delB = btn("Delete", "gchat-btn gchat-btn-danger", "Delete " + (opt.label || opt.value));
+          var delB = iconBtn("trash", "gchat-icon-btn gchat-icon-btn-danger", "Delete " + (opt.label || opt.value));
           delB.disabled = !!opt.disabled;
           delB.addEventListener("click", function (ev) {
             if (ev && ev.stopPropagation) ev.stopPropagation();
@@ -931,7 +940,7 @@
     // Toolbar: Add / Done / Close.
     var tools = el("div", "gchat-modal-tools");
     if (entry.can_add) {
-      var addB = btn("+ Add", "gchat-btn", "Add item");
+      var addB = iconBtn("plus", "gchat-icon-btn", "Add item");
       addB.disabled = entryLoading(rec);
       addB.addEventListener("click", function () {
         respondWithLock(getCtx(), rec, { action: "add" });

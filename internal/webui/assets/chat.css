@@ -602,7 +602,41 @@ samp {
 }
 
 .gchat-icon-btn {
-  padding: 4px 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: var(--gchat-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--gchat-fg-muted);
+  line-height: 1;
+  min-width: 30px;
+  min-height: 30px;
+}
+
+.gchat-icon-btn .gchat-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.gchat-icon-btn:hover:not(:disabled) {
+  background: var(--gchat-hover-bg);
+  color: var(--gchat-fg);
+}
+
+.gchat-icon-btn-accent {
+  color: var(--gchat-accent);
+}
+
+.gchat-icon-btn-danger {
+  color: var(--gchat-danger);
+}
+
+.gchat-icon-btn-danger:hover:not(:disabled) {
+  color: var(--gchat-danger);
+  border-color: var(--gchat-danger);
 }
 
 .gchat-btn:hover:not(:disabled),
@@ -1969,6 +2003,27 @@ dialog.gchat-modal::backdrop {
   border: 0;
   color: var(--gchat-fg-muted);
   padding: 0 2px;
+  min-width: 20px;
+  min-height: 20px;
+}
+
+.gchat-attachment-chip .gchat-chip-remove .gchat-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.gchat-toast-dismiss {
+  background: transparent;
+  border: 0;
+  color: var(--gchat-fg-muted);
+  padding: 2px;
+  min-width: 22px;
+  min-height: 22px;
+}
+
+.gchat-toast-dismiss .gchat-icon {
+  width: 12px;
+  height: 12px;
 }
 
 .gchat-attachment-thumb-small {

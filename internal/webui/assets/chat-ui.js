@@ -92,13 +92,26 @@
   var ICON_NS = "http://www.w3.org/2000/svg";
   var ICON_PATHS = {
     menu: ["M3 5h18", "M3 12h18", "M3 19h18"],
+    dots: ["M12 12h.01", "M19 12h.01", "M5 12h.01"],
     tools: ["M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2-2z"],
     info: ["M12 16v-4", "M12 8h.01", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"],
     diagnostics: ["M3 12h4l3-7 4 14 3-7h4"],
     send: ["M3 12l18-9-6 18-4-7-8-2z", "M11 14l10-11"],
     stop: ["M6 6h12v12H6z"],
-    attach: ["M12 5v14", "M5 12h14"],
-    file: ["M7 3h7l4 4v14H7z", "M14 3v5h5"]
+    attach: ["M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"],
+    file: ["M7 3h7l4 4v14H7z", "M14 3v5h5"],
+    plus: ["M12 5v14", "M5 12h14"],
+    x: ["M18 6L6 18", "M6 6l12 12"],
+    branch: ["M6 3v12", "M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z", "M18 6a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M18 9a9 9 0 0 1-9 9"],
+    copy: ["M9 9h13v13H9z", "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"],
+    trash: ["M3 6h18", "M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2", "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"],
+    pencil: ["M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"],
+    refresh: ["M1 4v6h6", "M3.51 15a9 9 0 1 0 2.13-9.36L1 10"],
+    chevronUp: ["M18 15l-6-6-6 6"],
+    chevronDown: ["M6 9l6 6 6-6"],
+    expand: ["M15 3h6v6", "M9 21H3v-6", "M21 3l-7 7", "M3 21l7-7"],
+    collapse: ["M4 14h6v6", "M20 10h-6V4", "M14 10l7-7", "M3 21l7-7"],
+    link: ["M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71", "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"]
   };
 
   function svgIcon(name) {
@@ -615,7 +628,7 @@
             });
             node.appendChild(actB);
           }
-          var disB = btn("×", "gchat-toast-dismiss", "Dismiss notification");
+          var disB = iconBtn("x", "gchat-toast-dismiss", "Dismiss notification");
           disB.addEventListener("click", function () { removeToastByTid(tid); });
           node.appendChild(disB);
 
@@ -840,7 +853,7 @@
     reasonWrap.appendChild(reasonChk);
     reasonWrap.appendChild(el("span", "gchat-toggle-text", "Show reasoning"));
     g2.appendChild(reasonWrap);
-    var disclosureBtn = btn("Expand all", "gchat-btn gchat-disclosure-toggle", "Expand all cards and disclosures");
+    var disclosureBtn = iconBtn("expand", "gchat-icon-btn gchat-disclosure-toggle", "Expand all cards and disclosures");
     disclosureBtn.setAttribute("id", "gchat-disclosure-toggle");
     disclosureBtn.addEventListener("click", function () { setDisclosuresExpanded(disclosuresExpanded === null || !disclosuresExpanded); });
     g2.appendChild(disclosureBtn);
@@ -1275,11 +1288,11 @@
     titleWrap.appendChild(logo);
     titleWrap.appendChild(doc().createTextNode("goa"));
     head.appendChild(titleWrap);
-    var newB = btn("+ New", "gchat-btn gchat-btn-primary", "New session");
+    var newB = iconBtn("plus", "gchat-icon-btn gchat-icon-btn-accent", "New session");
     newB.setAttribute("id", "gchat-new-session-btn");
     newB.addEventListener("click", function () { requestNewSession(); });
     head.appendChild(newB);
-    var brB = btn("Branches", "gchat-btn", "Show branches");
+    var brB = iconBtn("branch", "gchat-icon-btn", "Show branches");
     brB.setAttribute("id", "gchat-branches-btn");
     brB.addEventListener("click", function () {
       if (!branchesPanelEl) return;
@@ -1444,7 +1457,7 @@
 
         if (active) li.appendChild(el("span", "gchat-session-badge", "Active"));
 
-        var menuB = btn("⋯", "gchat-icon-btn gchat-session-menu-btn", "Session actions for " + label);
+        var menuB = iconBtn("dots", "gchat-icon-btn gchat-session-menu-btn", "Session actions for " + label);
         menuB.addEventListener("click", function (ev) {
           if (ev && ev.stopPropagation) ev.stopPropagation();
           if (activeMenu && activeMenuTrigger === menuB) closeActiveMenu(true);
@@ -1528,7 +1541,7 @@
         row.setAttribute("data-depth", String(depth));
         row.appendChild(el("span", "gchat-branch-label", n.node.label || n.id));
         if (n.node.active) row.appendChild(el("span", "gchat-session-badge", "Active"));
-        var fb = btn("Branch", "gchat-btn", "Branch from " + (n.node.label || n.id));
+        var fb = iconBtn("branch", "gchat-icon-btn", "Branch from " + (n.node.label || n.id));
         var ro = effectiveReadOnly(getState());
         setDisabledCtrl(fb, ro);
         fb.addEventListener("click", function () {
@@ -1657,7 +1670,7 @@
       drawerTitleEl = el("span", "gchat-modal-title");
       drawerTitleEl.setAttribute("id", "gchat-drawer-title");
       head.appendChild(drawerTitleEl);
-      var closeB = btn("✕", "gchat-icon-btn", "Close preview drawer");
+      var closeB = iconBtn("x", "gchat-icon-btn", "Close preview drawer");
       closeB.setAttribute("id", "gchat-drawer-close");
       closeB.addEventListener("click", function () { closeDrawer(); });
       head.appendChild(closeB);
@@ -1801,7 +1814,7 @@
       var infoBar = el("div", "gchat-drawer-info");
       infoBar.appendChild(el("span", "gchat-drawer-range",
         relPath + ":" + (d.start_line || 1) + "-" + (d.end_line || 0) + " / " + (d.total_lines || 0) + " lines"));
-      var copyPathB = btn("Copy path", "gchat-btn", "Copy path");
+      var copyPathB = iconBtn("copy", "gchat-icon-btn", "Copy path");
       copyPathB.addEventListener("click", function () { copyPlainText(relPath); });
       infoBar.appendChild(copyPathB);
       drawerBodyEl.appendChild(infoBar);
@@ -2460,7 +2473,7 @@
           item.appendChild(el("span", "gchat-session-meta", cleanPlain(chip.name, 60)));
         } else {
           item.appendChild(el("span", "gchat-chip-error", chip.error || "Upload failed"));
-          var retryB = btn("Retry", "gchat-btn", "Retry upload " + chip.name);
+          var retryB = iconBtn("refresh", "gchat-icon-btn gchat-chip-retry", "Retry upload " + chip.name);
           retryB.disabled = effectiveReadOnly(st) || !pendingFilesByLocalID[chip.localId];
           retryB.addEventListener("click", function () {
             if (!pendingFilesByLocalID[chip.localId]) return;
@@ -2475,7 +2488,7 @@
           item.appendChild(retryB);
         }
 
-        var rmB = btn("×", "gchat-chip-remove", "Remove attachment " + chip.name);
+        var rmB = iconBtn("x", "gchat-chip-remove", "Remove attachment " + chip.name);
         rmB.setAttribute("aria-label", "Remove attachment " + chip.name);
         rmB.addEventListener("click", function () { removeAttachmentChip(chip.localId); });
         item.appendChild(rmB);
@@ -2592,7 +2605,7 @@
         var txt = el("span", "gchat-queue-text", (i + 1) + ". " + cleanPlain(item.text, 300));
         row.appendChild(txt);
 
-        var sendNowB = btn("Send now", "gchat-btn", "Send steering now");
+        var sendNowB = iconBtn("send", "gchat-icon-btn", "Send steering now");
         setDisabledCtrl(sendNowB, ro);
         sendNowB.addEventListener("click", function () {
           if (effectiveReadOnly(getState()) || !ctxRef) return;
@@ -2601,13 +2614,13 @@
         row.appendChild(sendNowB);
 
         if (!isFollowup) {
-          var editB = btn("Edit", "gchat-btn", "Edit steering item");
+          var editB = iconBtn("pencil", "gchat-icon-btn", "Edit steering item");
           setDisabledCtrl(editB, ro);
           editB.addEventListener("click", function () { sendSteerEditToComposer(item); });
           row.appendChild(editB);
         }
 
-        var rmB = btn("Remove", "gchat-btn", "Remove item");
+        var rmB = iconBtn("trash", "gchat-icon-btn", "Remove item");
         setDisabledCtrl(rmB, ro);
         rmB.addEventListener("click", function () {
           if (effectiveReadOnly(getState()) || !ctxRef) return;
@@ -2975,7 +2988,7 @@
       }, 5000);
       removeUndoToastDOM();
     });
-    var disB = btn("×", "gchat-toast-dismiss", "Dismiss undo notification");
+    var disB = iconBtn("x", "gchat-toast-dismiss", "Dismiss undo notification");
     disB.addEventListener("click", function () {
       clearSteerSlotTimers(lastRemovedSteer);
       lastRemovedSteer = null;
@@ -3517,7 +3530,7 @@
       a.setAttribute("rel", "noopener noreferrer");
       card.appendChild(a);
       (function (urlVal) {
-        var cp = btn("Copy URL", "gchat-btn", "Copy URL");
+        var cp = iconBtn("link", "gchat-icon-btn", "Copy URL");
         cp.addEventListener("click", function () { copyPlainText(urlVal); });
         card.appendChild(cp);
       })(u);
@@ -3565,7 +3578,7 @@
       box.appendChild(row);
     }
     if (card.status === "running" && card.run_id) {
-      var cancelB = btn("Cancel run", "gchat-btn", "Cancel orchestration run");
+      var cancelB = iconBtn("stop", "gchat-icon-btn gchat-icon-btn-danger", "Cancel orchestration run");
       var ro = effectiveReadOnly(getState());
       setDisabledCtrl(cancelB, ro);
       (function (rid) {
@@ -3705,8 +3718,13 @@
       }
     }
     if (topbarRefs && topbarRefs.disclosures) {
-      topbarRefs.disclosures.textContent = disclosuresExpanded ? "Collapse all" : "Expand all";
-      topbarRefs.disclosures.setAttribute("aria-label", (disclosuresExpanded ? "Collapse" : "Expand") + " all cards and disclosures");
+      var name = (disclosuresExpanded ? "Collapse" : "Expand") + " all cards and disclosures";
+      topbarRefs.disclosures.setAttribute("aria-label", name);
+      topbarRefs.disclosures.setAttribute("title", name);
+      var fresh = svgIcon(disclosuresExpanded ? "collapse" : "expand");
+      var staleIcon = topbarRefs.disclosures.querySelector("svg");
+      if (staleIcon) topbarRefs.disclosures.replaceChild(fresh, staleIcon);
+      else topbarRefs.disclosures.appendChild(fresh);
     }
     return disclosuresExpanded;
   }
@@ -4079,7 +4097,7 @@
         actions.appendChild(queueB);
       }
 
-      var disB = btn("Dismiss", "gchat-btn", "Dismiss failed prompt");
+      var disB = iconBtn("x", "gchat-icon-btn", "Dismiss failed prompt");
       (function (o) {
         disB.addEventListener("click", function () {
           var st = getState();
@@ -4092,7 +4110,7 @@
       actions.appendChild(disB);
 
       if (!effectiveReadOnly(getState())) {
-        var copyCompB = btn("Copy to composer", "gchat-btn", "Copy to composer");
+        var copyCompB = iconBtn("copy", "gchat-icon-btn", "Copy to composer");
         (function (o) {
           copyCompB.addEventListener("click", function () {
             applyComposerPrefillIntent(getCtx(), o.text || "", "append");
@@ -4609,7 +4627,7 @@
         var card = el("div", "gchat-banner gchat-banner-warning gchat-orphan-card");
         card.appendChild(el("p", "", "Unsent prompt from previous session was cancelled"));
         card.appendChild(el("p", "gchat-modal-hint", cleanPlain(txt, 80)));
-        var cpB = btn("Copy to composer", "gchat-btn", "Copy unsent prompt to composer");
+        var cpB = iconBtn("copy", "gchat-icon-btn", "Copy unsent prompt to composer");
         setDisabledCtrl(cpB, effectiveReadOnly(st));
         cpB.addEventListener("click", function () {
           if (effectiveReadOnly(getState())) return;
@@ -5081,6 +5099,8 @@
     requestLoadSession: requestLoadSession,
     requestDeleteSession: requestDeleteSession,
     quotaStatusFragment: quotaStatusFragment,
+    svgIcon: svgIcon,
+    iconBtn: iconBtn,
     closeSidebarDrawer: closeSidebarDrawer,
     toggleSidebar: toggleSidebar,
     handleGlobalKeydown: handleGlobalKeydown

@@ -386,11 +386,18 @@ func TestHostileToolMetadataStaysLiteralText(t *testing.T) {
   }
 
   // Nothing was parsed into elements or policy-blocked attributes. The title
-  // bar legitimately carries its own icon <svg> nodes, so the injection check is
-  // scoped to the modal root that received the hostile metadata.
+  // bar and the modal's own close control legitimately carry icon <svg> nodes
+  // (class gchat-icon), so the injection check allows exactly that one and
+  // forbids every other element kind in the modal root.
   var root = doc.getElementById("gchat-modal-root");
-  if (root.querySelectorAll("script,img,svg,iframe,object,embed").length !== 0) {
+  var injected = root.querySelectorAll("script,img,iframe,object,embed");
+  if (injected.length !== 0) {
     return T.fail("hostile tool metadata created an element");
+  }
+  var svgs = root.querySelectorAll("svg");
+  if (svgs.length > 1) return T.fail("hostile tool metadata created an element");
+  for (var s = 0; s < svgs.length; s++) {
+    if (!svgs[s].classList.contains("gchat-icon")) return T.fail("non-icon svg in modal root");
   }
   if (window.__xss !== 0) return T.fail("hostile tool metadata executed script");
   var all = root.querySelectorAll("*");

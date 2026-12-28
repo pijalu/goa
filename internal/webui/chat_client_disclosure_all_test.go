@@ -24,7 +24,10 @@ func TestCollapseExpandAllPreservesIndividualAndStreamingState(t *testing.T) {
   var reasoning = details("m1", "details.gchat-thinking"), tool = details("t1", "details.gchat-tool");
   if (!reasoning || !tool) return T.fail("applicable disclosures missing");
   btn.click();
-  if (!reasoning.open || !tool.open || btn.textContent !== "Collapse all") return T.fail("expand all did not expand both disclosure kinds");
+  var wantName = "Collapse all cards and disclosures";
+  if (!reasoning.open || !tool.open || btn.getAttribute("aria-label") !== wantName) {
+    return T.fail("expand all did not expand both disclosure kinds (aria-label=" + btn.getAttribute("aria-label") + ")");
+  }
   reasoning.open = false;
   upsert({ id: "m1", kind: "assistant", markdown: "", thinking: "reason updated", turn_id: "tm" });
   if (details("m1", "details.gchat-thinking").open) return T.fail("individual state lost on rebuild after expand-all");
