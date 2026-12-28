@@ -38,9 +38,9 @@ func TestReasoningDisclosureActiveSettled(t *testing.T) {
     return T.fail("reasoning disclosure key wrong: " + d.getAttribute("data-disclosure-key"));
   }
   var s = d.querySelector("summary");
-  if (!s || s.textContent !== "Thinking…") return T.fail("active summary must be Thinking…, got: " + (s && s.textContent));
+  if (!s || s.textContent !== "Think…") return T.fail("active summary must be Think…, got: " + (s && s.textContent));
   if ((d.textContent || "").indexOf("Weighing options") === -1) return T.fail("active reasoning body missing source text");
-  if (s.textContent !== "Thinking…") return T.fail("active reasoning must not show invented elapsed time");
+  if (s.textContent !== "Think…") return T.fail("active reasoning must not show invented elapsed time");
 
   // Streaming reasoning append keeps the same single card, open and live.
   T.batch("message.append", { item_id: "r1", from: 16, text: " further", field: "thinking" });
@@ -48,16 +48,16 @@ func TestReasoningDisclosureActiveSettled(t *testing.T) {
   if (ds.length !== 1) return T.fail("reasoning append must not create a second card, got " + ds.length);
   if (ds[0].open !== true) return T.fail("streaming append must keep active reasoning open");
   if ((ds[0].textContent || "").indexOf("Weighing options further") === -1) return T.fail("reasoning append text missing");
-  if (ds[0].querySelector("summary").textContent !== "Thinking…") return T.fail("streaming append changed summary");
+  if (ds[0].querySelector("summary").textContent !== "Think…") return T.fail("streaming append changed summary");
 
-  // Settle the turn: one card remains, collapses, summary becomes Thinking.
+  // Settle the turn: one card remains, collapses, summary becomes Think.
   T.batch("turn.finished", { turn_id: "t1", status: "ok" });
   ds = thinkingNodes("r1");
   if (ds.length !== 1) return T.fail("settling must not duplicate reasoning cards, got " + ds.length);
   d = ds[0];
   if (d.open !== false) return T.fail("settled reasoning must collapse by default");
   s = d.querySelector("summary");
-  if (!s || s.textContent !== "Thinking") return T.fail("settled summary must be Thinking, got: " + (s && s.textContent));
+  if (!s || s.textContent !== "Think") return T.fail("settled summary must be Think, got: " + (s && s.textContent));
   if ((d.textContent || "").indexOf("Weighing options further") === -1) return T.fail("settled reasoning lost body text");
 
   // User expands after completion; a re-render preserves open state and focus.
@@ -137,7 +137,7 @@ func TestReasoningShowThinkingVisibility(t *testing.T) {
   d = detailsOf("v1")[0];
   if (d.hidden || d.hasAttribute("hidden")) return T.fail("shown reasoning must not carry hidden attribute");
   if (d.open !== true) return T.fail("re-showing reasoning must restore prior open state");
-  if (d.querySelector("summary").textContent !== "Thinking…") return T.fail("active summary changed after toggling visibility");
+  if (d.querySelector("summary").textContent !== "Think…") return T.fail("active summary changed after toggling visibility");
 
   // Settle; settle collapses. User opens; off/on must restore that per-card disclosure.
   T.batch("turn.finished", { turn_id: "tv1", status: "ok" });
@@ -224,7 +224,7 @@ func TestReasoningAbsentEmptyWhitespaceAndError(t *testing.T) {
   var d4 = detailsOf("n4")[0];
   if (!d4) return T.fail("normal settled reasoning must create a disclosure");
   if (d4.open !== false) return T.fail("settled reasoning should default collapsed");
-  if (d4.querySelector("summary").textContent !== "Thinking") return T.fail("settled summary must be Thinking");
+  if (d4.querySelector("summary").textContent !== "Think") return T.fail("settled summary must be Think");
   if ((d4.textContent || "").indexOf("normal thought") === -1) return T.fail("normal reasoning body missing");
 
   var d5s = detailsOf("n5");
@@ -245,14 +245,14 @@ func TestReasoningAbsentEmptyWhitespaceAndError(t *testing.T) {
   var d3 = detailsOf("s3")[0];
   if (!d3) return T.fail("standalone thinking must render a disclosure");
   if (d3.open !== false) return T.fail("settled standalone thinking must default collapsed");
-  if (d3.querySelector("summary").textContent !== "Thinking") return T.fail("settled standalone thinking summary wrong");
+  if (d3.querySelector("summary").textContent !== "Think") return T.fail("settled standalone thinking summary wrong");
   var pre3 = d3.querySelector("pre");
   if (!pre3 || pre3.textContent !== "activity text") return T.fail("standalone thinking body wrong");
 
   var d4a = detailsOf("s4")[0];
   if (!d4a) return T.fail("active standalone thinking must render a disclosure");
   if (d4a.open !== true) return T.fail("active standalone thinking must start open");
-  if (d4a.querySelector("summary").textContent !== "Thinking…") return T.fail("active standalone thinking summary wrong");
+  if (d4a.querySelector("summary").textContent !== "Think…") return T.fail("active standalone thinking summary wrong");
 
   // No reasoning detail may be empty, and hiding removes all from accessible focus order.
   var all = doc.querySelectorAll("#gchat-stream details.gchat-thinking");

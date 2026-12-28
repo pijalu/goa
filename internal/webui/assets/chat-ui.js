@@ -93,6 +93,7 @@
   var ICON_PATHS = {
     menu: ["M3 5h18", "M3 12h18", "M3 19h18"],
     tools: ["M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2-2z"],
+    info: ["M12 16v-4", "M12 8h.01", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"],
     diagnostics: ["M3 12h4l3-7 4 14 3-7h4"],
     send: ["M3 12l18-9-6 18-4-7-8-2z", "M11 14l10-11"],
     stop: ["M6 6h12v12H6z"],
@@ -747,6 +748,12 @@
       if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("model.select", body);
     });
     g1.appendChild(modelSel);
+    var modelDetailsBtn = iconBtn("info", "gchat-icon-btn", "Model details");
+    modelDetailsBtn.setAttribute("id", "gchat-model-details-btn");
+    modelDetailsBtn.addEventListener("click", function () {
+      if (G.modal && G.modal.openModelDetails) G.modal.openModelDetails(getCtx());
+    });
+    g1.appendChild(modelDetailsBtn);
 
     var thinkSel = el("select", "gchat-select");
     thinkSel.setAttribute("id", "gchat-thinking-select");
@@ -1011,7 +1018,12 @@
         var todos = el("ul", "gchat-goal-details-todos");
         for (var j = 0; j < goal.todos.length; j++) {
           var todo = goal.todos[j] || {};
-          todos.appendChild(el("li", todo.status === "done" ? "is-done" : "", cleanPlain(todo.title || "Todo", 200)));
+          var done = todo.status === "done" || (todo.status === undefined && todo.done === true);
+          var status = typeof todo.status === "string" && todo.status ? todo.status : (done ? "done" : "pending");
+          var todoRow = el("li", done ? "is-done" : "", cleanPlain(todo.title || "Todo", 200));
+          todoRow.setAttribute("data-status", cleanPlain(status, 30));
+          todoRow.appendChild(el("span", "gchat-goal-todo-status", status));
+          todos.appendChild(todoRow);
         }
         row.appendChild(todos);
       }
@@ -1141,6 +1153,12 @@
     head.appendChild(brB);
     sb.appendChild(head);
 
+    var sessions = el("details", "gchat-sidebar-sessions");
+    sessions.setAttribute("id", "gchat-sidebar-sessions");
+    sessions.open = true;
+    var sessionsTitle = el("summary", "gchat-sidebar-section-title", "Sessions");
+    sessions.appendChild(sessionsTitle);
+    var sessionContent = el("div", "gchat-sidebar-sessions-content");
     var search = el("input", "gchat-sidebar-search");
     search.setAttribute("type", "search");
     search.setAttribute("id", "gchat-session-search");
@@ -1148,13 +1166,15 @@
     search.setAttribute("aria-label", "Search sessions");
     search.setAttribute("autocomplete", "off");
     search.addEventListener("input", function () { renderSessionList(); });
-    sb.appendChild(search);
+    sessionContent.appendChild(search);
     sidebarSearchInput = search;
 
     var list = el("ul", "gchat-session-list");
     list.setAttribute("id", "gchat-session-list");
     list.setAttribute("aria-label", "Saved sessions");
-    sb.appendChild(list);
+    sessionContent.appendChild(list);
+    sessions.appendChild(sessionContent);
+    sb.appendChild(sessions);
     sessionListEl = list;
 
     var bp = el("div", "gchat-branches");
@@ -1774,12 +1794,6 @@
     });
     left.appendChild(atB);
 
-    var cmdB = btn("Command…", "gchat-btn", "Run command");
-    cmdB.setAttribute("id", "gchat-command-btn");
-    cmdB.addEventListener("click", function () {
-      if (G.modal) G.modal.openCommandPalette(getCtx());
-    });
-    left.appendChild(cmdB);
     toolbar.appendChild(left);
 
     var right = el("div", "gchat-topbar-group");
@@ -1812,6 +1826,11 @@
     right.appendChild(stopB);
 
     toolbar.appendChild(right);
+    if (topbarRefs && topbarRefs.mode) {
+      topbarRefs.mode.setAttribute("aria-label", "Persona");
+      topbarRefs.mode.setAttribute("title", "Persona");
+      right.insertBefore(topbarRefs.mode, sendB);
+    }
     wrap.appendChild(toolbar);
 
     // Jump latest button is in shell (#gchat-jump-latest); bind click.
@@ -3401,7 +3420,12 @@
       var ul = el("ul", "gchat-goal-todos");
       for (var i = 0; i < todos.length; i++) {
         var t = todos[i] || {};
-        ul.appendChild(el("li", "gchat-goal-todo", (t.done ? "[x] " : "[ ] ") + cleanPlain(t.title || "", 200)));
+        var done = t.status === "done" || (t.status === undefined && t.done === true);
+        var todoStatus = typeof t.status === "string" && t.status ? t.status : (done ? "done" : "pending");
+        var todo = el("li", "gchat-goal-todo" + (done ? " is-done" : ""), (done ? "[x] " : "[ ] ") + cleanPlain(t.title || "", 200));
+        todo.setAttribute("data-status", cleanPlain(todoStatus, 30));
+        todo.appendChild(el("span", "gchat-goal-todo-status", todoStatus));
+        ul.appendChild(todo);
       }
       card.appendChild(ul);
     }
@@ -3592,7 +3616,7 @@
     if (key) dth.setAttribute("data-disclosure-key", key);
     dth.setAttribute("data-streaming", streaming ? "1" : "0");
     dth.open = disclosureOpenFor(key, streaming, streaming);
-    dth.appendChild(el("summary", "gchat-thinking-toggle", streaming ? "Thinking…" : "Thinking"));
+    dth.appendChild(el("summary", "gchat-thinking-toggle", streaming ? "Think…" : "Think"));
     if (roleName === "activity") {
       var preTh = el("pre", "gchat-pre");
       preTh.textContent = text;

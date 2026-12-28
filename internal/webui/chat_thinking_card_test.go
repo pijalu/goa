@@ -77,7 +77,7 @@ func TestThinkingCardPrintsOneTitle(t *testing.T) {
   }
   function upsert(item) { T.batch("message.upsert", { item: item }); }
 
-  // Settled standalone thinking card: exactly one "Thinking" (the summary).
+  // Thinking is a single message bubble with one collapsible "Think" title.
   upsert({ id: "x1", kind: "thinking", thinking: "activity text" });
   var li = itemNode("x1");
   if (!li) return T.fail("standalone thinking card missing");
@@ -86,13 +86,13 @@ func TestThinkingCardPrintsOneTitle(t *testing.T) {
   }
   var summaries = li.querySelectorAll("details.gchat-thinking summary");
   if (summaries.length !== 1) return T.fail("expected one disclosure summary, got " + summaries.length);
-  if (summaries[0].textContent !== "Thinking") {
-    return T.fail("settled thinking summary must be Thinking, got " + summaries[0].textContent);
+  if (summaries[0].textContent !== "Think") {
+    return T.fail("settled thinking summary must be Think, got " + summaries[0].textContent);
   }
-  var n = countOf(li.textContent || "", "Thinking");
+  var n = countOf(li.textContent || "", "Think");
   if (n !== 1) return T.fail("settled thinking card prints its title " + n + " times: " + (li.textContent || ""));
 
-  // Streaming standalone thinking card: exactly one "Thinking…" and the
+  // Streaming standalone thinking card: exactly one "Think…" and the
   // streaming pill stays in the head.
   upsert({ id: "x2", kind: "thinking", thinking: "live activity", streaming: true });
   li = itemNode("x2");
@@ -103,12 +103,12 @@ func TestThinkingCardPrintsOneTitle(t *testing.T) {
   if (li.querySelectorAll(".gchat-pill").length !== 1) {
     return T.fail("streaming thinking card must keep the streaming pill");
   }
-  if (countOf(li.textContent || "", "Thinking") !== 1) {
+  if (countOf(li.textContent || "", "Think") !== 1) {
     return T.fail("streaming thinking card prints its title more than once: " + (li.textContent || ""));
   }
   var s2 = li.querySelector("details.gchat-thinking summary");
-  if (!s2 || s2.textContent !== "Thinking…") {
-    return T.fail("streaming thinking summary must be Thinking…, got " + (s2 && s2.textContent));
+  if (!s2 || s2.textContent !== "Think…") {
+    return T.fail("streaming thinking summary must be Think…, got " + (s2 && s2.textContent));
   }
 
   // Assistant-attached reasoning keeps its own model head label; the
@@ -160,6 +160,11 @@ func TestThinkingCardCSSWrapsReasoningContent(t *testing.T) {
 	}
 	if !strings.Contains(reasoning, "min-width: 0") {
 		t.Errorf(".gchat-reasoning must allow shrinking (min-width: 0), got: %s", reasoning)
+	}
+	for _, decl := range []string{"border: 0", "background: transparent", "margin: 0"} {
+		if !strings.Contains(reasoning, decl) {
+			t.Errorf(".gchat-reasoning must not create a nested bubble (%q), got: %s", decl, reasoning)
+		}
 	}
 
 	// Markdown code blocks keep their explicit unwrapped default.

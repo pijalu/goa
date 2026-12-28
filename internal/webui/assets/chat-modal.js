@@ -532,11 +532,10 @@
       if (ev.defaultPrevented) ev.__gchatModalHandled = true;
     });
 
-    // View-only modals close on backdrop click (ev.target === dlg).
+    // Clicking native dialog backdrop closes through normal dismissal policy.
+    // Broker modals still honor allow_cancel in M.requestClose.
     dlg.addEventListener("click", function (ev) {
-      if (rec.isViewModal && !rec.isLocal && ev && ev.target === dlg) {
-        M.requestClose(c, rec, "backdrop");
-      }
+      if (ev && ev.target === dlg) M.requestClose(c, rec, "backdrop");
     });
   }
 
@@ -1503,6 +1502,13 @@
       suppressFocusRestore: false
     };
     createDialogShell(rec, titleText, showCloseX);
+    if (iv.variant) {
+      var modalHead = rec.dlg.querySelector(".gchat-modal-head");
+      if (modalHead) {
+        var safeVariant = String(iv.variant).replace(/[^a-z0-9_-]/gi, "");
+        modalHead.classList.add("gchat-modal-head-" + safeVariant);
+      }
+    }
 
     switch (iv.kind) {
       case "selector": buildSelectorModal(rec); break;
@@ -1772,6 +1778,74 @@
     rec.footEl.appendChild(cancelB);
     rec.footEl.appendChild(okB);
     showDialog(rec, okB);
+    return rec;
+  };
+
+  function appendQuotaStatus(target, text) {
+    var re = /\u001b\[38;2;(\d{1,3});(\d{1,3});(\d{1,3})m/g;
+    var cursor = 0, match;
+    while ((match = re.exec(text)) !== null) {
+      var rgb = [Number(match[1]), Number(match[2]), Number(match[3])];
+      if (match.index > cursor) target.appendChild(doc().createTextNode(text.slice(cursor, match.index).replace(/\u001b\[0m/g, "")));
+      var end = text.indexOf("\u001b[0m", re.lastIndex);
+      if (end < 0) end = text.length;
+      var span = el("span", "gchat-quota-value", text.slice(re.lastIndex, end));
+      if (rgb.every(function (n) { return n >= 0 && n <= 255; })) {
+        var tone = rgb[1] > rgb[0] ? "ok" : (rgb[0] - rgb[1] > 100 ? "critical" : "warn");
+        span.setAttribute("data-quota-tone", tone);
+      }
+      target.appendChild(span);
+      cursor = end + (end < text.length ? 4 : 0);
+      re.lastIndex = cursor;
+    }
+    if (cursor < text.length) target.appendChild(doc().createTextNode(text.slice(cursor).replace(/\u001b\[0m/g, "")));
+  }
+
+  M.openModelDetails = function (c) {
+    c = getCtx(c);
+    var st = getState() || {};
+    var model = st.model || {};
+    var rec = {
+      id: recSeq++, kind: "local_model_details", isBroker: false,
+      isViewModal: false, isLocal: true, modalId: "",
+      opener: doc().activeElement || doc().getElementById("gchat-model-select"),
+      closedHandled: false, userDismissed: false, suppressFocusRestore: false
+    };
+    createDialogShell(rec, model.label || model.model || "Model details", true);
+    var status = st.status || {};
+    var used = Number(status.context_tokens) || 0;
+    var maximum = Number(status.context_max_tokens) || 0;
+    var pct = maximum > 0 ? Math.round(Math.max(0, Math.min(used, maximum)) / maximum * 100) : 0;
+    var rows = [
+      ["Provider", model.provider || "Unknown"],
+      ["Model", model.model || "Unknown"],
+      ["Context window", Number(model.context_window) > 0 ? Number(model.context_window).toLocaleString() + " tokens" : "Not reported"],
+      ["Context usage", pct + "% (" + used + " / " + (maximum > 0 ? maximum : "auto") + " tokens)"],
+      ["Vision", model.vision ? "Supported" : "Not reported"]
+    ];
+    var list = el("dl", "gchat-model-details-list");
+    for (var i = 0; i < rows.length; i++) {
+      list.appendChild(el("dt", "", rows[i][0]));
+      list.appendChild(el("dd", "", rows[i][1]));
+    }
+    rec.bodyEl.appendChild(list);
+    var quotaSegments = Array.isArray(st.pluginSegments) ? st.pluginSegments.filter(function (segment) { return segment && /quota/i.test(String(segment.id || "")); }) : [];
+    if (quotaSegments.length) {
+      var quota = el("div", "gchat-model-quota");
+      quota.setAttribute("aria-label", "Quota status");
+      for (var q = 0; q < quotaSegments.length; q++) appendQuotaStatus(quota, quotaSegments[q].text || "");
+      rec.bodyEl.insertBefore(quota, list);
+      var head = rec.dlg.querySelector(".gchat-modal-head");
+      if (head) {
+        head.classList.add("gchat-modal-head-quota");
+        var quotaSpan = quota.querySelector(".gchat-quota-value[data-quota-tone]");
+        if (quotaSpan) head.setAttribute("data-quota-tone", quotaSpan.getAttribute("data-quota-tone"));
+      }
+    }
+    var closeB = btn("Close", "gchat-btn gchat-btn-primary", "Close model details");
+    closeB.addEventListener("click", function () { M.closeDialogProgrammatic(rec.dlg); });
+    rec.footEl.appendChild(closeB);
+    showDialog(rec, closeB);
     return rec;
   };
 

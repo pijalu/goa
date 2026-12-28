@@ -23,6 +23,7 @@ const titlebarIconControlsJS = `
   var controls = [
     { id: "gchat-sidebar-toggle", label: "Toggle sidebar" },
     { id: "gchat-tools-btn", label: "Configure tools" },
+    { id: "gchat-model-details-btn", label: "Model details" },
     { id: "gchat-diagnostics-btn", label: "Open diagnostics" }
   ];
   for (var i = 0; i < controls.length; i++) {
