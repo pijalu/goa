@@ -1834,22 +1834,6 @@
     toolbar.appendChild(left);
 
     var right = el("div", "gchat-topbar-group");
-    var busyMode = el("select", "gchat-select");
-    busyMode.setAttribute("id", "gchat-busy-mode");
-    busyMode.setAttribute("aria-label", "When busy");
-    var busyOpts = [
-      ["auto", "Steer (default)"],
-      ["steer", "Steer"],
-      ["queue", "Queue follow-up"]
-    ];
-    for (var bo = 0; bo < busyOpts.length; bo++) {
-      var ob = el("option", "", busyOpts[bo][1]);
-      ob.setAttribute("value", busyOpts[bo][0]);
-      ob.value = busyOpts[bo][0];
-      busyMode.appendChild(ob);
-    }
-    busyMode.value = "auto";
-    right.appendChild(busyMode);
 
     var sendB = iconBtn("send", "gchat-btn gchat-btn-primary gchat-send", "Send message");
     sendB.setAttribute("id", "gchat-send");
@@ -1864,9 +1848,15 @@
 
     toolbar.appendChild(right);
     if (topbarRefs && topbarRefs.mode) {
+      // Persona is the chat mode select; give it a visible label so the
+      // control is identifiable in the composer toolbar.
       topbarRefs.mode.setAttribute("aria-label", "Persona");
       topbarRefs.mode.setAttribute("title", "Persona");
-      right.insertBefore(topbarRefs.mode, sendB);
+      var personaWrap = el("label", "gchat-persona");
+      personaWrap.setAttribute("for", "gchat-mode-select");
+      personaWrap.appendChild(el("span", "gchat-persona-label", "Persona"));
+      personaWrap.appendChild(topbarRefs.mode);
+      right.insertBefore(personaWrap, sendB);
     }
     wrap.appendChild(toolbar);
 
@@ -1954,7 +1944,7 @@
     });
 
     composerRefs = {
-      wrap: wrap, input: input, chips: chips, busyMode: busyMode, sendBtn: sendB,
+      wrap: wrap, input: input, chips: chips, sendBtn: sendB,
       stopBtn: stopB, fileInput: fileInput, popup: popup, compList: compList,
       byteCount: byteCount, roBanner: roBanner, roText: roText, steerStrip: steerStrip, goalIndicator: goalsIndicator,
       followStrip: followStrip, plusBtn: plusB, atBtn: atB,
@@ -2405,9 +2395,10 @@
   }
 
   function currentModeOrAuto() {
-    var sel = doc().getElementById("gchat-busy-mode");
-    var v = sel ? sel.value : "auto";
-    return v === "steer" || v === "queue" || v === "auto" ? v : "auto";
+    // The busy-behavior dropdown was removed from the composer toolbar;
+    // submitting while busy steers by default. Queuing remains available
+    // through the "Queue after turn" retry action on turn_busy.
+    return "auto";
   }
 
   function requestStopTurn() {
@@ -2437,7 +2428,6 @@
     if (composerRefs) {
       setDisabledCtrl(composerRefs.plusBtn, ro, ro ? reason : undefined);
       setDisabledCtrl(composerRefs.atBtn, ro, ro ? reason : undefined);
-      setDisabledCtrl(composerRefs.busyMode, ro, ro ? reason : undefined);
       var busy = !!(status.busy || status.command_busy || status.commandBusy);
       if (stoppingShouldClear(st)) st.stoppingLocal = false;
       var stopping = busy && (st.stoppingLocal || status.stopping);

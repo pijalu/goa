@@ -1616,6 +1616,19 @@ dialog.gchat-modal::backdrop {
   max-width: 12rem;
 }
 
+.gchat-persona {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--gchat-fg-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.gchat-persona-label {
+  white-space: nowrap;
+}
+
 .gchat-composer-toolbar {
   display: flex;
   flex-wrap: wrap;

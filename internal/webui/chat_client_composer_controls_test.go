@@ -17,6 +17,11 @@ func TestComposerOmitsObsoleteCommandButton(t *testing.T) {
   var persona = doc.getElementById("gchat-mode-select");
   var toolbar = doc.querySelector(".gchat-composer-toolbar");
   if (!persona || persona.getAttribute("aria-label") !== "Persona" || !toolbar || !toolbar.contains(persona)) return T.fail("persona selector must live in composer toolbar");
+  var personaWrap = persona.closest(".gchat-persona");
+  if (!personaWrap || !toolbar.contains(personaWrap)) return T.fail("persona selector must sit in a labeled persona group");
+  var personaLabel = personaWrap.querySelector(".gchat-persona-label");
+  if (!personaLabel || personaLabel.textContent !== "Persona") return T.fail("persona group must show a visible Persona label");
+  if (doc.getElementById("gchat-busy-mode")) return T.fail("steering when-busy dropdown must be removed from the composer");
   var tools = doc.getElementById("gchat-tools-btn");
   var diag = doc.getElementById("gchat-diagnostics-btn");
   if (!tools || !tools.querySelector("svg") || !diag || !diag.querySelector("svg")) return T.fail("config and diagnostics must remain compact icon buttons");
