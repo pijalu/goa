@@ -704,12 +704,20 @@
     var bar = doc().getElementById("gchat-topbar");
     if (!bar) return;
     clearNode(bar);
-    var g1 = el("div", "gchat-topbar-group");
+    var g1 = el("div", "gchat-sidebar-controls");
+    var sb = doc().getElementById("gchat-sidebar");
+    if (sb) {
+      var controls = el("section", "gchat-sidebar-controls-panel");
+      controls.setAttribute("aria-label", "Chat configuration and status");
+      controls.setAttribute("id", "gchat-sidebar-controls");
+      sb.appendChild(controls);
+      g1 = controls;
+    }
 
     var sbBtn = iconBtn("menu", "gchat-icon-btn", "Toggle sidebar");
     sbBtn.setAttribute("id", "gchat-sidebar-toggle");
     sbBtn.addEventListener("click", function () { toggleSidebar(); });
-    g1.appendChild(sbBtn);
+    bar.appendChild(sbBtn);
 
     var modelSel = el("select", "gchat-select");
     modelSel.setAttribute("id", "gchat-model-select");
@@ -767,23 +775,32 @@
     steerSlot.setAttribute("id", "gchat-steer-target-slot");
     g1.appendChild(steerSlot);
 
-    bar.appendChild(g1);
+    if (!sb) bar.appendChild(g1);
 
-    var g2 = el("div", "gchat-topbar-group gchat-topbar-spacer");
+    var g2 = el("div", "gchat-sidebar-controls-section");
     var statusPill = el("span", "gchat-pill");
     statusPill.setAttribute("id", "gchat-status-pill");
     g2.appendChild(statusPill);
 
+    var ctxWrap = el("span", "gchat-context-indicator");
+    ctxWrap.setAttribute("id", "gchat-context-indicator");
+    ctxWrap.setAttribute("aria-label", "Context usage");
     var ctxProg = el("progress", "gchat-context-meter");
     ctxProg.setAttribute("id", "gchat-context-progress");
     ctxProg.setAttribute("max", "100");
     ctxProg.setAttribute("value", "0");
     ctxProg.max = 100;
     ctxProg.value = 0;
-    g2.appendChild(ctxProg);
-    var ctxText = el("span", "gchat-composer-hint");
+    ctxWrap.appendChild(ctxProg);
+    var ctxText = el("span", "gchat-context-text");
     ctxText.setAttribute("id", "gchat-context-text");
-    g2.appendChild(ctxText);
+    ctxWrap.appendChild(ctxText);
+    var mainCtxSlot = el("div", "gchat-context-chat-slot");
+    mainCtxSlot.setAttribute("id", "gchat-context-chat-slot");
+    mainCtxSlot.appendChild(ctxWrap);
+    var scroll = doc().getElementById("gchat-scroll");
+    if (scroll) scroll.parentNode.insertBefore(mainCtxSlot, scroll);
+    else g2.appendChild(ctxWrap);
 
     var roBadge = el("span", "gchat-badge-readonly", "Read-only");
     roBadge.setAttribute("id", "gchat-readonly-badge");
@@ -829,7 +846,8 @@
     });
     g2.appendChild(diagBtn);
 
-    bar.appendChild(g2);
+    if (sb) sb.appendChild(g2);
+    else bar.appendChild(g2);
     topbarRefs = {
       model: modelSel, thinking: thinkSel, mode: modeSel, autonomy: autoSel,
       steer: null, steerSlot: steerSlot, statusPill: statusPill, ctxProg: ctxProg, ctxText: ctxText,
@@ -944,7 +962,10 @@
     topbarRefs.ctxProg.value = pVal;
     topbarRefs.ctxProg.setAttribute("max", String(pMax));
     topbarRefs.ctxProg.setAttribute("value", String(pVal));
-    topbarRefs.ctxText.textContent = curTok + " / " + (maxTok > 0 ? maxTok : "auto");
+    var percent = maxTok > 0 ? Math.round((pVal / pMax) * 100) : 0;
+    topbarRefs.ctxText.textContent = percent + "%";
+    topbarRefs.ctxText.setAttribute("title", curTok + " / " + (maxTok > 0 ? maxTok : "auto") + " tokens");
+    topbarRefs.ctxText.setAttribute("aria-label", "Context usage " + percent + " percent; " + curTok + " of " + (maxTok > 0 ? maxTok : "automatic") + " tokens");
 
     topbarRefs.roBadge.hidden = !ro;
     topbarRefs.showReasoning.checked = getShowThinking();

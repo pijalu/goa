@@ -246,6 +246,58 @@ samp {
   padding: 12px;
 }
 
+.gchat-sidebar-controls-panel,
+.gchat-sidebar-controls-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+.gchat-sidebar-controls-section {
+  padding-top: 8px;
+  border-top: 1px solid var(--gchat-border);
+}
+
+.gchat-sidebar-controls-panel .gchat-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.gchat-sidebar-controls-panel .gchat-toggle {
+  justify-content: flex-start;
+}
+
+.gchat-sidebar-controls-panel .gchat-icon-btn {
+  align-self: flex-start;
+}
+
+.gchat-context-chat-slot {
+  display: flex;
+  justify-content: flex-end;
+  min-height: 22px;
+  padding: 0 16px 3px;
+  color: var(--gchat-fg-muted);
+}
+
+.gchat-context-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.gchat-context-meter {
+  width: 54px;
+  height: 5px;
+}
+
+.gchat-context-text {
+  cursor: help;
+  font-variant-numeric: tabular-nums;
+}
+
 .gchat-sidebar-header {
   display: flex;
   align-items: center;

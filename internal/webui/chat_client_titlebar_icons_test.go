@@ -50,6 +50,24 @@ const titlebarIconControlsJS = `
   }
 `
 
+func TestContextUsageShowsPercentInChatWithTokenTooltip(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	h.bootDriver()
+	chatExpectModalJS(t, h, `
+  var T = window.__t, doc = window.document;
+  T.batch("status.changed", { context_tokens: 2500, context_max_tokens: 10000 });
+  var indicator = doc.getElementById("gchat-context-indicator");
+  var pct = doc.getElementById("gchat-context-text");
+  if (!indicator || !pct) return T.fail("context indicator missing");
+  if (pct.textContent !== "25%") return T.fail("context usage must show percentage, got " + pct.textContent);
+  if (pct.getAttribute("title") !== "2500 / 10000 tokens") return T.fail("token count must be available on hover");
+  if (!doc.getElementById("gchat-context-chat-slot")) return T.fail("context usage must live in chat UI");
+  if (doc.getElementById("gchat-topbar").contains(indicator)) return T.fail("context indicator must not remain in titlebar");
+  return T.ok();
+  `)
+}
+
 func TestTitlebarIconControlsUseInlineSVGAndAccessibleNames(t *testing.T) {
 	t.Parallel()
 	h := newChatHarness(t)
@@ -58,9 +76,12 @@ func TestTitlebarIconControlsUseInlineSVGAndAccessibleNames(t *testing.T) {
   // Icons are real DOM nodes built through createElementNS; nothing in the
   // title bar carries a policy-blocked inline style or event handler.
   var bar = doc.getElementById("gchat-topbar");
-  if (!bar) return T.fail("title bar missing");
-  var svgs = bar.querySelectorAll("svg");
-  if (svgs.length < 3) return T.fail("title bar must render at least 3 icons, got " + svgs.length);
+  var sidebar = doc.getElementById("gchat-sidebar");
+  if (!bar || !sidebar) return T.fail("title bar or sidebar missing");
+  if (!doc.getElementById("gchat-sidebar-controls")) return T.fail("configuration controls must be hosted in sidebar");
+  var svgs = sidebar.querySelectorAll("svg");
+  if (svgs.length < 2) return T.fail("sidebar must render tools and diagnostics icons, got " + svgs.length);
+  if (bar.querySelectorAll("select").length !== 0) return T.fail("title bar must not carry configuration selects");
   var all = bar.querySelectorAll("*");
   for (var i = 0; i < all.length; i++) {
     var attrs = all[i]._attrOrder || [];

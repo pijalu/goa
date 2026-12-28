@@ -17,7 +17,7 @@ func TestModelSelectListsAvailableModelsAndSwitches(t *testing.T) {
 	chatExpectModalJS(t, h, `
   var G = window.GoaChat, T = window.__t, doc = window.document;
   var sel = doc.getElementById("gchat-model-select");
-  if (!sel) return T.fail("topbar must contain #gchat-model-select");
+  if (!sel) return T.fail("sidebar must contain #gchat-model-select");
 
   T.batch("model.changed", {
     model: { provider: "p1", model: "m1", label: "Model One" },
