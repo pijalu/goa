@@ -318,8 +318,8 @@ func (s *subsystems) startConfigWatcher() {
 	s.configWatchWG.Add(1)
 	go func() {
 		defer s.configWatchWG.Done()
-		for cfg := range w.Changes() {
-			s.applyReloadedConfig(cfg)
+		for range w.Changes() {
+			s.applyReloadedConfigFromDisk()
 		}
 	}()
 }
@@ -342,11 +342,35 @@ func (s *subsystems) stopConfigWatcher() {
 // static boot subs.cfg is never swapped or mutated in place. If startup left an
 // interactive session without an agent (e.g. defaults had no providers) and the
 // new config resolves a model, a session is started.
+//
+// Only for configs already loaded in memory (tests, in-process callers). The
+// watcher hot-reload path must use applyReloadedConfigFromDisk: a cfg loaded
+// off the command loop can be stale by the time its apply task runs (a
+// concurrent on-loop reload published a newer snapshot in between), and
+// publishing it regresses the live snapshot — split brain until the next event.
 func (s *subsystems) applyReloadedConfig(cfg *config.Config) {
 	if s == nil || cfg == nil {
 		return
 	}
 	if err := s.applyLiveConfigSnapshot(cfg, keepSessionSelection()); err != nil {
+		log.Printf("config hot-reload apply failed, keeping last-good config: %v", err)
+		return
+	}
+	log.Printf("config hot-reloaded: live snapshot updated from disk")
+}
+
+// applyReloadedConfigFromDisk hot-applies the on-disk cascade through the shared
+// live snapshot pipeline. The cascade is loaded ON the command loop so the load
+// and the publish are one atomic loop task, the same as /config:reload
+// (reloadConfigFromDisk) and strict config:set: every publish is therefore
+// derived from a disk read at or after every previously published disk read, so
+// the live snapshot can never regress to an older generation. Refuses
+// fallback/dropped-layer loads and keeps the last-good snapshot on failure.
+func (s *subsystems) applyReloadedConfigFromDisk() {
+	if s == nil || s.loader == nil {
+		return
+	}
+	if err := s.reloadConfigFromDisk(); err != nil {
 		log.Printf("config hot-reload apply failed, keeping last-good config: %v", err)
 		return
 	}

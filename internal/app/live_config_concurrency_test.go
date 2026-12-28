@@ -249,14 +249,13 @@ func (h *splitBrainHarness) watcherReloadWriter() {
 			h.reportErr(fmt.Errorf("write local layer #%d: %w", i, err))
 			return
 		}
-		cfg, rep, err := h.r.cl.LoadWithReport()
-		if err != nil || !cleanMG6LoadReport(rep) || cfg == nil {
-			h.reportErr(fmt.Errorf("watcher LoadWithReport #%d failed on atomic rename write: err=%v report=%+v", i, err, rep))
-			return
-		}
-		// Exact inner pipeline of applyReloadedConfig (watcher consumer on loop).
-		if err := h.r.s.applyLiveConfigSnapshot(cfg, keepSessionSelection()); err != nil {
-			h.reportErr(fmt.Errorf("watcher applyLiveConfigSnapshot #%d: %w", i, err))
+		// Exact consumer pipeline of startConfigWatcher (watcher goroutine →
+		// applyReloadedConfigFromDisk): the cascade is re-loaded ON the command
+		// loop so the load+publish are atomic with respect to the concurrent
+		// external reload writer; a pre-loaded cfg applied off-loop could
+		// regress the live snapshot (split brain).
+		if err := h.r.s.reloadConfigFromDisk(); err != nil {
+			h.reportErr(fmt.Errorf("watcher reload-from-disk #%d failed: %v", i, err))
 			return
 		}
 	}
@@ -673,15 +672,12 @@ func (w *concurrentStress50) reloadFromDiskWithExtWrites50() {
 
 func (w *concurrentStress50) watcherReloadOnLoop50() {
 	for i := 0; i < 50; i++ {
-		// Mirror ConfigWatcher (config/watcher.go): load off-loop, skip partial
-		// reads that report dropped/fallback layers, apply on command loop.
-		cfg, rep, err := w.r.cl.LoadWithReport()
-		if err != nil || !cleanMG6LoadReport(rep) || cfg == nil {
-			w.watcherSkipped.Add(1)
-			continue
-		}
-		if err := w.r.s.applyLiveConfigSnapshot(cfg, keepSessionSelection()); err != nil {
-			w.reportErr(fmt.Errorf("watcher applyLiveConfigSnapshot #%d failed: %w", i, err))
+		// Exact consumer pipeline of startConfigWatcher →
+		// applyReloadedConfigFromDisk: the cascade is loaded ON the command
+		// loop (atomic load+publish), not carried over from an off-loop
+		// LoadWithReport whose snapshot can be stale by apply time.
+		if err := w.r.s.reloadConfigFromDisk(); err != nil {
+			w.reportErr(fmt.Errorf("watcher reload-from-disk #%d failed: %v", i, err))
 			return
 		}
 		w.watcherApplied.Add(1)
