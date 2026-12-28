@@ -4689,6 +4689,7 @@
     ctxRef = c || ctxRef;
     var st = getState();
     if (!st) return;
+    renderConnBanner();
     applyReadOnlyLockdown();
     renderTopbar();
     renderSessionList();
@@ -4971,6 +4972,49 @@
     if (prevStatus === nextStatus) return;
     if (prevStatus === "reconnecting" && nextStatus === "live") announcePolite("Connected");
     else if (prevStatus === "live" && nextStatus === "reconnecting") announcePolite("Reconnecting…");
+  }
+
+  // Issue 11: make reconnection visible. A slim banner at the top of the
+  // notices area — "Reconnecting… attempt N" + Retry while the transport is
+  // reconnecting, error-toned "Connection lost" + Retry while closed, and
+  // removed entirely once live. A specific persistent banner (auth required,
+  // session ended, viewer limit) takes precedence over the generic closed
+  // banner.
+  function renderConnBanner() {
+    var st = getState();
+    var host = doc().getElementById("gchat-notices");
+    if (!host) return;
+    var b = doc().getElementById("gchat-conn-banner");
+    var status = st ? (st.connStatus || "") : "";
+    var text = "";
+    var tone = "";
+    if (status === "reconnecting") {
+      text = "Reconnecting… attempt " + ((st.reconnectAttempts || 0));
+      tone = "warn";
+    } else if (status === "closed" && !doc().getElementById("gchat-persistent-banner")) {
+      text = "Connection lost";
+      tone = "error";
+    }
+    if (!text) {
+      if (b && b.parentNode) b.parentNode.removeChild(b);
+      return;
+    }
+    if (!b) {
+      b = el("div", "gchat-conn-banner");
+      b.setAttribute("id", "gchat-conn-banner");
+      b.setAttribute("role", "status");
+      b.appendChild(el("span", "gchat-conn-banner-text"));
+      var rb = btn("Retry", "gchat-btn gchat-conn-banner-retry", "Retry connection");
+      rb.setAttribute("id", "gchat-conn-retry");
+      rb.addEventListener("click", function () {
+        if (ctxRef && ctxRef.reconnectTransport) ctxRef.reconnectTransport();
+      });
+      b.appendChild(rb);
+      host.insertBefore(b, host.firstChild || null);
+    }
+    b.setAttribute("data-tone", tone);
+    var txt = b.firstChild;
+    if (txt) txt.textContent = text;
   }
 
   function onInteractionRequestedNotice(iv, visible) {

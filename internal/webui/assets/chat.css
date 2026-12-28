@@ -851,6 +851,37 @@ samp {
   color: var(--gchat-fg);
 }
 
+/* Issue 11: slim reconnection banner — warning-toned while reconnecting,
+ * error-toned once the transport is closed, gone when live. */
+.gchat-conn-banner {
+  margin: 6px 16px 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: var(--gchat-radius-sm);
+  border: 1px solid var(--gchat-warning);
+  background: var(--gchat-warning-bg);
+  color: var(--gchat-fg);
+  font-size: 12px;
+}
+
+.gchat-conn-banner[data-tone="error"] {
+  border-color: var(--gchat-error);
+  background: var(--gchat-error-bg);
+}
+
+.gchat-conn-banner .gchat-conn-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.gchat-conn-banner .gchat-btn {
+  padding: 2px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .gchat-readonly-banner .gchat-banner-sub {
   display: block;
   color: var(--gchat-fg-muted);

@@ -272,7 +272,8 @@
       completionGeneration: 0,
       pendingAttachments: [],
       stoppingLocal: false,
-      connStatus: "connecting"
+      connStatus: "connecting",
+      reconnectAttempts: 0
     };
     if (Array.isArray(opts.items)) {
       st.items = opts.items.slice();
@@ -1764,7 +1765,9 @@
       var prev = connStatus;
       connStatus = nextStatus;
       state.connStatus = nextStatus;
+      state.reconnectAttempts = reconnectAttempt;
       if (G.ui && G.ui.onConnectionStatusChange) G.ui.onConnectionStatusChange(prev, nextStatus);
+      requestRender();
     }
 
     function requestRender() {
@@ -2467,6 +2470,7 @@
         autoTokenRetries = 0;
         reconnectAttempt = 0;
         reconnectRetryAfterMS = 0;
+        state.reconnectAttempts = 0;
         clearReconnectTimer();
         wsHelloAck = true;
         setConnStatus("live");
@@ -2518,10 +2522,14 @@
     function scheduleReconnect() {
       if (destroyed || state.stopReconnect || state.fatalCode === "unsupported_version") return;
       if (reconnectTimer !== null) return;
-      setConnStatus("reconnecting");
       var delay = computeBackoffMS();
       reconnectAttempt++;
+      // Issue 11: surface the attempt count on state so the UI banner can
+      // show "Reconnecting… attempt N".
+      state.reconnectAttempts = reconnectAttempt;
+      setConnStatus("reconnecting");
       reconnectRetryAfterMS = 0;
+      requestRender();
       reconnectTimer = G._clock.setTimeout(function () {
         reconnectTimer = null;
         if (destroyed || state.stopReconnect) return;
@@ -2630,7 +2638,9 @@
         if (state.fatalCode === "unsupported_version" || code === 1000 || state.byeReason === "session ended") {
           if (code === 1000 && !state.stopReconnect && state.byeReason !== "session ended") {
             state.stopReconnect = true;
-            showPersistentBanner("Connection closed");
+            // Issue 11: the generic "Connection lost" banner is rendered by
+            // chat-ui from connStatus === "closed" — no separate persistent
+            // banner here (specific guidance banners keep showPersistentBanner).
           }
           setConnStatus("closed");
           return;
@@ -2792,6 +2802,7 @@
       if (destroyed) return;
       clearReconnectTimer();
       reconnectAttempt = 0;
+      state.reconnectAttempts = 0;
       reconnectRetryAfterMS = 0;
       if (state.stopReconnect || state.fatalCode || state.byeReason) {
         var next = cloneState(state);
