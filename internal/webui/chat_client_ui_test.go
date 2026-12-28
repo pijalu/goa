@@ -391,7 +391,7 @@ func chatAssertReadOnlyLockdown(t *testing.T, h *chatClientHarness, wantReason s
     return T.fail("composer textarea must be readOnly property and attribute");
   }
   if (input.getAttribute("placeholder") !== "Read-only session") return T.fail("readOnly placeholder must be Read-only session");
-  var ids = ["gchat-send", "gchat-attach-btn", "gchat-at-btn", "gchat-model-select", "gchat-thinking-select", "gchat-mode-select", "gchat-autonomy-select"];
+  var ids = ["gchat-send", "gchat-attach-btn", "gchat-at-btn", "gchat-mode-select", "gchat-autonomy-select"];
   for (var i = 0; i < ids.length; i++) {
     var el = doc.getElementById(ids[i]);
     if (!el) return T.fail("missing expected control #" + ids[i]);

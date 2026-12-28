@@ -19,8 +19,10 @@ func TestModelDetailsDialogShowsActiveModelCapabilities(t *testing.T) {
   T.batch("status.changed", { context_tokens: 2500, context_max_tokens: 10000 });
   T.batch("plugin_segments.changed", { segments: [{ id: "quota", text: "[\u001b[38;2;63;185;80m42%\u001b[0m]", priority: 10 }] });
   var btn = doc.getElementById("gchat-model-details-btn");
-  if (!btn || btn.getAttribute("aria-label") !== "Model details") return T.fail("model details compact button missing");
-  btn.click();
+  if (btn) return T.fail("model details compact button was replaced by the summary/picker");
+  var M = window.GoaChat && window.GoaChat.modal;
+  if (!M || !M.openModelDetails) return T.fail("openModelDetails API must remain for the details dialog");
+  M.openModelDetails(window.__t.ctx());
   var dlg = doc.querySelector("dialog.gchat-modal");
   if (!dlg || !dlg.open) return T.fail("model details button must open a dialog");
   if (!dlg.querySelector(".gchat-modal-title") || dlg.querySelector(".gchat-modal-title").textContent !== "Model One") return T.fail("dialog title must identify active model");

@@ -23,7 +23,6 @@ const titlebarIconControlsJS = `
   var controls = [
     { id: "gchat-sidebar-toggle", label: "Toggle sidebar" },
     { id: "gchat-tools-btn", label: "Configure tools" },
-    { id: "gchat-model-details-btn", label: "Model details" },
     { id: "gchat-diagnostics-btn", label: "Open diagnostics" }
   ];
   for (var i = 0; i < controls.length; i++) {
@@ -81,9 +80,16 @@ func TestPluginSegmentsRenderInWebUIStatusArea(t *testing.T) {
 	h.bootDriver()
 	chatExpectModalJS(t, h, `
  var T = window.__t, doc = window.document;
+ // Quota segments render inline in the model summary line (W8); the standalone
+ // status area stays hidden so the value never appears twice.
  T.batch("plugin_segments.changed", { segments: [{ id: "quota", text: "[5h:42%]", priority: 10 }] });
  var area = doc.getElementById("gchat-plugin-segments");
- if (!area || area.hidden || area.textContent !== "[5h:42%]") return T.fail("quota plugin status missing from WebUI: " + (area && area.textContent));
+ if (!area || !area.hidden || area.textContent !== "") return T.fail("quota must not duplicate in the status area: " + (area && area.textContent));
+ var quota = doc.getElementById("gchat-model-line-quota");
+ if (!quota || quota.textContent.indexOf("[5h:42%]") === -1) return T.fail("quota must render in the summary line: " + (quota && quota.textContent));
+ // A non-quota segment keeps the status area.
+ T.batch("plugin_segments.changed", { segments: [{ id: "ctx", text: "ctx 25%", priority: 20 }] });
+ if (area.hidden || area.textContent !== "ctx 25%") return T.fail("plain segment must render in status area: " + area.textContent);
  T.batch("plugin_segments.changed", { segments: [] });
  if (!area.hidden || area.textContent !== "") return T.fail("empty plugin segment update must clear status area");
  return T.ok();
@@ -121,7 +127,14 @@ func TestTitlebarIconControlsUseInlineSVGAndAccessibleNames(t *testing.T) {
   if (!doc.getElementById("gchat-sidebar-controls")) return T.fail("configuration controls must be hosted in sidebar");
   var svgs = sidebar.querySelectorAll("svg");
   if (svgs.length < 2) return T.fail("sidebar must render tools and diagnostics icons, got " + svgs.length);
-  if (bar.querySelectorAll("select").length !== 0) return T.fail("title bar must not carry configuration selects");
+  // The persona/autonomy selects live in the sidebar controls panel
+  // (TUI-parity modeline block); the title bar keeps no selects.
+  var selects = bar.querySelectorAll("select");
+  if (selects.length !== 0) return T.fail("title bar must not carry configuration selects");
+  var panel = doc.getElementById("gchat-sidebar-controls");
+  if (!panel.querySelector("#gchat-mode-select") || !panel.querySelector("#gchat-autonomy-select")) {
+    return T.fail("sidebar controls panel must host the persona and autonomy selects");
+  }
   var all = bar.querySelectorAll("*");
   for (var i = 0; i < all.length; i++) {
     var attrs = all[i]._attrOrder || [];

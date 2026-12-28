@@ -731,61 +731,58 @@
     sbBtn.addEventListener("click", function () { toggleSidebar(); });
     bar.appendChild(sbBtn);
 
-    var modelSel = el("select", "gchat-select");
-    modelSel.setAttribute("id", "gchat-model-select");
-    modelSel.setAttribute("aria-label", "Model");
-    modelSel.addEventListener("change", function () {
-      var st = getState() || {};
-      if (effectiveReadOnly(st)) return;
-      var val = modelSel.value;
-      var prov = "";
-      for (var i = 0; i < modelSel.children.length; i++) {
-        if (modelSel.children[i].value === val) prov = modelSel.children[i].getAttribute("data-provider") || "";
-      }
-      if (!prov && Array.isArray(st.availableModels)) {
-        for (var j = 0; j < st.availableModels.length; j++) {
-          if (st.availableModels[j].model === val) prov = st.availableModels[j].provider || "";
-        }
-      }
-      var body = { model: val };
-      if (prov) body.provider = prov;
-      if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("model.select", body);
+    // Model summary button: the TUI status-bar model line as one control —
+    // "(provider) model • level • [quota]" plus the usage line underneath.
+    // Clicking it opens the model picker (search + model list + effort).
+    var summary = btn("", "gchat-model-summary", "Model, effort and usage — open model picker");
+    summary.setAttribute("id", "gchat-model-summary");
+    summary.addEventListener("click", function () {
+      if (G.modal && G.modal.openModelPicker) G.modal.openModelPicker(getCtx());
     });
-    g1.appendChild(modelSel);
-    var modelDetailsBtn = iconBtn("info", "gchat-icon-btn", "Model details");
-    modelDetailsBtn.setAttribute("id", "gchat-model-details-btn");
-    modelDetailsBtn.addEventListener("click", function () {
-      if (G.modal && G.modal.openModelDetails) G.modal.openModelDetails(getCtx());
-    });
-    g1.appendChild(modelDetailsBtn);
+    var line1 = el("span", "gchat-model-line");
+    line1.setAttribute("id", "gchat-model-line");
+    var mProv = el("span", "gchat-model-provider");
+    mProv.setAttribute("id", "gchat-model-line-provider");
+    var mName = el("span", "gchat-model-name");
+    mName.setAttribute("id", "gchat-model-line-name");
+    var mLevel = el("span", "gchat-model-level");
+    mLevel.setAttribute("id", "gchat-model-line-level");
+    var mQuota = el("span", "gchat-model-quota-inline");
+    mQuota.setAttribute("id", "gchat-model-line-quota");
+    line1.appendChild(mProv);
+    line1.appendChild(mName);
+    line1.appendChild(mLevel);
+    line1.appendChild(mQuota);
+    summary.appendChild(line1);
+    var usageLine = el("span", "gchat-usage-line");
+    usageLine.setAttribute("id", "gchat-usage-line");
+    summary.appendChild(usageLine);
+    g1.appendChild(summary);
 
-    var thinkSel = el("select", "gchat-select");
-    thinkSel.setAttribute("id", "gchat-thinking-select");
-    thinkSel.setAttribute("aria-label", "Thinking level");
-    thinkSel.addEventListener("change", function () {
+    // Persona + autonomy mirror the TUI modeline ("coder │ YOLO"): the
+    // persona select offers the mode-registry majors, the autonomy select the
+    // raw levels. No visible label — the values are the label.
+    var personaSel = el("select", "gchat-select gchat-persona-select");
+    personaSel.setAttribute("id", "gchat-mode-select");
+    personaSel.setAttribute("aria-label", "Persona");
+    personaSel.setAttribute("title", "Persona");
+    personaSel.addEventListener("change", function () {
       if (effectiveReadOnly(getState())) return;
-      if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("thinking.set", { level: thinkSel.value });
+      if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("mode.set", { mode: personaSel.value });
     });
-    g1.appendChild(thinkSel);
+    g1.appendChild(personaSel);
 
-    var modeSel = el("select", "gchat-select");
-    modeSel.setAttribute("id", "gchat-mode-select");
-    modeSel.setAttribute("aria-label", "Mode");
-    modeSel.addEventListener("change", function () {
-      if (effectiveReadOnly(getState())) return;
-      if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("mode.set", { mode: modeSel.value });
-    });
-    g1.appendChild(modeSel);
+    var personaSep = el("span", "gchat-persona-sep", "│");
+    personaSep.setAttribute("aria-hidden", "true");
+    g1.appendChild(personaSep);
 
-    var autoSel = el("select", "gchat-select");
+    var autoSel = el("select", "gchat-select gchat-autonomy-select");
     autoSel.setAttribute("id", "gchat-autonomy-select");
     autoSel.setAttribute("aria-label", "Autonomy");
+    autoSel.setAttribute("title", "Autonomy");
     autoSel.addEventListener("change", function () {
       if (effectiveReadOnly(getState())) return;
-      var st = getState() || {};
-      if (ctxRef && ctxRef.sendAction) {
-        ctxRef.sendAction("mode.set", { mode: st.mode || "normal", autonomy: autoSel.value });
-      }
+      if (ctxRef && ctxRef.sendAction) ctxRef.sendAction("mode.set", { autonomy: autoSel.value });
     });
     g1.appendChild(autoSel);
 
@@ -875,7 +872,9 @@
     if (sb) sb.appendChild(g2);
     else bar.appendChild(g2);
     topbarRefs = {
-      model: modelSel, thinking: thinkSel, mode: modeSel, autonomy: autoSel,
+      summaryLine: line1, summaryProvider: mProv, summaryName: mName,
+      summaryLevel: mLevel, summaryQuota: mQuota, usageLine: usageLine,
+      mode: personaSel, autonomy: autoSel,
       steer: null, steerSlot: steerSlot, statusPill: statusPill, pluginSegments: pluginSegments, ctxProg: ctxProg, ctxText: ctxText,
       roBadge: roBadge, theme: themeSel, showReasoning: reasonChk, disclosures: disclosureBtn,
       tools: toolsBtn, toolsCount: toolsCount
@@ -940,6 +939,9 @@
     for (var i = 0; i < list.length; i++) {
       var segment = list[i];
       if (!segment || typeof segment.text !== "string" || !segment.text.trim()) continue;
+      // Quota segments render inline in the model summary line (W8) — skip
+      // them here so the status area never duplicates them.
+      if (/quota/i.test(String(segment.id || ""))) continue;
       if (shown > 0) area.appendChild(doc().createTextNode(" · "));
       quotaStatusFragment(area, segment.text);
       shown++;
@@ -1079,37 +1081,34 @@
     var reason = readOnlyReason(st);
     var status = st.status || {};
 
-    var avail = Array.isArray(st.availableModels) ? st.availableModels : [];
-    var mVals = [];
-    for (var i = 0; i < avail.length; i++) mVals.push(String(avail[i].model || ""));
-    if (!mVals.length && st.model && st.model.model) mVals.push(String(st.model.model));
-    setSelectOptions(topbarRefs.model, mVals, st.model && st.model.model, function (v, idx) {
-      var m = avail[idx];
-      return m && m.label ? m.label : v;
-    });
-    for (var p = 0; p < topbarRefs.model.children.length; p++) {
-      var pv = "";
-      for (var q = 0; q < avail.length; q++) {
-        if (String(avail[q].model || "") === topbarRefs.model.children[p].value) { pv = avail[q].provider || ""; break; }
-      }
-      if (pv) topbarRefs.model.children[p].setAttribute("data-provider", pv);
+    renderModelSummary(st, ro, reason);
+
+    // Persona select: the mode-registry majors, TUI labels (spec name, the
+    // raw major as fallback). The current major is always selectable even
+    // before the catalogue op arrives.
+    var majors = Array.isArray(st.majors) ? st.majors.slice() : [];
+    var curMajor = st.major || "";
+    var majorVals = [];
+    for (var mi = 0; mi < majors.length; mi++) majorVals.push(String(majors[mi].major || ""));
+    if (curMajor && majorVals.indexOf(curMajor) < 0) {
+      majors.unshift({ major: curMajor, name: curMajor });
+      majorVals.unshift(curMajor);
     }
-    setDisabledCtrl(topbarRefs.model, ro, ro ? reason : undefined);
-
-    var tl = Array.isArray(st.thinkingLevels) ? st.thinkingLevels.slice() : [];
-    var curT = status.thinking_level || "";
-    if (curT && tl.indexOf(curT) < 0) tl.unshift(curT);
-    if (!tl.length) tl = [curT || "off"];
-    setSelectOptions(topbarRefs.thinking, tl, curT || tl[0]);
-    setDisabledCtrl(topbarRefs.thinking, ro, ro ? reason : undefined);
-
-    var modes = ["normal", "plan", "auto", "orchestrator"];
-    if (st.mode && modes.indexOf(st.mode) < 0) modes.push(st.mode);
-    setSelectOptions(topbarRefs.mode, modes, st.mode || "normal");
+    if (!majorVals.length) {
+      majors = [{ major: "coder", name: "Coder" }];
+      majorVals = ["coder"];
+    }
+    setSelectOptions(topbarRefs.mode, majorVals, curMajor || majorVals[0], function (v, idx) {
+      var m = majors[idx];
+      return m && m.name ? m.name : v;
+    });
     setDisabledCtrl(topbarRefs.mode, ro, ro ? reason : undefined);
 
-    var autos = ["manual", "supervised", "autonomous"];
-    setSelectOptions(topbarRefs.autonomy, autos, st.autonomy || "manual");
+    // Autonomy select: the raw TUI levels (yolo/solo/confirm/review).
+    var autonomyLevels = ["yolo", "solo", "confirm", "review"];
+    var curAut = st.autonomyLevel || "";
+    if (curAut && autonomyLevels.indexOf(curAut) < 0) autonomyLevels.unshift(curAut);
+    setSelectOptions(topbarRefs.autonomy, autonomyLevels, curAut || autonomyLevels[0]);
     setDisabledCtrl(topbarRefs.autonomy, ro, ro ? reason : undefined);
 
     renderPluginSegments(st.pluginSegments);
@@ -1137,6 +1136,84 @@
     topbarRefs.showReasoning.checked = getShowThinking();
     updateToolsButton();
     renderGoalIndicator();
+    if (G.modal && G.modal.refreshModelPicker) G.modal.refreshModelPicker();
+  }
+
+  // formatTokCount abbreviates a token count the way the TUI footer does:
+  // 161900 → "161.9K", 45500 → "45.5K", 999 → "999".
+  function formatTokCount(n) {
+    if (!isFinite(n) || n <= 0) return "";
+    if (n < 1000) return String(n);
+    if (n < 1000000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "K";
+    return (n / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
+  }
+
+  // renderModelSummary fills the TUI-shaped model line and usage line:
+  // "(provider) model • level • [quota]" and
+  // "↑in ↓out N tok/s CH:avg▸last TC:n p%/max c:m-n $cost".
+  function renderModelSummary(st, ro, reason) {
+    if (!topbarRefs.summaryName) return;
+    var model = st.model || {};
+    var provider = String(model.provider || "");
+    var name = String(model.model || "");
+    var level = String((st.status && st.status.thinking_level) || "");
+
+    clearNode(topbarRefs.summaryProvider);
+    if (provider) topbarRefs.summaryProvider.textContent = "(" + provider + ") ";
+    topbarRefs.summaryProvider.hidden = !provider;
+
+    topbarRefs.summaryName.textContent = name || "—";
+
+    clearNode(topbarRefs.summaryLevel);
+    if (level) {
+      topbarRefs.summaryLevel.textContent = " • " + level;
+      topbarRefs.summaryLevel.setAttribute("data-level", level);
+    } else {
+      topbarRefs.summaryLevel.hidden = true;
+    }
+
+    clearNode(topbarRefs.summaryQuota);
+    topbarRefs.summaryQuota.hidden = true;
+    var segments = Array.isArray(st.pluginSegments) ? st.pluginSegments : [];
+    for (var i = 0; i < segments.length; i++) {
+      var seg = segments[i];
+      if (!seg || typeof seg.text !== "string" || !seg.text.trim()) continue;
+      if (!/quota/i.test(String(seg.id || ""))) continue;
+      topbarRefs.summaryQuota.hidden = false;
+      topbarRefs.summaryQuota.appendChild(doc().createTextNode(" • "));
+      quotaStatusFragment(topbarRefs.summaryQuota, seg.text);
+    }
+
+    var status = st.status || {};
+    var parts = [];
+    var up = formatTokCount(Number(status.total_input_tokens) || 0);
+    var down = formatTokCount(Number(status.total_output_tokens) || 0);
+    if (up) parts.push("\u2191" + up);
+    if (down) parts.push("\u2193" + down);
+    if (Number(status.speed_tok_per_sec) > 0) parts.push(Number(status.speed_tok_per_sec).toFixed(1) + " tok/s");
+    if (status.cache_hit_seen) {
+      var ch = "CH:" + Math.round(Number(status.cache_hit_avg) || 0) + "%\u25b8" + Math.round(Number(status.cache_hit_last) || 0) + "%";
+      parts.push(ch);
+    }
+    if ((Number(status.tool_calls) || 0) > 0) parts.push("TC:" + Number(status.tool_calls));
+    if (maxTokOf(status) > 0) {
+      var pct = Math.round(((Number(status.context_tokens) || 0) / maxTokOf(status)) * 1000) / 10;
+      parts.push(pct + "%/" + formatTokCount(maxTokOf(status)));
+    }
+    var micro = Number(status.micro_compacts) || 0;
+    var comp = Number(status.compactions) || 0;
+    if (micro > 0 || comp > 0) parts.push("c:" + micro + "m-" + comp);
+    if (status.show_cost && Number(status.cost_usd) > 0) parts.push("$" + Number(status.cost_usd).toFixed(4));
+    clearNode(topbarRefs.usageLine);
+    topbarRefs.usageLine.textContent = parts.join(" ");
+    topbarRefs.usageLine.hidden = parts.length === 0;
+    topbarRefs.summaryName.setAttribute("title", (provider ? provider + " · " : "") + name + (level ? " · " + level : "") + (ro ? " — " + reason : ""));
+    topbarRefs.summaryName.setAttribute("aria-label", topbarRefs.summaryName.getAttribute("title"));
+  }
+
+  function maxTokOf(status) {
+    var max = Number(status && status.context_max_tokens) || 0;
+    return max > 0 ? max : 0;
   }
 
   // The Tools button carries the enabled count as a numeric badge derived from
@@ -1851,17 +1928,8 @@
     right.appendChild(stopB);
 
     toolbar.appendChild(right);
-    if (topbarRefs && topbarRefs.mode) {
-      // Persona is the chat mode select; give it a visible label so the
-      // control is identifiable in the composer toolbar.
-      topbarRefs.mode.setAttribute("aria-label", "Persona");
-      topbarRefs.mode.setAttribute("title", "Persona");
-      var personaWrap = el("label", "gchat-persona");
-      personaWrap.setAttribute("for", "gchat-mode-select");
-      personaWrap.appendChild(el("span", "gchat-persona-label", "Persona"));
-      personaWrap.appendChild(topbarRefs.mode);
-      right.insertBefore(personaWrap, sendB);
-    }
+    // Persona/autonomy live in the sidebar status block (TUI modeline parity);
+    // the composer toolbar carries only send/stop.
     wrap.appendChild(toolbar);
 
     // Jump latest button is in shell (#gchat-jump-latest); bind click.
@@ -4546,8 +4614,6 @@
     if (!topbarRefs) return;
     var ro = effectiveReadOnly(st);
     var reason = readOnlyReason(st);
-    setDisabledCtrl(topbarRefs.model, ro, ro ? reason : undefined);
-    setDisabledCtrl(topbarRefs.thinking, ro, ro ? reason : undefined);
     setDisabledCtrl(topbarRefs.mode, ro, ro ? reason : undefined);
     setDisabledCtrl(topbarRefs.autonomy, ro, ro ? reason : undefined);
     setDisabledCtrl(topbarRefs.steer, ro, ro ? reason : undefined);

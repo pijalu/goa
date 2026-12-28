@@ -14,13 +14,15 @@ func TestComposerOmitsObsoleteCommandButton(t *testing.T) {
   var doc = window.document, T = window.__t;
   if (doc.getElementById("gchat-command-btn")) return T.fail("obsolete command button must be removed");
   if (!doc.getElementById("gchat-input")) return T.fail("composer input must remain available for slash commands");
-  var persona = doc.getElementById("gchat-mode-select");
+  // Persona moved to the sidebar status block next to autonomy (W3): it must
+  // not live in the composer toolbar and keeps no visible label.
   var toolbar = doc.querySelector(".gchat-composer-toolbar");
-  if (!persona || persona.getAttribute("aria-label") !== "Persona" || !toolbar || !toolbar.contains(persona)) return T.fail("persona selector must live in composer toolbar");
-  var personaWrap = persona.closest(".gchat-persona");
-  if (!personaWrap || !toolbar.contains(personaWrap)) return T.fail("persona selector must sit in a labeled persona group");
-  var personaLabel = personaWrap.querySelector(".gchat-persona-label");
-  if (!personaLabel || personaLabel.textContent !== "Persona") return T.fail("persona group must show a visible Persona label");
+  var persona = doc.getElementById("gchat-mode-select");
+  if (!persona || persona.getAttribute("aria-label") !== "Persona") return T.fail("persona selector missing");
+  if (toolbar && toolbar.contains(persona)) return T.fail("persona selector must not live in the composer toolbar");
+  if (persona.closest(".gchat-persona") || doc.querySelector(".gchat-persona-label")) {
+    return T.fail("persona selector must keep no labeled persona group");
+  }
   if (doc.getElementById("gchat-busy-mode")) return T.fail("steering when-busy dropdown must be removed from the composer");
   var tools = doc.getElementById("gchat-tools-btn");
   var diag = doc.getElementById("gchat-diagnostics-btn");
