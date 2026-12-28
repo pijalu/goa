@@ -187,6 +187,41 @@ func TestLoginCommand_RejectsSlashCommandAsAPIKey(t *testing.T) {
 	}
 }
 
+// TestLoginCommand_LegacyInlineTokenPreservesCase pins the bug that made a
+// valid key look expired: `/login:<provider>:<token>` lowercased the TOKEN
+// (authKind := strings.ToLower(args[1]) was reused as the stored value), so
+// /login:kimi-code:sk-kimi-XqG0c… stored sk-kimi-xqg0c… and every request 401'd
+// even though the same key worked in another client.
+func TestLoginCommand_LegacyInlineTokenPreservesCase(t *testing.T) {
+	store := mustStore(t)
+	cmd := &LoginCommand{Store: store}
+	const key = "sk-Kimi-MiXeD-Case-Key-0123456789"
+	if err := cmd.Run(core.Context{}, []string{"kimi-code", key}); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	got, ok := store.GetAPIKey("kimi-code")
+	if !ok {
+		t.Fatal("no credential stored")
+	}
+	if got != key {
+		t.Errorf("stored key = %q, want the token verbatim (case preserved)", got)
+	}
+}
+
+// The explicit `apikey <key>` form must also store the key verbatim.
+func TestLoginCommand_InlineAPIKeyPreservesCase(t *testing.T) {
+	store := mustStore(t)
+	cmd := &LoginCommand{Store: store}
+	const key = "sk-Kimi-MiXeD-Case-Key-0123456789"
+	if err := cmd.Run(core.Context{}, []string{"kimi-code", "apikey", key}); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	got, ok := store.GetAPIKey("kimi-code")
+	if !ok || got != key {
+		t.Errorf("stored key = %q (ok=%v), want verbatim %q", got, ok, key)
+	}
+}
+
 // TestLoginCommand_ListingShowsKeySize makes a wrong stored key visible: the
 // listing reports the credential's length (never the key), so the 9-char
 // "/provider" accident is obvious next to a real key's tens of characters.

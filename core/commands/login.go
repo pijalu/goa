@@ -364,8 +364,12 @@ func (c *LoginCommand) Run(ctx core.Context, args []string) (err error) {
 	case "oauth":
 		return c.handleOAuth(ctx, provider, rest)
 	default:
-		// Legacy: /login:<provider>:<token> stored as API key.
-		return c.handleAPIKey(ctx, provider, []string{authKind})
+		// Legacy: /login:<provider>:<token> stored as API key. The token is NOT a
+		// keyword: it is passed verbatim (args[1], never the lowercased authKind).
+		// Lowercasing it silently corrupted every mixed-case key — a Kimi Code
+		// key typed inline ("sk-kimi-XqG0c…") was stored as "sk-kimi-xqg0c…" and
+		// every request 401'd while the key was perfectly valid elsewhere.
+		return c.handleAPIKey(ctx, provider, []string{args[1]})
 	}
 }
 
