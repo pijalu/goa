@@ -303,10 +303,17 @@ samp {
   flex-direction: column;
   flex: 0 1 auto;
   min-height: 0;
+  /* A flex-shrunk details box must clip its children: its inner scroll
+     container is sized by the details box, and the sidebar sections below
+     (controls, status) are laid out after it in the same column. Without
+     clipping, session rows overflow visibly under the controls and steal
+     their clicks. */
+  overflow: hidden;
 }
 
 .gchat-sidebar-section-title {
   cursor: pointer;
+  flex: 0 0 auto;
   padding: 6px 2px;
   font-size: 12px;
   font-weight: 600;
@@ -314,6 +321,7 @@ samp {
 }
 
 .gchat-sidebar-sessions-content {
+  flex: 0 1 auto;
   min-height: 0;
   max-height: min(42vh, 360px);
   overflow-y: auto;
