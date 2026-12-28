@@ -37,6 +37,7 @@
   var unreadCount = 0;
   var prevItemKeys = Object.create(null);
   var disclosureState = Object.create(null);
+  var disclosuresExpanded = null;
 
   var activeMenu = null;
   var activeMenuTrigger = null;
@@ -825,7 +826,10 @@
     reasonWrap.appendChild(reasonChk);
     reasonWrap.appendChild(el("span", "gchat-toggle-text", "Show reasoning"));
     g2.appendChild(reasonWrap);
-
+    var disclosureBtn = btn("Expand all", "gchat-btn gchat-disclosure-toggle", "Expand all cards and disclosures");
+    disclosureBtn.setAttribute("id", "gchat-disclosure-toggle");
+    disclosureBtn.addEventListener("click", function () { setDisclosuresExpanded(disclosuresExpanded === null || !disclosuresExpanded); });
+    g2.appendChild(disclosureBtn);
     var themeSel = el("select", "gchat-select");
     themeSel.setAttribute("id", "gchat-theme-select");
     themeSel.setAttribute("aria-label", "Theme");
@@ -856,7 +860,7 @@
     topbarRefs = {
       model: modelSel, thinking: thinkSel, mode: modeSel, autonomy: autoSel,
       steer: null, steerSlot: steerSlot, statusPill: statusPill, pluginSegments: pluginSegments, ctxProg: ctxProg, ctxText: ctxText,
-      roBadge: roBadge, theme: themeSel, showReasoning: reasonChk,
+      roBadge: roBadge, theme: themeSel, showReasoning: reasonChk, disclosures: disclosureBtn,
       tools: toolsBtn, toolsCount: toolsCount
     };
   }
@@ -3537,9 +3541,28 @@
     return v;
   }
 
+  function setDisclosuresExpanded(expanded) {
+    disclosuresExpanded = !!expanded;
+    var d = doc();
+    var root = d && d.getElementById ? d.getElementById("gchat-stream") : null;
+    if (root && root.querySelectorAll) {
+      var list = root.querySelectorAll("details.gchat-thinking, details.gchat-tool");
+      for (var i = 0; i < list.length; i++) {
+        var key = list[i].getAttribute("data-disclosure-key");
+        if (key) disclosureState[key] = { open: disclosuresExpanded, streaming: list[i].getAttribute("data-streaming") === "1" };
+        list[i].open = disclosuresExpanded;
+      }
+    }
+    if (topbarRefs && topbarRefs.disclosures) {
+      topbarRefs.disclosures.textContent = disclosuresExpanded ? "Collapse all" : "Expand all";
+      topbarRefs.disclosures.setAttribute("aria-label", (disclosuresExpanded ? "Collapse" : "Expand") + " all cards and disclosures");
+    }
+    return disclosuresExpanded;
+  }
+
   function disclosureOpenFor(key, streaming, defaultOpen) {
     var st = key ? disclosureState[key] : null;
-    if (!st) return defaultOpen;
+    if (!st) return disclosuresExpanded === null ? defaultOpen : disclosuresExpanded;
     if (st.streaming === true && !streaming) return false;
     return !!st.open;
   }
@@ -3680,7 +3703,7 @@
     if (toolKey) details.setAttribute("data-disclosure-key", toolKey);
     details.setAttribute("data-streaming", "0");
     var toolState = toolKey ? disclosureState[toolKey] : null;
-    details.open = toolState ? !!toolState.open : true;
+    details.open = toolState ? !!toolState.open : (disclosuresExpanded === null ? true : disclosuresExpanded);
     if (toolKey) disclosureState[toolKey] = { open: !!details.open, streaming: false };
     var summary = el("summary", "gchat-tool-summary");
     summary.appendChild(el("span", "gchat-tool-name", cleanPlain(tool.name || "tool", 120)));

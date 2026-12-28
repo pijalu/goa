@@ -30,10 +30,6 @@ per item with a short title, the observed behavior, and the expected behavior.
 # To fix
 
 
-## WebUI cannot collapse or expand all cards
-
-- Observed: Disclosure cards and tool-call sections must be collapsed or expanded individually.
-- Expected: A WebUI control collapses or uncollapses all applicable cards and disclosures together.
 
 ## Tool-call title details are insufficient
 
