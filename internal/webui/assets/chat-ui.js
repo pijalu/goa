@@ -718,7 +718,11 @@
       var controls = el("section", "gchat-sidebar-controls-panel");
       controls.setAttribute("aria-label", "Chat configuration and status");
       controls.setAttribute("id", "gchat-sidebar-controls");
-      sb.appendChild(controls);
+      // Controls sit at the top of the sidebar (right under the header):
+      // model/thinking/persona controls must not float over the session list.
+      var sessionsEl = doc().getElementById("gchat-sidebar-sessions");
+      if (sessionsEl) sb.insertBefore(controls, sessionsEl);
+      else sb.appendChild(controls);
       g1 = controls;
     }
 

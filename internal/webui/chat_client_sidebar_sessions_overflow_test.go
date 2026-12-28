@@ -9,11 +9,11 @@ import (
 	"testing"
 )
 
-// The sidebar is a flex column: header, sessions details, then the controls
-// panel and status section. When the sidebar runs out of vertical space the
-// sessions details flex-shrinks below its content height; its children must be
-// clipped to the shrunk box (and scroll inside it), or session rows overflow
-// visibly under the model/thinking/autonomy controls and steal their clicks.
+// The sidebar is a flex column: header, controls panel (model/thinking/
+// persona on top), the sessions details filling the middle, then the status
+// section. The sessions details must clip its children and scroll inside its
+// own box, or session rows overflow under the sections around them and steal
+// their clicks.
 func TestSidebarSessionsCSSClipsShrunkDetails(t *testing.T) {
 	t.Parallel()
 	src, err := chatStaticAssets.ReadFile("assets/chat.css")
@@ -29,24 +29,24 @@ func TestSidebarSessionsCSSClipsShrunkDetails(t *testing.T) {
 	if !strings.Contains(details, "overflow: hidden") {
 		t.Errorf("shrunken sessions details must clip overflowing rows (overflow: hidden), got: %s", details)
 	}
-	if !strings.Contains(details, "min-height: 0") {
-		t.Errorf("sessions details must be allowed to shrink (min-height: 0), got: %s", details)
+	if !strings.Contains(details, "min-height:") {
+		t.Errorf("sessions details must keep a usable minimum height, got: %s", details)
 	}
 
 	content := chatCSSMediaBlock(css, "\n.gchat-sidebar-sessions-content {")
 	if content == "" {
 		t.Fatal("chat.css missing the .gchat-sidebar-sessions-content rule")
 	}
-	for _, decl := range []string{"flex: 0 1 auto", "min-height: 0", "overflow-y: auto"} {
+	for _, decl := range []string{"flex: 1 1 auto", "min-height: 0", "max-height:", "overflow-y: auto"} {
 		if !strings.Contains(content, decl) {
-			t.Errorf("sessions content must scroll within the shrunk box (%q), got: %s", decl, content)
+			t.Errorf("sessions content must scroll within the details box (%q), got: %s", decl, content)
 		}
 	}
 }
 
-// The sessions scroll region must actually scroll within the details box in a
-// live DOM: no session row may extend below the details element while the
-// controls panel below it stays clickable.
+// In a live DOM the controls panel must sit above the sessions box, the
+// status section below it, and no session row may render outside the details
+// element.
 func TestSidebarSessionsRowsStayInsideDetailsBox(t *testing.T) {
 	t.Parallel()
 	h := newChatHarness(t)
@@ -64,11 +64,15 @@ func TestSidebarSessionsRowsStayInsideDetailsBox(t *testing.T) {
   var sb = doc.getElementById("gchat-sidebar").getBoundingClientRect();
   var det = sessions.getBoundingClientRect();
   var ctrl = doc.getElementById("gchat-sidebar-controls").getBoundingClientRect();
+  var section = doc.querySelector(".gchat-sidebar-controls-section");
+  if (!section) return T.fail("status section missing");
+  var sec = section.getBoundingClientRect();
   if (det.bottom > sb.bottom + 1) return T.fail("sessions details must stay inside the sidebar");
-  if (ctrl.top + 1 < det.bottom) return T.fail("controls panel must start after the sessions box");
+  if (ctrl.bottom > det.top + 1) return T.fail("controls panel must sit above the sessions box");
+  if (sec.top + 1 < det.bottom) return T.fail("status section must start after the sessions box");
   var content = sessions.querySelector(".gchat-sidebar-sessions-content");
-  if (content.scrollHeight > content.clientHeight && content.getBoundingClientRect().bottom > det.bottom + 1) {
-    return T.fail("session rows overflow the details box");
+  if (content.getBoundingClientRect().bottom > det.bottom + 1) {
+    return T.fail("session list container overflows the details box");
   }
   var rows = list.children;
   var last = rows[rows.length - 1].getBoundingClientRect();

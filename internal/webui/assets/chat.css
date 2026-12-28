@@ -301,13 +301,14 @@ samp {
 .gchat-sidebar-sessions {
   display: flex;
   flex-direction: column;
-  flex: 0 1 auto;
-  min-height: 0;
+  /* Sessions fills the space between the controls panel above and the
+     status section below; it never grows past its box, so sidebar sections
+     stay in flow (no overlap, no floating controls). */
+  flex: 1 1 auto;
+  min-height: 120px;
   /* A flex-shrunk details box must clip its children: its inner scroll
-     container is sized by the details box, and the sidebar sections below
-     (controls, status) are laid out after it in the same column. Without
-     clipping, session rows overflow visibly under the controls and steal
-     their clicks. */
+     container is sized by the details box. Without clipping, session rows
+     would overflow visibly under the sections below and steal their clicks. */
   overflow: hidden;
 }
 
@@ -321,9 +322,9 @@ samp {
 }
 
 .gchat-sidebar-sessions-content {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-height: 0;
-  max-height: min(42vh, 360px);
+  max-height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
