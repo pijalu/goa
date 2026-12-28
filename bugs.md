@@ -38,3 +38,8 @@ per item with a short title, the observed behavior, and the expected behavior.
 
 - Observed: The quota plugin does not work or is not shown in the WebUI.
 - Expected: The quota plugin is available and functional in the WebUI, with its controls and quota information visible where appropriate.
+
+## WebUI cannot collapse or expand all cards
+
+- Observed: Disclosure cards and tool-call sections must be collapsed or expanded individually.
+- Expected: A WebUI control collapses or uncollapses all applicable cards and disclosures together.
