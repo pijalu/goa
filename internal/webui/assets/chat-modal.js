@@ -1782,23 +1782,9 @@
   };
 
   function appendQuotaStatus(target, text) {
-    var re = /\u001b\[38;2;(\d{1,3});(\d{1,3});(\d{1,3})m/g;
-    var cursor = 0, match;
-    while ((match = re.exec(text)) !== null) {
-      var rgb = [Number(match[1]), Number(match[2]), Number(match[3])];
-      if (match.index > cursor) target.appendChild(doc().createTextNode(text.slice(cursor, match.index).replace(/\u001b\[0m/g, "")));
-      var end = text.indexOf("\u001b[0m", re.lastIndex);
-      if (end < 0) end = text.length;
-      var span = el("span", "gchat-quota-value", text.slice(re.lastIndex, end));
-      if (rgb.every(function (n) { return n >= 0 && n <= 255; })) {
-        var tone = rgb[1] > rgb[0] ? "ok" : (rgb[0] - rgb[1] > 100 ? "critical" : "warn");
-        span.setAttribute("data-quota-tone", tone);
-      }
-      target.appendChild(span);
-      cursor = end + (end < text.length ? 4 : 0);
-      re.lastIndex = cursor;
-    }
-    if (cursor < text.length) target.appendChild(doc().createTextNode(text.slice(cursor).replace(/\u001b\[0m/g, "")));
+    // Rendered by the shared quota parser in chat-ui.js (G.ui) so the
+    // dialog and the sidebar status area stay byte-identical.
+    G.ui.quotaStatusFragment(target, text);
   }
 
   M.openModelDetails = function (c) {

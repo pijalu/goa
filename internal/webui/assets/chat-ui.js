@@ -894,16 +894,53 @@
   // when there is a single target (no <select> element at all), a <select>
   // when multiple targets exist. The node is rebuilt only when the shape or the
   // option set changes, so an open dropdown survives routine re-renders.
+  // quotaStatusFragment appends the readable DOM form of a plugin segment text
+  // to target: SGR RGB spans (\u001b[38;2;R;G;Bm...\u001b[0m, emitted by the
+  // quota plugin through goa.segmentColor) become .gchat-quota-value spans with
+  // a semantic data-quota-tone, remaining control sequences are stripped, and
+  // plain text passes through as text nodes. Shared with chat-modal.js (model
+  // details dialog) via G.quotaStatusFragment.
+  function quotaStatusFragment(target, text) {
+    var re = /\u001b\[38;2;(\d{1,3});(\d{1,3});(\d{1,3})m/g;
+    var cursor = 0, match;
+    var plain = function (s) { return s.replace(/\u001b\[[0-9;]*[A-Za-z]/g, ""); };
+    while ((match = re.exec(text)) !== null) {
+      var rgb = [Number(match[1]), Number(match[2]), Number(match[3])];
+      if (match.index > cursor) target.appendChild(doc().createTextNode(plain(text.slice(cursor, match.index))));
+      var end = text.indexOf("\u001b[0m", re.lastIndex);
+      if (end < 0) end = text.length;
+      var span = el("span", "gchat-quota-value", text.slice(re.lastIndex, end));
+      if (rgb.every(function (n) { return n >= 0 && n <= 255; })) {
+        span.setAttribute("data-quota-tone", quotaToneFor(rgb));
+      }
+      target.appendChild(span);
+      cursor = end + (end < text.length ? 4 : 0);
+      re.lastIndex = cursor;
+    }
+    if (cursor < text.length) target.appendChild(doc().createTextNode(plain(text.slice(cursor))));
+  }
+
+  // quotaToneFor maps an SGR RGB color to the semantic tone used by the
+  // gchat-quota-value palette: green-dominant is ok, red-dominant is critical,
+  // everything else warns.
+  function quotaToneFor(rgb) {
+    return rgb[1] > rgb[0] ? "ok" : (rgb[0] - rgb[1] > 100 ? "critical" : "warn");
+  }
+
   function renderPluginSegments(segments) {
     if (!topbarRefs || !topbarRefs.pluginSegments) return;
     var list = Array.isArray(segments) ? segments : [];
-    var labels = [];
+    var area = topbarRefs.pluginSegments;
+    clearNode(area);
+    var shown = 0;
     for (var i = 0; i < list.length; i++) {
       var segment = list[i];
-      if (segment && typeof segment.text === "string" && segment.text.trim()) labels.push(segment.text);
+      if (!segment || typeof segment.text !== "string" || !segment.text.trim()) continue;
+      if (shown > 0) area.appendChild(doc().createTextNode(" · "));
+      quotaStatusFragment(area, segment.text);
+      shown++;
     }
-    topbarRefs.pluginSegments.textContent = labels.join(" · ");
-    topbarRefs.pluginSegments.hidden = labels.length === 0;
+    area.hidden = shown === 0;
   }
 
   function renderSteerTarget(targets, ro, reason) {
@@ -4965,6 +5002,7 @@
     requestNewSession: requestNewSession,
     requestLoadSession: requestLoadSession,
     requestDeleteSession: requestDeleteSession,
+    quotaStatusFragment: quotaStatusFragment,
     closeSidebarDrawer: closeSidebarDrawer,
     toggleSidebar: toggleSidebar,
     handleGlobalKeydown: handleGlobalKeydown
