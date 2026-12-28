@@ -5,6 +5,7 @@
 
 :root,
 html[data-theme="dark"] {
+  color-scheme: dark;
   --gchat-bg: #0d1117;
   --gchat-bg-elev: #161b22;
   --gchat-sidebar-bg: #161b22;
@@ -57,6 +58,7 @@ html[data-theme="dark"] {
 }
 
 html[data-theme="light"] {
+  color-scheme: light;
   --gchat-bg: #ffffff;
   --gchat-bg-elev: #f6f8fa;
   --gchat-sidebar-bg: #f6f8fa;
@@ -1752,6 +1754,97 @@ dialog.gchat-modal::backdrop {
   color: var(--gchat-fg-muted);
 }
 
+/* Selector option main button (issue 10): a transparent shell inside the
+ * themed row — never the UA default button chrome, which is white-on-white
+ * in dark mode. Hover/active styling stays on .gchat-option-row. */
+.gchat-option-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gchat-option-main:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.gchat-option-main[data-checked="true"] .gchat-option-label {
+  color: var(--gchat-accent);
+}
+
+/* Clarify modal (issue 10 audit): question card + radio option cards were
+ * unstyled — raw UA radios and stacked labels. */
+.gchat-clarify-step {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--gchat-fg-muted);
+}
+
+.gchat-clarify-question {
+  margin: 0 0 8px;
+  font-weight: 600;
+  color: var(--gchat-fg);
+}
+
+.gchat-clarify-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.gchat-option-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--gchat-border);
+  border-radius: var(--gchat-radius-sm);
+  background: var(--gchat-panel-bg);
+  color: var(--gchat-fg);
+  cursor: pointer;
+}
+
+.gchat-option-card:hover {
+  background: var(--gchat-hover-bg);
+}
+
+.gchat-option-card:has(input:checked) {
+  border-color: var(--gchat-accent);
+  background: var(--gchat-active-bg);
+}
+
+.gchat-option-card input[type="radio"] {
+  margin: 2px 0 0;
+  accent-color: var(--gchat-accent);
+}
+
+/* Modal helper text shared by prompt/confirm/clarify/selector bodies. */
+.gchat-modal-hint {
+  margin: 6px 0;
+  font-size: 12px;
+  color: var(--gchat-fg-muted);
+}
+
+.gchat-modal-meta {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--gchat-fg-muted);
+}
+
 /* Tools palette (local modal). */
 .gchat-tools-count {
   margin: 0 0 8px;
@@ -1869,14 +1962,104 @@ dialog.gchat-modal::backdrop {
   margin-bottom: 10px;
 }
 
+/* .gchat-field is used both as a wrapper (label + input) and directly on
+ * the input/textarea itself — style both shapes, or the UA default white
+ * input shows through in dark mode (issue 10). */
 .gchat-field input,
-.gchat-field textarea {
+.gchat-field textarea,
+input.gchat-field,
+textarea.gchat-field {
   width: 100%;
   padding: 8px 10px;
   border-radius: var(--gchat-radius-sm);
   border: 1px solid var(--gchat-input-border);
   background: var(--gchat-input-bg);
   color: var(--gchat-input-fg);
+}
+
+input.gchat-field,
+textarea.gchat-field {
+  display: block;
+}
+
+/* Modal toolbar row (selector/tools palette Add/Done buttons). */
+.gchat-modal-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* Layout row holding the per-option move-up/move-down icon buttons. */
+.gchat-option-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Multi-step clarify progress (issue 10: UA progress bar is white in dark). */
+.gchat-progress {
+  width: 100%;
+  height: 8px;
+  margin: 4px 0 8px;
+  accent-color: var(--gchat-accent);
+}
+
+.gchat-prompt-form {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gchat-prompt-form label {
+  font-weight: 600;
+  color: var(--gchat-fg);
+}
+
+/* Confirm-multi toggle rows (issue 10: UA checkbox chrome in dark). */
+.gchat-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.gchat-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--gchat-fg);
+  cursor: pointer;
+}
+
+.gchat-toggle-row input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--gchat-accent);
+}
+
+/* Shortcuts dialog rows and the palette section header. */
+.gchat-shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+.gchat-shortcut-list p {
+  margin: 0;
+}
+
+.gchat-comp-group {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--gchat-fg-muted);
+}
+
+.gchat-tool-avail {
+  font-size: 12px;
+  color: var(--gchat-fg-muted);
 }
 
 /* Detail drawer */

@@ -821,7 +821,9 @@
           row.setAttribute("aria-disabled", "true");
           row.setAttribute("data-opt-disabled", "1");
         }
-        var mainBtn = btn(opt.label || opt.value, "gchat-option-main");
+        // Empty button text: the label span below is the single label
+        // (issue 10 — btn(label) + labelSpan used to render the label twice).
+        var mainBtn = btn("", "gchat-option-main");
         mainBtn.setAttribute("data-option-value", opt.value);
         mainBtn.disabled = !!opt.disabled;
         if (opt.checked || opt.value === entry.current) mainBtn.setAttribute("data-checked", "true");
