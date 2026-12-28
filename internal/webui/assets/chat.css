@@ -663,6 +663,57 @@ samp {
   margin-top: 6px;
 }
 
+.gchat-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 5px;
+  color: var(--gchat-fg-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0.48;
+  transition: opacity 120ms ease, background 120ms ease, border-color 120ms ease;
+}
+
+.gchat-copy-icon {
+  position: relative;
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.gchat-copy-icon-back,
+.gchat-copy-icon-front {
+  position: absolute;
+  width: 8px;
+  height: 9px;
+  border: 1.4px solid currentColor;
+  border-radius: 2px;
+}
+
+.gchat-copy-icon-back {
+  top: 1px;
+  left: 1px;
+  opacity: 0.72;
+}
+
+.gchat-copy-icon-front {
+  right: 1px;
+  bottom: 1px;
+  background: var(--gchat-bg);
+}
+
+.gchat-msg:hover .gchat-copy-btn,
+.gchat-copy-btn:focus-visible {
+  opacity: 1;
+  background: var(--gchat-hover-bg);
+  border-color: var(--gchat-border);
+}
+
 .gchat-msg-kind-label {
   font-weight: 600;
   color: var(--gchat-fg-muted);

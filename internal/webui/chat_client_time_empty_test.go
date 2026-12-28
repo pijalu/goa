@@ -481,7 +481,7 @@ func TestChatAssistantEmptyStateMatrix(t *testing.T) {
     var n = li(id);
     if (!n) return null;
     var bs = n.querySelectorAll("button");
-    for (var i = 0; i < bs.length; i++) if (bs[i].textContent === "Copy") return bs[i];
+    for (var i = 0; i < bs.length; i++) if (bs[i].getAttribute("aria-label") === "Copy message") return bs[i];
     return null;
   }
 

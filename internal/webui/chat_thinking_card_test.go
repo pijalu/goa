@@ -9,6 +9,26 @@ import (
 	"testing"
 )
 
+func TestToolCardTitleAndMessageCopyControl(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	h.bootDriver()
+	chatExpectModalJS(t, h, `
+  var T = window.__t, doc = window.document;
+  T.batch("message.upsert", { item: { id: "tool-title", kind: "tool", tool: { name: "bash", status: "ok", output: "done" } } });
+  T.batch("message.upsert", { item: { id: "answer-copy", kind: "assistant", model: "Goa", markdown: "answer", streaming: false } });
+  var tool = doc.querySelector('#gchat-stream li[data-item-id="tool-title"]');
+  if (!tool) return T.fail("tool card missing");
+  if (tool.querySelectorAll(".gchat-msg-kind-label").length !== 0) return T.fail("tool card must not repeat bubble title");
+  if (!tool.querySelector(".gchat-tool-summary .gchat-tool-name")) return T.fail("tool bubble title missing");
+  var copies = doc.querySelectorAll(".gchat-copy-btn");
+  var copy = copies.length ? copies[0] : null;
+  if (!copy || !copy.querySelector(".gchat-copy-icon")) return T.fail("message copy control must use icon button");
+  if (copy.getAttribute("aria-label") !== "Copy message") return T.fail("copy icon must retain accessible name");
+  return T.ok();
+  `)
+}
+
 // TestThinkingCardPrintsOneTitle proves a standalone thinking card carries a
 // single title: the disclosure summary. The kind label of the message head is
 // suppressed because it would repeat the very same "Thinking" text.

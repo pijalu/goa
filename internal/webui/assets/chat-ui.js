@@ -3694,7 +3694,12 @@
       var copyOK = kind === "assistant" ? assistantContentState(item, st) === "content" : copyText.trim() !== "";
       if (copyOK) {
         var foot = el("div", "gchat-msg-foot");
-        var copyB = btn("Copy", "gchat-btn", "Copy message");
+        var copyB = btn("", "gchat-copy-btn", "Copy message");
+        var copyIcon = el("span", "gchat-copy-icon");
+        copyIcon.setAttribute("aria-hidden", "true");
+        copyIcon.appendChild(el("span", "gchat-copy-icon-back"));
+        copyIcon.appendChild(el("span", "gchat-copy-icon-front"));
+        copyB.appendChild(copyIcon);
         (function (txt) {
           copyB.addEventListener("click", function () { copyPlainText(txt); });
         })(copyText);
@@ -3771,7 +3776,7 @@
   // A kind label is the card's title. Kinds whose body already renders its own
   // title (the thinking disclosure summary) must not print a second one.
   function kindLabelSuppressed(kind) {
-    return kind === "thinking";
+    return kind === "thinking" || kind === "tool";
   }
 
   function kindLabelFor(item) {
@@ -3881,11 +3886,22 @@
       if (primary >= 0) {
         out.push({ item: items[primary], activity: false });
         for (var k = i; k < end; k++) {
-          if (k !== primary) out.push({ item: items[k], activity: true });
+          if (k !== primary && items[k] && items[k].kind === "tool") out.push({ item: items[k], activity: true });
+        }
+        for (var q = i; q < end; q++) {
+          if (q !== primary && items[q] && items[q].kind !== "tool" && items[q].kind !== "assistant") out.push({ item: items[q], activity: true });
+        }
+        for (var r = i; r < end; r++) {
+          if (r !== primary && items[r] && items[r].kind === "assistant") out.push({ item: items[r], activity: true });
         }
       } else {
-        // No primary response yet: keep chronological thinking/tool order.
-        for (var m = i; m < end; m++) out.push({ item: items[m], activity: true });
+        // Keep tool cards ahead of thinking disclosures in the activity stack.
+        for (var m = i; m < end; m++) {
+          if (items[m] && items[m].kind === "tool") out.push({ item: items[m], activity: true });
+        }
+        for (var n = i; n < end; n++) {
+          if (items[n] && items[n].kind !== "tool") out.push({ item: items[n], activity: true });
+        }
       }
       i = end;
     }
