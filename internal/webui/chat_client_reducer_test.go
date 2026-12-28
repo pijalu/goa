@@ -382,6 +382,26 @@ func TestReducer25OpsTable(t *testing.T) {
 			`,
 		},
 		{
+			op:   "spinner.changed",
+			name: "16b spinner.changed mirrors definition and tolerates junk data",
+			script: `
+				var s = base();
+				var r = P.reduceEnvelope(s, evBatch(1, [{ op: "spinner.changed", data: { active: true, interval: 90, frames: ["◜", "◠", "◝", "◞"] } }]), { nowMs: 18 });
+				if (!r.state.spinner || r.state.spinner.active !== true || r.state.spinner.interval !== 90) return "spinner.changed mirror failed: " + J(r.state.spinner);
+				if (r.state.spinner.frames.join("|") !== "◜|◠|◝|◞") return "spinner frames wrong: " + J(r.state.spinner.frames);
+				var r2 = P.reduceEnvelope(r.state, evBatch(2, [{ op: "spinner.changed", data: { active: false } }]), { nowMs: 19 });
+				if (!r2.state.spinner || r2.state.spinner.active !== false) return "spinner deactivation must keep the entry";
+				if (r2.state.spinner.frames.length !== 0 || r2.state.spinner.interval !== 0) return "inactive spinner must drop frames/interval";
+				// applyOpInPlace coerces non-object op data to {} before the
+				// case runs, so junk yields an inert inactive spinner entry.
+				var r3 = P.reduceEnvelope(r2.state, evBatch(3, [{ op: "spinner.changed", data: "junk" }]), { nowMs: 20 });
+				if (!r3.state.spinner || r3.state.spinner.active !== false || r3.state.spinner.frames.length !== 0) return "malformed spinner.changed data must yield an inert inactive entry: " + J(r3.state.spinner);
+				var r4 = P.reduceEnvelope(r3.state, evBatch(4, [{ op: "spinner.changed", data: { active: true, interval: 16, frames: ["x"] } }]), { nowMs: 21 });
+				if (!r4.state.spinner || r4.state.spinner.frames[0] !== "x") return "spinner must re-arm after junk";
+				return "";
+			`,
+		},
+		{
 			op:   "interaction.requested",
 			name: "17 interaction.requested dedups version and computes visibility",
 			script: `
@@ -586,15 +606,15 @@ func TestReducer25OpsTable(t *testing.T) {
 		},
 	}
 
-	// Verify all 26 catalog op names are covered (some have extra sub-case rows).
+	// Verify all 29 catalog op names are covered (some have extra sub-case rows).
 	covered := make(map[string]bool)
 	for _, row := range table {
 		covered[row.op] = true
 	}
 	var opNames []string
 	h.jsonInto("window.GoaChat.protocol.OP_NAMES", &opNames)
-	if len(opNames) != 28 || len(covered) != 28 {
-		t.Fatalf("expected coverage of all 28 distinct ops (catalog=%d covered=%d)", len(opNames), len(covered))
+	if len(opNames) != 29 || len(covered) != 29 {
+		t.Fatalf("expected coverage of all 29 distinct ops (catalog=%d covered=%d)", len(opNames), len(covered))
 	}
 	for _, name := range opNames {
 		if !covered[name] {
@@ -1042,11 +1062,11 @@ func TestChatEnvelopeTypesTable(t *testing.T) {
 
 func TestReducer25OpsTableCoversEveryCatalogName(t *testing.T) {
 	t.Parallel()
-	// Verify OP_NAMES closed set is exactly 27 distinct entries with no duplicates.
+	// Verify OP_NAMES closed set is exactly 29 distinct entries with no duplicates.
 	h := newChatHarness(t)
 	n := h.intVal("(function(){ var a = window.GoaChat.protocol.OP_NAMES; var m = {}; for (var i=0;i<a.length;i++) m[a[i]] = true; return Object.keys(m).length; })()")
-	if n != 28 {
-		t.Fatalf("OP_NAMES must contain 28 distinct op names, got %d", n)
+	if n != 29 {
+		t.Fatalf("OP_NAMES must contain 29 distinct op names, got %d", n)
 	}
 }
 

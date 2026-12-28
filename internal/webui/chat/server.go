@@ -70,6 +70,7 @@ type RotationSeed struct {
 	PluginHotkeys   []string
 	PluginSegments  []PluginSegmentView
 	Theme           ThemePayload
+	Spinner         *SpinnerView
 }
 
 // Server is the chat connection and route server. It satisfies webui's
@@ -832,6 +833,7 @@ func (s *Server) buildRotationSeed() RotationSeed {
 		PluginSegments:  st.PluginSegments,
 		PluginHotkeys:   st.PluginHotkeys,
 		Theme:           st.Theme,
+		Spinner:         st.Spinner,
 	}
 	return seed
 }
@@ -868,6 +870,7 @@ func (s *Server) applyRotationLocked(hintReason, liveSID string, theme ThemePayl
 	if p.state.AutonomyLevel == "" {
 		p.state.AutonomyLevel = "confirm"
 	}
+	p.state.Spinner = seed.Spinner.Normalize()
 	p.state.Majors = nonNilSlice(seed.Majors)
 	p.state.ActiveGoal = cloneGoalPtr(seed.ActiveGoal)
 	p.state.Steering = nonNilSlice(seed.Steering)

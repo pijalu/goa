@@ -746,6 +746,10 @@
     bar.appendChild(titleWrap);
 
     var g2 = el("div", "gchat-sidebar-controls-section");
+    var spinnerFrame = el("span", "gchat-status-spinner");
+    spinnerFrame.setAttribute("id", "gchat-status-spinner");
+    spinnerFrame.setAttribute("aria-hidden", "true");
+    g2.appendChild(spinnerFrame);
     var statusPill = el("span", "gchat-pill");
     statusPill.setAttribute("id", "gchat-status-pill");
     g2.appendChild(statusPill);
@@ -832,6 +836,7 @@
       summaryLevel: null, summaryQuota: null, usageLine: null,
       mode: null, autonomy: null,
       steer: null, steerSlot: null, statusPill: statusPill, pluginSegments: pluginSegments, ctxProg: ctxProg, ctxText: ctxText,
+      spinnerFrame: spinnerFrame,
       roBadge: roBadge, theme: themeSel, showReasoning: reasonChk, disclosures: disclosureBtn,
       tools: toolsBtn, toolsCount: toolsCount
     };
@@ -1116,9 +1121,61 @@
     }
   }
 
+  // Spinner animation state (issue 12). The frames come from the server's
+  // internal/spinner registry via spinner.changed / the snapshot; the client
+  // only advances the index on the shared clock.
+  var spinnerAnim = { timerId: null, idx: 0, sig: "" };
+
+  function stopSpinnerAnim() {
+    if (spinnerAnim.timerId !== null) {
+      G._clock.clearTimeout(spinnerAnim.timerId);
+      spinnerAnim.timerId = null;
+    }
+    spinnerAnim.sig = "";
+  }
+
+  // syncSpinnerAnim renders the active TUI spinner frame in the topbar and
+  // keeps re-arming the tick on G._clock while the op says active. Any
+  // render with an inactive/absent spinner stops the tick and clears the
+  // frame — exactly what the TUI does on StatusMsg.Clear.
+  function syncSpinnerAnim(st) {
+    var frameEl = topbarRefs && topbarRefs.spinnerFrame;
+    var sp = st && st.spinner;
+    var active = !!(sp && sp.active && Array.isArray(sp.frames) && sp.frames.length > 0) && !!frameEl;
+    if (!active) {
+      stopSpinnerAnim();
+      if (frameEl) frameEl.textContent = "";
+      return;
+    }
+    var interval = typeof sp.interval === "number" && sp.interval >= 16 ? sp.interval : 80;
+    var sig = interval + "\u0000" + sp.frames.join("\u0000");
+    if (spinnerAnim.sig !== sig) {
+      stopSpinnerAnim();
+      spinnerAnim.sig = sig;
+      spinnerAnim.idx = 0;
+    }
+    if (spinnerAnim.timerId !== null) return;
+    var paint = function () {
+      spinnerAnim.timerId = null;
+      var cur = (getState() || {}).spinner;
+      var frames = cur && Array.isArray(cur.frames) ? cur.frames : [];
+      var elNow = topbarRefs && topbarRefs.spinnerFrame;
+      if (!cur || !cur.active || !frames.length || !elNow) {
+        stopSpinnerAnim();
+        if (elNow) elNow.textContent = "";
+        return;
+      }
+      elNow.textContent = frames[spinnerAnim.idx % frames.length];
+      spinnerAnim.idx = (spinnerAnim.idx + 1) % frames.length;
+      spinnerAnim.timerId = G._clock.setTimeout(paint, interval);
+    };
+    paint();
+  }
+
   function renderTopbar() {
     var st = getState();
     if (!st || !topbarRefs) return;
+    syncSpinnerAnim(st);
     var ro = effectiveReadOnly(st);
     var reason = readOnlyReason(st);
     var status = st.status || {};

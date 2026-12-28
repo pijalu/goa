@@ -48,6 +48,21 @@ func CurrentSpinnerFrame() string {
 	return currentSpinnerFrame
 }
 
+// CurrentSpinnerDefinition returns a copy of the active spinner definition
+// (frames + interval in ms) for non-TUI surfaces — the webui status line
+// animates the very same frames the TUI draws (issue 12). nil/0 when the
+// spinner is disabled via config ("none").
+func CurrentSpinnerDefinition() (frames []string, intervalMS int) {
+	spinnerMu.Lock()
+	defer spinnerMu.Unlock()
+	if len(currentSpinner.Frames) == 0 {
+		return nil, 0
+	}
+	out := make([]string, len(currentSpinner.Frames))
+	copy(out, currentSpinner.Frames)
+	return out, currentSpinner.IntervalMS()
+}
+
 // getSpinner returns the current spinner frames and interval.
 func getSpinner() (frames []string, interval time.Duration) {
 	spinnerMu.Lock()

@@ -47,6 +47,7 @@ const (
 	OpModeChanged           = "mode.changed"
 	OpStatusChanged         = "status.changed"
 	OpThemeChanged          = "theme.changed"
+	OpSpinnerChanged        = "spinner.changed"
 	OpInteractionRequested  = "interaction.requested"
 	OpInteractionUpdated    = "interaction.updated"
 	OpInteractionResolved   = "interaction.resolved"

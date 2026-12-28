@@ -627,6 +627,16 @@ samp {
   color: var(--gchat-warning);
 }
 
+/* Issue 12: the TUI spinner, animated in the topbar with the server's
+ * frames. Fixed advance width so frame glyphs never shift the pill row. */
+.gchat-status-spinner {
+  display: inline-block;
+  min-width: 1.2em;
+  text-align: center;
+  color: var(--gchat-accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
 .gchat-context-meter {
   display: flex;
   align-items: center;

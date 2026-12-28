@@ -58,8 +58,8 @@ func assertProtocolOpNames(t *testing.T, h *chatClientHarness) {
 	t.Helper()
 	var jsOps []string
 	h.jsonInto("window.GoaChat.protocol.OP_NAMES", &jsOps)
-	if len(jsOps) != 28 {
-		t.Fatalf("OP_NAMES must be the closed 28-op catalog, got %d: %v", len(jsOps), jsOps)
+	if len(jsOps) != 29 {
+		t.Fatalf("OP_NAMES must be the closed 29-op catalog, got %d: %v", len(jsOps), jsOps)
 	}
 	wantOps := []string{
 		chat.OpMessageUpsert, chat.OpMessageAppend, chat.OpMessageRemove, chat.OpHistoryReset,
@@ -70,10 +70,10 @@ func assertProtocolOpNames(t *testing.T, h *chatClientHarness) {
 		chat.OpInteractionRequested, chat.OpInteractionUpdated, chat.OpInteractionResolved,
 		chat.OpComposerPrefill, chat.OpComposerRestoreSteer, chat.OpCompletionInvalidate,
 		chat.OpSessionsChanged, chat.OpToolsChanged, chat.OpUIModal, chat.OpNotice,
-		chat.OpPluginSegmentsChanged,
+		chat.OpPluginSegmentsChanged, chat.OpSpinnerChanged,
 	}
-	if len(wantOps) != 28 {
-		t.Fatalf("Go op catalog must list 28 names, got %d", len(wantOps))
+	if len(wantOps) != 29 {
+		t.Fatalf("Go op catalog must list 29 names, got %d", len(wantOps))
 	}
 	sort.Strings(wantOps)
 	assertClosedCatalogMatches(t, "OP_NAMES", jsOps, wantOps)

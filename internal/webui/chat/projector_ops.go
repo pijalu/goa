@@ -5,7 +5,7 @@ import (
 	"strconv"
 )
 
-// projectorOpHandlers is the closed 28-op dispatch table for p.state mirror
+// projectorOpHandlers is the closed 29-op dispatch table for p.state mirror
 // updates. Targeted ops are filtered out before dispatch by EmitWithToolOutputs.
 var projectorOpHandlers = map[string]func(*Projector, json.RawMessage){
 	OpMessageUpsert:         applyOpMessageUpsert,
@@ -25,6 +25,7 @@ var projectorOpHandlers = map[string]func(*Projector, json.RawMessage){
 	OpModeChanged:           applyOpModeChanged,
 	OpStatusChanged:         applyOpStatusChanged,
 	OpThemeChanged:          applyOpThemeChanged,
+	OpSpinnerChanged:        applyOpSpinnerChanged,
 	OpInteractionRequested:  applyOpInteractionRequested,
 	OpInteractionUpdated:    applyOpInteractionUpdated,
 	OpInteractionResolved:   applyOpInteractionResolved,
@@ -400,6 +401,14 @@ func applyOpThemeChanged(p *Projector, raw json.RawMessage) {
 	}
 	d.Theme.Vars = vars
 	p.state.Theme = d.Theme
+}
+
+func applyOpSpinnerChanged(p *Projector, raw json.RawMessage) {
+	var d SpinnerView
+	if json.Unmarshal(raw, &d) != nil {
+		return
+	}
+	p.state.Spinner = d.Normalize()
 }
 
 func applyOpPluginSegmentsChanged(p *Projector, raw json.RawMessage) {

@@ -196,6 +196,11 @@ func (s Snapshot) DeepCopy() Snapshot {
 	c.PluginSegments = cloneSlice(s.PluginSegments)
 	c.RecentModals = cloneSlice(s.RecentModals)
 	c.Majors = cloneSlice(s.Majors)
+	if s.Spinner != nil {
+		sp := *s.Spinner
+		sp.Frames = nonNilSlice(s.Spinner.Frames)
+		c.Spinner = &sp
+	}
 	return c
 }
 

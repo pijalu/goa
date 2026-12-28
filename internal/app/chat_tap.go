@@ -73,6 +73,7 @@ type chatTap struct {
 	lastMode            string
 	lastAutonomy        string
 	lastTools           []chat.ToolOption
+	lastSpinner         *chat.SpinnerView
 	activeGoal          *chat.GoalCard
 	lastGen             int
 	fallbackTotal       int
@@ -242,6 +243,11 @@ func (t *chatTap) seedNonItemMirrorsOnLoop(_ []chat.ChatItem) {
 
 	avail := availableModelsForApp(subs)
 	var ops []chat.Op
+	sp := spinnerViewForApp(t.app)
+	if spinnerChangedSince(t.lastSpinner, sp) {
+		t.lastSpinner = sp
+	}
+	ops = append(ops, chat.Op{Op: chat.OpSpinnerChanged, Data: mustRawJSON(spinnerOpData(sp))})
 	ops = append(ops, chat.Op{Op: chat.OpModelChanged, Data: mustRawJSON(modelChangedOpData(mv, avail))})
 	ops = append(ops, chat.Op{Op: chat.OpModeChanged, Data: mustRawJSON(map[string]any{
 		"mode": modeW, "autonomy": autoW,
@@ -323,6 +329,7 @@ func (t *chatTap) rotationSeedOnLoop() chat.RotationSeed {
 	t.lastAvailableModels = avail
 	t.lastMode, t.lastAutonomy = modeW, autoW
 	t.turnBusy = subs.agentMgr != nil && subs.agentMgr.IsBusy()
+	t.lastSpinner = spinnerViewForApp(t.app)
 
 	theme := webui.ChatThemePayload(tui.TheTheme)
 	toolList := toolOptionsForApp(subs)
@@ -350,6 +357,7 @@ func (t *chatTap) rotationSeedOnLoop() chat.RotationSeed {
 		PluginHotkeys:   pluginHotkeysForApp(subs),
 		PluginSegments:  pluginSegmentsForApp(subs),
 		Theme:           theme,
+		Spinner:         t.lastSpinner,
 	}
 }
 
@@ -485,6 +493,9 @@ func (t *chatTap) isDirtyForTick() bool {
 	}
 	busy := subs.agentMgr != nil && subs.agentMgr.IsBusy()
 	if busy != t.turnBusy {
+		return true
+	}
+	if spinnerChangedSince(t.lastSpinner, spinnerViewForApp(t.app)) {
 		return true
 	}
 	if t.app.isCommandBusy() != t.lastStatus.CommandBusy {
@@ -755,8 +766,32 @@ func (t *chatTap) turnFinishedOp() chat.Op {
 	})}
 }
 
+// spinnerChangedSince reports whether sp differs from the last projected
+// spinner view (pointer-free compare on the wire-significant fields).
+func spinnerChangedSince(last, sp *chat.SpinnerView) bool {
+	if (last == nil) != (sp == nil) {
+		return true
+	}
+	if last == nil {
+		return false
+	}
+	if last.Active != sp.Active || last.Interval != sp.Interval || len(last.Frames) != len(sp.Frames) {
+		return true
+	}
+	for i := range sp.Frames {
+		if last.Frames[i] != sp.Frames[i] {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *chatTap) buildMirrorOps(st chat.StatusView, mv chat.ModelView, avail []chat.ModelOption, modeW, autoW string, tools []chat.ToolOption) []chat.Op {
 	var ops []chat.Op
+	if sp := spinnerViewForApp(t.app); spinnerChangedSince(t.lastSpinner, sp) {
+		t.lastSpinner = sp
+		ops = append(ops, chat.Op{Op: chat.OpSpinnerChanged, Data: mustRawJSON(spinnerOpData(sp))})
+	}
 	if patch, changed := statusPatchDiff(t.lastStatus, st); changed {
 		ops = append(ops, chat.Op{Op: chat.OpStatusChanged, Data: mustRawJSON(patch)})
 	}

@@ -362,6 +362,51 @@ type Snapshot struct {
 	PluginHotkeys       []string            `json:"plugin_hotkeys"` // InvokePluginHotkey-accepted key names, non-nil
 	PluginSegments      []PluginSegmentView `json:"plugin_segments"`
 	RecentModals        []UIModalData       `json:"recent_modals,omitempty"` // last <= 5 ShowOutputModal payloads for reload continuity
+	Spinner             *SpinnerView        `json:"spinner,omitempty"`       // TUI status spinner mirror (issue 12); nil = never emitted
+}
+
+type SpinnerView struct {
+	// Active mirrors the TUI StatusMsg spinner state: true while the TUI
+	// status line is animating (busy), false when idle.
+	Active bool `json:"active"`
+	// Interval is the frame tick in milliseconds (spinner.Definition.IntervalMS).
+	Interval int `json:"interval"`
+	// Frames are the animation frames straight from internal/spinner — the
+	// webui never invents its own frames.
+	Frames []string `json:"frames,omitempty"`
+}
+
+// Normalize caps a SpinnerView to the wire contract: bounded frame count and
+// frame width, interval clamped into 16..1000ms. Frames from the server's
+// spinner registry are already bounded; this guards the client against a
+// degenerate op payload.
+func (v *SpinnerView) Normalize() *SpinnerView {
+	if v == nil {
+		return nil
+	}
+	out := &SpinnerView{Active: v.Active, Interval: v.Interval}
+	if out.Interval < 16 {
+		out.Interval = 16
+	}
+	if out.Interval > 1000 {
+		out.Interval = 1000
+	}
+	for i, f := range v.Frames {
+		if i >= 64 {
+			break
+		}
+		if len(f) > 48 {
+			f = f[:48]
+		}
+		out.Frames = append(out.Frames, f)
+	}
+	if !out.Active || len(out.Frames) == 0 {
+		out.Frames = nil
+		if !out.Active {
+			out.Interval = 0
+		}
+	}
+	return out
 }
 
 type OptionItem struct {

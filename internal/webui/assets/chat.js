@@ -42,7 +42,7 @@
     "message.upsert", "message.append", "message.remove", "history.reset",
     "tool.upsert", "tool.append", "turn.started", "turn.finished",
     "goal.upsert", "orchestration.upsert", "steering.changed", "steer_targets.changed", "followups.changed",
-    "model.changed", "mode.changed", "status.changed", "theme.changed",
+    "model.changed", "mode.changed", "status.changed", "theme.changed", "spinner.changed",
     "interaction.requested", "interaction.updated", "interaction.resolved",
     "composer.prefill", "composer.restore_steering", "completion.invalidate",
     "sessions.changed", "tools.changed", "ui.modal", "plugin_segments.changed", "notice"
@@ -831,6 +831,21 @@
         return true;
       }
 
+      case "spinner.changed": {
+        // Issue 12: server-provided spinner frames — the client animates
+        // exactly these, never its own catalogue.
+        if (isPlainObj(d)) {
+          draft.spinner = {
+            active: d.active === true,
+            interval: typeof d.interval === "number" ? d.interval : 0,
+            frames: Array.isArray(d.frames) ? d.frames.slice() : []
+          };
+        } else {
+          draft.spinner = null;
+        }
+        return true;
+      }
+
       case "theme.changed": {
         draft.theme = isPlainObj(d.theme) ? d.theme : (d.theme || null);
         intents.push({ type: "theme_changed" });
@@ -1316,6 +1331,11 @@
     next.tools = Array.isArray(d.tools) ? d.tools.slice() : [];
     next.branches = Array.isArray(d.branches) ? d.branches.slice() : [];
     next.theme = d.theme;
+    next.spinner = isPlainObj(d.spinner) ? {
+      active: d.spinner.active === true,
+      interval: typeof d.spinner.interval === "number" ? d.spinner.interval : 0,
+      frames: Array.isArray(d.spinner.frames) ? d.spinner.frames.slice() : []
+    } : null;
     next.pluginHotkeys = Array.isArray(d.plugin_hotkeys) ? d.plugin_hotkeys.slice() : [];
     next.recentModals = Array.isArray(d.recent_modals) ? d.recent_modals.slice() : [];
     if (typeof d.session_id === "string" && d.session_id) {

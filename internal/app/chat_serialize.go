@@ -407,6 +407,27 @@ func buildStatusView(a *App) chat.StatusView {
 	return st
 }
 
+// spinnerViewForApp mirrors the TUI status spinner for the webui (issue 12):
+// frames/interval come straight from the configured spinner definition and
+// Active tracks the TUI StatusMsg visibility — the webui animates exactly
+// what the TUI animates, with no client-side frame catalogue.
+func spinnerViewForApp(a *App) *chat.SpinnerView {
+	frames, intervalMS := tui.CurrentSpinnerDefinition()
+	if len(frames) == 0 || intervalMS <= 0 {
+		return &chat.SpinnerView{Active: false}
+	}
+	active := a != nil && a.subs != nil && a.subs.statusMsg != nil && a.subs.statusMsg.IsVisible()
+	return (&chat.SpinnerView{Active: active, Interval: intervalMS, Frames: frames}).Normalize()
+}
+
+// spinnerOpData is the spinner.changed wire payload.
+func spinnerOpData(sp *chat.SpinnerView) map[string]any {
+	if sp == nil {
+		sp = &chat.SpinnerView{}
+	}
+	return map[string]any{"active": sp.Active, "interval": sp.Interval, "frames": sp.Frames}
+}
+
 func statusViewToPatch(st chat.StatusView) chat.StatusPatch {
 	return chat.StatusPatch{
 		Busy:              ptrTo(st.Busy),
