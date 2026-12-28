@@ -29,6 +29,32 @@ func TestToolCardTitleAndMessageCopyControl(t *testing.T) {
   `)
 }
 
+// TestToolCallTitleDetailsArePlainAndBounded verifies concise text-only title details.
+func TestToolCallTitleDetailsArePlainAndBounded(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	h.bootDriver()
+	chatExpectModalJS(t, h, `
+var T = window.__t, doc = window.document;
+function up(id, name, args) {
+  T.batch("message.upsert", { item: { id: id, kind: "tool", tool: { name: name, status: "ok", args: JSON.stringify(args) } } });
+  return doc.querySelector('#gchat-stream li[data-item-id="' + id + '"]');
+}
+var edit = up("detail-edit", "edit", { path: "src/<img>\nfile.go", old_string: "ignored" });
+var title = edit && edit.querySelector(".gchat-tool-summary-text");
+if (!title || title.textContent.indexOf("src/<img> file.go") < 0) return T.fail("edit path missing or multiline not collapsed; title=" + (title && title.textContent) + "; li=" + (edit && edit.textContent));
+if (edit.querySelector("img")) return T.fail("hostile path created HTML");
+var search = up("detail-search", "search", { query: "needle\n<svg>", path: "internal" });
+title = search && search.querySelector(".gchat-tool-summary-text");
+if (!title || title.textContent.indexOf("needle <svg>") < 0 || title.textContent.indexOf("in internal") < 0) return T.fail("search detail missing or unsafe");
+var longPath = new Array(90).join("x");
+var write = up("detail-write", "write", { path: longPath });
+title = write && write.querySelector(".gchat-tool-summary-text");
+if (!title || title.textContent.length > 64 || title.textContent.slice(-1) !== "…") return T.fail("long path must truncate with ellipsis: " + (title && title.textContent));
+return T.ok();
+`)
+}
+
 // TestThinkingCardPrintsOneTitle proves a standalone thinking card carries a
 // single title: the disclosure summary. The kind label of the message head is
 // suppressed because it would repeat the very same "Thinking" text.

@@ -3697,6 +3697,29 @@
     if (typeof target.focus === "function") target.focus();
   }
 
+  function toolCallDetail(tool) {
+    var name = String(tool && tool.name || "").toLowerCase();
+    var args = tool && tool.args;
+    if (!args) return "";
+    var parsed = null;
+    try { parsed = JSON.parse(args); } catch (_) { return ""; }
+    if (!parsed || typeof parsed !== "object") return "";
+    var parts = [];
+    function add(label, value) {
+      if (value === undefined || value === null || value === "") return;
+      var text = typeof value === "string" ? value : String(value);
+      text = cleanPlain(text, 64).replace(/\s+/g, " ").trim();
+      if (text.length >= 64) text = text.slice(0, 61) + "…";
+      if (text) parts.push(label ? label + " " + text : text);
+    }
+    if (name === "edit" || name === "write") add("", parsed.path || parsed.file || parsed.filename);
+    else if (name === "search") {
+      add("", parsed.query);
+      add("in", parsed.path || parsed.directory || parsed.glob);
+    }
+    return parts.join(" · ");
+  }
+
   function fillToolItemContent(li, item, tool) {
     var details = el("details", "gchat-tool");
     var toolKey = item && item.id !== undefined && item.id !== null ? String(item.id) + ":tool" : "";
@@ -3710,7 +3733,9 @@
     var stStr = String(tool.status || "pending");
     var stClass = /^[a-z_]{1,20}$/.test(stStr) ? stStr : "pending";
     summary.appendChild(el("span", "gchat-tool-status gchat-tool-status-" + stClass, stStr));
-    if (tool.summary) summary.appendChild(el("span", "gchat-tool-summary-text", " " + cleanPlain(tool.summary, 200)));
+    var detail = toolCallDetail(tool);
+    var titleDetail = detail || tool.summary;
+    if (titleDetail) summary.appendChild(el("span", "gchat-tool-summary-text", " " + cleanPlain(titleDetail, 200)));
     details.appendChild(summary);
 
     var body = el("div", "gchat-tool-body");
