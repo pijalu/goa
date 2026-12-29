@@ -6,34 +6,54 @@ package config
 
 import "gopkg.in/yaml.v3"
 
-// ToolEnabledConfig holds the `tools.enabled` switches. Sources of truth for
+// ToolEnabledConfig holds the 20 `tools.enabled` switches. Sources of truth for
 // shipped defaults: `config/configs/default.yaml`, `tools/registry.go`
 // `ConfigurableTools()` Default fields, pinned by `config/tools_default_mirror_test.go`.
-// Default-enabled: `webfetch`, `lsp`, `mcp`, `goal`, `ask_user_question` (inverted
-// `clarify_disabled: false`), and `generate_image` via `tools.image_generation.enabled: true`.
-// Opt-IN fields defaulting to false include `bg_exec`, `delegate_to`, `memento`,
-// `terminals`, `request_review`, `ssh_bash`, `verify`, `python`, `run_code`,
-// `agent`, `agent_swarm`, `goa`, `todo_list`, `schedule`, and `session`.
+//
+// Default-enabled configurable tools (ConfigurableTools() Default:true):
+//   - In `tools.enabled` (this struct): `webfetch`, `lsp`, `mcp`, `goal` (all
+//     `true`), and `ask_user_question` (inverted `clarify_disabled: false`).
+//   - Outside `tools.enabled`: `generate_image` via
+//     `tools.image_generation.enabled: true` (additionally gated by having an
+//     image-capable provider configured).
+//
+// All other 16 ConfigurableTools() entries ship Default:false: the 15 opt-IN
+// fields of this struct (`bg_exec`, `delegate_to`, `memento`, `terminals`,
+// `request_review`, `ssh_bash`, `verify`, `python`, `run_code`, `agent`,
+// `agent_swarm`, `goa`, `todo_list`, `schedule`, `session`) plus `smartsearch`
+// at `tools.smartsearch.enabled: false` (outside this struct; restart-only).
 //
 // Per-tool notes:
 //   - `delegate_to`: `tools.enabled.delegate_to` defaults to false; effective
 //     availability also follows agent-driven session state
 //     (`cfgOn || (sessionOn && !explicitOff)`, internal/app/agent_driven_reconcile.go).
 //     When enabled it is a direct non-deferred tool; team `delegation: off` denies calls.
-//   - `goal`: defaults to true; `tools.enabled.goal: false` blocks ONLY autonomous
-//     `create` when no goal exists (and `--goal` also permits create). All other
-//     goal actions and `create` while a goal exists keep working (newGoalTool).
+//   - `goal`: defaults to true; the goal tool is always registered, even when
+//     `tools.enabled.goal: false` (registerGoalTools). The false flag blocks ONLY
+//     autonomous `create` when no goal exists (`--goal` also permits create).
+//     All other goal actions and `create` while a goal exists keep working (newGoalTool).
+//   - `ask_user_question`: enabled when `clarify_disabled` is false (default);
+//     registered in interactive (non-headless) sessions only.
 //   - `request_review`: `tools.enabled.request_review` defaults to false, also
 //     reconciled with agent-driven session state (`cfgOn || (sessionOn && !explicitOff)`).
 //     Deferred-eligible (behind the `tool` proxy when withheld). Team `review: gated`
 //     runs internal gates without needing this tool.
 //
-// Direct vs deferred: when enabled, `agent`, `agent_swarm`, `goa`, `delegate_to`,
-// and `mcp` are direct (non-deferred) tools — they do not implement `Deferred()`
-// and appear in the eager tool list, never behind the `tool` proxy.
-// `request_review` and `webfetch`/`lsp` are deferred-eligible (`Deferred()` true)
-// and sit behind the `tool` proxy whenever at least two deferred tools are
-// declared.
+// Direct vs deferred across all 22 ConfigurableTools() entries (when enabled/registered):
+//   - Direct (non-deferred — do NOT implement `Deferred()`, 8 tools): `agent`,
+//     `agent_swarm`, `goa`, `run_code`, `delegate_to`, `goal`, `ask_user_question`,
+//     and `mcp`. They always appear in the declared tool list, never behind the
+//     `tool` proxy search (though `tool` `exec` can also dispatch them).
+//   - Deferred-eligible (implement `Deferred() bool` returning true, 14 tools):
+//     `webfetch`, `lsp`, `smartsearch`, `generate_image`, `verify`, `python`,
+//     `bg_exec`, `memento`, `terminals`, `request_review`, `ssh_bash`, `todo_list`,
+//     and the family flags `schedule` (`schedule_create`/`schedule_delete`/
+//     `schedule_list`) and `session` (`session_search`/`session_event_read`).
+//     They sit behind the `tool` proxy whenever at least two deferred-eligible
+//     tools are in the candidate set (`agentic.PartitionWithheld`,
+//     `WithholdThreshold = 2`). On a fresh install the default deferred-eligible
+//     set (`webfetch`, `lsp`, `run_skill`, plus `generate_image` with an
+//     image-capable provider) already reaches that threshold.
 type ToolEnabledConfig struct {
 	BGExec        bool `yaml:"bg_exec"`
 	DelegateTo    bool `yaml:"delegate_to"`
@@ -51,7 +71,9 @@ type ToolEnabledConfig struct {
 	PythonEnabled bool `yaml:"python"`
 	// RunCode controls the `run_code` code-mode dispatch tool (gap TL7): a
 	// Python program that performs multiple tool sub-calls through the same
-	// guarded permission/jail path as direct calls. Opt-IN: defaults to false.
+	// guarded permission/jail path as direct calls. Opt-IN: defaults to false
+	// (set in the embedded default config). Direct non-deferred tool when enabled
+	// (RunCodeTool has no Deferred()).
 	RunCode bool `yaml:"run_code"`
 	// Agent controls the `agent` sub-agent tool. Opt-IN: defaults to false in
 	// the embedded default config; when enabled it is a direct non-deferred tool.
@@ -74,10 +96,12 @@ type ToolEnabledConfig struct {
 	// goal is active the tool is linked to the goal's own todo list.
 	Todo bool `yaml:"todo_list"`
 	// ClarifyDisabled, when true, removes the ask_user_question tool from the
-	// model's toolset. It is an inverted flag: the default (false/unset) leaves
-	// the tool ENABLED by default (ConfigurableTools Default: true, Invert: true).
-	// Other flags are not uniformly opt-IN either: goal, lsp, mcp, and webfetch
-	// also default to true while most others default to false.
+	// model's toolset (interactive sessions; headless never registers it). It is
+	// an inverted flag: default.yaml explicitly states `clarify_disabled: false`
+	// and the Go zero value is also false, both leaving ask_user_question ENABLED
+	// by default (ConfigurableTools Default: true, Invert: true). Other flags
+	// are not uniformly opt-IN either: goal, lsp, mcp, and webfetch also default
+	// to true while most others default to false.
 	ClarifyDisabled bool `yaml:"clarify_disabled"`
 	// AgentMCP controls the `mcp` tool (drive MCP servers through the
 	// agent-mcp daemon/library: list tools, call tools, read resources,
@@ -86,7 +110,8 @@ type ToolEnabledConfig struct {
 	// in the model's tool surface; disable with `tools.enabled.mcp: false`.
 	AgentMCP bool `yaml:"mcp"`
 	// Schedule gates the schedule_create/schedule_delete/schedule_list tool
-	// family (persistent reminders across sessions). Opt-IN: defaults to
+	// family (persistent reminders stored in <project>/.goa/schedule/jobs.json,
+	// surviving restarts and sessions within the project). Opt-IN: defaults to
 	// false per the minimal default tool set; enable with
 	// `tools.enabled.schedule: true` or /tools.
 	Schedule bool `yaml:"schedule"`

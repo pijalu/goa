@@ -1978,32 +1978,34 @@ features:
 Every switch in `ToolEnabledConfig` (`tools.enabled.*`) defaults to the embedded
 value in `config/configs/default.yaml` and is mirrored by `tools/registry.go`
 `ConfigurableTools()` (`Default` field), pinned by
-`config/tools_default_mirror_test.go`:
+`config/tools_default_mirror_test.go`. `smartsearch` (`tools.smartsearch.enabled`)
+and `generate_image` (`tools.image_generation.enabled`) have their own sections
+and are listed in the same 22-entry `ConfigurableTools()` table:
 
 | Toggle name (`/tools`, `tools.enabled.<name>`) | Embedded default | Canonical YAML path written on set | Exposure / notes |
 |---|---|---|---|
 | `webfetch` | `true` | `tools.enabled.webfetch` | Deferred-eligible (behind `tool` proxy when withheld) |
 | `lsp` | `true` | `tools.enabled.lsp` | Deferred-eligible |
 | `mcp` | `true` | `tools.enabled.mcp` | Direct (non-deferred) |
-| `goal` | `true` | `tools.enabled.goal` | Always registered when enabled; `false` blocks **only** autonomous `goal` `create` when no goal exists (`--goal` also permits create); all other goal actions and `create` while a goal exists keep working |
-| `ask_user_question` | `true` (via `clarify_disabled: false`) | `tools.enabled.clarify_disabled` (**inverted raw bool**) | `tools.enabled.ask_user_question true` stores `clarify_disabled: false`; `goa config get tools.enabled.clarify_disabled` returns the raw stored `false` |
-| `generate_image` | `true` (`tools.image_generation.enabled: true`) | `tools.image_generation.enabled` | Also gated by provider image capability (`ToolGateReasonText`); deferred-eligible |
-| `smartsearch` | `false` (`tools.smartsearch.enabled: false`) | `tools.smartsearch.enabled` | **Restart-only** live toggle (registration changes need restart); deferred-eligible |
-| `agent` | `false` | `tools.enabled.agent` | **Direct** non-deferred tool when enabled |
-| `agent_swarm` | `false` | `tools.enabled.agent_swarm` | **Direct** non-deferred tool when enabled |
-| `goa` | `false` | `tools.enabled.goa` | **Direct** non-deferred tool when enabled |
-| `delegate_to` | `false` (`tools.enabled.delegate_to`) | `tools.enabled.delegate_to` | **Direct** non-deferred tool when registered; also gated by agent-driven session state (see `goa://TOOLS` `delegate_to`) and team `delegation: off` |
-| `request_review` | `false` (`tools.enabled.request_review`) | `tools.enabled.request_review` | **Deferred-eligible** (`Deferred() == true`); availability also reconciles with agent-driven session state (see `goa://TOOLS` `request_review`); team `review: gated` internal gates do **not** require this tool |
+| `goal` | `true` | `tools.enabled.goal` | Direct (non-deferred); always registered even when false — `false` blocks **only** autonomous `goal` `create` when no goal exists (`--goal` also permits create); all other goal actions and `create` while a goal exists keep working |
+| `ask_user_question` | `true` (via `clarify_disabled: false`) | `tools.enabled.clarify_disabled` (**inverted raw bool**) | Direct (non-deferred); registered in interactive sessions when `clarify_disabled` is `false` (omitted in headless mode); `tools.enabled.ask_user_question true` stores `clarify_disabled: false`; `goa config get tools.enabled.clarify_disabled` returns the raw stored `false` |
+| `generate_image` | `true` (`tools.image_generation.enabled: true`) | `tools.image_generation.enabled` | Deferred-eligible; also gated by provider image capability (`ToolGateReasonText`) |
+| `smartsearch` | `false` (`tools.smartsearch.enabled: false`) | `tools.smartsearch.enabled` | Deferred-eligible; **restart-only** live toggle (registration changes need restart) |
+| `agent` | `false` | `tools.enabled.agent` | Direct (non-deferred) tool when enabled |
+| `agent_swarm` | `false` | `tools.enabled.agent_swarm` | Direct (non-deferred) tool when enabled |
+| `goa` | `false` | `tools.enabled.goa` | Direct (non-deferred) tool when enabled |
+| `delegate_to` | `false` (`tools.enabled.delegate_to`) | `tools.enabled.delegate_to` | Direct (non-deferred) tool when registered; also gated by agent-driven session state (see `goa://TOOLS` `delegate_to`) and team `delegation: off` |
+| `request_review` | `false` (`tools.enabled.request_review`) | `tools.enabled.request_review` | Deferred-eligible (`Deferred() == true`); availability also reconciles with agent-driven session state (see `goa://TOOLS` `request_review`); team `review: gated` internal gates do **not** require this tool |
 | `verify` | `false` | `tools.enabled.verify` | Deferred-eligible |
 | `python` | `false` | `tools.enabled.python` | Deferred-eligible |
-| `run_code` | `false` | `tools.enabled.run_code` | Deferred-eligible |
+| `run_code` | `false` | `tools.enabled.run_code` | Direct (non-deferred) |
 | `bg_exec` | `false` | `tools.enabled.bg_exec` | Deferred-eligible |
 | `memento` | `false` | `tools.enabled.memento` | Deferred-eligible |
 | `terminals` | `false` | `tools.enabled.terminals` | Deferred-eligible |
 | `ssh_bash` | `false` | `tools.enabled.ssh_bash` | Deferred-eligible |
 | `todo_list` | `false` | `tools.enabled.todo_list` | Deferred-eligible |
-| `schedule` | `false` | `tools.enabled.schedule` | Family flag for `schedule_create`/`schedule_delete`/`schedule_list`; deferred-eligible |
-| `session` | `false` | `tools.enabled.session` | Family flag for `session_search`/`session_event_read`; deferred-eligible |
+| `schedule` | `false` | `tools.enabled.schedule` | Deferred-eligible; family flag for `schedule_create`/`schedule_delete`/`schedule_list` (persisted in `<project>/.goa/schedule/jobs.json` across restarts) |
+| `session` | `false` | `tools.enabled.session` | Deferred-eligible; family flag for `session_search`/`session_event_read` |
 
 Always-on ungated tools (`read`, `write`, `edit`, `bash`, `search`, `tool` proxy,
 `run_skill`, etc.) are outside `tools.enabled` and ship in the base tool set.
@@ -2012,11 +2014,19 @@ Always-on ungated tools (`read`, `write`, `edit`, `bash`, `search`, `tool` proxy
 `true` are *withheld-eligible*: `agentic.PartitionWithheld` (`WithholdThreshold = 2`)
 places them behind the `tool` search/dispatch proxy only when **at least 2**
 deferred-eligible tools are in the candidate tool set; below 2 all tools are
-declared directly. With default `webfetch` + `lsp` enabled, any additional
-deferred-eligible tool you enable (including `request_review`) is withheld behind
-the `tool` proxy by default. `agent`, `agent_swarm`, `goa`, `delegate_to`, and `mcp`
-do **not** implement `Deferred()` — when enabled/registered they always appear
-directly in the tool list, never behind `tool` proxy search.
+declared directly. The default deferred-eligible set on a fresh install is
+`webfetch` (`tools.enabled.webfetch: true`), `lsp` (`tools.enabled.lsp: true`), and
+always-on `run_skill`, plus `generate_image` (`tools.image_generation.enabled: true`)
+when an image-capable provider is configured. Because that set already reaches at
+least 2 deferred-eligible tools, withholding is active by default and those
+deferred-eligible tools (plus any additional deferred-eligible tool you enable,
+such as `request_review` or `python`) are reached through the `tool` proxy.
+`agent`, `agent_swarm`, `goa`, `run_code`, `delegate_to`, `goal`,
+`ask_user_question`, and `mcp` do **not** implement `Deferred()` — when
+enabled/registered they always appear directly in the tool list, never behind
+`tool` proxy search (they are also callable through `tool` `exec`). In particular,
+`mcp` is direct even though it ships default-on, while default-on `goal` and
+`ask_user_question` (interactive sessions) are also direct.
 
 Tool toggles persist to the **project** layer `<project>/.goa/config.yaml` at the
 canonical YAML path in the table (including `tools.enabled.*` aliases —

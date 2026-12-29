@@ -342,11 +342,18 @@ func toolStatusLabel(ctx core.Context, name string) string {
 // getToolEnabled reads the enabled flag for a configurable tool.
 //
 // The flag is resolved by YAML path from the tool's own metadata
-// (ConfigurableTool.FlagPath), so a tool whose switch lives in its own section —
-// tools.image_generation.enabled, tools.smartsearch.enabled — or is stored
-// inverted (ask_user_question on clarify_disabled) needs no branch here. A switch
-// the config does not state falls back to the tool's declared Default, which is
-// what keeps "not configured" from reading as "disabled".
+// (ConfigurableTool.FlagPath) via config.BoolFlag, so a tool whose switch lives
+// in its own section — tools.image_generation.enabled, tools.smartsearch.enabled —
+// or is stored inverted (ask_user_question on clarify_disabled) needs no branch here.
+//
+// Plain bool leaves (every tools.enabled.* field, including clarify_disabled,
+// and tools.smartsearch.enabled) always report stated=true and read the struct
+// field value directly (converted by ct.FlagValue when Invert is set): on a
+// zero-value &config.Config{} they read that struct's false values (so
+// clarify_disabled=false yields ask_user_question enabled), NOT ct.Default.
+// The fallback to ct.Default applies ONLY when config.BoolFlag reports
+// stated=false — a nil *bool leaf (e.g. tools.image_generation.enabled when
+// unset on a bare struct) or a path the struct does not carry.
 func getToolEnabled(cfg *config.Config, name string) bool {
 	ct, ok := tools.ConfigurableToolByName(name)
 	if !ok {

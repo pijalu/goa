@@ -92,6 +92,39 @@ description plus the proxy invocation form.
 The proxy cannot exec itself, and nested chains (`exec` → `run_code` →
 `exec` …) are capped by `tools.tool.max_chain_depth` (default 4).
 
+## Default-enabled tools
+
+Summary of what a fresh install enables, matching `config/configs/default.yaml`
+and `ConfigurableTools()` (`tools/registry.go`):
+
+- **`webfetch`** — `tools.enabled.webfetch: true`; deferred-eligible.
+- **`lsp`** — `tools.enabled.lsp: true`; deferred-eligible.
+- **`mcp`** — `tools.enabled.mcp: true`; direct, non-deferred (schema declared
+  directly in the request's tool array, never withheld).
+- **`goal`** — `tools.enabled.goal: true`; direct, non-deferred. Always
+  registered even when `goal: false` (that flag only blocks autonomous `create`
+  when no goal exists).
+- **`ask_user_question`** — enabled by the inverted switch
+  `tools.enabled.clarify_disabled: false`; direct, non-deferred. Registered in
+  interactive sessions (omitted in headless mode).
+- **`generate_image`** — `tools.image_generation.enabled: true`;
+  deferred-eligible; offered only when an image-capable provider is configured.
+
+All other 16 `ConfigurableTools()` entries default **OFF**: `smartsearch` at
+`tools.smartsearch.enabled: false`, and `tools.enabled.<name>: false` for
+`bg_exec`, `delegate_to`, `memento`, `terminals`, `request_review`, `ssh_bash`,
+`verify`, `python`, `run_code`, `agent`, `agent_swarm`, `goa`, `todo_list`,
+`schedule`, and `session`.
+
+The default deferred-eligible tools on a fresh install are `webfetch`, `lsp`,
+and `run_skill` (plus `generate_image` when an image-capable provider is
+configured). Because there are already at least 2 deferred-eligible tools,
+withholding is active by default: those deferred-eligible tools are reached
+through the `tool` proxy, while default-on direct tools (`mcp`, `goal`, and
+`ask_user_question` in interactive sessions) appear directly in the model's
+tool list. Base tools outside `ConfigurableTools()` (`read`, `write`, `edit`,
+`bash`, `search`, `tool` proxy, `run_skill`, etc.) also ship in the base set.
+
 ## Tool Reference
 
 ### `read` — Read file contents
@@ -342,7 +375,14 @@ fan-out/fan-in patterns, and parsing intermediate results without shipping
 each step through the model. Like `python`, it runs in the embedded gpython
 interpreter.
 
-**Withheld:** run it through the `tool` proxy: `{"operation":"exec","name":"run_code","args":{...}}`.
+**Default and exposure:** OFF by default (`tools.enabled.run_code` is `false` in
+`default.yaml` — i.e. `tools.enabled.run_code: false`). Enable it with
+`goa config set tools.enabled.run_code true`, `/config:set tools.enabled.run_code true`,
+or `/tools run_code:on`. When enabled, `run_code` is **direct non-deferred**:
+`tools.RunCodeTool` does not implement `Deferred()`, so its schema is declared
+directly in the request's tool array and is never withheld behind the `tool`
+proxy. It is also callable via the `tool` proxy `exec` operation:
+`{"operation":"exec","name":"run_code","args":{...}}`.
 
 **Parameters:**
 | Field | Type | Description |
@@ -1080,8 +1120,13 @@ the stall watchdog challenges turns without measurable progress.
 | `todos` / `add_todo` | — | Ordered sub-tasks linked to the goal (`todoTitle`, `todoId`, `todoStatus`) |
 | `goalId` | string | Target goal: id, name, `current` (active), `all` |
 
-`tools.enabled.goal` gates ONLY autonomous `create`; every other action
-works whenever a goal exists. See `goa://GOALS` for the full lifecycle.
+**Default and exposure:** ON by default (`tools.enabled.goal` is `true`) and
+**direct non-deferred** (no `Deferred()` method — its schema ships directly in
+the tool array, never behind the `tool` proxy). The goal tool is always
+registered even when `tools.enabled.goal` is `false`: the flag gates ONLY
+autonomous `create` when no goal exists (`--goal` also permits create); every
+other action and `create` while a goal exists work regardless of the flag.
+See `goa://GOALS` for the full lifecycle.
 
 ### `delegate_to` — Delegate a task to a sub-agent
 
@@ -1199,8 +1244,10 @@ sets `review: agent`.
 - **Deferred exposure**: implements `Deferred() bool` returning `true`.
   `agentic.PartitionWithheld` (`WithholdThreshold = 2`) withholds it behind the
   `tool` search/dispatch proxy whenever at least 2 deferred-eligible tools are
-  in the candidate set. With default `webfetch` + `lsp` + `mcp` enabled,
-  enabling `request_review` puts it behind the `tool` proxy, where the model
+  in the candidate set. On a fresh install the default deferred-eligible tools
+  (`webfetch`, `lsp`, `run_skill`) already exceed that threshold (`mcp` is
+  direct non-deferred and does not count), so enabling `request_review` puts
+  it behind the `tool` proxy, where the model
   calls it via `{"operation":"exec","name":"request_review","args":{...}}`
   (there is no load step; withheld tools execute through `exec`).
 
@@ -1229,11 +1276,14 @@ via `sendToMain`.
 {"content": "func Add(a, b int) int { return a - b }"}
 ```
 
-### `schedule_create` — Create a session reminder
+### `schedule_create` — Create a persistent reminder
 
 Creates one persistent reminder delivered on the next turn after its target
-passes (session-local: survives across turns, not across sessions).
-Supply a non-empty `prompt` and EXACTLY ONE selector.
+passes while a session is running. Jobs are persisted on disk in
+`<project>/.goa/schedule/jobs.json` and survive restarts and carry over to new
+sessions within the project. Supply a non-empty `prompt` and EXACTLY ONE selector.
+The schedule tools are OFF by default (`tools.enabled.schedule` is `false`) and
+deferred-eligible when enabled.
 
 **Parameters:**
 | Field | Type | Description |
@@ -1243,7 +1293,7 @@ Supply a non-empty `prompt` and EXACTLY ONE selector.
 | `at` | string | Absolute target: strict RFC 3339 instant, or local date/time object with explicit IANA `time_zone` |
 | `every_seconds` | integer | Fixed-rate recurrence interval (creation-aligned, skips missed occurrences) |
 
-### `schedule_delete` — Delete a session reminder
+### `schedule_delete` — Delete a persistent reminder
 
 Deletes one active reminder by the exact id returned by `schedule_create`
 or `schedule_list`. Unknown or already-finished ids return `deleted: false`
@@ -1252,11 +1302,12 @@ instead of an error.
 **Parameters:**
 | Field | Type | Description |
 |-------|------|-------------|
-| `id` | string | Exact session-local schedule id (required) |
+| `id` | string | Exact schedule id returned by `schedule_create`/`schedule_list` (required) |
 
-### `schedule_list` — List session reminders
+### `schedule_list` — List persisted reminders
 
-Lists every active reminder in the current session in creation order, with
+Lists every active reminder stored for this project (loaded from
+`<project>/.goa/schedule/jobs.json` across restarts) in creation order, with
 its exact id, UTC target, scheduled/overdue state, and delivery mode. Takes
 no parameters.
 
