@@ -1066,13 +1066,13 @@ the active/next micro-goal's scope per the Global execution contract rule 3.
 9. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
 10. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
 11. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-12. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on item 11's `Screen`).
-13. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after items 2–12 have landed any overlapping refactors).
+12. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+13. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)
 
-Final session closure (after items 1–13 are all committed and archived):
+Final session closure (after all numbered items above are committed and archived):
 - `go vet ./...`
 - `GOOS=linux GOARCH=amd64 go vet ./...` and `GOOS=windows GOARCH=amd64 go vet ./...`
 - `go vet -tags e2e ./e2e/chatplane`

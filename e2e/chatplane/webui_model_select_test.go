@@ -8,14 +8,17 @@ package chatplane
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 )
 
-// TestWebUIModelSelectListsConfiguredModelsAndSwitches drives bugs.md item 9 in
-// a real headless browser: the fixture configures two models, so the topbar
-// Model select must list both from the seed model.changed op, and picking the
-// second must send model.select and settle on the switched model.
+// TestWebUIModelSelectListsConfiguredModelsAndSwitches drives the shipped model
+// control — the status-bar model summary button opening the model picker — in a
+// real headless browser with real mouse clicks. The fixture configures two
+// models; the picker must list both from the seed model.changed op, staging a
+// row must not send model.select until confirmed, and confirming must switch
+// the session model and summary text to the second model.
 func TestWebUIModelSelectListsConfiguredModelsAndSwitches(t *testing.T) {
 	srv := newTestServer(t, serverSpec{
 		label:     "model-select",
@@ -26,91 +29,159 @@ func TestWebUIModelSelectListsConfiguredModelsAndSwitches(t *testing.T) {
 		}},
 	})
 	p := openLiveChatPage(t, srv, "", "")
+	p.bringToFront()
 
-	if err := p.waitFor("model select lists both configured models", 10*time.Second,
-		`(function(){ var s = document.getElementById('gchat-model-select'); return !!s && s.querySelectorAll('option').length === 2; })()`); err != nil {
-		t.Fatalf("%v\ndiag=%s", err, p.diag())
+	waitSummaryModel(t, p, "mock-chat")
+	openModelPickerViaSummary(t, p)
+	assertPickerListsModels(t, p, "mock-chat")
+	captureShot(t, p, "model-picker-initial")
+
+	stagePickerModel(t, p, "mock-chat-2")
+	if n := sentModelSelectCount(p); n != 0 {
+		t.Fatalf("staging a picker row sent model.select %d times, want 0", n)
 	}
 
-	assertModelSelectShape(t, p)
-
-	// Switch to the second configured model through the real select control.
-	if _, err := p.eval(`(function(){
-  var s = document.getElementById('gchat-model-select');
-  s.value = 'mock-chat-2';
-  s.dispatchEvent(new Event('change', { bubbles: true }));
-  return true;
-})()`); err != nil {
-		t.Fatalf("drive model select: %v", err)
-	}
-	if err := p.waitFor("model switch applied", 10*time.Second,
-		`(function(){
-  var st = GoaChat.getState();
-  var s = document.getElementById('gchat-model-select');
-  return !!(st && st.model && st.model.model === 'mock-chat-2' && s && s.value === 'mock-chat-2');
-})()`); err != nil {
-		t.Fatalf("model switch did not settle on mock-chat-2: %v\ndiag=%s", err, p.diag())
-	}
-
-	if !p.evalBool(`(window.__w5 && window.__w5.sent || []).some(function(s){ return s && s.kind === 'model.select'; })`) {
-		t.Fatalf("browser sent no model.select action: %s",
+	confirmPickerSelection(t, p)
+	waitSummaryModel(t, p, "mock-chat-2")
+	if n := sentModelSelectCount(p); n != 1 {
+		t.Fatalf("confirm sent model.select %d times, want 1: %s", n,
 			p.evalStringOrEmpty(`JSON.stringify((window.__w5 && window.__w5.sent) || [])`))
 	}
-	if n := p.evalStringOrEmpty(`(function(){
-  var all = (window.__w5 && window.__w5.sent) || [], n = 0;
-  for (var i = 0; i < all.length; i++) if (all[i] && all[i].kind === 'model.select') n++;
-  return String(n);
-})()`); n != "1" {
-		t.Fatalf("model.select sent %q times, want 1", n)
-	}
-
-	// The switched model.changed op still carries the full configured catalogue.
 	if !p.evalBool(`(function(){
-  var st = GoaChat.getState();
-  var s = document.getElementById('gchat-model-select');
-  return !!(st && Array.isArray(st.availableModels) && st.availableModels.length === 2 &&
-    s && s.querySelectorAll('option').length === 2 && s.value === 'mock-chat-2');
-})()`) {
-		t.Fatalf("post-switch model select lost configured models: %s",
-			p.evalStringOrEmpty(`(function(){ var st = GoaChat.getState(); var s = document.getElementById('gchat-model-select'); return JSON.stringify({ avail: st && st.availableModels, value: s && s.value, opts: s ? s.querySelectorAll('option').length : -1 }); })()`))
+    var st = GoaChat.getState();
+    return !!(st && Array.isArray(st.availableModels) && st.availableModels.length === 2);
+  })()`) {
+		t.Fatalf("post-switch catalogue lost configured models: %s",
+			p.evalStringOrEmpty(`JSON.stringify(GoaChat.getState().availableModels)`))
 	}
 
-	assertNoCSPOrErrors(t, p, "after model select switch")
-	assertLoopbackOnly(t, p, "after model select switch")
+	// Reopening after the switch still lists both models with the new model active.
+	openModelPickerViaSummary(t, p)
+	assertPickerListsModels(t, p, "mock-chat-2")
+	if err := p.click("dialog.gchat-modal[open] .gchat-picker-cancel"); err != nil {
+		t.Fatalf("cancel picker: %v", err)
+	}
+	if err := p.waitFor("picker closed after cancel", 5*time.Second,
+		`!document.querySelector('dialog.gchat-modal[open]')`); err != nil {
+		t.Fatalf("%v\ndiag=%s", err, p.diag())
+	}
+	if n := sentModelSelectCount(p); n != 1 {
+		t.Fatalf("cancel sent an extra model.select: count=%d", n)
+	}
+	captureShot(t, p, "model-summary-after-switch")
+
+	assertNoCSPOrErrors(t, p, "after model summary picker switch")
+	assertLoopbackOnly(t, p, "after model summary picker switch")
 }
 
-// assertModelSelectShape proves the Model select renders exactly the two
-// configured models in config order, with the configured label and the first
-// model selected, decoded from the live DOM.
-func assertModelSelectShape(t *testing.T, p *page) {
+func waitSummaryModel(t *testing.T, p *page, modelID string) {
+	t.Helper()
+	p.bringToFront()
+	expr := `(function(){
+    var btn = document.getElementById('gchat-model-summary');
+    var line = document.getElementById('gchat-model-line');
+    return !!(btn && line && line.textContent.indexOf(` + jsonString(modelID) + `) !== -1);
+  })()`
+	if err := p.waitFor("model summary shows "+modelID, 15*time.Second, expr); err != nil {
+		t.Fatalf("%v\ndiag=%s", err, p.diag())
+	}
+}
+
+func openModelPickerViaSummary(t *testing.T, p *page) {
+	t.Helper()
+	if err := p.click("#gchat-model-summary"); err != nil {
+		t.Fatalf("click model summary button: %v", err)
+	}
+	if err := p.waitFor("model picker open with rows", 10*time.Second,
+		`!!document.querySelector('dialog.gchat-modal[open] #gchat-picker-list .gchat-picker-item')`); err != nil {
+		t.Fatalf("%v\ndiag=%s", err, p.diag())
+	}
+}
+
+// assertPickerListsModels checks the decoded picker rows: exactly the two
+// configured models in config order with labels/providers, and only activeID
+// carrying the active check.
+func assertPickerListsModels(t *testing.T, p *page, activeID string) {
 	t.Helper()
 	shape := p.evalStringOrEmpty(`(function(){
-  var s = document.getElementById('gchat-model-select');
-  var opts = s.querySelectorAll('option');
-  var out = [];
-  for (var i = 0; i < opts.length; i++) out.push({ value: opts[i].value, label: opts[i].textContent });
-  return JSON.stringify({ value: s.value, options: out });
-})()`)
-	var got struct {
-		Value   string `json:"value"`
-		Options []struct {
-			Value string `json:"value"`
-			Label string `json:"label"`
-		} `json:"options"`
+    var rows = document.querySelectorAll('dialog.gchat-modal[open] #gchat-picker-list .gchat-picker-item');
+    var out = [];
+    for (var i = 0; i < rows.length; i++) {
+      var name = rows[i].querySelector('.gchat-picker-item-name');
+      out.push({
+        model: rows[i].getAttribute('data-model'),
+        provider: rows[i].getAttribute('data-provider'),
+        label: name ? name.textContent : '',
+        active: rows[i].classList.contains('is-active') && rows[i].getAttribute('aria-selected') === 'true'
+      });
+    }
+    return JSON.stringify(out);
+  })()`)
+	var rows []struct {
+		Model    string `json:"model"`
+		Provider string `json:"provider"`
+		Label    string `json:"label"`
+		Active   bool   `json:"active"`
 	}
-	if err := json.Unmarshal([]byte(shape), &got); err != nil {
-		t.Fatalf("decode model select shape: %v (%s)", err, shape)
+	if err := json.Unmarshal([]byte(shape), &rows); err != nil {
+		t.Fatalf("decode picker rows: %v (%s)", err, shape)
 	}
-	if len(got.Options) != 2 {
-		t.Fatalf("model select options = %+v, want 2 configured models", got.Options)
+	if len(rows) != 2 {
+		t.Fatalf("picker rows = %+v, want 2 configured models", rows)
 	}
-	if got.Options[0].Value != "mock-chat" || got.Options[1].Value != "mock-chat-2" {
-		t.Fatalf("model select values = %+v, want mock-chat then mock-chat-2", got.Options)
+	if rows[0].Model != "mock-chat" || rows[1].Model != "mock-chat-2" {
+		t.Fatalf("picker model order = %q, %q, want mock-chat then mock-chat-2", rows[0].Model, rows[1].Model)
 	}
-	if got.Options[1].Label != "Mock Chat Two" {
-		t.Fatalf("model select second label = %q, want %q", got.Options[1].Label, "Mock Chat Two")
+	if rows[1].Label != "Mock Chat Two" || rows[0].Provider != "mock" || rows[1].Provider != "mock" {
+		t.Fatalf("picker labels/providers wrong: %+v", rows)
 	}
-	if got.Value != "mock-chat" {
-		t.Fatalf("model select initial value = %q, want %q", got.Value, "mock-chat")
+	activeCount := 0
+	for _, r := range rows {
+		if r.Active {
+			activeCount++
+			if r.Model != activeID {
+				t.Fatalf("active picker row = %q, want %q (%+v)", r.Model, activeID, rows)
+			}
+		}
 	}
+	if activeCount != 1 {
+		t.Fatalf("picker must mark exactly one active row, got %d (%+v)", activeCount, rows)
+	}
+}
+
+func stagePickerModel(t *testing.T, p *page, modelID string) {
+	t.Helper()
+	if err := p.click(`#gchat-picker-list .gchat-picker-item[data-model="` + modelID + `"]`); err != nil {
+		t.Fatalf("click picker row %s: %v", modelID, err)
+	}
+	expr := `(function(){
+    var r = document.querySelector('#gchat-picker-list .gchat-picker-item[data-model="` + modelID + `"]');
+    return !!(r && r.classList.contains('is-active'));
+  })()`
+	if err := p.waitFor("picker row staged "+modelID, 5*time.Second, expr); err != nil {
+		t.Fatalf("%v\ndiag=%s", err, p.diag())
+	}
+}
+
+func confirmPickerSelection(t *testing.T, p *page) {
+	t.Helper()
+	if err := p.click("dialog.gchat-modal[open] .gchat-picker-confirm"); err != nil {
+		t.Fatalf("click picker confirm: %v", err)
+	}
+	if err := p.waitFor("picker closed after confirm", 10*time.Second,
+		`!document.querySelector('dialog.gchat-modal[open]')`); err != nil {
+		t.Fatalf("%v\ndiag=%s", err, p.diag())
+	}
+}
+
+func sentModelSelectCount(p *page) int {
+	n, err := strconv.Atoi(p.evalStringOrEmpty(`(function(){
+    var all = (window.__w5 && window.__w5.sent) || [], n = 0;
+    for (var i = 0; i < all.length; i++) if (all[i] && all[i].kind === 'model.select') n++;
+    return String(n);
+  })()`))
+	if err != nil {
+		return -1
+	}
+	return n
 }

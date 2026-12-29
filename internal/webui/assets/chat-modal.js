@@ -1806,7 +1806,7 @@
     var rec = {
       id: recSeq++, kind: "local_model_details", isBroker: false,
       isViewModal: false, isLocal: true, modalId: "",
-      opener: doc().activeElement || doc().getElementById("gchat-model-select"),
+      opener: doc().activeElement || doc().getElementById("gchat-model-summary"),
       closedHandled: false, userDismissed: false, suppressFocusRestore: false
     };
     createDialogShell(rec, model.label || model.model || "Model details", true);

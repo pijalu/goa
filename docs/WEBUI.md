@@ -558,17 +558,24 @@ and running servers do not switch mid-stream.
   browser tab for another surface. Only external targets (Markdown links,
   citations) keep their hardened `target="_blank"` +
   `rel="noopener noreferrer"`.
-* **Model select.** The top-bar `#gchat-model-select` (accessible
-  name `Model`) lists **every** model the server is configured with — every
+* **Model summary and model picker.** The status-bar model summary button
+  (`#gchat-model-summary`, accessible name `Model, effort and usage — open
+  model picker`) opens the model picker dialog (`M.openModelPicker`). The
+  picker lists **every** model the server is configured with — every
   non-ephemeral `server.models[]` entry, labelled from its `name` (falling back
-  to the model id) with the owning `provider` carried on the option — not just
-  the active session model. The catalogue rides on every `model.changed` op as
-  `available_models` (`modelChangedOpData`) as well as on the `snapshot` and the
-  rotation seed, so the list rebuilds from any of them; it degrades to the
+  to the model id) with its `provider` on `#gchat-picker-list .gchat-picker-item`
+  (`data-model`, `data-provider`) — not just the active session model, with a
+  search filter (`#gchat-picker-search`) and an effort slider. The catalogue
+  rides on every `model.changed` op as `available_models` (`modelChangedOpData`)
+  as well as on the `snapshot` and the rotation seed, so the list rebuilds from
+  any of them (and live updates while the picker is open); it degrades to the
   single active model only when the server sent no catalogue (`availableModels`
-  empty) or the catalogue omits it. Picking an option sends
-  `model.select {model, provider}` with the provider resolved from the option;
-  read-only viewers see the select `disabled` with the read-only reason.
+  empty) or the catalogue omits it. Clicking a row **stages** it (`is-active`)
+  without sending an action; **✓ confirm** (`.gchat-picker-confirm`) sends
+  `model.select {model, provider}` (and `thinking.set` when the staged effort
+  changed) and closes the dialog, while **✕ cancel** (`.gchat-picker-cancel`)
+  discards the staged pick. Read-only viewers can open the picker but cannot
+  stage rows.
 * **Icon-first header controls.** The title bar controls are inline **SVG
   icons**, never bare text labels: the sidebar toggle
   (`#gchat-sidebar-toggle`, accessible name + tooltip `Toggle sidebar`), the
