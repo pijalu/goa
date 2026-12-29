@@ -75,9 +75,8 @@ func TestDefaultConfig_ContextCompressionMaxTokensAuto(t *testing.T) {
 }
 
 // TestDefaultConfig_MCPToolEnabled verifies the mcp tool (agent-mcp MCP
-// bridge, B46) is opt-OUT: enabled by the embedded default config so a fresh
-// install can discover it via tool search; users disable it explicitly via
-// tools.enabled.mcp: false.
+// bridge, B46) is opt-OUT: enabled by the embedded default config as a direct
+// non-deferred tool; users disable it explicitly via tools.enabled.mcp: false.
 func TestDefaultConfig_MCPToolEnabled(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
@@ -129,14 +128,28 @@ func TestDefaultConfig_MinimalToolSet(t *testing.T) {
 			t.Errorf("tools.enabled.%s = false, want true (minimal-set default)", name)
 		}
 	}
+	if cfg.Tools.Enabled.ClarifyDisabled {
+		t.Errorf("tools.enabled.clarify_disabled = true, want false (ask_user_question default on)")
+	}
+	if !cfg.Tools.ImageGeneration.ImageGenEnabled() {
+		t.Errorf("tools.image_generation.enabled = false, want true")
+	}
 	off := map[string]bool{
-		"python":    cfg.Tools.Enabled.PythonEnabled,
-		"terminals": cfg.Tools.Enabled.Terminals,
-		"run_code":  cfg.Tools.Enabled.RunCode,
-		"verify":    cfg.Tools.Enabled.Verify,
-		"todo":      cfg.Tools.Enabled.Todo,
-		"schedule":  cfg.Tools.Enabled.Schedule,
-		"session":   cfg.Tools.Enabled.Session,
+		"python":         cfg.Tools.Enabled.PythonEnabled,
+		"terminals":      cfg.Tools.Enabled.Terminals,
+		"run_code":       cfg.Tools.Enabled.RunCode,
+		"verify":         cfg.Tools.Enabled.Verify,
+		"todo_list":      cfg.Tools.Enabled.Todo,
+		"schedule":       cfg.Tools.Enabled.Schedule,
+		"session":        cfg.Tools.Enabled.Session,
+		"bg_exec":        cfg.Tools.Enabled.BGExec,
+		"memento":        cfg.Tools.Enabled.Memento,
+		"request_review": cfg.Tools.Enabled.RequestReview,
+		"ssh_bash":       cfg.Tools.Enabled.SSHBash,
+		"agent":          cfg.Tools.Enabled.Agent,
+		"agent_swarm":    cfg.Tools.Enabled.AgentSwarm,
+		"goa":            cfg.Tools.Enabled.Goa,
+		"delegate_to":    cfg.Tools.Enabled.DelegateTo,
 	}
 	for name, got := range off {
 		if got {

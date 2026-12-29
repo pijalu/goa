@@ -443,11 +443,12 @@ tools:
     # tools.enabled.todo_list: true or /tools.
     todo_list: false
     # mcp (drive MCP servers via the agent-mcp daemon): ON by default (B46
-    # minimal-set + search availability). The tool is deferred — the model
-    # discovers it via tool search — talks to the shared agent-mcp daemon
-    # (auto-starting it on first use) for MCP discovery, tool calls,
-    # resources, prompts, and connecting new servers (config_add). Disable
-    # with tools.enabled.mcp: false.
+    # minimal-set + search availability). Direct non-deferred tool — its
+    # schema ships directly in the request's tool array (also callable via
+    # the `tool` proxy). Talks to the shared agent-mcp daemon (auto-starting
+    # it on first use) for MCP discovery, tool calls, resources, prompts,
+    # and connecting new servers (config_add). Disable with
+    # tools.enabled.mcp: false.
     mcp: true
     # Goal tool: ON by default so the model can create goals with no config
     # edit. Setting it false blocks ONLY autonomous `create`; every other goal
@@ -459,6 +460,13 @@ tools:
     schedule: false
     # session_search/session_event_read (read-only recall of prior sessions):
     session: false
+    # clarify_disabled is the INVERTED switch for ask_user_question:
+    # false (default) keeps ask_user_question enabled; true removes it.
+    clarify_disabled: false
+  # smartsearch: BM25 code search. OFF by default; enable with
+  # tools.smartsearch.enabled: true (takes effect after restart).
+  smartsearch:
+    enabled: false
   search:
     threads: 4
     max_results: 30

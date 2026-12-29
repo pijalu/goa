@@ -488,28 +488,32 @@ func TestDeepMerge_SkillsExecutionMode(t *testing.T) {
 	}
 }
 
+// TestToolEnabledConfigDefaults verifies zero-value ToolEnabledConfig field
+// values (a bare &Config{} without embedded YAML defaults loaded). Embedded
+// default.yaml separately ships goal, webfetch, lsp and mcp true (see
+// TestAgentToolsDefaultEnabled).
 func TestToolEnabledConfigDefaults(t *testing.T) {
 	cfg := &Config{}
 	if cfg.Tools.Enabled.BGExec {
-		t.Error("BGExec should be disabled by default")
+		t.Error("BGExec should be false on a zero-value Config")
 	}
 	if cfg.Tools.Enabled.Terminals {
-		t.Error("Terminals should be disabled by default")
+		t.Error("Terminals should be false on a zero-value Config")
 	}
 	if cfg.Tools.Enabled.SSHBash {
-		t.Error("SSHBash should be disabled by default")
+		t.Error("SSHBash should be false on a zero-value Config")
 	}
 	if cfg.Tools.Enabled.Memento {
-		t.Error("Memento should be disabled by default")
+		t.Error("Memento should be false on a zero-value Config")
 	}
 	if cfg.Tools.Enabled.DelegateTo {
-		t.Error("DelegateTo should be disabled in a zero Config (embedded default.yaml enables it)")
+		t.Error("DelegateTo should be false on a zero-value Config (embedded default.yaml also ships delegate_to: false)")
 	}
 	if cfg.Tools.Enabled.RequestReview {
-		t.Error("RequestReview should be disabled in a zero Config (embedded default.yaml enables it)")
+		t.Error("RequestReview should be false on a zero-value Config (embedded default.yaml also ships request_review: false)")
 	}
 	if cfg.Tools.Enabled.Goal {
-		t.Error("Goal should be disabled by default")
+		t.Error("Goal should be false on a zero-value Config (embedded default.yaml separately ships goal: true)")
 	}
 }
 
@@ -556,10 +560,10 @@ tools:
 	}
 }
 
-// TestAgentToolsDefaultEnabled verifies the embedded default config keeps
-// only the lean core tool set on by default (terminals, python, webfetch) and
-// ships the heavier agent-driven/sub-agent tools off — the tuned default
-// adopted from the maintainer config. Users opt in per tool via /tools.
+// TestAgentToolsDefaultEnabled verifies the embedded default config ships
+// webfetch, mcp, goal and lsp ON (plus ask_user_question ON via inverted
+// clarify_disabled: false, and generate_image ON via
+// tools.image_generation.enabled: true) and every other tools.enabled flag OFF.
 func TestAgentToolsDefaultEnabled(t *testing.T) {
 	yamlText, err := DefaultConfigYAML()
 	if err != nil {
@@ -574,10 +578,21 @@ func TestAgentToolsDefaultEnabled(t *testing.T) {
 			t.Errorf("embedded default should enable %s (default tool set)", name)
 		}
 	}
-	for _, name := range []string{"terminals", "python", "run_code", "agent", "agent_swarm", "goa", "todo_list", "verify", "delegate_to", "request_review", "bg_exec", "schedule", "session"} {
+	for _, name := range []string{
+		"terminals", "python", "run_code", "agent", "agent_swarm", "goa",
+		"todo_list", "verify", "delegate_to", "request_review", "bg_exec",
+		"schedule", "session", "memento", "ssh_bash",
+		"clarify_disabled", // inverted: false keeps ask_user_question enabled
+	} {
 		if cfg.Tools.Enabled.GetEnabled(name) {
-			t.Errorf("embedded default should disable %s (opt-in per B46 minimal set)", name)
+			t.Errorf("embedded default should set %s to false (opt-in or inverted opt-out)", name)
 		}
+	}
+	if !cfg.Tools.ImageGeneration.ImageGenEnabled() {
+		t.Error("embedded default should enable generate_image (tools.image_generation.enabled)")
+	}
+	if cfg.Tools.SmartSearch.Enabled {
+		t.Error("embedded default should disable smartsearch (tools.smartsearch.enabled: false)")
 	}
 }
 
@@ -640,8 +655,10 @@ func TestToolEnabledConfigSetEnabled(t *testing.T) {
 	}
 }
 
-// TestClarifyDefaultEnabled verifies the clarify tool is enabled by default
-// (ClarifyDisabled == false), unlike every other flag which is opt-IN.
+// TestClarifyDefaultEnabled verifies ask_user_question is enabled on a zero
+// Config via the inverted flag (ClarifyDisabled == false). Other default-on
+// tools are goal, lsp, mcp, webfetch (default.yaml) and generate_image
+// (nil Enabled pointer defaults to true).
 func TestClarifyDefaultEnabled(t *testing.T) {
 	cfg := &Config{}
 	if cfg.Tools.Enabled.ClarifyDisabled {

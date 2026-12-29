@@ -62,26 +62,26 @@ func TestFreshInstall_FlagsPinsDefaultOnAndOff(t *testing.T) {
 	}
 }
 
-// TestFreshInstall_RegistryHasMCPOnlyDefaults pins layer 2: the boot
-// registration path over the fresh config registers mcp, webfetch and lsp,
-// and none of the tools that ship off by default.
-func TestFreshInstall_RegistryHasMCPOnlyDefaults(t *testing.T) {
+// TestFreshInstall_RegistryMatchesDefaultToolSet pins layer 2: the non-headless
+// boot registration path over the fresh config registers the default-on tools
+// gated by config alone (mcp, webfetch, lsp, ask_user_question) and none of
+// the tools that ship off by default. goal is registered unconditionally and
+// generate_image by provider capability in subsystem assembly; their switches
+// are pinned in TestFreshInstall_FlagsPinsDefaultOnAndOff.
+func TestFreshInstall_RegistryMatchesDefaultToolSet(t *testing.T) {
 	cfg := freshInstallConfig(t)
 	reg := freshInstallRegistry(t, cfg)
 
-	if _, ok := reg.Get("mcp"); !ok {
-		t.Error("fresh install did not register the mcp tool")
-	}
-	if _, ok := reg.Get("webfetch"); !ok {
-		t.Error("fresh install did not register webfetch (default-ON)")
-	}
-	if _, ok := reg.Get("lsp"); !ok {
-		t.Error("fresh install did not register lsp (default-ON)")
+	for _, present := range []string{"mcp", "webfetch", "lsp", "ask_user_question"} {
+		if _, ok := reg.Get(present); !ok {
+			t.Errorf("fresh install did not register %q (default-ON)", present)
+		}
 	}
 	for _, absent := range []string{
 		"smartsearch", "python", "run_code", "terminals", "verify",
 		"bg_exec", "ssh_bash", "memento", "todo_list", "session_search",
-		"session_event_read", "schedule_create", "agent",
+		"session_event_read", "schedule_create", "schedule_delete",
+		"schedule_list", "agent", "agent_swarm", "goa",
 	} {
 		if _, ok := reg.Get(absent); ok {
 			t.Errorf("fresh install registered %q — it ships off by default", absent)

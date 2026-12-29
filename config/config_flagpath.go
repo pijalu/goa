@@ -50,9 +50,19 @@ func BoolFlag(cfg *Config, path string) (value bool, ok bool) {
 // SetBoolFlag writes the boolean at the dotted YAML path, allocating a nil
 // *bool on the way. It reports whether the path names a boolean leaf, so a
 // caller can reject an unknown key instead of silently doing nothing.
+// Paths under tools.enabled.* also mark the key as explicitly set on
+// ToolEnabledConfig so subsequent DeepMerge layers preserve the write.
 func SetBoolFlag(cfg *Config, path string, value bool) bool {
 	if cfg == nil {
 		return false
+	}
+	if strings.HasPrefix(path, "tools.enabled.") {
+		name := strings.TrimPrefix(path, "tools.enabled.")
+		if cfg.Tools.Enabled.fieldPtr(name) == nil {
+			return false
+		}
+		cfg.Tools.Enabled.SetEnabled(name, value)
+		return true
 	}
 	leaf, ok := followYAMLPathAlloc(reflect.ValueOf(cfg).Elem(), strings.Split(path, "."))
 	if !ok {

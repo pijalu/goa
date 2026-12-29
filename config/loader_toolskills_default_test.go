@@ -22,9 +22,8 @@ func TestCascadeToolsEnabled_HomeIsDefaultOverEmbedded(t *testing.T) {
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 tools:
   enabled:
-    verify: false
+    goal: false
     memento: true
-    goal: true
 `)
 
 	loader := NewCascadeLoader(projectDir, "", nil)
@@ -33,21 +32,21 @@ tools:
 		t.Fatalf("Load failed: %v", err)
 	}
 
-	// Home pins override the embedded defaults (embedded: verify=true,
-	// memento=false, goal unset/false).
-	if cfg.Tools.Enabled.Verify {
-		t.Error("Verify = true, want false (home config overrides embedded default)")
+	// Home pins override the embedded defaults (embedded: goal=true,
+	// memento=false).
+	if cfg.Tools.Enabled.Goal {
+		t.Error("Goal = true, want false (home goal:false overrides embedded goal:true)")
 	}
 	if !cfg.Tools.Enabled.Memento {
-		t.Error("Memento = false, want true (home config overrides embedded default)")
-	}
-	if !cfg.Tools.Enabled.Goal {
-		t.Error("Goal = false, want true (home config sets a key absent from embedded defaults)")
+		t.Error("Memento = false, want true (home memento:true overrides embedded memento:false)")
 	}
 	// Keys not pinned by the home layer keep their embedded defaults
-	// (embedded: webfetch=true, terminals=false per the B46 minimal set).
+	// (embedded: webfetch=true, lsp=true, terminals=false).
 	if !cfg.Tools.Enabled.WebFetch {
 		t.Error("WebFetch = false, want true (embedded default inherited when home is silent)")
+	}
+	if !cfg.Tools.Enabled.LSP {
+		t.Error("LSP = false, want true (embedded lsp:true inherited when home is silent)")
 	}
 	if cfg.Tools.Enabled.Terminals {
 		t.Error("Terminals = true, want false (embedded default inherited when home is silent)")

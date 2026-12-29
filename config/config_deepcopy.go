@@ -9,6 +9,16 @@ import "reflect"
 func (c *Config) DeepCopy() *Config {
 	out := *c
 	deepCopyRefFields(reflect.ValueOf(&out).Elem(), reflect.ValueOf(c).Elem())
+	// ToolEnabledConfig.set is unexported, so deepCopyStructFields leaves the
+	// shallow-copied map header in place. Copy it explicitly so mutating a
+	// copy's explicit-set tracking never mutates (or races on) the original.
+	if c.Tools.Enabled.set != nil {
+		setCopy := make(map[string]bool, len(c.Tools.Enabled.set))
+		for k, v := range c.Tools.Enabled.set {
+			setCopy[k] = v
+		}
+		out.Tools.Enabled.set = setCopy
+	}
 	return &out
 }
 
