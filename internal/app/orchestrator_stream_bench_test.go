@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -140,16 +139,6 @@ func newStreamBenchFixture(tb testing.TB, w, h, prefillLines int, capture bool) 
 // on the TUI command loop via a.apply, matching the forwarder drain path.
 func (f *streamBenchFixture) applyViewEvent(ne orchpanel.AgentViewEvent) {
 	f.app.apply(func() { f.app.handleOrchViewEvent(ne) })
-}
-
-func getProcessCPUSeconds() (float64, error) {
-	var ru syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
-		return 0, err
-	}
-	u := time.Duration(ru.Utime.Sec)*time.Second + time.Duration(ru.Utime.Usec)*time.Microsecond
-	s := time.Duration(ru.Stime.Sec)*time.Second + time.Duration(ru.Stime.Usec)*time.Microsecond
-	return (u + s).Seconds(), nil
 }
 
 // BenchmarkOrchestratorInterleavedStream measures process CPU and terminal
