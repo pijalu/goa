@@ -16,8 +16,8 @@ import (
 // a summarize replaces the COMPLETE history with a FRESH context built from the
 // summary. The session/UI transcript keeps the whole conversation (it is
 // event-driven); the model context and every size check see only the fresh
-// context — the checkpoint pair [user(preamble + <compacted-summary>),
-// assistant(summary)] — and the summary is complete, never a truncation note.
+// context — a single framed checkpoint user message user(preamble +
+// <compacted-summary> summary) — and the summary is complete, never a truncation note.
 //
 // What the export did instead: an automatic compaction landed the pair PLUS the
 // current turn's continuation tail, and the tail was "from the last user message
@@ -97,18 +97,18 @@ func landedHistory(a *Agent) []Message {
 	return append([]Message(nil), a.history...)
 }
 
-// assertCheckpointPair checks the two messages every compaction lands: the
-// framed checkpoint request and the model's summary.
-func assertCheckpointPair(t *testing.T, landed []Message, want string) {
+// assertCheckpointLanded checks the single framed checkpoint user message every
+// summarize lands (no assistant summary stub, summary text carried once).
+func assertCheckpointLanded(t *testing.T, landed []Message, want string) {
 	t.Helper()
-	if len(landed) != 2 {
-		t.Fatalf("landed history = %d messages, want the checkpoint pair alone (the fresh context)", len(landed))
+	if len(landed) != 1 {
+		t.Fatalf("landed history = %d messages, want the single checkpoint message alone (the fresh context)", len(landed))
 	}
 	if landed[0].Role != User || !strings.HasPrefix(landed[0].Content, compactSummaryPreamble) {
-		t.Fatalf("landed[0] must be the framed checkpoint request, got role=%v", landed[0].Role)
+		t.Fatalf("landed[0] must be the framed checkpoint user message, got role=%v", landed[0].Role)
 	}
-	if landed[1].Role != Assistant || !strings.Contains(landed[1].Content, want) {
-		t.Fatalf("landed[1] must be the summary, got role=%v content=%q", landed[1].Role, landed[1].Content)
+	if !strings.Contains(landed[0].Content, want) || strings.Count(landed[0].Content, want) != 1 {
+		t.Fatalf("landed[0] must carry summary %q once, got %q", want, landed[0].Content)
 	}
 }
 
@@ -142,7 +142,7 @@ func TestLandCheckpoint_ReplacesHistoryWithFreshContext(t *testing.T) {
 			}
 
 			landed := landedHistory(agent)
-			assertCheckpointPair(t, landed, "CHECKPOINT body")
+			assertCheckpointLanded(t, landed, "CHECKPOINT body")
 			for _, m := range landed {
 				if strings.Contains(m.Content, "write the fix plan") || strings.Contains(m.Content, "plan body") {
 					t.Errorf("shadowed conversation leaked into the fresh model context: %q", m.Content)
@@ -179,9 +179,9 @@ func TestCompact_AutomaticToolHeavyTurnLandsUnderCeiling(t *testing.T) {
 	}
 
 	landed := landedHistory(agent)
-	assertCheckpointPair(t, landed, "CHECKPOINT body with the pending job")
-	if strings.Contains(landed[1].Content, "summary truncated") {
-		t.Errorf("the summary was truncated instead of landed whole: %q", landed[1].Content)
+	assertCheckpointLanded(t, landed, "CHECKPOINT body with the pending job")
+	if strings.Contains(landed[0].Content, "summary truncated") {
+		t.Errorf("the summary was truncated instead of landed whole: %q", landed[0].Content)
 	}
 	total := estimateTokensFromHistory(landed) + agent.fixedCostTokens()
 	if total > ceiling {
@@ -225,7 +225,7 @@ func TestCompact_RepeatedSummarizeStaysSmall(t *testing.T) {
 		t.Fatalf("second compaction: %v", err)
 	}
 	landed := landedHistory(agent)
-	assertCheckpointPair(t, landed, "SECOND checkpoint")
+	assertCheckpointLanded(t, landed, "SECOND checkpoint")
 	if total := estimateTokensFromHistory(landed) + agent.fixedCostTokens(); total > hardCeilingTokens(agent) {
 		t.Errorf("second landing = %d tokens, over the ceiling %d", total, hardCeilingTokens(agent))
 	}
@@ -250,11 +250,10 @@ func TestEventsToHistory_SummarizeReplayUsesPersistedTail(t *testing.T) {
 	got := EventsToHistory(events)
 	want := []Message{
 		{Type: Content, Role: User, Content: frameCompactedSummary("the summary")},
-		{Type: Content, Role: Assistant, Content: "the summary"},
 	}
 	want = append(want, tail...)
 	if len(got) != len(want) {
-		t.Fatalf("replayed %d messages, want %d (pair + persisted tail)", len(got), len(want))
+		t.Fatalf("replayed %d messages, want %d (checkpoint message + persisted tail)", len(got), len(want))
 	}
 	for i := range want {
 		if got[i].Role != want[i].Role || got[i].Content != want[i].Content {

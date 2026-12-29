@@ -198,14 +198,14 @@ func TestOverflowRecovery_SummarizeSkipsInMemory(t *testing.T) {
 	if !hasStrategy(obs, "summarize") {
 		t.Error("summarize on-error must run the LLM Compact stage")
 	}
-	if n := len(a.history); n != 2 {
-		t.Fatalf("after Compact the history must be the checkpoint pair, got %d messages (before=%d)", n, before)
+	if n := len(a.history); n != 1 {
+		t.Fatalf("after Compact the history must be the single checkpoint message, got %d messages (before=%d)", n, before)
 	}
-	if a.history[0].Role != User || a.history[1].Role != Assistant {
-		t.Fatalf("history must open with the checkpoint pair, got %v/%v", a.history[0].Role, a.history[1].Role)
+	if a.history[0].Role != User {
+		t.Fatalf("checkpoint history message must be user, got %v", a.history[0].Role)
 	}
-	if !strings.Contains(a.history[1].Content, "Summary:") {
-		t.Errorf("landed summary = %q, want the model's summary text", a.history[1].Content)
+	if !strings.Contains(a.history[0].Content, "Summary:") {
+		t.Errorf("landed checkpoint = %q, want the model's summary text", a.history[0].Content)
 	}
 	if len(a.history) >= len(pre) {
 		t.Errorf("the shadowed history must leave the model context: landed=%d history=%d", len(a.history), len(pre))

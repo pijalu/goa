@@ -21,7 +21,7 @@ import "strings"
 // Completed compaction transactions (bugs.md B44) are honored: a
 // compaction_summary event carrying a known strategy plus its replay payload
 // replaces the shadowed pre-compaction transcript with the checkpoint the
-// live compaction landed (summarize: checkpoint pair; fresh_window: the
+// live compaction landed (summarize: single user checkpoint message; fresh_window: the
 // preserved tail; remote_compact: the persisted replacement), so a restored
 // session matches the live post-compaction history instead of silently
 // growing back to the full pre-compaction size. Legacy triples without the
@@ -76,7 +76,7 @@ func (b *historyBuilder) handleCompactionSummary(ev OutputEvent) {
 	b.flush()
 	switch tx.Strategy {
 	case string(CompressionSummarize):
-		// The checkpoint pair the live landing wrote, plus the pending work it
+		// The checkpoint message the live landing wrote, plus any pending work it
 		// kept beside it (persisted as tx.Tail; nil today, since the landing is
 		// the pair alone). Reading the landing's own payload is what keeps a
 		// restored session on the context the live agent continued from — the
@@ -90,7 +90,6 @@ func (b *historyBuilder) handleCompactionSummary(ev OutputEvent) {
 		}
 		b.messages = []Message{
 			{Type: Content, Role: User, Content: frameCompactedSummary(tx.Summary)},
-			{Type: Content, Role: Assistant, Content: tx.Summary},
 		}
 		b.messages = append(b.messages, tx.Tail...)
 	case string(CompressionFreshWindow):

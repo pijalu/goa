@@ -250,9 +250,9 @@ func TestCompactRemote_FailureFallsBack(t *testing.T) {
 	if p.streamCallCount() != 1 {
 		t.Errorf("local summarize fallback must run once, got %d", p.streamCallCount())
 	}
-	// The local fallback landed its [framed-summary, summary] pair.
-	if len(agent.history) != 2 || !strings.Contains(agent.history[0].Content, compactSummaryOpenTag) {
-		t.Errorf("local fallback history = %#v, want the framed checkpoint pair", agent.history)
+	// The local fallback landed its single framed summary checkpoint message.
+	if len(agent.history) != 1 || !strings.Contains(agent.history[0].Content, compactSummaryOpenTag) {
+		t.Errorf("local fallback history = %#v, want the single framed checkpoint message", agent.history)
 	}
 	// One clean transaction (remote failure absorbed, local summarize succeeded).
 	txs := compactionTxEvents(obs)

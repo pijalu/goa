@@ -54,7 +54,7 @@ var compactSummaryInstruction = strings.TrimSpace(
 // assistant turn so the next user input alternates correctly.
 //
 // The resume order points at the checkpoint's own ## Next Step / ## Restart
-// Directive: the pair is the ENTIRE post-compaction context (landCheckpoint),
+// Directive: the checkpoint message is the ENTIRE post-compaction context (landCheckpoint),
 // so there are no "messages that follow" — the model must act on what the
 // checkpoint's last sections tell it to do (the compaction instruction already
 // requires both to be concrete while work is in flight).
@@ -255,7 +255,7 @@ func (a *Agent) summarizeForCompaction(ctx context.Context) (string, *provider.U
 }
 
 // landCheckpoint replaces history with the fresh post-compaction context: the
-// checkpoint pair alone. It returns the end of the shadowed range, the summary
+// single user checkpoint message. It returns the end of the shadowed range, the summary
 // as actually landed, and the pending work landed beside the pair (nil — the
 // landing keeps nothing, and the path is kept so a future landing that keeps
 // anything persists it on the compaction_summary event for replay).
@@ -292,15 +292,18 @@ func (a *Agent) landCheckpoint(summary string) (shadowedEnd int, landedSummary s
 	shadowedEnd = len(a.history)
 	landedSummary, _ = a.fitSummaryToWindow(summary)
 
-	// Replace history with a valid, cache-stable role sequence. The system
-	// prompt is NOT stored here: buildProviderContext sends it via
-	// Context.SystemPrompt, so storing it would duplicate it on the next turn.
-	// Previously Compact stored [system, assistant] (assistant-first after the
-	// index-0 system skip, rejected by strict providers) and obliterated the
-	// provider's prompt cache by wholesale prefix replacement.
+	// Replace history with a single framed checkpoint user message (dsh
+	// compaction-basic checkpointMessage: createUserMessage(frameSummary)).
+	// The system prompt is NOT stored here: buildProviderContext sends it via
+	// Context.SystemPrompt. The former [user(frame), assistant(summary)] pair
+	// duplicated the entire summary in every request and put an assistant turn
+	// with no reasoning into context — rendered by DeepSeek-V4.1's template as
+	// `<think></think><summary>`, an empty-think exemplar that taught the model
+	// to close <think> immediately (export goa-export-20261229-231445).
+	// A single user message is also accepted by every strict provider (never
+	// assistant-first after the index-0 system prompt skip).
 	a.history = []Message{
 		{Type: Content, Role: User, Content: frameCompactedSummary(landedSummary)},
-		{Type: Content, Role: Assistant, Content: landedSummary},
 	}
 	a.cacheGeneration++
 	// History was replaced wholesale: the recorded provider prompt is stale.

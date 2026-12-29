@@ -364,8 +364,8 @@ func TestMaybeCompress_SoftTierHonorsSummarize(t *testing.T) {
 	if err := a.maybeCompress(context.Background()); err != nil {
 		t.Fatalf("maybeCompress at soft tier with summarize: %v", err)
 	}
-	if n := len(a.history); n != 2 {
-		t.Errorf("soft tier with summarize must compact to the [summary-request, summary] pair, got %d messages", n)
+	if n := len(a.history); n != 1 {
+		t.Errorf("soft tier with summarize must compact to the single checkpoint user message, got %d messages", n)
 	}
 }
 

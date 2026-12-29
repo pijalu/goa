@@ -307,9 +307,9 @@ func TestCompact_LocalLadderUnchangedWithoutFreshWindow(t *testing.T) {
 	if p.callCount() != 1 {
 		t.Errorf("local summarize must run once when fresh_window is not configured, calls = %d", p.callCount())
 	}
-	// The summarize checkpoint pair landed.
-	if len(agent.history) != 2 || !strings.Contains(agent.history[0].Content, compactSummaryOpenTag) {
-		t.Errorf("history = %#v, want the local summarize checkpoint pair", agent.history)
+	// The single user summarize checkpoint landed.
+	if len(agent.history) != 1 || !strings.Contains(agent.history[0].Content, compactSummaryOpenTag) {
+		t.Errorf("history = %#v, want the single user summarize checkpoint", agent.history)
 	}
 	evs := compactEvents(obs)
 	if len(evs) != 1 || evs[0].Compaction.Strategy != string(CompressionSummarize) {

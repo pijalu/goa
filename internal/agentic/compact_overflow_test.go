@@ -96,12 +96,12 @@ func TestCompact_SummarizesOriginalHistory(t *testing.T) {
 		t.Fatalf("summarize should run on original history + instruction (%d msgs), got %d", origLen+1, received)
 	}
 
-	// And the result is the valid [user, assistant] compact pair.
+	// And the result is the single valid checkpoint user message.
 	agent.mu.Lock()
 	h := append([]Message(nil), agent.history...)
 	agent.mu.Unlock()
-	if len(h) != 2 || h[0].Role != User || h[1].Role != Assistant {
-		t.Fatalf("expected [user, assistant] compact pair, got %+v", h)
+	if len(h) != 1 || h[0].Role != User || !strings.Contains(h[0].Content, compactSummaryOpenTag) {
+		t.Fatalf("expected single user checkpoint message, got %+v", h)
 	}
 }
 
@@ -144,9 +144,9 @@ func TestCompact_SummarizeOverflowShrinksInputUntilFits(t *testing.T) {
 	if received[1] >= received[0] {
 		t.Errorf("retry input was not shrunk: attempt sizes %v (want retry < first)", received)
 	}
-	// The compacted result is the [user, assistant] summary pair.
-	if len(a.history) != 2 {
-		t.Errorf("after Compact history = %d messages, want the summary pair", len(a.history))
+	// The compacted result is the single checkpoint user message.
+	if len(a.history) != 1 {
+		t.Errorf("after Compact history = %d messages, want the single checkpoint message", len(a.history))
 	}
 }
 
@@ -174,10 +174,10 @@ func TestCompact_OversizedSummaryIsCappedToFit(t *testing.T) {
 	if err := a.Compact(context.Background()); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
-	if len(a.history) != 2 {
-		t.Fatalf("expected summary pair, got %d", len(a.history))
+	if len(a.history) != 1 {
+		t.Fatalf("expected single checkpoint message, got %d", len(a.history))
 	}
-	summary := a.history[1].Content
+	summary := a.history[0].Content
 	if !strings.Contains(summary, "truncated to fit the context window") {
 		t.Errorf("oversized summary must carry the truncation note; got len=%d", len(summary))
 	}

@@ -80,10 +80,10 @@ func TestFrameCompactedSummary(t *testing.T) {
 }
 
 // TestAgent_CompactEmitsStructuredCheckpoint pins the landed history shape
-// after Compact (CX3): the checkpoint rides a [user, assistant] pair so the
-// role sequence stays valid for strict providers (the DeepSeek
-// assistant-first regression), and the assistant message carries the summary
-// wrapped in <compacted-summary> tags.
+// after Compact (CX3): the checkpoint rides a single framed user message
+// (dsh compaction-basic parity) so the role sequence stays valid for strict
+// providers (never assistant-first) without duplicating the summary in an
+// assistant stub.
 func TestAgent_CompactEmitsStructuredCheckpoint(t *testing.T) {
 	p := textEventProvider("## Primary Request and Intent\n- test checkpoint body")
 	agent := NewAgent(Config{
@@ -106,14 +106,11 @@ func TestAgent_CompactEmitsStructuredCheckpoint(t *testing.T) {
 	copy(history, agent.history)
 	agent.mu.Unlock()
 
-	if len(history) != 2 {
-		t.Fatalf("expected the [checkpoint-request, checkpoint] pair, got %d messages", len(history))
+	if len(history) != 1 {
+		t.Fatalf("expected a single checkpoint user message, got %d messages", len(history))
 	}
 	if history[0].Role != User {
-		t.Errorf("first message role = %v, want user (no assistant-first history)", history[0].Role)
-	}
-	if history[1].Role != Assistant {
-		t.Errorf("second message role = %v, want assistant", history[1].Role)
+		t.Errorf("checkpoint message role = %v, want user (no assistant stub)", history[0].Role)
 	}
 	if !strings.HasPrefix(history[0].Content, compactSummaryPreamble) {
 		t.Errorf("checkpoint request must open with the framing preamble, got %q", history[0].Content[:min(60, len(history[0].Content))])
@@ -218,8 +215,8 @@ func TestAgent_RecompactionFeedsPriorCheckpoint(t *testing.T) {
 	agent.mu.Lock()
 	landed := agent.history
 	agent.mu.Unlock()
-	if len(landed) != 2 {
-		t.Fatalf("after second Compact expected 2 messages, got %d", len(landed))
+	if len(landed) != 1 {
+		t.Fatalf("after second Compact expected 1 checkpoint message, got %d", len(landed))
 	}
 	if !strings.Contains(landed[0].Content, "CHECKPOINT_TWO body") ||
 		!strings.Contains(landed[0].Content, compactSummaryOpenTag) {

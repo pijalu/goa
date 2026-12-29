@@ -219,7 +219,7 @@ func summarizeTxEvents(id, userText, assistantText, summary string, shadowedEnd 
 
 // B44 RED: a completed summarize compaction transaction must be honored on
 // replay — the shadowed pre-compaction transcript is replaced by the
-// checkpoint pair, and post-compaction turns append after it. Restoring such
+// checkpoint user message, and post-compaction turns append after it. Restoring such
 // a session used to rebuild the FULL transcript, silently growing the context
 // back to the pre-compaction size.
 func TestEventsToHistory_SummarizeCheckpointReplay(t *testing.T) {
@@ -234,7 +234,6 @@ func TestEventsToHistory_SummarizeCheckpointReplay(t *testing.T) {
 	got := EventsToHistory(events)
 	want := []Message{
 		{Type: Content, Role: User, Content: frameCompactedSummary(summary)},
-		{Type: Content, Role: Assistant, Content: summary},
 		{Type: Content, Role: User, Content: "u2"},
 		{Type: Content, Role: Assistant, Content: "a2"},
 	}

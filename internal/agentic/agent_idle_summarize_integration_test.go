@@ -61,8 +61,8 @@ func TestAgentIdleSummarizeCompactsOnceAndAdvancesCacheGeneration(t *testing.T) 
 		time.Sleep(time.Millisecond)
 	}
 	history := agent.GetHistory()
-	if len(history) != 2 || history[0].Role != User || history[1].Role != Assistant {
-		t.Fatalf("compacted history = %+v, want summarize checkpoint pair", history)
+	if len(history) != 1 || history[0].Role != User {
+		t.Fatalf("compacted history = %+v, want single user summarize checkpoint", history)
 	}
 	if !strings.Contains(history[0].Content, "idle checkpoint") {
 		t.Fatalf("summary user message = %q, want provider summary", history[0].Content)

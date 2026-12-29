@@ -79,10 +79,10 @@ type ProjectionStats struct {
 //   - direct-user user content and assistant text are projected; tools,
 //     thinking, system, stats, and other non-message events are excluded
 //   - a completed summarize compaction folds the surface: prior units are
-//     shadowed and replaced by the checkpoint (compacted-summary frame plus
-//     assistant summary), so a compacted source contributes its latest
-//     checkpoint plus retained later conversation, never restored shadowed
-//     text
+//     shadowed and replaced by the single checkpoint user message (the
+//     compacted-summary frame carrying the summary once), so a compacted
+//     source contributes its latest checkpoint plus retained later
+//     conversation, never restored shadowed text
 //   - previously injected <referenced-sessions> blocks are stripped from user
 //     content, preventing recursive snapshot propagation
 //   - retention keeps every checkpoint and the newest units within the
@@ -181,14 +181,14 @@ func (p *SurfaceProjector) Surface() ([]ProjectedMessage, ProjectionStats) {
 }
 
 // fold folds the surface on a completed summarize compaction: prior units are
-// shadowed and replaced by the checkpoint frame plus the assistant summary.
+// shadowed and replaced by the single framed checkpoint user message (matching
+// landCheckpoint — no duplicate raw-summary assistant unit).
 func (p *SurfaceProjector) fold(summary string) {
 	p.flushPending()
 	p.messages = nil
 	p.total = 0
 	p.folded = true
 	p.add(ProjectedMessage{Role: User, Content: frameCompactedSummary(summary), Checkpoint: true})
-	p.add(ProjectedMessage{Role: Assistant, Content: summary})
 }
 
 // flushPending adds the accumulated assistant text as a projected message.

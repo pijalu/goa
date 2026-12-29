@@ -138,18 +138,17 @@ func TestSurfaceProjector_CheckpointAwareFold(t *testing.T) {
 	if !stats.Folded {
 		t.Fatalf("stats.Folded = false, want true (compaction seen)")
 	}
-	// Surface: checkpoint user (compacted-summary frame) + assistant summary +
+	// Surface: checkpoint user (compacted-summary frame, summary once) +
 	// retained later conversation. Shadowed text must NOT be restored.
-	assertSurfaceSize(t, msgs, 4)
+	assertSurfaceSize(t, msgs, 3)
 	checkpoint := msgs[0]
 	if checkpoint.Role != User || !checkpoint.Checkpoint {
 		t.Fatalf("msgs[0] = %+v, want checkpoint user", checkpoint)
 	}
 	assertProjectedContains(t, "checkpoint content", checkpoint.Content,
 		compactSummaryOpenTag, "SUMMARY OF THE EARLIER CONVERSATION")
-	assertProjected(t, "msgs[1]", msgs[1], Assistant, "SUMMARY OF THE EARLIER CONVERSATION")
-	assertProjected(t, "msgs[2]", msgs[2], User, "retained later user")
-	assertProjected(t, "msgs[3]", msgs[3], Assistant, "retained later assistant")
+	assertProjected(t, "msgs[1]", msgs[1], User, "retained later user")
+	assertProjected(t, "msgs[2]", msgs[2], Assistant, "retained later assistant")
 	assertProjectedExcludes(t, msgs, "shadowed")
 }
 
@@ -170,8 +169,8 @@ func TestSurfaceProjector_LatestCheckpointWins(t *testing.T) {
 	if !stats.Folded {
 		t.Fatal("stats.Folded = false")
 	}
-	if len(msgs) != 3 {
-		t.Fatalf("len(msgs) = %d, want 3: %+v", len(msgs), msgs)
+	if len(msgs) != 2 {
+		t.Fatalf("len(msgs) = %d, want 2: %+v", len(msgs), msgs)
 	}
 	if strings.Contains(msgs[0].Content, "FIRST CHECKPOINT") {
 		t.Errorf("first checkpoint survived a later compaction: %q", msgs[0].Content)
@@ -179,9 +178,10 @@ func TestSurfaceProjector_LatestCheckpointWins(t *testing.T) {
 	if !strings.Contains(msgs[0].Content, "SECOND CHECKPOINT") {
 		t.Errorf("msgs[0] should be the second checkpoint: %q", msgs[0].Content)
 	}
-	if msgs[2].Content != "final" {
-		t.Errorf("msgs[2] = %q, want 'final'", msgs[2].Content)
+	if msgs[1].Content != "final" {
+		t.Errorf("msgs[1] = %q, want 'final'", msgs[1].Content)
 	}
+	assertProjectedExcludes(t, msgs, "between")
 }
 
 func TestSurfaceProjector_RetentionKeepsNewestAndCheckpoints(t *testing.T) {

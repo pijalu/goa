@@ -140,8 +140,8 @@ func TestMaybeCompress_LegacyMicroBranchUsesModelWindow(t *testing.T) {
 			t.Errorf("compaction strategy = %q, want %q (the legacy micro branch must not mask the hard tier via display stats)", strat, CompressionSummarize)
 		}
 	}
-	if n := len(a.history); n != 2 {
-		t.Errorf("after summarize the history must be the [summary-request, summary] pair, got %d messages", n)
+	if n := len(a.history); n != 1 {
+		t.Errorf("after summarize the history must be the single checkpoint user message, got %d messages", n)
 	}
 }
 
@@ -261,8 +261,8 @@ func TestMaybeCompress_DefaultHardCeilingRunsSummarizeNotCeiling(t *testing.T) {
 			t.Errorf("compaction strategy = %q, want %q (ceiling/elision must not be the default actor)", strat, CompressionSummarize)
 		}
 	}
-	if n := len(a.history); n != 2 {
-		t.Errorf("after summarize the history must be the [summary-request, summary] pair, got %d messages", n)
+	if n := len(a.history); n != 1 {
+		t.Errorf("after summarize the history must be the single checkpoint user message, got %d messages", n)
 	}
 	// And with the window now nearly empty, the reactive enforcer must no-op:
 	a.enforceContextCeiling()
@@ -374,7 +374,7 @@ func TestCompact_SummarizeOverflowAppliesMicroUnconditionally(t *testing.T) {
 	if !sawMicroFallback {
 		t.Error("micro compaction was never applied although summarize overflowed and micro_compaction.enabled is false")
 	}
-	if n := len(a.history); n != 2 {
-		t.Errorf("post-Compact history = %d messages, want the [summary-request, summary] pair (2)", n)
+	if n := len(a.history); n != 1 {
+		t.Errorf("post-Compact history = %d messages, want the single checkpoint message (1)", n)
 	}
 }

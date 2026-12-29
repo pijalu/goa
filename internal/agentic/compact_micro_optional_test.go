@@ -126,8 +126,8 @@ func TestCompact_MicroDisabledByDefault_UsesSummarize(t *testing.T) {
 	agent.mu.Lock()
 	h := append([]Message(nil), agent.history...)
 	agent.mu.Unlock()
-	if len(h) != 2 || h[0].Role != User || h[1].Role != Assistant {
-		t.Fatalf("expected summarize compact pair, got %+v", h)
+	if len(h) != 1 || h[0].Role != User || !strings.Contains(h[0].Content, compactSummaryOpenTag) {
+		t.Fatalf("expected single user summarize checkpoint, got %+v", h)
 	}
 	for _, m := range h {
 		if m.Content == origTool {
@@ -182,8 +182,8 @@ func TestCompact_MicroEnabled_DryRunDoesNotMutate(t *testing.T) {
 	agent.mu.Lock()
 	h := append([]Message(nil), agent.history...)
 	agent.mu.Unlock()
-	if len(h) != 2 {
-		t.Fatalf("expected compact pair after summarize, got %d messages", len(h))
+	if len(h) != 1 {
+		t.Fatalf("expected single checkpoint message after summarize, got %d messages", len(h))
 	}
 	for _, m := range h {
 		if m.Content == beforeTool {
@@ -263,8 +263,8 @@ func TestCompact_MicroEnabled_AppliedOnlyOnSummarizeOverflow(t *testing.T) {
 	agent.mu.Lock()
 	h := append([]Message(nil), agent.history...)
 	agent.mu.Unlock()
-	if len(h) != 2 || h[1].Role != Assistant {
-		t.Fatalf("expected summarize compact pair after overflow retry, got %+v", h)
+	if len(h) != 1 || h[0].Role != User {
+		t.Fatalf("expected single user summarize checkpoint after overflow retry, got %+v", h)
 	}
 }
 

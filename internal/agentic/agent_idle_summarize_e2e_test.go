@@ -148,8 +148,8 @@ func (f *idleSummarizeE2EFixture) waitForCompaction(t *testing.T, generationBefo
 		t.Fatalf("cache generation = %d, want %d", got, generationBefore+1)
 	}
 	checkpoint := f.agent.GetHistory()
-	if len(checkpoint) != 2 || !strings.Contains(checkpoint[0].Content, "compressed checkpoint from idle timer") {
-		t.Fatalf("post-idle history = %+v, want one summarize checkpoint pair", checkpoint)
+	if len(checkpoint) != 1 || !strings.Contains(checkpoint[0].Content, "compressed checkpoint from idle timer") {
+		t.Fatalf("post-idle history = %+v, want one single summarize checkpoint message", checkpoint)
 	}
 	f.agent.idleSummarize.mu.Lock()
 	rearmed := f.agent.idleSummarize.timer != nil

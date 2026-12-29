@@ -4,6 +4,7 @@ package protocol
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/pijalu/goa/internal/agentic/provider/schema"
 )
@@ -278,7 +279,6 @@ func convertAssistantMessage(msg schema.Message, compat openAICompletionsCompat)
 		case schema.ContentBlockText:
 			textContent += block.Text
 		case schema.ContentBlockThinking:
-			// DeepSeek-style reasoning; emitted below on tool-call turns only.
 			thinking += block.Thinking
 		case schema.ContentBlockToolCall:
 			toolCalls = append(toolCalls, map[string]any{
@@ -293,24 +293,42 @@ func convertAssistantMessage(msg schema.Message, compat openAICompletionsCompat)
 	}
 	if len(toolCalls) > 0 {
 		result["tool_calls"] = toolCalls
-		if textContent == "" {
-			result["content"] = ""
-		} else {
-			result["content"] = textContent
-		}
-		// DeepSeek passback rule (dsh serialize.ts): reasoning_content must
-		// return on tool-call turns; it is ignored on plain turns, so drop it
-		// there to save tokens. The flag forces the key (empty when the turn
-		// carries no thinking) — the API 400s without it in thinking mode.
-		if thinking != "" {
-			result["reasoning_content"] = thinking
-		} else if compat.RequiresReasoningContentOnAssistantMessages {
-			result["reasoning_content"] = ""
-		}
-	} else {
-		result["content"] = textContent
+	}
+	result["content"] = textContent
+	if rc, ok := reasoningContentForTurn(thinking, len(toolCalls) > 0, compat.RequiresReasoningContentOnAssistantMessages); ok {
+		result["reasoning_content"] = rc
 	}
 	return result
+}
+
+// reasoningContentForTurn decides the reasoning_content value and whether the
+// key is emitted on an assistant wire message.
+func reasoningContentForTurn(thinking string, isToolTurn, requireRC bool) (string, bool) {
+	if requireRC {
+		// DeepSeek thinking-mode tool passback: with tools present its chat
+		// template wraps reasoning_content in <think>...</think> on all turns,
+		// and the passback rule requires it on plain turns as well as tool
+		// turns. Drop blank reasoning and hallucinated BOS/EOS tokens; keep
+		// the key present (empty) on tool-call turns where the API 400s without
+		// it (export goa-export-20261229-231445).
+		cleaned := sanitizeDeepSeekReasoning(thinking)
+		if strings.TrimSpace(cleaned) != "" {
+			return cleaned, true
+		}
+		return "", isToolTurn
+	}
+	if isToolTurn && strings.TrimSpace(thinking) != "" {
+		return thinking, true
+	}
+	return "", false
+}
+
+// sanitizeDeepSeekReasoning removes DeepSeek special-token literals (BOS, EOS)
+// from reasoning_content so hallucinated control tokens never re-enter the
+// rendered prompt string inside <think>.
+func sanitizeDeepSeekReasoning(text string) string {
+	text = strings.ReplaceAll(text, "<｜begin▁of▁sentence｜>", "")
+	return strings.ReplaceAll(text, "<｜end▁of▁sentence｜>", "")
 }
 
 func convertToolResultMessage(msg schema.Message, compat openAICompletionsCompat) map[string]any {

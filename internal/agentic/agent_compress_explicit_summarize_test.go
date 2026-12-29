@@ -7,7 +7,6 @@ package agentic
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/pijalu/goa/internal/agentic/provider"
@@ -41,14 +40,11 @@ func TestManualSummarize_BypassesFreshWindowGate(t *testing.T) {
 	agent.mu.Lock()
 	history := append([]Message(nil), agent.history...)
 	agent.mu.Unlock()
-	if len(history) != 2 {
-		t.Fatalf("post-compaction history = %d messages, want the 2-message checkpoint pair: %#v", len(history), history)
+	if len(history) != 1 {
+		t.Fatalf("post-compaction history = %d messages, want the single checkpoint user message: %#v", len(history), history)
 	}
-	if history[0].Role != User || !strings.Contains(history[0].Content, reply) {
-		t.Errorf("checkpoint user frame = %q (%s), want the framed summary", history[0].Content, history[0].Role)
-	}
-	if history[1].Role != Assistant || history[1].Content != reply {
-		t.Errorf("checkpoint assistant = %q (%s), want the raw summary %q", history[1].Content, history[1].Role, reply)
+	if history[0].Role != User || history[0].Content != frameCompactedSummary(reply) {
+		t.Errorf("checkpoint user message = %q (%s), want the single framed summary %q", history[0].Content, history[0].Role, frameCompactedSummary(reply))
 	}
 
 	// The visible compaction event must carry the summarize label, not
@@ -82,8 +78,8 @@ func TestManualSummarize_BypassesFreshWindowNamedSlot(t *testing.T) {
 	agent.mu.Lock()
 	n := len(agent.history)
 	agent.mu.Unlock()
-	if n != 2 {
-		t.Fatalf("post-compaction history = %d messages, want the checkpoint pair", n)
+	if n != 1 {
+		t.Fatalf("post-compaction history = %d messages, want the single checkpoint message", n)
 	}
 }
 

@@ -35,13 +35,14 @@ func TestResolveOpenAICompat_ReasoningContentFlagPropagation(t *testing.T) {
 		"flag defaults off without a profile requirement")
 }
 
-// TestConvertAssistantMessage_ReasoningContent pins the DS1 passback rule
-// (dsh serialize.ts:85-101): reasoning_content is emitted only on tool-call
-// turns — plain assistant turns drop it (the API ignores it there, so
-// sending it wastes tokens). On tool-call turns the thinking text passes
-// back verbatim; when the turn carries no thinking but the profile requires
-// the field (DeepSeek thinking mode), an empty reasoning_content is forced —
-// a missing key 400s the request. Without the flag the key stays absent.
+// TestConvertAssistantMessage_ReasoningContent pins reasoning_content passback:
+// tool-call turns pass thinking back; when the profile requires
+// reasoning_content on assistant messages (DeepSeek thinking-mode tool passback,
+// where the API 400s without it and the template expects it on all assistant
+// turns of tool-enabled conversations), non-blank thinking also passes back on
+// plain turns and DeepSeek BOS/EOS special-token strings are stripped. Without
+// the flag plain turns omit reasoning_content. Tool-call turns without thinking
+// force an empty reasoning_content key when the flag is on.
 func TestConvertAssistantMessage_ReasoningContent(t *testing.T) {
 	toolCallBlock := schema.ContentBlock{
 		Type:          schema.ContentBlockToolCall,
@@ -55,18 +56,42 @@ func TestConvertAssistantMessage_ReasoningContent(t *testing.T) {
 		return schema.Message{Role: schema.RoleAssistant, Content: blocks}
 	}
 
-	t.Run("plain turn with thinking drops reasoning_content", func(t *testing.T) {
+	t.Run("plain turn with thinking and flag off drops reasoning_content", func(t *testing.T) {
 		out := convertAssistantMessage(assistantMsg(thinkingBlock, textBlock), openAICompletionsCompat{})
 		_, ok := out["reasoning_content"]
-		assert.False(t, ok, "plain turn: reasoning_content must be dropped")
+		assert.False(t, ok, "plain turn with flag off: reasoning_content must be dropped")
 		assert.Equal(t, "answer", out["content"])
 	})
 
-	t.Run("plain turn with thinking and flag on still drops reasoning_content", func(t *testing.T) {
+	t.Run("plain turn with thinking and flag on passes reasoning_content", func(t *testing.T) {
 		out := convertAssistantMessage(assistantMsg(thinkingBlock, textBlock),
 			openAICompletionsCompat{RequiresReasoningContentOnAssistantMessages: true})
+		assert.Equal(t, "chain of thought", out["reasoning_content"],
+			"DeepSeek passback with tools present requires reasoning_content on non-tool turns too")
+		assert.Equal(t, "answer", out["content"])
+	})
+
+	t.Run("plain turn with whitespace-only thinking and flag on omits reasoning_content", func(t *testing.T) {
+		out := convertAssistantMessage(assistantMsg(
+			schema.ContentBlock{Type: schema.ContentBlockThinking, Thinking: "  \n\t"},
+			textBlock,
+		), openAICompletionsCompat{RequiresReasoningContentOnAssistantMessages: true})
 		_, ok := out["reasoning_content"]
-		assert.False(t, ok, "plain turn: flag must not resurrect reasoning_content")
+		assert.False(t, ok, "whitespace-only thinking must not be sent as non-empty reasoning_content")
+	})
+
+	t.Run("flag on strips DeepSeek BOS and EOS special tokens from reasoning_content", func(t *testing.T) {
+		polluted := schema.ContentBlock{Type: schema.ContentBlockThinking, Thinking: "plan <｜begin▁of▁sentence｜> next <｜end▁of▁sentence｜> end"}
+		plain := convertAssistantMessage(assistantMsg(polluted, textBlock),
+			openAICompletionsCompat{RequiresReasoningContentOnAssistantMessages: true})
+		rc, _ := plain["reasoning_content"].(string)
+		assert.Equal(t, "plan  next  end", plain["reasoning_content"])
+		assert.NotContains(t, rc, "<｜begin▁of▁sentence｜>")
+		assert.NotContains(t, rc, "<｜end▁of▁sentence｜>")
+
+		toolTurn := convertAssistantMessage(assistantMsg(polluted, toolCallBlock),
+			openAICompletionsCompat{RequiresReasoningContentOnAssistantMessages: true})
+		assert.Equal(t, "plan  next  end", toolTurn["reasoning_content"])
 	})
 
 	t.Run("tool-call turn passes thinking back verbatim", func(t *testing.T) {
