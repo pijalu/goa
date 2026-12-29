@@ -381,44 +381,62 @@ func (a *Agent) classifyPrematureStop() prematureStopKind {
 	thinking := strings.TrimSpace(a.thinkingBuf.String())
 	a.mu.Unlock()
 
-	switch {
-	case a.lastStopReason == provider.StopReasonMaxTokens && (content != "" || thinking != ""):
+	if hitOutputTokenLimit(a.lastStopReason, content, thinking) {
 		// The provider itself says the OUTPUT token limit ended the round.
 		// This is always premature regardless of punctuation or trailing
 		// prose — looksTruncated's terminal-punctuation gate exists to
 		// protect terse no-tool answers, and a reply the provider admits
 		// was cut by the cap is never terse-on-purpose.
 		return prematureStopMaxTokens
+	}
+	return classifyStoppedContent(content, thinking, a.turnHadToolExecution, a.cfg.AllowEmptyResponse)
+}
+
+// hitOutputTokenLimit reports whether the provider reported the OUTPUT token
+// limit as the stop reason while the round produced some text.
+func hitOutputTokenLimit(stopReason provider.StopReason, content, thinking string) bool {
+	return stopReason == provider.StopReasonMaxTokens && (content != "" || thinking != "")
+}
+
+// classifyStoppedContent classifies a round that did not hit the provider's
+// output token limit, in strict precedence order.
+func classifyStoppedContent(content, thinking string, turnHadToolExecution, allowEmptyResponse bool) prematureStopKind {
+	switch {
 	case content == "" && thinking != "":
 		// Stop after a thinking block: reasoning happened, but no answer text
 		// and no tool calls were returned. A model never legitimately ends a
 		// turn here, regardless of earlier tool work — continue it.
 		return prematureStopThinkingOnly
 	case content == "":
-		// Nothing streamed this round at all. Without prior tool work this is
-		// either the empty-response guard's territory or an opted-in empty
-		// answer; after real tool execution a bare stop directly after the
-		// results is mid-task (a real "done" would be answer text).
-		if a.turnHadToolExecution && !a.cfg.AllowEmptyResponse {
-			return prematureStopAfterTools
-		}
-		return prematureStopNone
-	case !a.turnHadToolExecution:
+		return classifyEmptyAnswerStop(turnHadToolExecution, allowEmptyResponse)
+	case !turnHadToolExecution:
 		return prematureStopNone // no tool work → a plain (possibly terse) answer is legitimate
-	case looksTruncated(content):
+	case looksTruncated(content) || hasTrailingIntent(content):
+		// looksTruncated catches explicit continuation markers; hasTrailingIntent
+		// also catches an unfulfilled trailing intent even when the text ends
+		// with terminal punctuation: looksTruncated's punctuation gate exists
+		// to protect no-tool terse answers, but a turn that already executed
+		// tools and then announces more work ("…Let me check these.") without
+		// emitting the calls stopped mid-task (2026-08-05 kimi-code/k3-256k
+		// export: silent round end, no tool calls, no error).
 		return prematureStopTruncated
 	default:
-		// After tool work, an unfulfilled trailing intent is a premature stop even
-		// when the text ends with terminal punctuation: looksTruncated's
-		// punctuation gate exists to protect no-tool terse answers, but a turn that
-		// already executed tools and then announces more work ("…Let me check
-		// these.") without emitting the calls stopped mid-task (2026-08-05
-		// kimi-code/k3-256k export: silent round end, no tool calls, no error).
-		if hasTrailingIntent(content) {
-			return prematureStopTruncated
-		}
 		return prematureStopNone
 	}
+}
+
+// classifyEmptyAnswerStop classifies a round with neither answer nor reasoning
+// text, given whether tools already ran this turn and whether empty answers
+// are allowed by config.
+func classifyEmptyAnswerStop(turnHadToolExecution, allowEmptyResponse bool) prematureStopKind {
+	// Nothing streamed this round at all. Without prior tool work this is
+	// either the empty-response guard's territory or an opted-in empty
+	// answer; after real tool execution a bare stop directly after the
+	// results is mid-task (a real "done" would be answer text).
+	if turnHadToolExecution && !allowEmptyResponse {
+		return prematureStopAfterTools
+	}
+	return prematureStopNone
 }
 
 // describe returns the reason fragment used in the premature-stop warn log.

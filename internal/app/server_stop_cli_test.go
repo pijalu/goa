@@ -83,33 +83,40 @@ func TestServerStateAddRemoveRoundtrip(t *testing.T) {
 	// servers), so real processes are what a roundtrip needs.
 	first := sleepingChild(t)
 	second := sleepingChild(t)
-	if err := serverStateAdd(path, serverStateRecord{PID: first.Process.Pid, Addr: "127.0.0.1:8080", StartedAtMS: 1}); err != nil {
-		t.Fatalf("add: %v", err)
-	}
+	mustServerStateAdd(t, path, serverStateRecord{PID: first.Process.Pid, Addr: "127.0.0.1:8080", StartedAtMS: 1}, "add")
 	// Re-adding a pid replaces its record instead of duplicating it (a
 	// restart before the old record was cleared).
-	if err := serverStateAdd(path, serverStateRecord{PID: first.Process.Pid, Addr: "127.0.0.1:8080", StartedAtMS: 2}); err != nil {
-		t.Fatalf("re-add: %v", err)
-	}
-	if err := serverStateAdd(path, serverStateRecord{PID: second.Process.Pid, Addr: "127.0.0.1:8081", StartedAtMS: 3}); err != nil {
-		t.Fatalf("add second: %v", err)
-	}
+	mustServerStateAdd(t, path, serverStateRecord{PID: first.Process.Pid, Addr: "127.0.0.1:8080", StartedAtMS: 2}, "re-add")
+	mustServerStateAdd(t, path, serverStateRecord{PID: second.Process.Pid, Addr: "127.0.0.1:8081", StartedAtMS: 3}, "add second")
 	recs, err = serverStateLoad(path)
 	if err != nil || len(recs) != 2 {
 		t.Fatalf("load after adds: %v %v", recs, err)
 	}
-	if err := serverStateRemove(path, first.Process.Pid); err != nil {
-		t.Fatalf("remove: %v", err)
-	}
+	mustServerStateRemove(t, path, first.Process.Pid, "remove")
 	recs, _ = serverStateLoad(path)
 	if len(recs) != 1 || recs[0].PID != second.Process.Pid {
 		t.Fatalf("after remove: %+v", recs)
 	}
-	if err := serverStateRemove(path, second.Process.Pid); err != nil {
-		t.Fatalf("remove last: %v", err)
-	}
+	mustServerStateRemove(t, path, second.Process.Pid, "remove last")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("empty registry must delete the file, stat err = %v", err)
+	}
+}
+
+// mustServerStateAdd adds rec to the registry at path or fails the test with label.
+func mustServerStateAdd(t *testing.T, path string, rec serverStateRecord, label string) {
+	t.Helper()
+	if err := serverStateAdd(path, rec); err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+}
+
+// mustServerStateRemove removes pid from the registry at path or fails the test
+// with label.
+func mustServerStateRemove(t *testing.T, path string, pid int, label string) {
+	t.Helper()
+	if err := serverStateRemove(path, pid); err != nil {
+		t.Fatalf("%s: %v", label, err)
 	}
 }
 
@@ -153,13 +160,17 @@ func TestRunServerStopSelectsByAddrAmongSeveral(t *testing.T) {
 	path := serverStateTestPath(t)
 	first := sleepingChild(t)
 	second := sleepingChild(t)
-	if err := serverStateAdd(path, serverStateRecord{PID: first.Process.Pid, Addr: "127.0.0.1:8443"}); err != nil {
-		t.Fatalf("record first: %v", err)
-	}
-	if err := serverStateAdd(path, serverStateRecord{PID: second.Process.Pid, Addr: "127.0.0.1:8444"}); err != nil {
-		t.Fatalf("record second: %v", err)
-	}
+	mustServerStateAdd(t, path, serverStateRecord{PID: first.Process.Pid, Addr: "127.0.0.1:8443"}, "record first")
+	mustServerStateAdd(t, path, serverStateRecord{PID: second.Process.Pid, Addr: "127.0.0.1:8444"}, "record second")
 
+	assertStopWithoutServerListsAll(t, first.Process.Pid, second.Process.Pid)
+	assertStopSelectsOnlyNamedServer(t, path, first.Process.Pid, second.Process.Pid)
+}
+
+// assertStopWithoutServerListsAll verifies that `goa server stop` without
+// --server among several recorded servers refuses with a listing and kills none.
+func assertStopWithoutServerListsAll(t *testing.T, firstPID, secondPID int) {
+	t.Helper()
 	// No --server among several: refuse with a listing instead of guessing.
 	var stdout, stderr bytes.Buffer
 	if code := runServerStop(nil, &stdout, &stderr); code != 1 {
@@ -168,23 +179,28 @@ func TestRunServerStopSelectsByAddrAmongSeveral(t *testing.T) {
 	if !strings.Contains(stderr.String(), "8443") || !strings.Contains(stderr.String(), "8444") {
 		t.Fatalf("listing must name both servers, got %q", stderr.String())
 	}
-	if serverProcessAlive(first.Process.Pid) == false || serverProcessAlive(second.Process.Pid) == false {
+	if serverProcessAlive(firstPID) == false || serverProcessAlive(secondPID) == false {
 		t.Fatal("the listing path must not kill anything")
 	}
+}
 
+// assertStopSelectsOnlyNamedServer verifies that --server 127.0.0.1:8444 stops
+// only secondPID, leaving firstPID alive and as the sole remaining record.
+func assertStopSelectsOnlyNamedServer(t *testing.T, path string, firstPID, secondPID int) {
+	t.Helper()
 	// --server picks one.
-	stdout, stderr = bytes.Buffer{}, bytes.Buffer{}
+	var stdout, stderr bytes.Buffer
 	if code := runServerStop([]string{"--server", "127.0.0.1:8444"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("stop --server 8444 = %d, stderr: %s", code, stderr.String())
 	}
-	if serverProcessAlive(second.Process.Pid) {
+	if serverProcessAlive(secondPID) {
 		t.Fatal("selected server must be stopped")
 	}
-	if !serverProcessAlive(first.Process.Pid) {
+	if !serverProcessAlive(firstPID) {
 		t.Fatal("the other server must be untouched")
 	}
 	recs, _ := serverStateLoad(path)
-	if len(recs) != 1 || recs[0].PID != first.Process.Pid {
+	if len(recs) != 1 || recs[0].PID != firstPID {
 		t.Fatalf("remaining records: %+v", recs)
 	}
 }

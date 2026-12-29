@@ -12,9 +12,16 @@ import (
 
 func TestProjectorSpinnerChangedOp(t *testing.T) {
 	p := NewProjector(newFakeClock())
+	assertActiveSpinnerMirrored(t, p)
+	assertInactiveSpinnerStopsMirror(t, p)
+	assertSpinnerPayloadBounded(t, p)
+	assertMalformedSpinnerOpKeepsMirror(t, p)
+}
 
-	// The op carries the server spinner verbatim (frames from
-	// internal/spinner) and mirrors into the snapshot.
+// assertActiveSpinnerMirrored emits an active spinner op and asserts the
+// snapshot mirrors the server spinner verbatim (frames from internal/spinner).
+func assertActiveSpinnerMirrored(t *testing.T, p *Projector) {
+	t.Helper()
 	p.Emit([]Op{opPayload(t, OpSpinnerChanged, map[string]any{
 		"active": true, "interval": 80,
 		"frames": []string{"◜", "◠", "◝"},
@@ -26,18 +33,26 @@ func TestProjectorSpinnerChangedOp(t *testing.T) {
 	if len(sp.Frames) != 3 || sp.Frames[0] != "◜" || sp.Frames[2] != "◝" {
 		t.Fatalf("spinner frames = %v", sp.Frames)
 	}
+}
 
-	// Inactive op stops the client: frames dropped, interval zeroed.
+// assertInactiveSpinnerStopsMirror emits an inactive spinner op and asserts
+// frames are dropped and interval zeroed.
+func assertInactiveSpinnerStopsMirror(t *testing.T, p *Projector) {
+	t.Helper()
 	p.Emit([]Op{opPayload(t, OpSpinnerChanged, map[string]any{
 		"active": false, "interval": 80, "frames": []string{"◜"},
 	})})
-	sp = p.Snapshot().Spinner
+	sp := p.Snapshot().Spinner
 	if sp == nil || sp.Active || sp.Interval != 0 || len(sp.Frames) != 0 {
 		t.Fatalf("inactive spinner = %+v, want active=false, no frames", sp)
 	}
+}
 
-	// Degenerate payloads are bounded, not trusted: interval clamped into
-	// 16..1000, frame count capped at 64, frame width at 48.
+// assertSpinnerPayloadBounded emits a degenerate spinner payload and asserts
+// bounds: interval clamped into 16..1000, frame count capped at 64, frame width
+// at 48.
+func assertSpinnerPayloadBounded(t *testing.T, p *Projector) {
+	t.Helper()
 	longFrame := make([]byte, 200)
 	for i := range longFrame {
 		longFrame[i] = 'x'
@@ -49,7 +64,7 @@ func TestProjectorSpinnerChangedOp(t *testing.T) {
 	p.Emit([]Op{opPayload(t, OpSpinnerChanged, map[string]any{
 		"active": true, "interval": 1, "frames": frames,
 	})})
-	sp = p.Snapshot().Spinner
+	sp := p.Snapshot().Spinner
 	if sp.Interval != 16 {
 		t.Fatalf("interval = %d, want clamped to 16", sp.Interval)
 	}
@@ -59,8 +74,12 @@ func TestProjectorSpinnerChangedOp(t *testing.T) {
 	if len(sp.Frames[0]) != 48 {
 		t.Fatalf("frame width = %d, want capped at 48", len(sp.Frames[0]))
 	}
+}
 
-	// Malformed JSON leaves the previous mirror untouched.
+// assertMalformedSpinnerOpKeepsMirror emits malformed spinner JSON and asserts
+// the previous mirror is left untouched.
+func assertMalformedSpinnerOpKeepsMirror(t *testing.T, p *Projector) {
+	t.Helper()
 	before := p.Snapshot().Spinner
 	p.Emit([]Op{{Op: OpSpinnerChanged, Data: json.RawMessage(`{bad`)}})
 	after := p.Snapshot().Spinner

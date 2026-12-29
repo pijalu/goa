@@ -269,27 +269,35 @@ func TestUixLoopStrikeWithBufferedCallsExecutesThem(t *testing.T) {
 	if n := len(agent.history); n == 0 {
 		t.Fatal("history empty — buffered call was discarded")
 	}
-	hasResult := false
-	for _, m := range agent.GetHistory() {
-		if m.Role == ToolRole && m.ToolName == exportWhitespaceDSMLTool {
-			hasResult = true
-		}
-	}
-	if !hasResult {
-		t.Fatal("buffered call's result missing from history after the strike")
-	}
+	assertToolResultInHistory(t, agent, exportWhitespaceDSMLTool)
 	if note := findSystemNote(agent, "started repeating"); note == "" {
 		t.Fatal("corrective ephemeral note missing after the strike")
 	}
-	found := false
-	for _, e := range obs.Events() {
-		if e.Type == EventContent && strings.Contains(e.Text, "Stream loop detected") {
-			found = true
+	assertContentEventEmitted(t, obs, "Stream loop detected")
+}
+
+// assertToolResultInHistory asserts that history contains a tool result
+// message for toolName.
+func assertToolResultInHistory(t *testing.T, a *Agent, toolName string) {
+	t.Helper()
+	for _, m := range a.GetHistory() {
+		if m.Role == ToolRole && m.ToolName == toolName {
+			return
 		}
 	}
-	if !found {
-		t.Fatal("user-visible stream-loop warning missing")
+	t.Fatal("buffered call's result missing from history after the strike")
+}
+
+// assertContentEventEmitted asserts that obs recorded an EventContent event
+// containing substr.
+func assertContentEventEmitted(t *testing.T, obs *mockEventObserver, substr string) {
+	t.Helper()
+	for _, e := range obs.Events() {
+		if e.Type == EventContent && strings.Contains(e.Text, substr) {
+			return
+		}
 	}
+	t.Fatal("user-visible stream-loop warning missing")
 }
 
 // --- d1: healing from the thinking buffer is announced -----------------------

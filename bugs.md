@@ -57,60 +57,6 @@ Shared invariants for all WebUI items below:
 
 ---
 
-## Pre-existing cyclomatic complexity above 12 budget in seven functions
-
-### Observed behavior
-`gocyclo -over 12 .` reports 7 functions above the project's max 12 cyclomatic
-complexity budget (baseline captured 2026-12-29 on HEAD `fc7507bd`; `gocognit -over 15 .`
-is 0 and `staticcheck ./...` is 0). CI complexity job uses `|| true`, so these
-accumulated without failing CI:
-1. `TestProjectorSpinnerChangedOp` — 17 — `internal/webui/chat/projector_ops_spinner_test.go:13`
-2. `TestUixLoopStrikeWithBufferedCallsExecutesThem` — 14 — `internal/agentic/agent_tool_fix_uix_test.go:251`
-3. `(*Agent).classifyPrematureStop` — 13 — `internal/agentic/agent_stream_heal.go:375`
-4. `TestAttachPTYDetachExitsPromptlyAndKeepsServer` — 13 — `internal/app/attach_pty_e2e_unix_test.go:186`
-5. `(*App).pushPluginSegments` — 13 — `internal/app/app.go:481`
-6. `TestRunServerStopSelectsByAddrAmongSeveral` — 13 — `internal/app/server_stop_cli_test.go:152`
-7. `TestServerStateAddRemoveRoundtrip` — 13 — `internal/app/server_stop_cli_test.go:74`
-
-### Expected behavior
-`gocyclo -over 12 .` reports 0 functions and `gocognit -over 15 .` remains 0, with
-zero behavior change to production logic and identical test coverage.
-
-### Root cause / code explanation
-Long branching functions accumulate `if`/`for`/`case` paths in one function body
-(test bodies repeat per-case assertions/loops instead of table-driven helpers;
-production methods chain conditionals instead of early-return helpers). CI's
-complexity step appends `|| true` (`.github/workflows/build.yml:61-62`), so it is
-advisory only.
-
-### Fix plan
-- Refactor each remaining function above 12 (skip any already brought to ≤12 by
-  an earlier attach/WebUI fix goal — check `gocyclo` on the files first):
-  - Test functions: extract table-driven cases and small assertion helpers
-    named after behavior (`assert...`, `run...Case`), keeping every existing
-    scenario and assertion.
-  - `(*App).pushPluginSegments` (`internal/app/app.go`): extract pure helpers for
-    segment filtering/mapping/dedupe and change comparison (single
-    responsibility per helper).
-  - `(*Agent).classifyPrematureStop` (`internal/agentic/agent_stream_heal.go`):
-    extract small single-condition classifiers or a rule table so the main
-    classifier is a short dispatch loop / guard chain.
-- Pure refactor only (`refactor` mode): do not change behavior; run package
-  tests with `-race` before and after.
-
-### Test approach and validation steps
-- Run `go test -count=1 -race -timeout 180s` on each touched package
-  (`./internal/webui/chat`, `./internal/agentic`, `./internal/app` — note
-  `internal/app` with `-race` may take longer; use detached background run with
-  exit-code file if >250s).
-- Run `gocyclo -over 12 .` and `gocognit -over 15 .` separately (with
-  `PATH="$PATH:/Users/muaddib/go/bin"`): both produce zero code warnings.
-- Commit as `refactor: reduce pre-existing cyclomatic complexity below 12` moving
-  this item to `docs/archive` with `**Resolution.**` and removing it from
-  `bugs.md`.
-
----
-
 ## Execution order and closure checklist
 
 Remaining work is executed as ordered fresh-context micro-goals via the `goal`
@@ -120,8 +66,6 @@ that commit). Titles in quotes below are the exact `##` section titles above
 owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
-
-1. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)

@@ -25,6 +25,7 @@ import (
 	"github.com/pijalu/goa/internal/event"
 	"github.com/pijalu/goa/internal/usage"
 	"github.com/pijalu/goa/internal/webui/chat"
+	"github.com/pijalu/goa/plugins"
 	"github.com/pijalu/goa/skills"
 	"github.com/pijalu/goa/tui"
 )
@@ -483,40 +484,76 @@ func (a *App) pushPluginSegments(engine *tui.TUI) {
 	if rt == nil || a.subs.footer == nil {
 		return
 	}
-	defs := rt.ui.Segments()
-	// Previous texts, keyed by segment ID, for skipped renders.
-	prevText := make(map[string]string, len(defs))
-	for _, p := range a.subs.footer.Data().PluginSegments {
-		prevText[p.ID] = p.Text
-	}
-	segs := make([]tui.PluginSegment, 0, len(defs))
-	for _, d := range defs {
-		text, ok := "", false
-		if d.Render != nil {
-			text, ok = d.Render() // acquires the VM lock inside the bridge
-		}
-		if !ok {
-			text = prevText[d.ID] // skipped: keep the last good render
-		}
-		segs = append(segs, tui.PluginSegment{ID: d.ID, Priority: d.Priority, Text: text})
-	}
+	segs := renderPluginSegments(rt.ui.Segments(), a.subs.footer.Data().PluginSegments)
 	// Preserve all other footer fields; only swap the segment slice.
 	data := a.subs.footer.Data()
 	data.PluginSegments = segs
 	a.subs.footer.SetData(data)
-	if rtChat := a.subs.chatRT; rtChat != nil && rtChat.proj != nil {
-		views := make([]chat.PluginSegmentView, 0, len(segs))
-		for _, segment := range segs {
-			views = append(views, chat.PluginSegmentView{ID: segment.ID, Text: segment.Text, Priority: segment.Priority})
-		}
-		rtChat.proj.Emit([]chat.Op{{Op: chat.OpPluginSegmentsChanged, Data: mustRawJSON(map[string]any{"segments": views})}})
-	}
+	a.emitPluginSegmentsChanged(segs)
 	// Plugin refresh ticks also refresh orchestration row quota segments so
 	// quota changes appear even when no orchestration model event arrives.
-	if a.subs.footer.OrchestrationActive() || (a.subs.agentView != nil && a.subs.agentView.Active()) {
+	if a.shouldRefreshOrchQuotaAfterSegments() {
 		a.updateOrchFooterStatsWithQuota(true)
 	}
 	engine.RequestRender()
+}
+
+// renderPluginSegments evaluates each registered segment definition and builds
+// the footer segment list, keyed in definition order.
+func renderPluginSegments(defs []plugins.UISegmentDef, prev []tui.PluginSegment) []tui.PluginSegment {
+	// Previous texts, keyed by segment ID, for skipped renders.
+	prevText := pluginSegmentTextByID(prev)
+	segs := make([]tui.PluginSegment, 0, len(defs))
+	for _, d := range defs {
+		segs = append(segs, renderPluginSegment(d, prevText[d.ID]))
+	}
+	return segs
+}
+
+// pluginSegmentTextByID indexes previously rendered footer texts by segment ID.
+func pluginSegmentTextByID(prev []tui.PluginSegment) map[string]string {
+	texts := make(map[string]string, len(prev))
+	for _, p := range prev {
+		texts[p.ID] = p.Text
+	}
+	return texts
+}
+
+// renderPluginSegment renders one segment definition, falling back to
+// fallbackText when the render is skipped (nil Render or ok == false) so a
+// transient VM-busy skip keeps the last good render.
+func renderPluginSegment(d plugins.UISegmentDef, fallbackText string) tui.PluginSegment {
+	text := fallbackText
+	if d.Render != nil {
+		if rendered, ok := d.Render(); ok { // acquires the VM lock inside the bridge
+			text = rendered
+		}
+	}
+	return tui.PluginSegment{ID: d.ID, Priority: d.Priority, Text: text}
+}
+
+// emitPluginSegmentsChanged mirrors the pushed segments into the WebUI chat
+// projector when a chat runtime with a projector is active.
+func (a *App) emitPluginSegmentsChanged(segs []tui.PluginSegment) {
+	if rtChat := a.subs.chatRT; rtChat != nil && rtChat.proj != nil {
+		views := pluginSegmentViews(segs)
+		rtChat.proj.Emit([]chat.Op{{Op: chat.OpPluginSegmentsChanged, Data: mustRawJSON(map[string]any{"segments": views})}})
+	}
+}
+
+// pluginSegmentViews maps footer segments to their chat projector views.
+func pluginSegmentViews(segs []tui.PluginSegment) []chat.PluginSegmentView {
+	views := make([]chat.PluginSegmentView, 0, len(segs))
+	for _, segment := range segs {
+		views = append(views, chat.PluginSegmentView{ID: segment.ID, Text: segment.Text, Priority: segment.Priority})
+	}
+	return views
+}
+
+// shouldRefreshOrchQuotaAfterSegments reports whether an orchestration footer
+// or active agent view wants quota stats refreshed with segment ticks.
+func (a *App) shouldRefreshOrchQuotaAfterSegments() bool {
+	return a.subs.footer.OrchestrationActive() || (a.subs.agentView != nil && a.subs.agentView.Active())
 }
 
 // drainSegmentRefreshes re-renders segments whenever a plugin signals a
