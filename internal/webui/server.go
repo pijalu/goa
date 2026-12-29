@@ -601,11 +601,19 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return // Upgrade already wrote the error
 	}
-	// --read-only, or a hub that already has its drivers, makes this a viewer:
-	// it still receives every frame (the cap is on typing, not on watching) but
-	// its keystrokes never reach the engine, and it is told so.
 	client := NewWSClient(conn, s.opts.ReadOnly, s.keepalive)
-	detach, mode := s.hub.Attach(client, plane)
+	// The client's geometry rode the handshake URL: apply it BEFORE the
+	// attach snapshot is composed AND before hub registration, so the first
+	// frame on the socket is already at the client's true size and the
+	// resize's own full publish only fans out to already-attached clients.
+	if cols, rows := sizeFromQuery(r); cols > 0 && rows > 0 {
+		s.term.Resize(cols, rows)
+	}
+	// Enqueue the authoritative snapshot BEFORE hub deltas can reach this
+	// client, atomically w.r.t. hub fan-out and publishes: registering first
+	// used to let a concurrent publish enqueue a delta ahead of the snapshot,
+	// and building the snapshot after registration let deltas interleave.
+	detach, mode, attach := s.term.attachClientSnapshot(client, s.hub, plane)
 	defer detach()
 	if mode == AttachRefused {
 		// No capacity at all: say so and close, rather than leave the browser
@@ -613,15 +621,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = client.SendControl(Control{Kind: CtrlBye, Text: "viewer limit reached"})
 		return
 	}
-	// The client's geometry rode the handshake URL: apply it BEFORE the
-	// attach frame is composed, so the first paint is already at the client's
-	// true size and the caret lands where the engine meant it (issue 7).
-	// Without this the frame went out at the server's stale geometry and the
-	// client painted a wrong-size screen until the post-upgrade resize
-	// round-trip corrected it.
-	if cols, rows := sizeFromQuery(r); cols > 0 && rows > 0 {
-		s.term.Resize(cols, rows)
-	}
+	// --read-only, or a hub that already has its drivers, makes this a viewer:
+	// it still receives every frame (the cap is on typing, not on watching) but
+	// its keystrokes never reach the engine, and it is told so.
 	if mode.ReadOnly() || s.opts.ReadOnly {
 		client.SetReadOnly(true)
 		_ = client.SendControl(Control{Kind: CtrlReadOnly, Text: s.readOnlyReason()})
@@ -631,20 +633,15 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	// told where it now lives, so it reconnects to the canonical URL instead of
 	// retrying a 404 forever.
 	s.announceRotation(client, id)
-	// A joining client gets the authoritative snapshot in its own plane: in
-	// the cells plane that is the whole grid plus the transcript it missed; in
-	// the blocks plane it is the chrome band plus the conversation journal (the
-	// grid is the truth, so there is nothing to replay either way). The frame
-	// carries the grid's current revision, which is what lets the client's own
-	// hello be answered with "you are current" when nothing changed while it
-	// was away.
-	attach := s.term.AttachFrame(plane)
-	sendFrame(client, attach)
+	var attachSeq uint64
+	if attach != nil {
+		attachSeq = attach.Seq
+	}
 	client.ReadLoop(ClientHandlers{
 		Input:  func(in string) { s.term.Input(in) },
 		Key:    func(ev KeyEvent) { s.term.Input(string(EncodeKey(ev))) },
 		Resize: func(cols, rows int) { s.term.Resize(cols, rows) },
-		Hello:  s.resyncer(client, plane, attach.Seq),
+		Hello:  s.resyncer(client, plane, attachSeq),
 	})
 }
 
@@ -704,11 +701,10 @@ func (s *Server) resyncer(client Client, plane Plane, attachSeq uint64) func(uin
 		if plane == PlaneBlocks && !throttle.allow(since, now) {
 			return
 		}
-		f, due := s.term.Resync(plane, since)
+		f, due := s.term.sendResyncTo(client, plane, since)
 		if !due {
 			return
 		}
-		sendFrame(client, f)
 		if plane == PlaneBlocks {
 			throttle.record(rebuildsAllBlocks(f), f.Seq, now)
 		}

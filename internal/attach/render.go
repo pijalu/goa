@@ -177,10 +177,6 @@ type Screen struct {
 	physAtCursor bool
 	// title is the window title last sent.
 	title string
-	// lastPatches are the row patches of the most recent frame: a late
-	// transcript batch (the wire ships it as the NEXT message) scrolls the
-	// physical screen and these rows are exactly what must be repainted.
-	lastPatches []webui.RowPatch
 }
 
 // writer is the byte sink (usually the TTY). An interface rather than
@@ -224,64 +220,53 @@ func (s *Screen) Stop() {
 // transcript the server kept for us, then the live screen.
 func (s *Screen) Attach(f *webui.Frame, batch *webui.TranscriptBatch) {
 	s.Start()
-	if batch != nil {
-		s.writeTranscript(*batch)
-	}
-	s.applyFrame(f, nil)
+	s.Frame(f, batch)
 }
 
-// Frame renders one delta (or full) frame. batch, when present, is the
-// transcript batch that rode the same publish: rows that scrolled off the
-// live screen and must be pushed into the terminal's native scrollback
-// BEFORE the patches repaint what replaced them.
+// Frame renders one delta (or full) frame together with its paired transcript
+// batch in one atomic update: batch rows (when any) are stamped into native
+// scrollback first, then the live model (already updated with f's patches) is
+// painted. A late batch can therefore never shift an already-painted frame.
 func (s *Screen) Frame(f *webui.Frame, batch *webui.TranscriptBatch) {
 	s.applyFrame(f, batch)
 }
 
-// applyFrame updates the model from the frame and paints the result.
+// applyFrame updates the model from the frame and paints batch + model.
 func (s *Screen) applyFrame(f *webui.Frame, batch *webui.TranscriptBatch) {
 	geomChanged := f.Cols != s.cols || f.Rows != s.rows
-	// Transcript first: its rows describe the screen BEFORE the patches
-	// (they are what the patches replaced), and pushing them scrolls the
-	// physical terminal so the patches land on the scrolled picture. A batch
-	// that rebuilds the transcript stamps over the visible screen, so the
-	// model is repainted in full afterwards.
-	transcripted := s.applyBatch(batch)
 	s.ensureModel(f.Cols, f.Rows)
-	for _, p := range f.Patches {
-		if p.Row < 0 || p.Row >= len(s.model) {
-			continue
-		}
-		s.model[p.Row] = p.Runs
-	}
-	s.lastPatches = f.Patches
+	s.applyPatches(f.Patches)
 	switch {
-	case geomChanged || transcripted || f.Full:
+	case geomChanged || f.Full || hasTranscriptWork(batch):
+		if hasTranscriptWork(batch) {
+			s.writeTranscript(*batch)
+		}
 		s.repaintAll(f.Title, f.Cursor)
 	default:
 		for _, p := range f.Patches {
-			s.paintRow(p.Row)
+			if p.Row >= 0 && p.Row < len(s.model) {
+				s.paintRow(p.Row)
+			}
 		}
 		s.drawCursor(f.Cursor)
 		s.setTitle(f.Title)
 	}
 }
 
-// applyBatch handles the transcript batch that rode a frame: nothing, a
-// physical scroll, or (when the batch REPLACES the transcript) a stamp-and-
-// wipe whose caller must repaint the whole screen. It reports that repaint.
-func (s *Screen) applyBatch(batch *webui.TranscriptBatch) bool {
-	if batch == nil {
-		return false
+// applyPatches merges row patches into the model.
+func (s *Screen) applyPatches(patches []webui.RowPatch) {
+	for _, p := range patches {
+		if p.Row < 0 || p.Row >= len(s.model) {
+			continue
+		}
+		s.model[p.Row] = p.Runs
 	}
-	if batch.Replace || len(batch.Rows) > s.rows {
-		s.writeTranscript(*batch)
-		return true
-	}
-	if len(batch.Rows) > 0 {
-		s.scrollUp(len(batch.Rows))
-	}
-	return false
+}
+
+// hasTranscriptWork reports whether batch carries rows to stamp or a scrollback
+// wipe to perform. An empty non-Replace batch does no transcript work at all.
+func hasTranscriptWork(batch *webui.TranscriptBatch) bool {
+	return batch != nil && (batch.Replace || len(batch.Rows) > 0)
 }
 
 // ensureModel resizes the model to the frame's geometry.
@@ -298,35 +283,17 @@ func (s *Screen) ensureModel(cols, rows int) {
 	s.model = m
 }
 
-// Scrollback applies a transcript batch that arrived as its own wire
-// message, AFTER the frame it belongs to. The screen already painted that
-// frame — its patches moved the shifted rows up — so the physical top rows
-// no longer hold what scrolled off: a blind line-feed scroll would push the
-// WRONG row into scrollback (the row under it, duplicating it there and
-// shifting the whole transcript by one). The batch carries the authoritative
-// rows, so they are stamped into scrollback one by one: each row is written
-// on the top screen line and pushed off with a line feed at the bottom of
-// the screen. The moved rows are then repainted from the frame's patches,
-// which the server ships complete for exactly this reason (every row a
-// scroll moved is marked dirty and patched).
+// Scrollback applies a standalone transcript batch by stamping its
+// authoritative rows into native scrollback and repainting EVERY model row
+// from s.model. (The live wire path pairs batches with their frame in Frame;
+// this entry point is kept for direct callers and must never leave the
+// physical picture shifted by repainting only a subset of rows.)
 func (s *Screen) Scrollback(batch webui.TranscriptBatch) {
-	if len(batch.Rows) == 0 && !batch.Replace {
-		return
-	}
-	if batch.Replace || len(batch.Rows) > s.rows {
-		// The transcript the terminal holds is void (wiped or rebuilt):
-		// stamp the new rows in, then repaint the screen from the model.
-		s.writeTranscript(batch)
-		s.repaintAll(s.title, s.cursor)
+	if !hasTranscriptWork(&batch) {
 		return
 	}
 	s.writeTranscript(batch)
-	for _, p := range s.lastPatches {
-		if p.Row >= 0 && p.Row < s.rows {
-			s.paintRow(p.Row)
-		}
-	}
-	s.drawCursor(s.cursor)
+	s.repaintAll(s.title, s.cursor)
 }
 
 // writeTranscript pushes batch rows into the terminal's native scrollback.

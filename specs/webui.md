@@ -338,8 +338,14 @@ lock-free per client (each client holds its own queue of `*Frame`).
   to implement.
 * **Scrollback** → the engine pushes overflow rows to the terminal; `CellGrid` detects
   the scroll (it models DECSTBM) and appends the row to `ScrollbackCells()`. Those rows
-  are shipped once as a `scrollback` frame and kept by the client in a transcript list,
-  giving the browser a real scroll history like a terminal.
+  are shipped as a `scrollback` message kept by the client in a transcript list, giving
+  the browser a real scroll history like a terminal. On WebSocket each `*Payload` keeps
+  `Scrollback` and `Data` together and `writeFrame` writes `Scrollback` immediately
+  before its `frame`. Every row carries its absolute transcript `Row` index; snapshots
+  and wipes carry `sbr:true` (`Replace`) and reset the client's high-water `row` mark,
+  while non-replace batches skip `row < mark` so overlapping batches never duplicate
+  lines. `goa attach` pairs `scrollback` and `frame` by `seq` into `Screen.Frame(f, &batch)`
+  so batch + patches apply atomically.
 * **Cursor** → `CellGrid` tracks `row/col/pendingWrap`; included in every frame; the
   client renders a caret element. Input focus follows the caret.
 * **Overlays** (selector, confirm, clarify, pagers, autocomplete popup) are ordinary
@@ -395,11 +401,17 @@ type Client interface {        // implemented per transport
 `Hub` is session-scoped: one per `goa server` process in v1 (§4.1). Per-client
 behaviour:
 
-* a buffered channel of `*Frame` (cap 8) holding only the **newest** frame — a slow
-  client skips stale frames instead of building a backlog;
+* **WebSocket** (`wsClient`): one bounded FIFO of `*Payload` (`wsQueue` = 64) keeping
+  `Data` and `Scrollback` on the same item — frames are never silently dropped;
+  **SSE** (`sseClient`, fallback): buffered queue with newest-wins frame dropping;
 * `Send` never blocks the publisher (the agent stream must not stall — §4.5);
-* if a client stays behind for N consecutive frames (default 30) it is closed with a
-  "client too slow" notice;
+* a WebSocket client whose FIFO is full returns `false` from `Send` and the hub removes
+  and closes it with a `slow_client` bye so it reconnects for a clean full snapshot
+  (SSE clients that repeatedly evict queued frames, up to `DefaultSlowClientLimit`,
+  are likewise dropped with a "client too slow" notice);
+* initial attach snapshots (`FullFrame` / `AttachFrame`) are non-mutating w.r.t. shared
+  diff/scrollback shipment state and are enqueued before hub fan-out registration
+  under the publish lock so a client's snapshot always precedes hub deltas;
 * `max_clients` caps the browsers that may **drive** (default 8). Attachments
   beyond that are read-only **viewers** that still receive every frame — a
   frozen screen would be worse than useless for a shared session — up to a hard
@@ -597,7 +609,7 @@ PNG — `internal/clipboard_image.go`).
 | Payload, full repaint | < 60 KB at 200×60 |
 | Client DOM | one `<div>` per visible row (~60), plus one `<span>` per run |
 | Server CPU | ≈ the TUI's own render cost + JSON encode (measured, §17.6) |
-| Slow client | newest-frame-wins; dropped after 30 consecutive overruns |
+| Slow client | WebSocket: lossless FIFO (`wsQueue`=64); on overflow `Send` returns `false` and hub closes client (`slow_client` bye) for snapshot reconnect. SSE: newest-frame-wins; dropped after 30 consecutive overruns |
 
 Row diffing compares only the rows the emulator reported dirty (one or two while
 streaming) against the per-row baseline clients hold, so a frame costs what moved
@@ -955,7 +967,7 @@ per-session fields, with the single-session path kept as the degenerate case.
 |---|---|---|
 | Emulator attribute tracking diverges from a real terminal | Wrong colours/weights in the browser | Golden + parity harness (§17.3); existing `TermEmulator` colour semantics left untouched |
 | Unmodelled escape sequences (colon SGR sub-parameters, cursor ops) | Dropped styling or misplacement | Only the sequences the compositor actually emits are needed; a fuzz test plus a "drop unknown, never misplace" policy; `SGRStateAt` (`internal/ansi/sgrstate.go`) already documents this failure mode and its fallback |
-| Frame flood on a fast stream | Browser jank | Coalesce to the engine ticker, newest-frame-wins, per-client drop counter |
+| Frame flood on a fast stream | Browser jank | Coalesce to the engine ticker; WebSocket per-client lossless FIFO with `slow_client` close + snapshot reconnect on overflow (SSE fallback newest-wins) |
 | Wide/combining glyphs mis-measured | Column drift | `TermEmulator` already uses `uniseg` grapheme clusters and deferred wrap |
 | Multi-agent / orchestrator views increase frame size | Bigger payloads | Already row-diffed; add a `max_cols` clamp and a documented cap |
 | Security: a browser-reachable agent with tool execution | Remote code execution by design | Loopback default, auth required off-loopback, CSP, Origin check, rate limit, explicit `--insecure-no-auth` escape hatch, loud warnings |

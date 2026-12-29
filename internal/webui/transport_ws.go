@@ -14,20 +14,13 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// wsQueue is the per-client frame buffer. Newest-frame-wins: a client that
-// cannot keep up skips stale frames instead of accumulating a backlog that
-// would show the session seconds behind (spec §7.6).
-const wsQueue = 8
-
-// wsBatchQueue bounds the transcript batches buffered for one client.
-// Unlike frames, a transcript batch is NOT re-derivable: the grid marks its
-// rows shipped the moment the payload is encoded, so a batch dropped here
-// loses those rows forever — the attached transcript silently misses lines
-// and every later append lands after the gap (the reported duplicated and
-// shifted transcript across `goa attach`). Batches therefore ride their own
-// lossless queue; a client that overflows it is a slow client and is dropped
-// (and re-synced on reconnect) instead of being silently corrupted.
-const wsBatchQueue = 64
+// wsQueue is the per-client FIFO of *Payload items. Each item keeps its frame
+// document and its transcript batch together, in publish order: delta patches
+// are computed once against a shared baseline, so dropping one delta frame
+// silently loses those row changes for that client forever. A client whose
+// FIFO is full makes Send return false, and the hub's slow-client policy closes
+// it (slow_client) so it reconnects for an authoritative full snapshot.
+const wsQueue = 64
 
 // Client→server message types (spec §20).
 const (
@@ -80,16 +73,10 @@ type ClientHandlers struct {
 type wsClient struct {
 	conn    *websocket.Conn
 	codec   *FrameCodec
-	frames  chan *Payload
-	batches chan []byte
+	queue   chan *Payload
 	control chan Control
 	done    chan struct{}
 	once    sync.Once
-
-	// consecutive counts frames dropped back-to-back; at slowLimit the client
-	// is declared too slow and the hub closes it.
-	consecutive atomic.Int64
-	slowLimit   int64
 
 	// keepalive is the liveness policy: pingEvery drives the writer's ticker,
 	// readTimeout the read deadline the pong handler extends. missedPongs
@@ -101,6 +88,13 @@ type wsClient struct {
 
 	readOnly atomic.Bool
 	closed   atomic.Bool
+
+	// pendingCtrl counts control messages accepted into control that the
+	// writer has not finished writing to the socket yet. Incremented before
+	// enqueue and decremented AFTER writeControl returns (not on channel
+	// receive), so Close's flushControl never closes the socket while the
+	// farewell bye is still being written.
+	pendingCtrl atomic.Int32
 }
 
 var _ Client = (*wsClient)(nil)
@@ -111,11 +105,9 @@ func NewWSClient(conn *websocket.Conn, readOnly bool, ka Keepalive) *wsClient {
 	c := &wsClient{
 		conn:        conn,
 		codec:       NewFrameCodec(),
-		frames:      make(chan *Payload, wsQueue),
-		batches:     make(chan []byte, wsBatchQueue),
+		queue:       make(chan *Payload, wsQueue),
 		control:     make(chan Control, 4),
 		done:        make(chan struct{}),
-		slowLimit:   DefaultSlowClientLimit,
 		keepalive:   ka,
 		pingEvery:   ka.ping(),
 		readTimeout: ka.read(),
@@ -132,57 +124,20 @@ func NewWSClient(conn *websocket.Conn, readOnly bool, ka Keepalive) *wsClient {
 // browser is driving.
 func (c *wsClient) SetReadOnly(v bool) { c.readOnly.Store(v) }
 
-// Send queues an already-encoded payload, dropping the oldest one when the
-// queue is full. It returns false once the client has missed slowLimit frames
-// in a row. A payload carrying a transcript batch is split: the frame alone
-// competes in the newest-wins queue, the batch rides the lossless batch
-// queue (see wsBatchQueue). The frame is enqueued FIRST, so the writer —
-// which prefers frames — can never send the batch before its own frame.
+// Send queues an already-encoded payload intact (frame document plus its
+// transcript batch on the same item) in FIFO order. It never blocks the
+// publisher and never drops or evicts queued frames: when the queue is full
+// (or the client is closed) it returns false, which is the hub's signal to
+// drop this slow client (close with slow_client) rather than corrupt its view.
 func (c *wsClient) Send(p *Payload) bool {
 	if p == nil || c.closed.Load() {
 		return false
 	}
-	if !c.enqueueFrame(p) {
-		return false
-	}
-	return c.enqueueBatch(p.Scrollback)
-}
-
-// enqueueFrame queues the payload's frame document through the newest-wins
-// frame queue: make room by discarding the stale head. Only the frame
-// competes — a copy carrying the frame document alone, so the shared encoded
-// payload stays intact for the other clients in the fan-out.
-func (c *wsClient) enqueueFrame(p *Payload) bool {
-	frame := &Payload{Data: p.Data}
-	for {
-		select {
-		case <-c.frames:
-			if c.consecutive.Add(1) >= c.slowLimit {
-				return false
-			}
-		default:
-			select {
-			case c.frames <- frame:
-				c.consecutive.Store(0)
-				return true
-			case <-c.done:
-				return false
-			}
-		}
-	}
-}
-
-// enqueueBatch queues one transcript batch losslessly: the batch bound is
-// the only tolerance this queue has, and exceeding it marks the client slow.
-func (c *wsClient) enqueueBatch(batch []byte) bool {
-	if len(batch) == 0 {
-		return true
-	}
 	select {
-	case c.batches <- batch:
+	case c.queue <- p:
 		return true
 	default:
-		return false // batch bound exceeded: this is a slow client
+		return false
 	}
 }
 
@@ -191,12 +146,15 @@ func (c *wsClient) SendControl(ctrl Control) error {
 	if c.closed.Load() {
 		return net.ErrClosed
 	}
+	c.pendingCtrl.Add(1)
 	select {
 	case c.control <- ctrl:
 		return nil
 	case <-c.done:
+		c.pendingCtrl.Add(-1)
 		return net.ErrClosed
 	default:
+		c.pendingCtrl.Add(-1)
 		return nil // control messages are best-effort; never block the publisher
 	}
 }
@@ -221,11 +179,12 @@ func (c *wsClient) Close() error {
 // be picked up by the writer goroutine.
 const closeGracePeriod = 250 * time.Millisecond
 
-// flushControl waits (bounded) until the writer has taken every queued control
-// message. It is what makes a goodbye arrive instead of racing the close.
+// flushControl waits (bounded) until the writer has written every accepted
+// control message to the socket (not merely dequeued it). It is what makes a
+// goodbye arrive instead of racing the close.
 func (c *wsClient) flushControl(wait time.Duration) {
 	deadline := time.Now().Add(wait)
-	for len(c.control) > 0 && time.Now().Before(deadline) {
+	for c.pendingCtrl.Load() > 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 }
@@ -300,8 +259,9 @@ func (c *wsClient) dispatchInput(m clientMsg, h ClientHandlers) {
 	}
 }
 
-// writeLoop owns every write to the connection: frames, then controls, then the
-// keepalive ping, until the client goes away.
+// writeLoop owns every write to the connection: queued payloads (each batch
+// right before its frame), control messages and the keepalive ping, until the
+// client goes away.
 //
 // Whatever makes it stop — a dead socket, two unanswered pings, a Close from
 // another goroutine — the connection is torn down on the way out. Leaving it
@@ -309,49 +269,37 @@ func (c *wsClient) dispatchInput(m clientMsg, h ClientHandlers) {
 // socket nobody is writing to any more.
 func (c *wsClient) writeLoop() {
 	defer c.closeOnWriterExit()
+	// Writer is gone: no more control writes will complete. Runs before
+	// closeOnWriterExit (LIFO) so Close does not wait out closeGracePeriod.
+	defer c.pendingCtrl.Store(0)
 	ping := time.NewTicker(c.pingEvery)
 	defer ping.Stop()
 	for {
-		// A transcript batch repaints against the newest painted frame, so a
-		// ready frame always goes out first. A bare two-way select would
-		// order them randomly and flicker the moved rows with stale patches.
-		if c.writeReadyFrame() {
-			continue
-		}
 		if c.outboundIsOver(ping.C) {
 			return
 		}
 	}
 }
 
-// outboundIsOver blocks until one outbound item is ready — a frame, a
-// transcript batch, a control message or the keepalive ping — writes it, and
-// reports whether the connection is over (socket dead or client gone).
+// outboundIsOver blocks until one outbound item is ready — a queued payload,
+// a control message, the keepalive ping or shutdown — writes it, and reports
+// whether the connection is over (socket dead or client gone). Ready queued
+// payloads are drained in FIFO order ahead of other events.
 func (c *wsClient) outboundIsOver(ping <-chan time.Time) bool {
 	select {
-	case <-c.done:
-		return true
-	case f := <-c.frames:
-		return !c.writeFrame(f)
-	case b := <-c.batches:
-		return !c.write(b)
+	case p := <-c.queue:
+		return !c.writeFrame(p)
+	default:
+	}
+	select {
+	case p := <-c.queue:
+		return !c.writeFrame(p)
 	case ctrl := <-c.control:
-		return !c.writeControl(ctrl)
+		return !c.deliverControl(ctrl)
 	case <-ping:
 		return !c.sendPing()
-	}
-}
-
-// writeReadyFrame drains one already-queued frame without blocking, so a
-// backlog of frames always outruns the batch queue. Reports whether one was
-// written (false also covers "queue empty", which the caller treats as the
-// signal to block on the full select).
-func (c *wsClient) writeReadyFrame() bool {
-	select {
-	case f := <-c.frames:
-		return c.writeFrame(f)
-	default:
-		return false
+	case <-c.done:
+		return true
 	}
 }
 
@@ -378,18 +326,23 @@ func (c *wsClient) sendPing() bool {
 	return c.conn.WriteMessage(websocket.PingMessage, nil) == nil
 }
 
-// writeFrame sends one payload: the frame document (its transcript batch,
-// when the screen scrolled, was split off into the lossless batch queue at
-// Send time). Both were encoded once by the hub, so this only writes bytes.
-// Returns false when the socket died.
+// writeFrame sends one payload as an ordered pair on the wire: the transcript
+// batch (when non-empty) IMMEDIATELY followed by its own frame document. Both
+// were encoded once by the hub and ride the same FIFO item, so a later frame
+// can never overtake this frame's scrollback. Returns false when the socket died.
 func (c *wsClient) writeFrame(p *Payload) bool {
-	if !c.write(p.Data) {
+	if len(p.Scrollback) > 0 && !c.write(p.Scrollback) {
 		return false
 	}
-	if len(p.Scrollback) == 0 {
-		return true
-	}
-	return c.write(p.Scrollback)
+	return c.write(p.Data)
+}
+
+// deliverControl writes one dequeued control message and marks it complete
+// only after the socket write has finished.
+func (c *wsClient) deliverControl(ctrl Control) bool {
+	ok := c.writeControl(ctrl)
+	c.pendingCtrl.Add(-1)
+	return ok
 }
 
 func (c *wsClient) writeControl(ctrl Control) bool {

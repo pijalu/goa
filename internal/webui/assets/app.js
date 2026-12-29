@@ -67,6 +67,7 @@
   var BLOCKS_TRIM_BATCH = 50;
 
   var transcriptRows = 0; // rows currently in the transcript list (cells plane)
+  var transcriptNextRow = -1; // high-water next absolute transcript row (-1 = unmarked)
 
   // raf is requestAnimationFrame where it exists; the timer fallback keeps the
   // page working in an engine that only has timers.
@@ -244,25 +245,37 @@
   }
 
   // onScrollback appends the rows that scrolled off the live grid to the
-  // transcript (cells plane only; the blocks plane never receives one). Each
-  // row is shipped exactly once, so a plain append is all that is needed —
-  // except when the server says the batch REPLACES the transcript (msg.sbr):
-  // the transcript was wiped there (the compositor clears it before
-  // re-emitting the whole history at a new width, exactly as CSI 3J empties a
-  // terminal's scrollback), so the rows it holds now are the whole transcript
-  // and appending them would paint the same lines twice.
+  // transcript (cells plane only; the blocks plane never receives one).
+  // Rows carry their absolute transcript index (row.row): a snapshot or
+  // resync batch overlaps rows an earlier batch already shipped, so rows
+  // below the high-water mark are skipped. A replacement batch (msg.sbr —
+  // transcript wiped/re-emitted, or an attach snapshot baseline) clears the
+  // list and resets the mark so its rows rebuild the transcript.
   function onScrollback(msg) {
     if (PLANE !== "cells" || !scrollEl) return;
     if (msg.sbr) clearTranscript();
     var list = msg.sb || [];
     if (!list.length) return;
-    appendTranscript(list);
+    var fresh = [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i] || {};
+      var idx = typeof item.row === "number"
+        ? item.row
+        : (transcriptNextRow >= 0 ? transcriptNextRow : 0);
+      if (transcriptNextRow >= 0 && idx < transcriptNextRow) continue;
+      fresh.push(item);
+      transcriptNextRow = idx + 1;
+    }
+    if (!fresh.length) return;
+    appendTranscript(fresh);
     followTail();
   }
 
   // clearTranscript empties the transcript list — the server's statement that
   // the rows it holds now are the whole history (a wipe it then re-emitted).
+  // The high-water mark resets even when the list is already empty.
   function clearTranscript() {
+    transcriptNextRow = -1;
     if (transcriptRows === 0 && scrollEl.children.length === 0) return;
     scrollEl.textContent = "";
     transcriptRows = 0;
@@ -1102,10 +1115,25 @@
             msg.text ? "read-only — " + msg.text : "read-only viewer");
         }
         else if (msg.t === "bye") {
-          // The session is over (Ctrl+D, /quit, server shutdown): the tab's
-          // life as a terminal ends with it — no reconnect machinery.
-          detached = true;
-          setStatus("closed", "closed: " + (msg.text || "session ended"));
+          if (msg.text === "slow_client") {
+            // Dropped for backpressure, not session end: close the live
+            // transport so its normal reconnect path re-attaches for an
+            // authoritative full snapshot (detached stays false).
+            if (mode === "sse") {
+              if (stream) {
+                stream.close();
+                stream = null;
+                setTimeout(openStream, streamDelay);
+              }
+            } else if (socket) {
+              socket.close();
+            }
+          } else {
+            // The session is over (Ctrl+D, /quit, server shutdown): the tab's
+            // life as a terminal ends with it — no reconnect machinery.
+            detached = true;
+            setStatus("closed", "closed: " + (msg.text || "session ended"));
+          }
         }
         else if (msg.t === "error") setStatus("error", msg.text || "error");
       }

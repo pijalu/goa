@@ -7,6 +7,7 @@ package attach
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -127,8 +128,18 @@ type Client struct {
 	// session is the id the socket attaches to; a rotation control updates
 	// it so a reconnect lands on the session's new id.
 	session string
-	// lastSeq is the revision the screen holds — the reconnect hello's hint.
-	lastSeq uint64
+	// Protocol state for the current socket, touched only by the read-loop
+	// goroutine (and reset before each new readLoop starts). lastSeq is the
+	// last contiguous revision the screen applied; sbMark is the absolute
+	// next transcript row expected (-1 = no mark yet after reset); batches
+	// pairs MsgScrollback with the MsgFrame of the same seq.
+	lastSeq        uint64
+	sbMark         int
+	pendingBatches map[uint64]webui.TranscriptBatch
+	lastHelloAt    time.Time
+	// now is the clock source for hello throttling (nil means time.Now;
+	// unit tests inject a fake clock instead of sleeping).
+	now func() time.Time
 	// screenStarted is set once attachAndServe has run screen.Start() so
 	// Run's exit defer only tears down a screen that was actually painted
 	// (never painting resets on a handshake that failed before first paint).
@@ -203,8 +214,34 @@ func newClient(opts Options, term Terminal) (*Client, error) {
 	}
 	cols, rows := term.Size()
 	c.screen = NewScreen(term, cols, rows)
+	c.resetStreamState()
 	go c.writeLoop()
 	return c, nil
+}
+
+const (
+	// helloResyncInterval bounds how often one socket sends a seq-gap resync
+	// hello while still waiting for the full snapshot answer.
+	helloResyncInterval = 100 * time.Millisecond
+	// maxPendingBatches bounds transcript batches held waiting for their
+	// matching frame, so orphan batches can never grow memory without bound.
+	maxPendingBatches = 8
+)
+
+// resetStreamState resets per-connection protocol state. Must run before a new
+// socket's read loop starts.
+func (c *Client) resetStreamState() {
+	c.lastSeq = 0
+	c.sbMark = -1
+	c.pendingBatches = make(map[uint64]webui.TranscriptBatch)
+	c.lastHelloAt = time.Time{}
+}
+
+func (c *Client) nowTime() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
 }
 
 // serve runs the attach-retry loop: one attach at a time, reconnecting on
@@ -337,24 +374,23 @@ func (c *Client) attachAndServe(ctx context.Context, base string) (err error) {
 		_ = conn.Close()
 	}()
 
-	// Repaint from the authoritative snapshot; announce what we hold so a
-	// reconnect that lost nothing is answered with silence instead of a
-	// second full paint. The server sends its attach frame right after the
-	// upgrade regardless — the hello decides whether a resync follows.
+	// The server sends its authoritative AttachFrame right after the upgrade
+	// (after applying our URL geometry). Rely on that snapshot as the base of
+	// this connection: reset per-socket seq/scrollback state and do NOT send a
+	// redundant connect-time hello — hello is sent only on a detected seq gap.
+	c.resetStreamState()
 	c.screen.Start()
 	c.screenStarted.Store(true)
 	c.sendResize()
-	_ = c.queue(map[string]any{"t": webui.MsgHello, "since": c.lastSeq})
 	c.replayPending()
 
 	return c.readLoop(conn)
 }
 
 // readLoop decodes server messages until the socket dies or the session
-// ends. It is the only goroutine touching the screen. Frames render the
-// moment they arrive; a transcript batch arrives as the NEXT message and is
-// applied by Screen.Scrollback (scroll the physical screen, repaint the rows
-// the scroll moved).
+// ends. It is the only goroutine touching the screen. Transcript batches are
+// held briefly by seq and applied atomically with their own MsgFrame inside
+// Screen.Frame, never painted onto an already-shifted screen.
 func (c *Client) readLoop(conn *websocket.Conn) error {
 	codec := webui.NewFrameCodec()
 	for {
@@ -394,53 +430,178 @@ func (c *Client) dispatch(codec *webui.FrameCodec, data []byte) error {
 	return nil
 }
 
-// onFrame renders one frame and remembers its revision (the reconnect
-// hello's hint).
+// onFrame renders one frame in sequence order, paired with its scrollback
+// batch when one arrived for the same seq. Stale/duplicate frames are dropped;
+// a delta across a seq gap triggers a throttled resync hello and is skipped
+// until a full snapshot restores the base.
 func (c *Client) onFrame(codec *webui.FrameCodec, data []byte) {
 	f, err := codec.DecodeFrame(data)
 	if err != nil || f == nil {
 		return
 	}
-	c.lastSeq = f.Seq
-	c.render(f)
+	if !c.acceptSeq(f) {
+		return
+	}
+	c.applyPairedFrame(f)
 }
 
-// onScrollback applies the transcript batch that rode the last frame.
+// acceptSeq applies the per-connection revision gate and reports whether f
+// may be painted. On acceptance it advances c.lastSeq.
+func (c *Client) acceptSeq(f *webui.Frame) bool {
+	if f.Full {
+		c.lastSeq = f.Seq
+		c.lastHelloAt = time.Time{}
+		return true
+	}
+	if c.lastSeq != 0 {
+		if f.Seq <= c.lastSeq {
+			return false
+		}
+		if f.Seq > c.lastSeq+1 {
+			c.requestGapResync()
+			return false
+		}
+	}
+	c.lastSeq = f.Seq
+	return true
+}
+
+// requestGapResync sends hello{since:lastSeq}, throttled so a run of skipped
+// deltas behind the same hole produces at most one hello per interval.
+func (c *Client) requestGapResync() {
+	now := c.nowTime()
+	if !c.lastHelloAt.IsZero() && now.Sub(c.lastHelloAt) < helloResyncInterval {
+		return
+	}
+	c.lastHelloAt = now
+	_ = c.queue(map[string]any{"t": webui.MsgHello, "since": c.lastSeq})
+}
+
+// onScrollback holds a transcript batch until its own MsgFrame arrives (they
+// are written adjacently on one socket in scrollback-before-frame order). The
+// map stays bounded so orphan batches are dropped oldest-first.
 func (c *Client) onScrollback(codec *webui.FrameCodec, data []byte) {
-	_, batch, err := codec.DecodeScrollback(data)
+	seq, batch, err := codec.DecodeScrollback(data)
 	if err != nil {
 		return
 	}
-	c.screen.Scrollback(batch)
+	if c.pendingBatches == nil {
+		c.pendingBatches = make(map[uint64]webui.TranscriptBatch)
+	}
+	c.pendingBatches[seq] = batch
+	c.trimPendingBatches()
 }
 
-// onControl applies one control message; a bye returns the session's end.
+// trimPendingBatches drops oldest-sequence entries past maxPendingBatches.
+func (c *Client) trimPendingBatches() {
+	for len(c.pendingBatches) > maxPendingBatches {
+		var oldest uint64
+		first := true
+		for seq := range c.pendingBatches {
+			if first || seq < oldest {
+				oldest = seq
+				first = false
+			}
+		}
+		delete(c.pendingBatches, oldest)
+	}
+}
+
+// applyPairedFrame pulls the pending batch for f's seq (discarding stale or
+// superseded batches), filters already-seen transcript rows by absolute row
+// mark, and paints frame+batch together.
+func (c *Client) applyPairedFrame(f *webui.Frame) {
+	batch := c.takeBatchFor(f.Seq, f.Full)
+	if f.Full {
+		// A full snapshot is an authoritative screen baseline; restart the
+		// scrollback mark from its batch (or fresh on a batch-less frame).
+		c.sbMark = -1
+	}
+	c.render(f, c.filterScrollback(batch))
+}
+
+// takeBatchFor removes and returns the batch for seq, cleaning out entries
+// superseded by this frame (or the whole map when a full frame replaces all).
+func (c *Client) takeBatchFor(seq uint64, full bool) *webui.TranscriptBatch {
+	b, ok := c.pendingBatches[seq]
+	for k := range c.pendingBatches {
+		if full || k <= seq {
+			delete(c.pendingBatches, k)
+		}
+	}
+	if !ok {
+		return nil
+	}
+	return &b
+}
+
+// filterScrollback drops transcript rows already appended to native
+// scrollback (absolute rp.Row below the high-water mark). A replacement
+// batch resets the mark first; on a fresh client with no mark yet the first
+// kept row establishes the baseline so rows starting at base != 0 work.
+// Replacement batches always return non-nil (preserving Replace even when 0
+// rows survive) so the terminal's scrollback still gets wiped.
+func (c *Client) filterScrollback(b *webui.TranscriptBatch) *webui.TranscriptBatch {
+	if b == nil {
+		return nil
+	}
+	if b.Replace {
+		c.sbMark = -1
+	}
+	rows := make([]webui.RowPatch, 0, len(b.Rows))
+	for _, rp := range b.Rows {
+		if c.sbMark >= 0 && rp.Row < c.sbMark {
+			continue
+		}
+		rows = append(rows, rp)
+		c.sbMark = rp.Row + 1
+	}
+	if len(rows) == 0 && !b.Replace {
+		return nil
+	}
+	return &webui.TranscriptBatch{Rows: rows, Replace: b.Replace}
+}
+
+// errSlowClientResync is the retryable signal a slow_client bye produces:
+// distinct from *SessionEnded (which ends Run) so serve() re-attaches and
+// rebuilds from a clean full snapshot, without closing c.done.
+var errSlowClientResync = errors.New("slow client dropped by server: resyncing")
+
+// onControl applies one control message; a session bye ends the session, while
+// a slow_client bye returns a retryable error without tearing down c.done so
+// the reconnect loop can re-attach for an authoritative snapshot.
 func (c *Client) onControl(codec *webui.FrameCodec, data []byte) error {
 	ctrl, err := codec.DecodeControl(data)
 	if err != nil {
 		return nil
 	}
 	if end := c.control(ctrl); end != nil {
-		c.finish(end)
+		if !errors.Is(end, errSlowClientResync) {
+			c.finish(end)
+		}
 		return end
 	}
 	return nil
 }
 
-// render hands one frame to the screen. A read-only attachment is not ours
-// to draw on: the viewer notice rides the window title instead.
-func (c *Client) render(f *webui.Frame) {
+// render hands one frame and its paired transcript batch to the screen.
+// A read-only attachment is not ours to draw on: the viewer notice rides the
+// window title instead.
+func (c *Client) render(f *webui.Frame, batch *webui.TranscriptBatch) {
 	if c.readOnly {
 		c.screen.setTitle("goa attach [read-only] — " + f.Title)
 		return
 	}
-	c.screen.Frame(f, nil)
+	c.screen.Frame(f, batch)
 }
 
 // control applies one control message; a bye ends the session.
 func (c *Client) control(ctrl webui.Control) error {
 	switch ctrl.Kind {
 	case webui.CtrlBye:
+		if ctrl.Text == "slow_client" {
+			return errSlowClientResync
+		}
 		return &SessionEnded{Reason: ctrl.Text}
 	case webui.CtrlReadOnly:
 		c.readOnly = true

@@ -50,6 +50,14 @@ type VirtualTerminal struct {
 	grid *CellGrid
 	sink FrameSink
 
+	// publishMu serializes engine writes + publishes with snapshot creation
+	// and client registration. Holding it across frameNo increment, Patches/
+	// TakeScrollback AND sink.Publish guarantees seq assignment, shared diff
+	// baseline advancement and fan-out happen in one atomic order — a joining
+	// client's snapshot cannot slip between a publish's grid diff and its
+	// fan-out.
+	publishMu sync.Mutex
+
 	mu       sync.RWMutex
 	onInput  func(string)
 	onResize func()
@@ -296,10 +304,12 @@ func (v *VirtualTerminal) WriteString(s string) {
 	if s == "" {
 		return
 	}
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
 	if !v.grid.Process(s) {
 		return
 	}
-	v.publish(false)
+	v.publishLocked(false)
 }
 
 // Size reports the virtual screen geometry.
@@ -311,45 +321,56 @@ func (v *VirtualTerminal) SetRaw() (func(), error) { return func() {}, nil }
 
 // HideCursor hides the caret carried by subsequent frames.
 func (v *VirtualTerminal) HideCursor() {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
 	if v.grid.Cursor().Visible {
 		v.grid.SetCursorVisible(false)
-		v.publish(true)
+		v.publishLocked(true)
 	}
 }
 
 // ShowCursor shows the caret carried by subsequent frames.
 func (v *VirtualTerminal) ShowCursor() {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
 	if !v.grid.Cursor().Visible {
 		v.grid.SetCursorVisible(true)
-		v.publish(true)
+		v.publishLocked(true)
 	}
 }
 
 // ClearScreen blanks the grid and publishes a full repaint.
 func (v *VirtualTerminal) ClearScreen() {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
 	v.grid.Clear()
-	v.publish(true)
+	v.publishLocked(true)
 }
 
 // SetTitle records the window title; it rides the next frame so the browser
 // can set document.title.
 func (v *VirtualTerminal) SetTitle(title string) {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
 	if v.grid.Title() == title {
 		return
 	}
 	v.grid.SetTitle(title)
-	v.publish(false)
+	v.publishLocked(false)
 }
 
 // Resize changes the virtual screen geometry and fires the engine's resize
 // callback — the same signal SIGWINCH delivers for a real terminal, so the
 // engine's geometry-reset full-repaint path is reused unchanged.
 func (v *VirtualTerminal) Resize(cols, rows int) {
+	v.publishMu.Lock()
 	if !v.resizeChanged(cols, rows) {
+		v.publishMu.Unlock()
 		return
 	}
 	v.grid.Resize(cols, rows)
-	v.publish(true)
+	v.publishLocked(true)
+	v.publishMu.Unlock()
 	v.mu.RLock()
 	cb := v.onResize
 	v.mu.RUnlock()
@@ -427,6 +448,13 @@ func (v *VirtualTerminal) dispatch(cb func(string), s string) {
 // or not — so a later attach's journal and the ops that follow it always
 // agree.
 func (v *VirtualTerminal) publish(full bool) {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
+	v.publishLocked(full)
+}
+
+// publishLocked runs one publish. Callers must hold publishMu.
+func (v *VirtualTerminal) publishLocked(full bool) {
 	v.mu.RLock()
 	sink := v.sink
 	v.mu.RUnlock()
@@ -614,22 +642,84 @@ func (v *VirtualTerminal) PublishBandScene() {
 	v.publish(false)
 }
 
-// FullFrame builds (without publishing) a frame carrying the whole current
-// screen — what a joining, reconnecting or resyncing cells-plane client
-// receives.
+// FullFrame builds (without publishing or consuming anything) a frame
+// carrying the whole current screen and retained scrollback — what a joining,
+// reconnecting or resyncing cells-plane client receives.
 //
-// It reports the grid's *current* revision rather than consuming a new one: a
-// snapshot describes the state a client already holding Seq() has, so bumping
-// the counter here would make "you are up to date" unanswerable and force every
-// attach to look like a catch-up. Only an actual publish advances the revision.
+// It is strictly non-mutating: g.prev, stateDirty, sentScrollback,
+// replacePending and emulator dirty marks are all left untouched, so building
+// a snapshot for one client never steals pending deltas or transcript rows
+// from clients that are already attached.
+//
+// It reports the grid's *current* published revision (v.Seq()) rather than
+// consuming a new one: only an actual publish advances the revision.
 func (v *VirtualTerminal) FullFrame() *Frame {
 	v.grid.SetScrollbackStorage(true)
-	f := NewFrame(v.Seq(), v.grid, v.grid.FullPatches(), v.grid.Title(), true)
-	// A joining client gets the transcript it missed in the same message set.
-	batch := v.grid.TakeScrollback()
+	f := NewFrame(v.Seq(), v.grid, v.grid.SnapshotPatches(), v.grid.Title(), true)
+	// A joining client gets the retained transcript as its replacement
+	// baseline. ScrollbackReplace stays true even when 0 rows are retained so
+	// the wire still carries sbr:true and clears stale client transcript rows.
+	batch := v.grid.SnapshotScrollback()
 	f.Scrollback = batch.Rows
-	f.ScrollbackReplace = batch.Replace
+	f.ScrollbackReplace = true
 	return f
+}
+
+// attachClientSnapshot flushes any unpublished cells deltas to existing cells
+// clients (so the shared diff baseline and scrollback mark match what this
+// snapshot shows), then builds, enqueues and registers the joining client's
+// snapshot atomically w.r.t. both concurrent publishes and hub fan-out. The
+// client's first payload is therefore always its snapshot, and every hub
+// delta after it is ordered and contiguous.
+func (v *VirtualTerminal) attachClientSnapshot(client Client, hub *Hub, plane Plane) (detach func(), mode AttachMode, snap *Frame) {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
+	if plane != PlaneBlocks {
+		v.prepareCellsSnapshotLocked()
+	}
+	return hub.AttachWithSnapshot(client, plane, func() *Frame {
+		return v.AttachFrame(plane)
+	})
+}
+
+// prepareCellsSnapshotLocked aligns g.prev, sentScrollback and stateDirty with
+// the current grid without losing anything any existing cells client is owed.
+// Callers must hold publishMu (which also excludes concurrent WriteString
+// grid mutations).
+func (v *VirtualTerminal) prepareCellsSnapshotLocked() {
+	if v.sink != nil && v.sink.HasClientsFor(PlaneCells) {
+		if v.grid.hasUnshippedChanges() {
+			v.publishLocked(false)
+		}
+		return
+	}
+	// Nobody on the cells plane is connected to hold g.prev: advance the
+	// baseline and shipped scrollback mark directly so future deltas diff
+	// against exactly what this snapshot carries.
+	v.grid.FullPatches()
+	v.grid.TakeScrollback()
+}
+
+// sendResyncTo answers a hello under the publish lock so a resync frame cannot
+// interleave between a publish's grid diff and its fan-out. It returns the
+// frame sent (if due) and whether one was due.
+func (v *VirtualTerminal) sendResyncTo(client Client, plane Plane, since uint64) (*Frame, bool) {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
+	if plane != PlaneBlocks {
+		if since != 0 && since == v.Seq() {
+			return nil, false
+		}
+		v.prepareCellsSnapshotLocked()
+		f := v.FullFrame()
+		sendFrame(client, f)
+		return f, true
+	}
+	f, due := v.Resync(plane, since)
+	if due {
+		sendFrame(client, f)
+	}
+	return f, due
 }
 
 // AttachFrame is the authoritative snapshot a NEW client receives, in the
@@ -673,7 +763,9 @@ func (v *VirtualTerminal) ensureBlocksBaselineLocked() {
 // the client's lastSeq to seq and its view to this snapshot without another
 // gap-driven resync).
 func (v *VirtualTerminal) newBlocksSnapshotFrame(seq uint64, ops []BlockOp, chrome int, overlay bool) *Frame {
-	patches := v.grid.FullPatches()
+	// Non-mutating snapshot: a blocks attach or resync must not overwrite the
+	// shared cells diff baseline g.prev and hide pending deltas from cells clients.
+	patches := v.grid.SnapshotPatches()
 	_, rows := v.grid.Size()
 	if !overlay {
 		patches = filterRows(patches, rows-chrome)

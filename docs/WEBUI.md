@@ -127,7 +127,22 @@ rendering code path:
 
 1. **WebSocket** (`/ws`) — primary; output frames and key events, with resume
    by sequence number (`hello {since}`) so a reconnect never paints a delta
-   across a hole.
+   across a hole. Each client has ONE bounded FIFO (`wsQueue` = 64 payloads)
+   carrying `*Payload` with `Data` (frame) and `Scrollback` (transcript batch)
+   together: `writeFrame` writes `Scrollback` immediately before `Data` on the
+   wire. Delta frames are never silently dropped or reordered — a full queue
+   makes `Send` return `false` and the hub closes that client with a
+   `slow_client` bye so it reconnects for a clean full snapshot.
+
+   Attaching and resyncing clients get a **non-mutating** full snapshot
+   (`VirtualTerminal.FullFrame`: `CellGrid.SnapshotPatches` +
+   `SnapshotScrollback`, never touching `g.prev`, `stateDirty`,
+   `sentScrollback` or `replacePending` for already-connected clients). The
+   snapshot carries `sbr:true` (`ScrollbackReplace=true`, emitted even with 0
+   rows) with absolute transcript `Row` indices right before its `Full` frame,
+   and is enqueued to the client BEFORE hub fan-out registration — all under
+   the terminal publish lock and hub fan-out lock, so the first frame a client
+   sees is its snapshot and subsequent deltas follow in sequence order.
 2. **SSE + POST** (`/events`, `/input`, `/key`, `/resize`, `/upload`) — used
    automatically when the socket cannot be established (proxy, extension,
    downgrade). Detected by a handshake watchdog; a live drop retries the socket.
@@ -229,9 +244,22 @@ What to expect:
 
 * **Native scrollback** — rows the session scrolls off are pushed into the
   terminal's own scrollback (transcript replacements wipe it first, exactly
-  like the page's transcript).
+  like the page's transcript). Each `scrollback` batch is held briefly and
+  paired by `seq` with its own `frame` so `Screen.Frame(f, batch)` stamps the
+  batch rows into native scrollback and repaints the live model in one atomic
+  update — a batch never arrives late and shifts an already-painted frame.
+  Transcript rows are deduplicated by their absolute `Row` index (a high-water
+  mark reset by `sbr`/full-snapshot re-baseline) so snapshot/batch overlap
+  never prints a line twice. The browser's `app.js` `onScrollback` applies the
+  same absolute-`Row` high-water rule on the `cells` plane.
 * **Reconnect** — a dropped socket is re-attached with backoff; keystrokes
-  typed while offline are held (bounded) and replayed on reconnect.
+  typed while offline are held (bounded) and replayed on reconnect. On each
+  new socket the client's `lastSeq` starts fresh from the server's initial
+  `AttachFrame` snapshot (no connect-time `hello`); afterwards non-full frames
+  with `seq <= lastSeq` are ignored and a delta seq gap sends a throttled
+  `hello{since:lastSeq}` (~100 ms) and skips gapped deltas until a full
+  snapshot heals the base. A slow client closed with `slow_client` reconnects
+  the same way for a clean snapshot.
 * **Detach, don't stop** — `Ctrl+C` or `Ctrl+]` detaches: `goa attach` exits
 locally with code 0 and restores the terminal, while the session and server
 keep running. Stopping is explicit: type `/quit` inside the session to end it,

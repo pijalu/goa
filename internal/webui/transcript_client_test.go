@@ -23,10 +23,11 @@ const (
 	transcriptBatch = 100
 )
 
-// scrollbackBatch encodes a transcript batch of n rows, oldest first.
-func scrollbackBatch(t *testing.T, n int, prefix string) string {
+// scrollbackBatch encodes a transcript batch of n rows starting at absolute
+// transcript row start, oldest first.
+func scrollbackBatch(t *testing.T, start, n int, prefix string) string {
 	t.Helper()
-	return scrollbackDoc(t, n, prefix, false)
+	return scrollbackDoc(t, start, n, prefix, false)
 }
 
 // replaceScrollbackBatch encodes a batch that REPLACES the transcript the client
@@ -35,14 +36,14 @@ func scrollbackBatch(t *testing.T, n int, prefix string) string {
 // stands, not an addition to it.
 func replaceScrollbackBatch(t *testing.T, n int, prefix string) string {
 	t.Helper()
-	return scrollbackDoc(t, n, prefix, true)
+	return scrollbackDoc(t, 0, n, prefix, true)
 }
 
-func scrollbackDoc(t *testing.T, n int, prefix string, replace bool) string {
+func scrollbackDoc(t *testing.T, start, n int, prefix string, replace bool) string {
 	t.Helper()
 	rows := make([]RowPatch, 0, n)
 	for i := 0; i < n; i++ {
-		rows = append(rows, RowPatch{Row: i, Runs: []Run{{Text: prefix + " row"}}})
+		rows = append(rows, RowPatch{Row: start + i, Runs: []Run{{Text: prefix + " row"}}})
 	}
 	b, err := NewFrameCodec().EncodeScrollback(1, TranscriptBatch{Rows: rows, Replace: replace})
 	if err != nil {
@@ -65,7 +66,7 @@ func TestClientJS_TranscriptIsBounded(t *testing.T) {
 	// Far more rows than the cap allows.
 	const batches, perBatch = 40, 200
 	for i := 0; i < batches; i++ {
-		h.deliver(t, scrollbackBatch(t, perBatch, "row"))
+		h.deliver(t, scrollbackBatch(t, i*perBatch, perBatch, "row"))
 	}
 
 	got := transcriptRowCount(t, h)
@@ -82,9 +83,9 @@ func TestClientJS_TranscriptIsBounded(t *testing.T) {
 func TestClientJS_TranscriptDropsOldestRows(t *testing.T) {
 	h := newClientHarness(t)
 
-	h.deliver(t, scrollbackBatch(t, 1000, "oldest"))
-	h.deliver(t, scrollbackBatch(t, 1000, "middle"))
-	h.deliver(t, scrollbackBatch(t, 1000, "newest"))
+	h.deliver(t, scrollbackBatch(t, 0, 1000, "oldest"))
+	h.deliver(t, scrollbackBatch(t, 1000, 1000, "middle"))
+	h.deliver(t, scrollbackBatch(t, 2000, 1000, "newest"))
 
 	text := h.text(t, h.transcript(t))
 	if strings.Contains(text, "oldest row") {
@@ -108,7 +109,7 @@ func TestClientJS_TranscriptTrimCompensatesScroll(t *testing.T) {
 
 	// Fill to just under the trim threshold, then park the view mid-transcript:
 	// a large scroll range keeps the parked offset well away from both ends.
-	h.deliver(t, scrollbackBatch(t, transcriptCap, "row"))
+	h.deliver(t, scrollbackBatch(t, 0, transcriptCap, "row"))
 	h.setScrollHeight(t, scroll, 100000)
 	h.userScrollTo(t, scroll, 50000)
 	if got := h.scrollTop(scroll); got != 50000 {
@@ -118,7 +119,7 @@ func TestClientJS_TranscriptTrimCompensatesScroll(t *testing.T) {
 	// Enough rows to trip a trim: the oldest batch falls off and the offset must
 	// drop by exactly its height (101 rows × 16px in the stub).
 	dropped := float64(transcriptBatch+1) * 16
-	h.deliver(t, scrollbackBatch(t, transcriptBatch+1, "row"))
+	h.deliver(t, scrollbackBatch(t, transcriptCap, transcriptBatch+1, "row"))
 	if got := h.scrollTop(scroll); got != 50000-dropped {
 		t.Errorf("scrollTop = %v after the trim, want %v (compensated by the dropped height)",
 			got, 50000-dropped)
@@ -132,9 +133,9 @@ func TestClientJS_TranscriptTrimDoesNotGoNegative(t *testing.T) {
 	h := newClientHarness(t)
 	scroll := h.el(t, "screen")
 
-	h.deliver(t, scrollbackBatch(t, transcriptCap, "row"))
+	h.deliver(t, scrollbackBatch(t, 0, transcriptCap, "row"))
 	h.userScrollTo(t, scroll, 0)
-	h.deliver(t, scrollbackBatch(t, transcriptBatch+1, "row"))
+	h.deliver(t, scrollbackBatch(t, transcriptCap, transcriptBatch+1, "row"))
 
 	if got := h.scrollTop(scroll); got < 0 {
 		t.Errorf("scrollTop = %v after a trim at the top, want 0 or more", got)
@@ -155,7 +156,7 @@ func TestClientJS_TranscriptTrimKeepsFollowTailArmed(t *testing.T) {
 
 	// A transcript at the bound, with a scroll range that describes it: the
 	// transcript's own height plus the live grid's.
-	h.deliver(t, scrollbackBatch(t, transcriptCap, "row"))
+	h.deliver(t, scrollbackBatch(t, 0, transcriptCap, "row"))
 	const gridHeight = 100
 	h.setScrollHeight(t, scroll, transcriptCap*16+gridHeight)
 
@@ -169,7 +170,7 @@ func TestClientJS_TranscriptTrimKeepsFollowTailArmed(t *testing.T) {
 	// Stream past the bound: rows fall off while the view is following. The trim
 	// must not move the view — compensating here is what used to detach
 	// follow-tail and let the view drift to the top of the transcript.
-	h.deliver(t, scrollbackBatch(t, transcriptBatch+1, "row"))
+	h.deliver(t, scrollbackBatch(t, transcriptCap, transcriptBatch+1, "row"))
 	if got := h.scrollTop(scroll); got != bottom {
 		t.Fatalf("scrollTop = %v after a trim while following, want the bottom %v "+
 			"(the trim must not move a following view)", got, bottom)
@@ -183,7 +184,7 @@ func TestClientJS_TranscriptTrimKeepsFollowTailArmed(t *testing.T) {
 	}
 
 	// And it stays armed across further frames.
-	h.deliver(t, scrollbackBatch(t, 1, "row"))
+	h.deliver(t, scrollbackBatch(t, transcriptCap+transcriptBatch+1, 1, "row"))
 	h.fireFrame(t)
 	if got := h.scrollTop(scroll); got != bottom {
 		t.Errorf("scrollTop = %v after the next frame, want the bottom %v: follow-tail detached", got, bottom)
@@ -198,7 +199,7 @@ func TestClientJS_TranscriptBoundSurvivesRepeatedScrolling(t *testing.T) {
 	scroll := h.el(t, "screen")
 
 	for i := 0; i < 12; i++ {
-		h.deliver(t, scrollbackBatch(t, 400, "row"))
+		h.deliver(t, scrollbackBatch(t, i*400, 400, "row"))
 		h.userScrollTo(t, scroll, 0)
 	}
 	if got := transcriptRowCount(t, h); got != transcriptCap {
@@ -215,7 +216,7 @@ func TestClientJS_TranscriptBoundSurvivesRepeatedScrolling(t *testing.T) {
 func TestClientJS_TranscriptReplaceDropsWhatTheClientAlreadyHad(t *testing.T) {
 	h := newClientHarness(t)
 
-	h.deliver(t, scrollbackBatch(t, 5, "history"))
+	h.deliver(t, scrollbackBatch(t, 0, 5, "history"))
 	if got := transcriptRowCount(t, h); got != 5 {
 		t.Fatalf("transcript holds %d rows, want the 5 shipped", got)
 	}
@@ -238,7 +239,7 @@ func TestClientJS_TranscriptReplaceDropsWhatTheClientAlreadyHad(t *testing.T) {
 func TestClientJS_TranscriptReplaceWithoutRowsClearsTheList(t *testing.T) {
 	h := newClientHarness(t)
 
-	h.deliver(t, scrollbackBatch(t, 4, "stale"))
+	h.deliver(t, scrollbackBatch(t, 0, 4, "stale"))
 	h.deliver(t, replaceScrollbackBatch(t, 0, ""))
 
 	if got := transcriptRowCount(t, h); got != 0 {
@@ -253,7 +254,7 @@ func TestClientJS_TranscriptReplaceWithoutRowsClearsTheList(t *testing.T) {
 func TestClientJS_TranscriptScrollsWithoutASpacer(t *testing.T) {
 	h := newClientHarness(t)
 
-	h.deliver(t, scrollbackBatch(t, 3, "row"))
+	h.deliver(t, scrollbackBatch(t, 0, 3, "row"))
 	kids := h.transcript(t).Get("children").ToObject(h.vm)
 	if got := int(kids.Get("length").ToInteger()); got != 3 {
 		t.Fatalf("transcript has %d children, want exactly the 3 rows", got)

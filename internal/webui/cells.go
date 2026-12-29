@@ -397,6 +397,38 @@ func (g *CellGrid) TakeScrollback() TranscriptBatch {
 	return batch
 }
 
+// SnapshotScrollback returns every retained transcript row (with its absolute
+// transcript Row index) as a replacement baseline WITHOUT consuming any of
+// them: sentScrollback and replacePending are left untouched so subsequent
+// incremental batches for already-connected clients still ship those rows.
+func (g *CellGrid) SnapshotScrollback() TranscriptBatch {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	base := g.emu.ScrollbackBase()
+	end := base + g.emu.ScrollbackLen()
+	return TranscriptBatch{Rows: g.rowsFromLocked(base, end), Replace: true}
+}
+
+// hasUnshippedChanges reports whether rows, transcript rows or non-row state
+// changed since the last cells publish (i.e. a delta publish still owes them
+// to attached cells clients).
+func (g *CellGrid) hasUnshippedChanges() bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.stateDirty || g.replacePending {
+		return true
+	}
+	if g.sentScrollback != g.emu.ScrollbackBase()+g.emu.ScrollbackLen() {
+		return true
+	}
+	for _, dirty := range g.pending {
+		if dirty {
+			return true
+		}
+	}
+	return false
+}
+
 // rowsFromLocked reads the transcript rows in [first, end) as patches. Callers
 // hold the grid lock and have clamped the range to what the emulator retains.
 func (g *CellGrid) rowsFromLocked(first, end int) []RowPatch {
@@ -440,6 +472,21 @@ func (g *CellGrid) FullPatches() []RowPatch {
 	for r := 0; r < g.rows; r++ {
 		cells := g.rowCellsLocked(r)
 		g.prev[r] = cells
+		out = append(out, RowPatch{Row: r, Runs: RowRuns(cells)})
+	}
+	return out
+}
+
+// SnapshotPatches returns EVERY current screen row as a patch without touching
+// the shared diff baseline (g.prev), the pending dirty set, stateDirty or the
+// emulator's dirty marks. A snapshot built from it is non-destructive: existing
+// clients still receive every pending delta from the next Patches call.
+func (g *CellGrid) SnapshotPatches() []RowPatch {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	out := make([]RowPatch, 0, g.rows)
+	for r := 0; r < g.rows; r++ {
+		cells := g.rowCellsLocked(r)
 		out = append(out, RowPatch{Row: r, Runs: RowRuns(cells)})
 	}
 	return out

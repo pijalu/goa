@@ -381,17 +381,17 @@ func wsURL(httpURL, session string) string {
 func readFrame(t *testing.T, conn *websocket.Conn) *Frame {
 	t.Helper()
 	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	_, data, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("read frame: %v", err)
-	}
 	codec := NewFrameCodec()
 	for {
-		f, err := codec.DecodeFrame(data)
-		if err == nil {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read frame: %v", err)
+		}
+		if f, err := codec.DecodeFrame(data); err == nil {
 			return f
 		}
-		t.Fatalf("decode %q: %v", data, err)
+		// Transcript batches (sent right before their frame) and control
+		// notices are skipped while waiting for the next frame document.
 	}
 }
 

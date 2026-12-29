@@ -135,15 +135,16 @@ func TestCheckpoint_AuthCookieFlowReachesTheLiveSession(t *testing.T) {
 func readFirstFrame(t *testing.T, conn *websocket.Conn) Frame {
 	t.Helper()
 	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	_, data, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("read first frame: %v", err)
+	codec := NewFrameCodec()
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read first frame: %v", err)
+		}
+		if decoded, err := codec.DecodeFrame(data); err == nil {
+			return *decoded
+		}
 	}
-	decoded, err := NewFrameCodec().DecodeFrame(data)
-	if err != nil {
-		t.Fatalf("decode first frame: %v", err)
-	}
-	return *decoded
 }
 
 // dialWS opens a WebSocket, optionally with the cookies a browser would send.
