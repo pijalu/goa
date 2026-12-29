@@ -7,6 +7,7 @@ package tui
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pijalu/goa/internal/ansi"
 	"github.com/rivo/uniseg"
@@ -86,6 +87,10 @@ type TermEmulator struct {
 	// tail (including ESC) lets the next Process call resume without leaking
 	// payload fragments (OSC, APC, DCS, CSI parameters) onto the screen.
 	escBuf string
+	// u8Buf holds at most utf8.UTFMax-1 trailing bytes of an incomplete UTF-8
+	// rune at the end of one Process call; prepended on the next call so a
+	// multi-byte rune split across PTY/socket reads decodes as one glyph.
+	u8Buf []byte
 	// dropCtrlStr is true while discarding an oversized control string whose
 	// terminator has not arrived yet.
 	dropCtrlStr bool
@@ -161,7 +166,12 @@ func (e *TermEmulator) Process(s string) {
 			return
 		}
 	}
-	// Resume an escape left unterminated by a previous write before parsing.
+	// Resume a partial UTF-8 rune held at the end of the previous chunk, then
+	// any escape left unterminated by a previous write, before parsing.
+	if len(e.u8Buf) > 0 {
+		s = string(e.u8Buf) + s
+		e.u8Buf = e.u8Buf[:0]
+	}
 	if e.escBuf != "" {
 		s = e.escBuf + s
 		e.escBuf = ""
@@ -186,9 +196,23 @@ func (e *TermEmulator) Process(s string) {
 			e.bufferIncompleteEscape(s[i:])
 			return
 		default:
+			if e.holdPartialUTF8(s[i:]) {
+				return
+			}
 			i = e.writeByte(s, i)
 		}
 	}
+}
+
+// holdPartialUTF8 retains a trailing incomplete UTF-8 sequence at the end of
+// a chunk so the next Process call can complete it before writing cells.
+// Invalid or complete byte sequences return false and parse immediately.
+func (e *TermEmulator) holdPartialUTF8(rem string) bool {
+	if rem == "" || rem[0] < utf8.RuneSelf || utf8.FullRuneInString(rem) {
+		return false
+	}
+	e.u8Buf = append(e.u8Buf[:0], rem...)
+	return true
 }
 
 // writeByte dispatches one non-CR/LF/ESC byte at s[i]: printable ASCII runs go
