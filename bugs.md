@@ -269,79 +269,6 @@ thinking disclosure per assistant message that carries its own reasoning field.
 
 ---
 
-## Collapsed cards lack content previews and a streaming ticker in the title
-
-### Observed behavior
-Collapsed tool cards show mostly static/partial detail (only edit/write path or
-search query via `toolCallDetail`; bash command not included; no diff change
-size), and collapsed thinking blocks show only `Think` with no preview of what
-was thought. Streaming content inside a collapsed card is invisible in the
-title.
-
-### Expected behavior
-Collapsed titles summarize their content:
-- bash (and shell/terminal commands): beginning of the command.
-- edit/write: file name plus change size when it fits (e.g. `+12/-3` or byte
-  delta from diff/content).
-- thinking: beginning of the thinking message.
-While the item is streaming and collapsed, the title preview acts as a ticker
-of the content (live moving preview), stopping when expanded or settled.
-
-### Root cause / code explanation
-- `fillToolItemContent` (`chat-ui.js` ~lines 3979-3995) renders
-  `.gchat-tool-summary-text` from `toolCallDetail(tool)` (`~3956`), which only
-  extracts `parsed.path || parsed.file || parsed.filename` for `edit`/`write`
-  and `query` for `search`, ignores bash `command`, and never computes change
-  size from `tool.diff` (`[]DiffLine` with `kind` `add`/`del`/`ctx`) or content
-  length. It shows the same summary whether `details.open` is true or false.
-- `renderThinkingRegion` (~line 3841) creates `<summary>` with only
-  `"Think…"` / `"Think"`, no preview span.
-- No ticker timer exists for disclosure summaries (the only `G._clock` ticker
-  loop in `chat-ui.js` is `syncSpinnerAnim`).
-
-### Fix plan
-- Add a `gchat-preview` span inside `<summary>` for both tool cards and thinking
-  regions; CSS rule `details[open] > summary .gchat-preview { display: none; }`
-  hides the preview whenever expanded so toggling never needs re-rendering.
-- Add pure helper `toolPreviewText(tool)`:
-  - Parse `tool.args` JSON safely.
-  - bash/shell/terminal (name match or `parsed.command` string): first line /
-    whitespace-collapsed beginning of command, `cleanPlain` + truncate to ~72
-    chars with `…`.
-  - edit/write: file name/path (`parsed.path || parsed.file_path || parsed.file
-    || parsed.filename`) plus change size when available and short enough to
-    fit: count `kind === "add"` and `kind === "del"` lines in `tool.diff` →
-    `+A/-D` (fallback: change size in bytes/lines from parsed content or
-    `output` size when diff is empty and content known, else omit size).
-  - Other tools: existing `toolCallDetail` or `tool.summary`.
-- Add `thinkingPreviewText(item)` returning the beginning (~80 chars,
-  whitespace-collapsed, `cleanPlain`) of thinking text.
-- Implement a streaming preview ticker (`syncPreviewTicker`) modeled on
-  `syncSpinnerAnim`:
-  - Track collapsed streaming disclosures (thinking items with
-    `item.streaming === true`, tool items with `tool.status === "running"` or
-    `"pending"`) and their preview nodes; while a node is collapsed and
-    streaming, cycle a sliding window of its preview text on `G._clock` every
-    ~350ms so the title visibly ticks through content during streaming.
-  - Key timer lifecycle on a signature of active streaming keys so normal
-    renders do not reset or multiply timers, and stop/clear timers completely
-    once no collapsed streaming item remains (expanded or finished).
-  - Preview text also refreshes from `reconcileStream` updates.
-
-### Test approach and validation steps
-- Add `TestCollapsedToolAndThinkingPreviews` (goja): assert bash summary
-  preview contains command beginning; edit/write preview contains file name
-  and `+N/-M` from `diff`; thinking summary preview contains beginning of
-  thinking message; CSS contains `details[open]` preview-hide rule.
-- Add `TestCollapsedStreamingPreviewTicksAndStops`: create a collapsed
-  streaming thinking/tool item with long content, assert preview text changes
-  after `window.__advance(350)` without changing `details.open`, then expand
-  (or settle item) and advance clock — assert ticker stops and timer does not
-  fire further updates.
-- Run `go test -count=1 -timeout 180s ./internal/webui`.
-
----
-
 ## `goa attach` redraws too much (full-screen clears and stamp storms)
 
 ### Observed behavior
@@ -791,15 +718,14 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
-2. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
-3. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
-4. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 4 because both touch `presentationItems`).
-5. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
-6. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
-7. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-8. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-9. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+1. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
+2. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
+3. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 4 because both touch `presentationItems`).
+4. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
+5. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
+6. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+7. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+8. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)

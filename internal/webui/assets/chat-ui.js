@@ -4044,6 +4044,7 @@
     if (G.storage && G.storage.setLocal) G.storage.setLocal("goa.chat.showThinking", v ? "1" : "0");
     if (topbarRefs && topbarRefs.showReasoning) topbarRefs.showReasoning.checked = v;
     applyShowThinkingVisibility();
+    syncPreviewTicker();
     return v;
   }
 
@@ -4061,6 +4062,7 @@
         list[i].open = disclosuresExpanded;
       }
     }
+    syncPreviewTicker();
     if (topbarRefs && topbarRefs.disclosures) {
       var name = (disclosuresExpanded ? "Collapse" : "Expand") + " all cards and disclosures";
       topbarRefs.disclosures.setAttribute("aria-label", name);
@@ -4120,6 +4122,7 @@
       }
     }
     syncDisclosureSelects();
+    syncPreviewTicker();
     return open;
   }
 
@@ -4160,7 +4163,13 @@
         streaming: det.getAttribute("data-streaming") === "1"
       };
     }
+    if (det.open && det.__gchatPreview) {
+      var sum = det.querySelector("summary");
+      var pn = sum ? sum.querySelector(".gchat-preview") : null;
+      if (pn) pn.textContent = det.__gchatPreview.base || "";
+    }
     syncDisclosureSelects();
+    syncPreviewTicker();
   }
 
   // Summary click is handled explicitly (preventDefault + single open flip)
@@ -4202,8 +4211,12 @@
     if (key) dth.setAttribute("data-disclosure-key", key);
     dth.setAttribute("data-streaming", streaming ? "1" : "0");
     dth.open = disclosureOpenFor(key, streaming, streaming, "thinking");
-    var thSummary = el("summary", "gchat-thinking-toggle", streaming ? "Think…" : "Think");
+    var thPreview = thinkingPreviewText(item);
+    var thSummary = el("summary", "gchat-thinking-toggle");
+    thSummary.appendChild(el("span", "gchat-thinking-label", streaming ? "Think…" : "Think"));
+    thSummary.appendChild(el("span", "gchat-preview", thPreview));
     dth.appendChild(thSummary);
+    dth.__gchatPreview = { base: thPreview, ticker: previewPlain(text, 2000), streaming: streaming };
     bindDisclosureDetailsEvents(dth, thSummary);
     if (roleName === "activity") {
       var preTh = el("pre", "gchat-pre");
@@ -4319,6 +4332,173 @@
     if (typeof target.focus === "function") target.focus();
   }
 
+  function parseToolArgs(tool) {
+    var args = tool && tool.args;
+    if (!args) return null;
+    if (typeof args === "object") return args;
+    try {
+      var parsed = JSON.parse(String(args));
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function previewPlain(text, maxLen) {
+    var raw = text === undefined || text === null ? "" : String(text);
+    var s = cleanPlain(raw, 2000).replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
+    if (s.length > maxLen) return s.slice(0, Math.max(1, maxLen - 1)) + "…";
+    return s;
+  }
+
+  function toolDiffSize(tool, parsed) {
+    if (tool && Array.isArray(tool.diff) && tool.diff.length) {
+      var adds = 0, dels = 0;
+      for (var i = 0; i < tool.diff.length; i++) {
+        var k = tool.diff[i] && tool.diff[i].kind;
+        if (k === "add") adds++;
+        else if (k === "del") dels++;
+      }
+      return "+" + adds + "/-" + dels;
+    }
+    var content = parsed && typeof parsed.content === "string" ? parsed.content :
+      (parsed && typeof parsed.new_string === "string" ? parsed.new_string : "");
+    return content ? formatBytes(content.length) : "";
+  }
+
+  function editWritePreview(tool, parsed) {
+    parsed = parsed || {};
+    var p = parsed.path || parsed.file_path || parsed.file || parsed.filename || "";
+    var label = previewPlain(p, 100);
+    var size = toolDiffSize(tool, parsed);
+    if (!label) return size || "";
+    if (!size) return previewPlain(label, 72);
+    var budget = 72 - size.length - 1;
+    if (budget < 8) return size;
+    var shortLabel = label.length > budget ? label.slice(0, budget - 1) + "…" : label;
+    return shortLabel + " " + size;
+  }
+
+  // toolPreviewText returns the collapsed summary preview: command start for
+  // bash/shell/terminal, path + +A/-D (or byte size) for edit/write, else detail.
+  function toolPreviewText(tool) {
+    if (!tool) return "";
+    var name = String(tool.name || "").toLowerCase();
+    var parsed = parseToolArgs(tool);
+    var isShell = name.indexOf("bash") !== -1 || name.indexOf("shell") !== -1 || name.indexOf("terminal") !== -1;
+    if (isShell || (parsed && typeof parsed.command === "string" && parsed.command.trim() !== "")) {
+      var cmd = parsed && typeof parsed.command === "string" ? previewPlain(parsed.command, 72) : "";
+      if (cmd) return cmd;
+    }
+    if (name === "edit" || name === "write" || name === "edit_file" || name === "write_file") {
+      var ew = editWritePreview(tool, parsed);
+      if (ew) return ew;
+    }
+    var detail = toolCallDetail(tool);
+    if (detail) return previewPlain(detail, 72);
+    return previewPlain(tool.summary || "", 72);
+  }
+
+  function thinkingPreviewText(item) {
+    if (!item) return "";
+    var text = typeof item.thinking === "string" && item.thinking ? item.thinking : item.markdown;
+    return previewPlain(text || "", 80);
+  }
+
+  function toolTickerText(tool) {
+    var parsed = parseToolArgs(tool);
+    var cmd = parsed && typeof parsed.command === "string" ? previewPlain(parsed.command, 1500) : "";
+    var out = tool && typeof tool.output === "string" && tool.output ? previewPlain(tool.output, 1500) : "";
+    if (cmd && out) return (cmd + " " + out).slice(0, 2000);
+    if (cmd || out) return cmd || out;
+    return previewPlain(tool && (tool.summary || tool.args) || "", 1500);
+  }
+
+  // Streaming preview ticker: ONE 350ms G._clock timeout chain shared by all
+  // collapsed streaming disclosures, keyed by their sorted disclosure keys.
+  var PREVIEW_TICK_MS = 350;
+  var previewTicker = { timerId: null, sig: "", offset: 0 };
+
+  function stopPreviewTicker() {
+    if (previewTicker.timerId !== null) {
+      G._clock.clearTimeout(previewTicker.timerId);
+      previewTicker.timerId = null;
+    }
+    previewTicker.sig = "";
+    previewTicker.offset = 0;
+  }
+
+  function tickerWindow(text, offset, width) {
+    var s = String(text || "");
+    if (s.length < 2) return s;
+    var span = Math.min(width, s.length - 1);
+    var off = ((offset % s.length) + s.length) % s.length;
+    return (s + s).slice(off, off + span);
+  }
+
+  function collectCollapsedStreamingPreviews() {
+    var d = doc();
+    var root = d && d.getElementById ? d.getElementById("gchat-stream") : null;
+    var out = [];
+    if (!root || !root.querySelectorAll) return out;
+    var list = root.querySelectorAll("details.gchat-tool, details.gchat-thinking");
+    for (var i = 0; i < list.length; i++) {
+      var det = list[i];
+      var info = det.__gchatPreview;
+      if (!info || !info.streaming || det.open || det.hidden) continue;
+      var sum = det.querySelector("summary");
+      var node = sum ? sum.querySelector(".gchat-preview") : null;
+      if (!node) continue;
+      out.push({
+        key: det.getAttribute("data-disclosure-key") || ("idx" + i),
+        node: node,
+        text: info.ticker || info.base || ""
+      });
+    }
+    return out;
+  }
+
+  function previewTickerSig(entries) {
+    var keys = [];
+    for (var i = 0; i < entries.length; i++) keys.push(entries[i].key);
+    keys.sort();
+    return keys.join("\u0000");
+  }
+
+  function schedulePreviewTickerTick() {
+    previewTicker.timerId = G._clock.setTimeout(onPreviewTickerTick, PREVIEW_TICK_MS);
+  }
+
+  function onPreviewTickerTick() {
+    previewTicker.timerId = null;
+    var entries = collectCollapsedStreamingPreviews();
+    if (!entries.length) {
+      stopPreviewTicker();
+      return;
+    }
+    previewTicker.sig = previewTickerSig(entries);
+    previewTicker.offset += 7;
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      var shown = tickerWindow(e.text, previewTicker.offset, 56);
+      e.node.textContent = shown || e.text;
+    }
+    schedulePreviewTickerTick();
+  }
+
+  function syncPreviewTicker() {
+    var entries = collectCollapsedStreamingPreviews();
+    if (!entries.length) {
+      stopPreviewTicker();
+      return;
+    }
+    var sig = previewTickerSig(entries);
+    if (previewTicker.timerId !== null && previewTicker.sig === sig) return;
+    stopPreviewTicker();
+    previewTicker.sig = sig;
+    schedulePreviewTickerTick();
+  }
+
   function toolCallDetail(tool) {
     var name = String(tool && tool.name || "").toLowerCase();
     var args = tool && tool.args;
@@ -4357,6 +4537,13 @@
     var detail = toolCallDetail(tool);
     var titleDetail = detail || tool.summary;
     if (titleDetail) summary.appendChild(el("span", "gchat-tool-summary-text", " " + cleanPlain(titleDetail, 200)));
+    var previewText = toolPreviewText(tool);
+    summary.appendChild(el("span", "gchat-preview", previewText));
+    details.__gchatPreview = {
+      base: previewText,
+      ticker: toolTickerText(tool),
+      streaming: stStr === "running" || stStr === "pending"
+    };
     details.appendChild(summary);
     bindDisclosureDetailsEvents(details, summary);
 
@@ -4848,6 +5035,7 @@
     prevItemKeys = currentKeys;
     pruneDisclosures(items);
     syncDisclosureSelects();
+    syncPreviewTicker();
     var scroller = doc().getElementById("gchat-scroll");
     var noStick = !!(opts && opts.noStick);
     var jump = doc().getElementById("gchat-jump-latest");
@@ -5494,6 +5682,7 @@
   }
 
   function resetForTest() {
+    stopPreviewTicker();
     initialized = false;
     composerBuilt = false;
     drawerBuilt = false;
@@ -5590,6 +5779,9 @@
     setShowThinking: setShowThinking,
     setDisclosuresExpanded: setDisclosuresExpanded,
     setDisclosureScopeOpen: setDisclosureScopeOpen,
+    toolPreviewText: toolPreviewText,
+    thinkingPreviewText: thinkingPreviewText,
+    syncPreviewTicker: syncPreviewTicker,
     renderThinkingRegion: renderThinkingRegion,
     presentationItems: presentationItems,
     stickToBottom: stickToBottom,

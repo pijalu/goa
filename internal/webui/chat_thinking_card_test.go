@@ -86,8 +86,12 @@ func TestThinkingCardPrintsOneTitle(t *testing.T) {
   }
   var summaries = li.querySelectorAll("details.gchat-thinking summary");
   if (summaries.length !== 1) return T.fail("expected one disclosure summary, got " + summaries.length);
-  if (summaries[0].textContent !== "Think") {
-    return T.fail("settled thinking summary must be Think, got " + summaries[0].textContent);
+  var label0 = summaries[0].querySelector(".gchat-thinking-label");
+  if (!label0 || label0.textContent !== "Think") {
+    return T.fail("settled thinking summary label must be Think, got " + summaries[0].textContent);
+  }
+  if (!summaries[0].querySelector(".gchat-preview")) {
+    return T.fail("thinking summary must include .gchat-preview");
   }
   var n = countOf(li.textContent || "", "Think");
   if (n !== 1) return T.fail("settled thinking card prints its title " + n + " times: " + (li.textContent || ""));
@@ -107,8 +111,9 @@ func TestThinkingCardPrintsOneTitle(t *testing.T) {
     return T.fail("streaming thinking card prints its title more than once: " + (li.textContent || ""));
   }
   var s2 = li.querySelector("details.gchat-thinking summary");
-  if (!s2 || s2.textContent !== "Think…") {
-    return T.fail("streaming thinking summary must be Think…, got " + (s2 && s2.textContent));
+  var label2 = s2 && s2.querySelector(".gchat-thinking-label");
+  if (!label2 || label2.textContent !== "Think…") {
+    return T.fail("streaming thinking summary label must be Think…, got " + (label2 && label2.textContent));
   }
 
   // Assistant-attached reasoning keeps its own model head label; the

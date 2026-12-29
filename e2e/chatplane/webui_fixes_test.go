@@ -392,9 +392,11 @@ func probeReasoningActive(p *page) string {
  var d = document.querySelector('details.gchat-reasoning-active');
  if (!d) return '';
  var s = d.querySelector('summary');
+ var lbl = s ? s.querySelector('.gchat-thinking-label') : null;
  return JSON.stringify({
    streaming: d.getAttribute('data-streaming'),
-   summary: s ? s.textContent : '',
+   summary: lbl ? lbl.textContent : '',
+   preview: s && s.querySelector('.gchat-preview') ? s.querySelector('.gchat-preview').textContent : '',
    open: !!d.open,
    hidden: !!d.hidden
  });
@@ -407,9 +409,11 @@ func probeReasoningSettled(p *page) string {
  var d = document.querySelector('details.gchat-reasoning-settled');
  if (!d) return '';
  var s = d.querySelector('summary');
+ var lbl = s ? s.querySelector('.gchat-thinking-label') : null;
  return JSON.stringify({
    streaming: d.getAttribute('data-streaming'),
-   summary: s ? s.textContent : '',
+   summary: lbl ? lbl.textContent : '',
+   preview: s && s.querySelector('.gchat-preview') ? s.querySelector('.gchat-preview').textContent : '',
    open: !!d.open,
    text: (d.textContent || '').slice(0, 4000)
  });
@@ -476,11 +480,10 @@ func probeReasoningTitle(p *page) string {
  var labels = li.querySelectorAll('.gchat-msg-kind-label');
  if (labels.length > 0) return 'thinking card repeats its kind label: ' + labels[0].textContent;
  var s = d.querySelector('summary');
- if (!s || s.textContent !== 'Think') return 'settled summary must be Think, got ' + (s && s.textContent);
- var txt = li.textContent || '';
- var n = 0, i = 0;
- while ((i = txt.indexOf('Think', i)) !== -1) { n++; i += 5; }
- if (n !== 1) return 'thinking card prints its title ' + n + ' times';
+ var lbl = s ? s.querySelector('.gchat-thinking-label') : null;
+ if (!s || !lbl || lbl.textContent !== 'Think') return 'settled summary label must be Think, got ' + (lbl && lbl.textContent);
+ if (li.querySelectorAll('.gchat-thinking-label').length !== 1) return 'thinking card must render exactly one Think title label';
+ if (!s.querySelector('.gchat-preview')) return 'thinking summary missing preview span';
  return '';
 })()`)
 }

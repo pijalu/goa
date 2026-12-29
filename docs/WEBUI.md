@@ -680,6 +680,28 @@ and running servers do not switch mid-stream.
   update `disclosureState` and sync both select values (`expanded` when all
   matching cards are open, `collapsed` when all are closed, scope default when
   mixed).
+* **Collapsed disclosure previews and streaming ticker.** Both tool and
+  thinking `<summary>` rows carry a `.gchat-preview` span (the thinking title
+  label lives in `.gchat-thinking-label` alongside `Think` / `Think…`). Pure CSS
+  hides `.gchat-preview` when `details[open]` (`details[open] > summary
+  .gchat-preview { display: none; }`) and hides the legacy
+  `.gchat-tool-summary-text` while a tool card is collapsed (kept in DOM for
+  compatibility, so collapsed titles never print duplicate text).
+  `G.ui.toolPreviewText(tool)` renders the command beginning (~72 chars with
+  `…`, whitespace-collapsed and `cleanPlain`-stripped) for bash/shell/terminal
+  (name match or `args.command`), file path plus `+adds/-dels` from `tool.diff`
+  (`kind` `add`/`del`) or content byte-size fallback for edit/write
+  (`path`/`file_path`/`file`/`filename`), and `toolCallDetail`/`tool.summary` for
+  other tools. `G.ui.thinkingPreviewText(item)` renders ~80 chars of the
+  collapsed thinking beginning. When Show reasoning is off, thinking previews
+  stay inside the `hidden` `<details>` and never run the ticker. While a
+  disclosure is both collapsed and streaming (thinking `item.streaming`, tool
+  `status` `running` or `pending`), a single shared ticker on `G._clock.setTimeout`
+  (~350 ms) slides a 56-char window through the latest content, updating only
+  `.gchat-preview.textContent` (never `details.open`). Its lifecycle is keyed by
+  the sorted active disclosure-key signature, so ordinary renders do not reset
+  or multiply timers, and the timer is `clearTimeout`-cleared as soon as no
+  collapsed streaming item remains (expanded, settled or hidden).
 * **Sidebar session rows.** A row's label is the session's conversation
   preview (a trimmed, whitespace-collapsed `first_message`, cut at 80 chars),
   falling back to the session file stem only when the session has no preview
@@ -733,13 +755,16 @@ and running servers do not switch mid-stream.
   display preference (`localStorage` `goa.chat.showThinking`, `"1"`/`"0"`,
   default shown) and is separate from the **Thinking level** select, which
   mutates the model setting through `thinking.set`. While reasoning streams, the
-  disclosure is open with summary `Think…`; once settled it reads `Think`
+  disclosure is open with summary label `Think…`; once settled the label
+  reads `Think`
   and collapses. Disclosure state is keyed by item id (`data-disclosure-key`),
   so cards stay independent across prepends, reorders and streaming, and
   turning Show reasoning off and on restores each card's prior state. Off sets
   `hidden` on the region (no focusable descendants; no text is deleted from
   state or Copy) and no empty `<details>` is created when no reasoning was
-  supplied — host-side transparency remains authoritative.
+  supplied — host-side transparency remains authoritative. The `Think` / `Think…`
+  label lives in `.gchat-thinking-label` and the collapsed preview in
+  `.gchat-preview` (hidden via CSS whenever `details[open]`).
 
 ### 8.5 Multi-project supervisor (`--server-projects-root`)
 
