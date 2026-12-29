@@ -57,53 +57,6 @@ Shared invariants for all WebUI items below:
 
 ---
 
-## WebUI e2e reasoning disclosure tests and `docs/WEBUI.md` still pin pre-rename `Thinking…`/`Thinking` summary labels
-
-### Observed behavior
-`go test -tags e2e -count=1 -timeout 280s ./e2e/chatplane -run TestWebUIFix4ReasoningVisibilityAndDisclosureMemory`
-fails immediately on a running reasoning turn with:
-`active reasoning disclosure wrong: {"streaming":"1","summary":"Think…","open":true,"hidden":false}`.
-Even past that first check, the settled-summary and duplicate-title probes
-still expect `Thinking` and count `'Thinking'` substrings (finding 0), and
-`docs/WEBUI.md` parity matrix / reasoning bullet still document `Thinking…` →
-`Thinking`.
-
-### Expected behavior
-`TestWebUIFix4ReasoningVisibilityAndDisclosureMemory` passes against the
-intentional `Think…` (streaming) and `Think` (settled) summary labels already
-pinned by `chat_client_reasoning_test.go` and `chat_thinking_card_test.go`, and
-`docs/WEBUI.md` documents those labels.
-
-### Root cause / code explanation
-Commit `dfccee57` (`Improve WebUI sidebar and dialog controls`, 2026-12-28)
-changed `chat-ui.js` `renderThinkingRegion` summary text from
-`"Thinking…" : "Thinking"` to `"Think…" : "Think"` and updated the Go goja
-unit tests (`chat_client_reasoning_test.go`, `chat_thinking_card_test.go`) to
-`Think…`/`Think`, but missed three spots in `e2e/chatplane/webui_fixes_test.go`
-(`assertReasoningActiveDisclosure` expecting `"summary":"Thinking…"` around
-line 428, `probeReasoningTitle` checking `'Thinking'` and counting
-`txt.indexOf('Thinking', i)` around line 478, and
-`assertReasoningSettledDisclosure` expecting `"summary":"Thinking"` around
-line 498) and two lines in `docs/WEBUI.md` (parity matrix row and the reasoning
-visibility bullet).
-
-### Fix plan
-- Update `assertReasoningActiveDisclosure` to expect `"summary":"Think…"`.
-- Update `assertReasoningSettledDisclosure` to expect `"summary":"Think"`.
-- Update `probeReasoningTitle` to require `s.textContent === 'Think'` and count
-  case-sensitive `'Think'` occurrences (`i += 5`, `n === 1`).
-- Update `docs/WEBUI.md` reasoning summary labels to `Think…` → `Think`.
-- Do not touch production label text (intentional `dfccee57` label, pinned by
-  unit tests).
-
-### Test approach and validation steps
-- The existing `TestWebUIFix4ReasoningVisibilityAndDisclosureMemory` is the
-  regression test: demonstrated failing on HEAD before the fix, and passing
-  after in real headless Chromium.
-- Also run `go vet -tags e2e ./e2e/chatplane`.
-
----
-
 ## Config menu action rows render bogus delete (trash) and Add controls that dismiss or ignore the menu
 
 ### Observed behavior
@@ -1044,18 +997,17 @@ the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
 1. "Config menu action rows render bogus delete (trash) and Add controls that dismiss or ignore the menu" (discovered from Chromium `/config` screenshot during this goal — fixed in this goal in its own commit).
-2. "WebUI e2e reasoning disclosure tests and `docs/WEBUI.md` still pin pre-rename `Thinking…`/`Thinking` summary labels" (discovered in e2e run during this goal — fixed in this goal in its own commit).
-3. "Local stop (`turn.cancel`) writes `stoppingLocal` onto stale pre-send state so Stop feedback and Escape dedup never engage" (discovered during spinner text `stoppingLocal` verification — fixed in this goal in its own commit).
-4. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
-5. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
-6. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
-7. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
-8. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 7 because both touch `presentationItems`).
-9. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
-10. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
-11. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-12. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-13. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+2. "Local stop (`turn.cancel`) writes `stoppingLocal` onto stale pre-send state so Stop feedback and Escape dedup never engage" (discovered during spinner text `stoppingLocal` verification — fixed in this goal in its own commit).
+3. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
+4. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
+5. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
+6. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
+7. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 6 because both touch `presentationItems`).
+8. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
+9. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
+10. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+11. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+12. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)

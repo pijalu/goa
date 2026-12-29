@@ -425,7 +425,7 @@ func assertReasoningActiveDisclosure(t *testing.T, p *page) {
 		t.Fatalf("no active reasoning disclosure observed: %v", err)
 	}
 	active := probeReasoningActive(p)
-	if !strings.Contains(active, `"streaming":"1"`) || !strings.Contains(active, `"summary":"Thinking…"`) {
+	if !strings.Contains(active, `"streaming":"1"`) || !strings.Contains(active, `"summary":"Think…"`) {
 		t.Fatalf("active reasoning disclosure wrong: %s", active)
 	}
 	if !strings.Contains(active, `"open":true`) || !strings.Contains(active, `"hidden":false`) {
@@ -476,10 +476,10 @@ func probeReasoningTitle(p *page) string {
  var labels = li.querySelectorAll('.gchat-msg-kind-label');
  if (labels.length > 0) return 'thinking card repeats its kind label: ' + labels[0].textContent;
  var s = d.querySelector('summary');
- if (!s || s.textContent !== 'Thinking') return 'settled summary must be Thinking, got ' + (s && s.textContent);
+ if (!s || s.textContent !== 'Think') return 'settled summary must be Think, got ' + (s && s.textContent);
  var txt = li.textContent || '';
  var n = 0, i = 0;
- while ((i = txt.indexOf('Thinking', i)) !== -1) { n++; i += 8; }
+ while ((i = txt.indexOf('Think', i)) !== -1) { n++; i += 5; }
  if (n !== 1) return 'thinking card prints its title ' + n + ' times';
  return '';
 })()`)
@@ -495,7 +495,7 @@ func assertReasoningSettledDisclosure(t *testing.T, p *page) {
 		t.Fatalf("reasoning never settled: %v", err)
 	}
 	settled := probeReasoningSettled(p)
-	if !strings.Contains(settled, `"streaming":"0"`) || !strings.Contains(settled, `"summary":"Thinking"`) {
+	if !strings.Contains(settled, `"streaming":"0"`) || !strings.Contains(settled, `"summary":"Think"`) {
 		t.Fatalf("settled reasoning disclosure wrong: %.200s", settled)
 	}
 	if !strings.Contains(settled, "W5-REASON-THINK-MARKER") {

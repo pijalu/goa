@@ -519,7 +519,7 @@ and running servers do not switch mid-stream.
 | Streaming & Markdown | TUI stream render | Server-rendered blocks | Terminal screen cells | Semantic `ChatItem` stream: DOM-only Markdown (`textContent` fragments), thinking `<details>`, keyed `<li data-item-id>` reconcile |
 | Message timestamps | TUI transcript time | — | — | Semantic `<time class="gchat-msg-time">` in user/assistant headers: local `HH:MM`, UTC ISO `datetime`, full local `title`; first-seen provenance, no placeholder for invalid values |
 | Reading order | Chronological transcript | Chronological blocks | Terminal cells | Response-first within a turn: the assistant response leads, thinking/tool entries follow as `gchat-turn-activity`; canonical `state.items` untouched |
-| Reasoning visibility | `/reasoning` on/off | Terminal text | Terminal cells | **Show reasoning** local toggle in the title-bar Settings cog menu (`#gchat-show-reasoning`, `goa.chat.showThinking`) + item-keyed disclosures (`Thinking…` → `Thinking`); host-side redaction stays authoritative |
+| Reasoning visibility | `/reasoning` on/off | Terminal text | Terminal cells | **Show reasoning** local toggle in the title-bar Settings cog menu (`#gchat-show-reasoning`, `goa.chat.showThinking`) + item-keyed disclosures (`Think…` → `Think`); host-side redaction stays authoritative |
 | Code blocks & Copy | TUI rendering | Browser rendering | Terminal text | Language label + Copy + Wrap toggle + collapse on long fences; message Copy button (`navigator.clipboard`) |
 | Tool cards | TUI tool blocks | Blocks | Terminal cells | Collapsible `<details>` cards, inline output preview, paged full output (`/chat/items/<id>/output`), inline approve/deny on pending confirms |
 | Tools palette | `/tools`, `/tools:<name>:on\|off` | Terminal text | Terminal text | Header **Tools** modal over the shared configurable-tool catalog: search, per-row switch, availability/gate/restart reason, read-only locked, cross-tab `tools.changed` convergence |
@@ -707,7 +707,7 @@ and running servers do not switch mid-stream.
   display preference (`localStorage` `goa.chat.showThinking`, `"1"`/`"0"`,
   default shown) and is separate from the **Thinking level** select, which
   mutates the model setting through `thinking.set`. While reasoning streams, the
-  disclosure is open with summary `Thinking…`; once settled it reads `Thinking`
+  disclosure is open with summary `Think…`; once settled it reads `Think`
   and collapses. Disclosure state is keyed by item id (`data-disclosure-key`),
   so cards stay independent across prepends, reorders and streaming, and
   turning Show reasoning off and on restores each card's prior state. Off sets
