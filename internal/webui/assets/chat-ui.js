@@ -746,18 +746,10 @@
     bar.appendChild(titleWrap);
 
     var g2 = el("div", "gchat-sidebar-controls-section");
-    var spinnerFrame = el("span", "gchat-status-spinner");
-    spinnerFrame.setAttribute("id", "gchat-status-spinner");
-    spinnerFrame.setAttribute("aria-hidden", "true");
-    g2.appendChild(spinnerFrame);
-    var statusPill = el("span", "gchat-pill");
-    statusPill.setAttribute("id", "gchat-status-pill");
-    g2.appendChild(statusPill);
-
-      var pluginSegments = el("span", "gchat-plugin-segments");
-      pluginSegments.setAttribute("id", "gchat-plugin-segments");
-      pluginSegments.setAttribute("aria-label", "Plugin status");
-      g2.appendChild(pluginSegments);
+    var pluginSegments = el("span", "gchat-plugin-segments");
+    pluginSegments.setAttribute("id", "gchat-plugin-segments");
+    pluginSegments.setAttribute("aria-label", "Plugin status");
+    g2.appendChild(pluginSegments);
 
     var roBadge = el("span", "gchat-badge-readonly", "Read-only");
     roBadge.setAttribute("id", "gchat-readonly-badge");
@@ -815,8 +807,8 @@
       summaryLine: null, summaryProvider: null, summaryName: null,
       summaryLevel: null, summaryQuota: null, usageLine: null,
       mode: null, autonomy: null,
-      steer: null, steerSlot: null, statusPill: statusPill, pluginSegments: pluginSegments, ctxWrap: null, ctxProg: null, ctxText: null,
-      spinnerFrame: spinnerFrame,
+      steer: null, steerSlot: null, pluginSegments: pluginSegments, ctxWrap: null, ctxProg: null, ctxText: null,
+      spinnerFrame: null, spinnerText: null,
       roBadge: roBadge, theme: themeSel, showReasoning: reasonChk, disclosures: disclosureBtn,
       tools: toolsBtn, toolsCount: toolsCount
     };
@@ -1134,11 +1126,31 @@
     spinnerAnim.sig = "";
   }
 
-  // syncSpinnerAnim renders the active TUI spinner frame in the topbar and
-  // keeps re-arming the tick on G._clock while the op says active. Any
-  // render with an inactive/absent spinner stops the tick and clears the
+  // spinnerActivityText mirrors TUI StatusMsg.Text() above the input bar:
+  // "Stopping…" while stopping, command_busy_label while active/busy, and
+  // "" when idle.
+  function spinnerActivityText(st) {
+    if (!st) return "";
+    var status = st.status || {};
+    var sp = st.spinner;
+    var spActive = !!(sp && sp.active);
+    var busy = !!(status.busy || status.command_busy || status.commandBusy);
+    if (status.stopping || (st.stoppingLocal && (busy || spActive))) return "Stopping…";
+    if (!spActive && !busy) return "";
+    return typeof status.command_busy_label === "string" ? status.command_busy_label : "";
+  }
+
+  function syncSpinnerText(st) {
+    if (!topbarRefs || !topbarRefs.spinnerText) return;
+    topbarRefs.spinnerText.textContent = spinnerActivityText(st);
+  }
+
+  // syncSpinnerAnim renders the active TUI spinner frame above the composer
+  // input and keeps re-arming the tick on G._clock while the op says active.
+  // Any render with an inactive/absent spinner stops the tick and clears the
   // frame — exactly what the TUI does on StatusMsg.Clear.
   function syncSpinnerAnim(st) {
+    syncSpinnerText(st);
     var frameEl = topbarRefs && topbarRefs.spinnerFrame;
     var sp = st && st.spinner;
     var active = !!(sp && sp.active && Array.isArray(sp.frames) && sp.frames.length > 0) && !!frameEl;
@@ -1218,9 +1230,6 @@
     var targets = Array.isArray(st.steerTargets) && st.steerTargets.length ?
       st.steerTargets : [{ name: "main", role: "main", status: "main" }];
     renderSteerTarget(targets, ro, reason);
-
-    var busy = !!(status.busy || status.command_busy || status.commandBusy);
-    topbarRefs.statusPill.textContent = status.stopping ? "Stopping…" : (busy ? "Busy" : (status.command_busy_label || "Idle"));
 
     updateContextMeter(status);
 
@@ -1941,6 +1950,26 @@
   // Composer: DOM build, auto-grow buckets, attachments, Send/Stop, steering.
   // ---------------------------------------------------------------------------
 
+  // buildSpinnerLine mounts the TUI StatusMsg line directly above the input
+  // box: spinner frame + activity text on a fixed-height reserved row so the
+  // composer never jumps when a turn starts or finishes.
+  function buildSpinnerLine(region) {
+    var line = el("div", "gchat-spinner-line");
+    line.setAttribute("id", "gchat-spinner-line");
+    line.setAttribute("aria-live", "off");
+    var spinnerFrame = el("span", "gchat-status-spinner");
+    spinnerFrame.setAttribute("id", "gchat-status-spinner");
+    spinnerFrame.setAttribute("aria-hidden", "true");
+    var spinnerText = el("span", "gchat-spinner-text");
+    spinnerText.setAttribute("id", "gchat-spinner-text");
+    line.appendChild(spinnerFrame);
+    line.appendChild(spinnerText);
+    region.appendChild(line);
+    if (!topbarRefs) topbarRefs = {};
+    topbarRefs.spinnerFrame = spinnerFrame;
+    topbarRefs.spinnerText = spinnerText;
+  }
+
   function buildComposer() {
     if (composerBuilt) return;
     var region = doc().getElementById("gchat-composer-region");
@@ -1948,12 +1977,14 @@
     clearNode(region);
 
     // Single chat status line first (model/persona/autonomy/usage), then the
-    // inline banner for composer_prompt (created/managed by chat-modal.js
-    // above the wrapper) and the composer itself.
+    // stable spinner line immediately above the input box. The inline banner
+    // for composer_prompt is created/managed by chat-modal.js above statusBar.
     buildStatusBar(region);
+    buildSpinnerLine(region);
 
     // Inline banner for composer_prompt is created/managed by chat-modal.js above wrapper.
     var wrap = el("div", "gchat-composer gchat-composer-wrap");
+    wrap.setAttribute("id", "gchat-composer");
     region.appendChild(wrap);
 
     var popup = el("div", "gchat-complete-popup");
@@ -2648,7 +2679,6 @@
       composerRefs.stopBtn.setAttribute("aria-label", stopLabel);
       composerRefs.stopBtn.setAttribute("title", stopLabel);
       setDisabledCtrl(composerRefs.stopBtn, ro || stopping, ro ? reason : undefined);
-
       var unfinished = hasPendingUnfinishedUploads();
       var textEmpty = (input.value || "").trim() === "";
       var sendDisabled = ro || unfinished || (textEmpty && readyChipCount() === 0);
@@ -2668,6 +2698,7 @@
       }
     }
     renderSteeringStrips();
+    syncSpinnerText(st);
   }
 
   function stoppingShouldClear(st) {

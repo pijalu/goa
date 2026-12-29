@@ -600,7 +600,20 @@ and running servers do not switch mid-stream.
   empty (`value=0`) and the text reads `?` (TUI `formatContextUsage` parity)
   with an unknown-window `aria-label` and token-count tooltip. No inline
   `style` attributes are used anywhere.
-* **Icon-first header controls.** The title bar controls are inline **SVG
+  * **Busy spinner status line.** Directly above the input box
+    (`#gchat-composer`), `#gchat-composer-region` holds a fixed-height
+    (`20px` height/min-height, muted mono, `nowrap`) `#gchat-spinner-line`
+    immediately after `#gchat-status-bar` (which stays `region.children[0]`)
+    and immediately before `#gchat-composer`. It contains
+    `#gchat-status-spinner` (the server's exact `spinner.changed` frame while
+    `state.spinner.active`, `''` when idle, on a shared clock interval) and
+    sibling `#gchat-spinner-text` (`status.command_busy_label` from TUI
+    `StatusMsg.Text()` while active/busy, `Stopping…` while stopping, `''`
+    when idle). Like TUI `StatusMsg.Render`, the row keeps its reserved height
+    when idle so the input box never jumps across turn boundaries. Neither the
+    spinner nor an `Idle`/`Busy` status pill lives in `#gchat-sidebar` or
+    `#gchat-topbar`.
+  * **Icon-first header controls.** The title bar controls are inline **SVG
   icons**, never bare text labels: the sidebar toggle
   (`#gchat-sidebar-toggle`, accessible name + tooltip `Toggle sidebar`), the
   Tools control (`#gchat-tools-btn`, `Configure tools`) and Diagnostics

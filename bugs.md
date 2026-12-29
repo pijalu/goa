@@ -57,62 +57,6 @@ Shared invariants for all WebUI items below:
 
 ---
 
-## Busy spinner sits in the sidebar bottom instead of just above the input bar
-
-### Observed behavior
-The animated TUI spinner (`#gchat-status-spinner`) renders inside the sidebar
-bottom status block next to the `Idle`/`Busy` pill, far away from the input
-composer, and shows no `StatusMsg` activity text next to it.
-
-### Expected behavior
-Like in the TUI, the spinner and its current status text render on one dedicated
-line directly above the input bar (`#gchat-composer` input box), animating the
-server's exact spinner frames while busy and resting blank (without making the
-input jump) when idle.
-
-### Root cause / code explanation
-- `buildTopbar` creates `spinnerFrame` (`#gchat-status-spinner`) and `statusPill`
-  and appends them to `g2` (`.gchat-sidebar-controls-section`), which is then
-  appended to `#gchat-sidebar` (`sb.appendChild(g2)`, ~line 832).
-- `syncSpinnerAnim` animates only the glyph span; `topbarRefs.statusPill` shows
-  `Idle`/`Busy` instead of the TUI `StatusMsg` text.
-- In the TUI (`tui/status.go` `StatusMsg.Render` and `internal/app/tui.go`
-  `assembleEngine`), `StatusMsg` is a single stable-height line rendered right
-  above the input editor: active → `prefix + " " + txt` (dim), idle → one blank
-  reserved line so the editor never jumps between turns.
-- On the wire, `state.spinner` (`active`, `interval`, `frames`) is the mirror of
-  `StatusMsg` (`Active` = `statusMsg.IsVisible()`), and `status.command_busy_label`
-  is populated from `subs.statusMsg.Text()` in `buildStatusView`
-  (`internal/app/chat_serialize.go` ~line 370). So both frame and text are
-  already available client-side without protocol changes.
-
-### Fix plan
-- Build a spinner status line (`#gchat-spinner-line`) in `buildComposer` (or a
-  helper called from it) inside `#gchat-composer-region`, placed immediately
-  before `#gchat-composer` (after `#gchat-status-bar`; `statusBar` remains
-  `region.children[0]` so composer-prompt banner ordering tests stay valid).
-- Inside it keep `#gchat-status-spinner` (textContent strictly the current frame
-  when `spinner.active`, `""` when inactive — required by
-  `chat_client_spinner_test.go`) and add sibling `#gchat-spinner-text` (text =
-  `command_busy_label` while active, or `"Stopping…"` when stopping; empty when
-  idle). Store both on `topbarRefs` (`spinnerFrame`, `spinnerText`).
-- Remove spinner and `Idle`/`Busy` pill from sidebar `g2`; remove `statusPill`
-  references (or guard them). Give `#gchat-spinner-line` a fixed/min height
-  (`~20px`), mono muted styling and `nowrap` overflow in `chat.css`.
-
-### Test approach and validation steps
-- Add `TestSpinnerRendersJustAboveComposerInput`: assert `#gchat-spinner-line`
-  parent is `#gchat-composer-region`, its `nextElementSibling` (or position just
-  before `#gchat-composer`) places it immediately above the input wrapper, it is
-  not inside `#gchat-topbar` or `#gchat-sidebar`, frame cycles with
-  `spinner.changed` and clears when inactive, and status text follows
-  `command_busy_label`.
-- Keep `chat_client_spinner_test.go` green and run
-  `go test -count=1 -timeout 180s ./internal/webui`; verify placement in a live
-  headless browser screenshot during a running turn.
-
----
-
 ## Show reasoning and theme ("System") clutter the status area; no `/config` cog menu in the title bar
 
 ### Observed behavior
@@ -183,6 +127,56 @@ config controls.
   open the cog menu before real-mouse clicks on `#gchat-show-reasoning`; verify
   with `go vet -tags e2e ./e2e/chatplane` and `go test -count=1 -timeout 180s
   ./internal/webui`.
+
+---
+
+## Local stop (`turn.cancel`) writes `stoppingLocal` onto stale pre-send state so Stop feedback and Escape dedup never engage
+
+### Observed behavior
+Clicking the composer Stop button (`requestStopTurn`) or pressing Escape in a
+busy composer sends `turn.cancel`, but `GoaChat.getState().stoppingLocal`
+remains `false` and the Stop button does not switch to its disabled
+`Stopping generation` state until server status arrives. Pressing Escape or
+clicking Stop again before the server marks `status.stopping` dispatches
+additional `turn.cancel` actions.
+
+### Expected behavior
+Immediately after a local `turn.cancel` is dispatched, live
+`getState().stoppingLocal` is `true`, the Stop button reflects
+`Stopping generation` (disabled), `#gchat-spinner-text` shows `Stopping…`,
+and repeated Escape presses while stopping is pending do not send duplicate
+`turn.cancel` requests.
+
+### Root cause / code explanation
+- `sendAction` (`internal/webui/assets/chat.js` ~line 2168) builds
+  `next = cloneState(state)`, calls `setState(next)` (replacing the `state`
+  reference) and `requestRender()`, then returns `id`.
+- `requestStopTurn` (`internal/webui/assets/chat-ui.js` ~line 2648) captures
+  `st = getState()` BEFORE `sendAction`, then executes
+  `if (aid) { st.stoppingLocal = true; syncSendButtonState(); }` — mutating the
+  orphaned pre-clone object rather than the live state.
+- The Escape stop branch in `handleGlobalKeydown` (~line 5021) has the identical
+  stale-reference write (`if (aid) { st.stoppingLocal = true; ... }`) and its
+  guard checks `status.busy && !status.stopping` without `!st.stoppingLocal`,
+  so Escape dedup never triggers either.
+
+### Fix plan
+- Add a small `markStoppingLocal()` helper in `chat-ui.js` that reads the current
+  live `getState()` AFTER `sendAction` returns and sets `stoppingLocal = true`
+  on it, and call it from both `requestStopTurn` and the Escape stop branch
+  before `syncSendButtonState()`.
+- Include `!st.stoppingLocal` in the Escape `turn.cancel` guard so repeated
+  Escape presses during pending local stop are ignored.
+
+### Test approach and validation steps
+- Regression test `TestLocalStopMarksLiveStateAndDedupsEscapeCancel` in
+  `internal/webui/chat_client_local_stop_test.go`: start busy turn, invoke
+  `G.ui.requestStopTurn()` and assert `getState().stoppingLocal === true`, Stop
+  button disabled with `Stopping generation` label, and spinner text
+  `Stopping…`; also exercise Escape on focused busy composer twice and assert
+  exactly one `turn.cancel` action and `stoppingLocal === true`.
+- Verify test fails before the fix and passes after, and run
+  `go test -count=1 -timeout 180s ./internal/webui`.
 
 ---
 
@@ -982,7 +976,7 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "Busy spinner sits in the sidebar bottom instead of just above the input bar" (spec G2, goal 2 commit 1).
+1. "Local stop (`turn.cancel`) writes `stoppingLocal` onto stale pre-send state so Stop feedback and Escape dedup never engage" (discovered during spinner text `stoppingLocal` verification — fixed in this goal in its own commit).
 2. "Show reasoning and theme (\"System\") clutter the status area; no `/config` cog menu in the title bar" (spec G2, goal 2 commit 2).
 3. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
 4. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).

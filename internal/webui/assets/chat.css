@@ -719,13 +719,39 @@ progress.gchat-context-meter[data-tone="critical"] + .gchat-context-text {
   color: var(--gchat-warning);
 }
 
-/* Issue 12: the TUI spinner, animated in the topbar with the server's
- * frames. Fixed advance width so frame glyphs never shift the pill row. */
+/* The TUI spinner line above the composer input: fixed height so toggling
+ * busy/idle never shifts the input box (TUI StatusMsg.Render parity). */
+.gchat-spinner-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: var(--gchat-max-w);
+  height: 20px;
+  min-height: 20px;
+  margin: 0 auto;
+  padding: 0 10px;
+  box-sizing: border-box;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--gchat-fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.gchat-spinner-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .gchat-status-spinner {
   display: inline-block;
+  flex: 0 0 auto;
   min-width: 1.2em;
   text-align: center;
-  color: var(--gchat-accent);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 
