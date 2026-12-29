@@ -1,5 +1,7 @@
 # WebUI chrome/stream fixes + `goa attach` TUI repair — execution spec (2026-12-28)
 
+> **Session closed 2026-12-29:** all items fixed, verified and archived. Fixes landed in `fc7507bd..90ee9ed5` (followed by the final `docs(bugs)` closure commit); every closed item lives in `docs/archive/bugs.20261228-*.md` with `**Resolution.**` and `Tests:`.
+
 ## Global execution contract (mandatory for every fix goal)
 
 Every micro-goal executing items from `bugs.md` MUST read and obey this section.
