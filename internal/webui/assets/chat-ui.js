@@ -4188,7 +4188,10 @@
   function disclosureOpenFor(key, streaming, defaultOpen, scope) {
     var st = key ? disclosureState[key] : null;
     if (st) {
-      if (st.streaming === true && !streaming && disclosuresExpanded === null && scopeDefaultOpenFor(scope) === null) return false;
+      if (disclosuresExpanded === null && scopeDefaultOpenFor(scope) === null) {
+        if (st.streaming === true && !streaming) return false;
+        if (st.streaming === false && streaming) return true;
+      }
       return !!st.open;
     }
     var scopeDef = scopeDefaultOpenFor(scope);
@@ -4857,17 +4860,71 @@
     return -1;
   }
 
+  function isThinkingItem(it) {
+    return !!it && it.kind === "thinking";
+  }
+
+  function thinkingSegmentText(it) {
+    if (!it) return "";
+    var raw = typeof it.thinking === "string" ? it.thinking : (typeof it.markdown === "string" ? it.markdown : "");
+    return raw.trim();
+  }
+
+  // Merge kind==="thinking" items in items[start..end) into one view item (or
+  // null when all segments are blank). Canonical items are never mutated.
+  function mergedThinkingItem(items, start, end, tid) {
+    var segs = [];
+    var first = null;
+    var streaming = false;
+    for (var i = start; i < end; i++) {
+      var it = items[i];
+      if (!isThinkingItem(it)) continue;
+      if (it.streaming === true) streaming = true;
+      var text = thinkingSegmentText(it);
+      if (text !== "") {
+        segs.push(text);
+        if (!first) first = it;
+      }
+    }
+    if (!first || segs.length === 0) return null;
+    return Object.assign({}, first, {
+      id: first.id,
+      thinking: segs.join("\n\n"),
+      streaming: streaming,
+      turn_id: tid
+    });
+  }
+
   function pushTurnGroupPresentation(items, start, end, out) {
     var primary = pickPrimaryResponse(items, start, end);
     if (primary >= 0) out.push({ item: items[primary], activity: false });
+    var merged = mergedThinkingItem(items, start, end, turnIDOf(items[start]));
+    if (merged) out.push({ item: merged, activity: true });
     for (var k = start; k < end; k++) {
-      if (k !== primary && items[k]) out.push({ item: items[k], activity: true });
+      var it = items[k];
+      if (k !== primary && it && it.kind !== "thinking") {
+        out.push({ item: it, activity: true });
+      }
     }
+  }
+
+  function pushStandaloneItem(items, i, out) {
+    var it = items[i];
+    if (!isThinkingItem(it)) {
+      if (it) out.push({ item: it, activity: false });
+      return i + 1;
+    }
+    var end = i;
+    while (end < items.length && isThinkingItem(items[end]) && turnIDOf(items[end]) === "") end++;
+    var merged = mergedThinkingItem(items, i, end, "");
+    if (merged) out.push({ item: merged, activity: false });
+    return end;
   }
 
   // Returns a new array of { item, activity } view records. Never mutates the
   // input or reorders canonical state: this is presentation only. Featured
-  // primary response leads its turn group; non-primary items keep canonical order.
+  // primary response leads its turn group; merged thinking leads the activity
+  // stack and remaining non-thinking items keep canonical relative order.
   function presentationItems(items) {
     var out = [];
     if (!Array.isArray(items)) return out;
@@ -4875,14 +4932,13 @@
     while (i < items.length) {
       var it = items[i];
       var tid = turnIDOf(it);
-      if (!it || !isTurnActivityKind(it.kind) || tid === "") {
-        if (it) out.push({ item: it, activity: false });
-        i++;
-        continue;
+      if (it && isTurnActivityKind(it.kind) && tid !== "") {
+        var end = turnGroupEnd(items, i);
+        pushTurnGroupPresentation(items, i, end, out);
+        i = end;
+      } else {
+        i = pushStandaloneItem(items, i, out);
       }
-      var end = turnGroupEnd(items, i);
-      pushTurnGroupPresentation(items, i, end, out);
-      i = end;
     }
     return out;
   }

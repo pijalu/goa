@@ -33,8 +33,9 @@ func injectDisplayPreviewFixture(t *testing.T, p *page) {
   var items = [
     { id: 'dm-bash', kind: 'tool', tool: { name: 'bash', status: 'ok', args: JSON.stringify({command: 'ls -la /tmp && echo hello-from-preview'}), output: 'files' } },
     { id: 'dm-edit', kind: 'tool', tool: { name: 'edit', status: 'ok', args: JSON.stringify({path: 'internal/webui/assets/chat-ui.js'}), diff: [{kind:'add',text:'a'},{kind:'del',text:'b'},{kind:'del',text:'c'}] } },
-    { id: 'dm-th', kind: 'thinking', thinking: 'Settled browser thought preview opening sentence for verification' },
-    { id: 'dm-live-th', kind: 'thinking', thinking: longThink, streaming: true },
+    { id: 'dm-th', kind: 'thinking', thinking: 'Settled browser thought preview opening sentence for verification', turn_id: 'dm-turn-settled' },
+    { id: 'dm-live-th', kind: 'thinking', thinking: longThink, streaming: true, turn_id: 'dm-turn-live' },
+    { id: 'dm-live-th-2', kind: 'thinking', thinking: 'Merged second live thought segment tail marker', streaming: true, turn_id: 'dm-turn-live' },
     { id: 'dm-live-tool', kind: 'tool', tool: { name: 'bash', status: 'running', args: JSON.stringify({command: longCmd}), output: '' } }
   ];
   var ops = items.map(function(it){ return { op: 'message.upsert', data: { item: it } }; });
@@ -47,6 +48,17 @@ func injectDisplayPreviewFixture(t *testing.T, p *page) {
 	if err := p.waitFor("fixture disclosures rendered", 5*time.Second,
 		`!!document.querySelector('li[data-item-id="dm-live-tool"] details.gchat-tool') && !!document.querySelector('li[data-item-id="dm-live-th"] details.gchat-thinking')`); err != nil {
 		t.Fatalf("fixture not rendered: %v", err)
+	}
+	// dm-live-th and dm-live-th-2 share turn_id 'dm-turn-live' so they render as
+	// ONE merged thinking card under dm-live-th (Goal 3 controls exercise merged cards).
+	if !p.evalBool(`(function(){
+			if (document.querySelector('li[data-item-id="dm-live-th-2"]')) return false;
+			var li = document.querySelector('li[data-item-id="dm-live-th"]');
+			var ds = li ? li.querySelectorAll('details.gchat-thinking') : [];
+			var pre = ds.length === 1 ? ds[0].querySelector('pre') : null;
+			return !!(pre && pre.textContent.indexOf('Streamed thought chunk') !== -1 && pre.textContent.indexOf('Merged second live thought segment tail marker') !== -1);
+	})()`) {
+		t.Fatalf("live thinking segments did not merge into one card with both segments: %s", p.diag())
 	}
 }
 

@@ -57,64 +57,6 @@ Shared invariants for all WebUI items below:
 
 ---
 
-## Multiple Think blocks render for a single turn
-
-### Observed behavior
-A turn that thinks between tool calls renders many separate `Think` / `Think…`
-disclosure cards (e.g. `th1`, `th2`, `th3` stacked in the activity area), instead
-of one coherent thinking block.
-
-### Expected behavior
-Each turn shows a single consolidated thinking block containing its thinking
-segments in order (streaming while any segment is still streaming), plus one
-thinking disclosure per assistant message that carries its own reasoning field.
-
-### Root cause / code explanation
-- Server `typedItem` in `internal/app/chat_serialize.go` (~line 987) maps each
-  `tui.ConsoleThinkingBlock` entry in the TUI transcript to its own
-  `ChatItem{Kind: "thinking", Thinking: ...}` with its own `id` and `turn_id`.
-  A turn with N tool rounds therefore emits N separate `thinking` items.
-- Client `reconcileStream` creates one `<li data-item-id>` per item, and
-  `fillItemBody` (`kind === "thinking"`) calls `renderThinkingRegion` which
-  builds a separate `<details class="gchat-thinking">` for each one.
-- `presentationItems` further clusters all `thinking` items together after
-  tool cards (or in a group before primary appears), making N adjacent `Think`
-  cards visible side by side.
-
-### Fix plan
-- Coalesce thinking items in presentation only (never mutate canonical
-  `state.items`):
-  - Within each contiguous turn group in `presentationItems`, merge all
-    `kind === "thinking"` items into ONE view record:
-    `id` = first non-empty thinking item's id (keeps `data-item-id` stable and
-    keeps `pruneDisclosures` working since that id exists in `st.items`),
-    `thinking` = non-empty trimmed segment texts joined by `"\n\n"`,
-    `streaming` = true iff any member has `streaming === true`, `turn_id` = turn
-    id. If all segments are whitespace/empty, omit the merged thinking record
-    (matches `renderThinkingRegion` returning null for empty text).
-  - Coalesce adjacent standalone (`turn_id === ""`) thinking items similarly.
-  - Keep existing `assistant` item `item.thinking` rendering via
-    `renderThinkingRegion(container, item, "reasoning")` unchanged.
-  - Emit the single merged thinking record once in the group's activity stack
-    (e.g. first among activity items, before tools, so it reads as reasoning
-    above tool calls, with `activity: true`).
-- Update `presentationItems` unit tests: the record count is no longer always
-  `input.length` when a turn has multiple thinking items; assert exact expected
-  merged records/ids/activity flags instead of `out.length !== input.length`.
-
-### Test approach and validation steps
-- Add `TestTurnThinkingSegmentsRenderSingleThinkBlock`: upsert 3 `thinking`
-  items and 2 tools in one `turn_id` plus a final assistant message, assert
-  exactly ONE `details.gchat-thinking` in `#gchat-stream`, its text contains all
-  three segments in order, and canonical `state.items` still has 3 thinking
-  items (append-only state untouched). Assert streaming is true while one
-  segment streams and false once all settle.
-- Update `chat_client_presentation_test.go`, `chat_client_time_empty_test.go` and
-  `chat_client_reasoning_test.go` where they pinned separate per-segment DOM
-  nodes. Run `go test -count=1 -timeout 180s ./internal/webui`.
-
----
-
 ## `goa attach` redraws too much (full-screen clears and stamp storms)
 
 ### Observed behavior
@@ -617,13 +559,12 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "Multiple Think blocks render for a single turn" (spec G4 — second commit of current micro-goal, same goal context as the closed bottom-bubble item because both touch `presentationItems`).
-2. "E2E steering/follow-up queue test references removed `#gchat-busy-mode` select" (discovered during current micro-goal Chromium validation — own separate commit fixing `e2e/chatplane/session_test.go` helper).
-3. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
-4. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
-5. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-6. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-7. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+1. "E2E steering/follow-up queue test references removed `#gchat-busy-mode` select" (discovered during current micro-goal Chromium validation — own separate commit fixing `e2e/chatplane/session_test.go` helper).
+2. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
+3. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
+4. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+5. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+6. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)

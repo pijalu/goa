@@ -96,11 +96,15 @@ func TestThinkingCardPrintsOneTitle(t *testing.T) {
   var n = countOf(li.textContent || "", "Think");
   if (n !== 1) return T.fail("settled thinking card prints its title " + n + " times: " + (li.textContent || ""));
 
-  // Streaming standalone thinking card: exactly one "Think…" and the
-  // streaming pill stays in the head.
+  // Adjacent standalone thinking items coalesce into one card (keyed by first
+  // non-blank id x1): exactly one "Think…" and the streaming pill in the head.
   upsert({ id: "x2", kind: "thinking", thinking: "live activity", streaming: true });
-  li = itemNode("x2");
-  if (!li) return T.fail("streaming thinking card missing");
+  if (itemNode("x2")) return T.fail("adjacent standalone x2 must coalesce into x1 card, not a second <li>");
+  li = itemNode("x1");
+  if (!li) return T.fail("coalesced standalone thinking card missing at x1");
+  if (li.querySelectorAll("details.gchat-thinking").length !== 1) {
+    return T.fail("coalesced standalone card must contain one disclosure");
+  }
   if (li.querySelectorAll(".gchat-msg-kind-label").length !== 0) {
     return T.fail("streaming thinking card must not print a kind label");
   }
@@ -115,6 +119,11 @@ func TestThinkingCardPrintsOneTitle(t *testing.T) {
   if (!label2 || label2.textContent !== "Think…") {
     return T.fail("streaming thinking summary label must be Think…, got " + (label2 && label2.textContent));
   }
+  var preMerged = li.querySelector("details.gchat-thinking pre");
+  if (!preMerged || preMerged.textContent !== "activity text\n\nlive activity") {
+    return T.fail("coalesced standalone card missing joined body text");
+  }
+  if (!s2.querySelector(".gchat-preview")) return T.fail("streaming merged thinking summary missing .gchat-preview");
 
   // Assistant-attached reasoning keeps its own model head label; the
   // suppression must not spread to other kinds.

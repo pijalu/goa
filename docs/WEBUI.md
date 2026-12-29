@@ -518,7 +518,7 @@ and running servers do not switch mid-stream.
 | Status bar / model line | Footer modeline `(provider) model • level [quota]` + usage stats + context meter | Terminal status bar | Terminal status bar | Single nowrap row `#gchat-status-bar` above the composer: flat `#gchat-model-summary` button whose one child `#gchat-model-line` holds model provider/name/level/quota, `#gchat-usage-line` stats, and inline `#gchat-context-indicator` (`<progress>` meter + `%`) |
 | Streaming & Markdown | TUI stream render | Server-rendered blocks | Terminal screen cells | Semantic `ChatItem` stream: DOM-only Markdown (`textContent` fragments), thinking `<details>`, keyed `<li data-item-id>` reconcile |
 | Message timestamps | TUI transcript time | — | — | Semantic `<time class="gchat-msg-time">` in user/assistant headers: local `HH:MM`, UTC ISO `datetime`, full local `title`; first-seen provenance, no placeholder for invalid values |
-| Reading order | Chronological transcript | Chronological blocks | Terminal cells | Response-first within a turn: featured primary assistant response leads, non-primary items follow as `gchat-turn-activity` in canonical relative order; optimistic bubbles prune by 1-to-1 multiset match and otherwise sort by `created_at_ms`; canonical `state.items` untouched |
+| Reading order | Chronological transcript | Chronological blocks | Terminal cells | Response-first within a turn: featured primary assistant response leads, then ONE merged thinking card (`gchat-turn-activity`), then non-primary tools/assistant items in canonical relative order; optimistic bubbles prune by 1-to-1 multiset match and otherwise sort by `created_at_ms`; canonical `state.items` untouched |
 | Reasoning visibility | `/reasoning` on/off | Terminal text | Terminal cells | **Show reasoning** local toggle in the title-bar Settings cog menu (`#gchat-show-reasoning`, `goa.chat.showThinking`) + item-keyed disclosures (`Think…` → `Think`); host-side redaction stays authoritative |
 | Code blocks & Copy | TUI rendering | Browser rendering | Terminal text | Language label + Copy + Wrap toggle + collapse on long fences; message Copy button (`navigator.clipboard`) |
 | Tool cards | TUI tool blocks | Blocks | Terminal cells | Collapsible `<details>` cards, inline output preview, paged full output (`/chat/items/<id>/output`), inline approve/deny on pending confirms |
@@ -770,17 +770,35 @@ and running servers do not switch mid-stream.
   rows carry no timestamp.
 * **Response-first turn presentation.** Within a turn group that has an
   assistant response, the featured primary response is the lead card
-  (`activity: false`) and all other group entries (thinking, tools, earlier
-  non-primary assistant bubbles) follow beneath it (`gchat-turn-activity`) in
-  their canonical relative order — earlier assistant bubbles are never
-  relocated below newer tools or thinking cards. The lead is the latest
-  assistant item in the turn with non-whitespace markdown (or the streaming
-  assistant item while it is still empty). Grouping is presentation-only:
-  canonical `state.items`, provider history, pagination and Copy-Markdown
-  content are unchanged, `data-item-id` nodes are reused across deltas, and a
-  late response moves into the lead position at most once per turn. Entries
-  with an empty `turn_id` (legacy data) stay in canonical order, and turns are
-  never merged across user boundaries.
+  (`activity: false`), followed by the single merged thinking card (when the
+  turn has non-blank thinking segments), then the remaining non-thinking
+  group entries (tools, earlier non-primary assistant bubbles) as
+  `gchat-turn-activity` in their canonical relative order — earlier assistant
+  bubbles are never relocated below newer tools or thinking cards. The lead
+  is the latest assistant item in the turn with non-whitespace markdown (or
+  the streaming assistant item while it is still empty). Grouping is
+  presentation-only: canonical `state.items`, provider history, pagination and
+  Copy-Markdown content are unchanged, `data-item-id` nodes are reused across
+  deltas, and a late response moves into the lead position at most once per
+  turn. Entries with an empty `turn_id` (legacy data) stay in canonical order
+  (with adjacent standalone thinking items coalesced into one card), and
+  turns are never merged across user boundaries.
+* **Thinking segment coalescing.** `presentationItems` merges all
+  `kind: "thinking"` items in a contiguous turn group into ONE view record:
+  `id` = first non-blank thinking segment's item id (keeps `data-item-id` and
+  `<id>:activity` `data-disclosure-key` live in `pruneDisclosures`),
+  `thinking` = non-blank trimmed segment texts joined by `"\n\n"`,
+  `streaming` = true iff any member has `streaming === true`, `turn_id` = group
+  turn id, emitted with `activity: true` at the front of the activity stack
+  (before non-thinking activity items). Adjacent standalone (`turn_id === ""`)
+  thinking items coalesce the same way with `activity: false`. When all
+  segments are blank the merged thinking record is omitted (no empty
+  `<details>`). Canonical `state.items` is never spliced or mutated. Assistant
+  `item.thinking` reasoning disclosures (`<id>:reasoning`) are unchanged — one
+  per assistant message carrying its own reasoning field. A disclosure that
+  transitions from settled to streaming under the same key re-opens for
+  streaming (and collapses on settle) unless a global expand/collapse-all or
+  thinking/tool scope default is active.
 * **Optimistic prompt convergence and placement.** Optimistic prompt bubbles
   carry `created_at_ms` from `G._clock.now()` at send time (preserved across
   retry). Reconciliation on snapshot, `message.upsert`, and `history.reset`

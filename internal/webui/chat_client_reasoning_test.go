@@ -243,19 +243,28 @@ func TestReasoningAbsentEmptyWhitespaceAndError(t *testing.T) {
   upsert({ id: "s4", kind: "thinking", thinking: "live activity", streaming: true });
 
   if (detailsOf("s1").length !== 0 || detailsOf("s2").length !== 0) {
-    return T.fail("empty/whitespace standalone thinking must not create disclosure");
+    return T.fail("empty/whitespace standalone thinking must not create separate disclosures");
   }
-  var d3 = detailsOf("s3")[0];
-  if (!d3) return T.fail("standalone thinking must render a disclosure");
-  if (d3.open !== false) return T.fail("settled standalone thinking must default collapsed");
-  if (d3.querySelector("summary").querySelector(".gchat-thinking-label").textContent !== "Think") return T.fail("settled standalone thinking summary wrong");
-  var pre3 = d3.querySelector("pre");
-  if (!pre3 || pre3.textContent !== "activity text") return T.fail("standalone thinking body wrong");
-
-  var d4a = detailsOf("s4")[0];
-  if (!d4a) return T.fail("active standalone thinking must render a disclosure");
-  if (d4a.open !== true) return T.fail("active standalone thinking must start open");
-  if (d4a.querySelector("summary").querySelector(".gchat-thinking-label").textContent !== "Think…") return T.fail("active standalone thinking summary wrong");
+  // s1..s4 form one adjacent standalone run; non-blank segments coalesce into one
+  // card keyed by the first non-blank id (s3) and streaming iff any segment streams.
+  if (doc.querySelectorAll('#gchat-stream li[data-item-id="s4"]').length !== 0) {
+    return T.fail("adjacent standalone thinking s4 must coalesce into s3, not a second <li>");
+  }
+  var d3s = detailsOf("s3");
+  if (d3s.length !== 1) return T.fail("adjacent standalone thinking must render one merged disclosure, got " + d3s.length);
+  var d4a = d3s[0];
+  if (d4a.open !== true) return T.fail("active merged standalone thinking must start open");
+  if (d4a.querySelector("summary").querySelector(".gchat-thinking-label").textContent !== "Think…") return T.fail("active merged standalone thinking summary wrong");
+  var preMerged = d4a.querySelector("pre");
+  if (!preMerged || preMerged.textContent !== "activity text\n\nlive activity") {
+    return T.fail("merged standalone body must join non-blank segments in order: " + (preMerged && preMerged.textContent));
+  }
+  upsert({ id: "s4", kind: "thinking", thinking: "live activity", streaming: false });
+  var d3Settled = detailsOf("s3")[0];
+  if (!d3Settled || d3Settled.getAttribute("data-streaming") !== "0" ||
+      d3Settled.querySelector(".gchat-thinking-label").textContent !== "Think") {
+    return T.fail("merged standalone must settle to Think once all segments settle");
+  }
 
   // No reasoning detail may be empty, and hiding removes all from accessible focus order.
   var all = doc.querySelectorAll("#gchat-stream details.gchat-thinking");

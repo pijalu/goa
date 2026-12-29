@@ -74,7 +74,8 @@ func TestPresentationItemsTable(t *testing.T) {
     if (JSON.stringify(input) !== before) return name + ": presentationItems mutated its input";
     if (ids(out) !== wantIds) return name + ": order " + ids(out) + " want " + wantIds;
     if (acts(out) !== wantActs) return name + ": activity " + acts(out) + " want " + wantActs;
-    if (out.length !== input.length) return name + ": record count " + out.length + " != " + input.length;
+    var wantCount = wantIds ? wantIds.split(",").length : 0;
+    if (out.length !== wantCount) return name + ": record count " + out.length + " != expected " + wantCount;
     var seen = {};
     for (var i = 0; i < out.length; i++) {
       var id = out[i].item.id;
@@ -98,13 +99,13 @@ func TestPresentationItemsTable(t *testing.T) {
      mk("th2", "thinking", { turn_id: "t2", thinking: "two" }),
      mk("tl2", "tool", { turn_id: "t2" }),
      mk("a2", "assistant", { turn_id: "t2", markdown: "final answer" })],
-    "u2,a2,th1,tl1,th2,tl2", "001111"]);
+    "u2,a2,th1,tl1,tl2", "00111"]);
   cases.push(["assistant-before-tools",
     [mk("u3", "user", { turn_id: "t3" }),
      mk("a3", "assistant", { turn_id: "t3", markdown: "early" }),
      mk("tl3", "tool", { turn_id: "t3" }),
      mk("th3", "thinking", { turn_id: "t3", thinking: "after" })],
-    "u3,a3,tl3,th3", "0011"]);
+    "u3,a3,th3,tl3", "0011"]);
   cases.push(["two-turns",
     [mk("u4", "user", { turn_id: "t4" }),
      mk("th4", "thinking", { turn_id: "t4", thinking: "p4" }),
@@ -148,7 +149,7 @@ func TestPresentationItemsTable(t *testing.T) {
     [mk("a16", "assistant", { turn_id: "t16", markdown: "" }),
      mk("th16", "thinking", { turn_id: "t16", thinking: "p" }),
      mk("a17", "assistant", { turn_id: "t16", markdown: "", streaming: true })],
-    "a17,a16,th16", "011"]);
+    "a17,th16,a16", "011"]);
   cases.push(["system-kind-breaks-group",
     [mk("u18", "user", { turn_id: "t18" }),
      mk("th18", "thinking", { turn_id: "t18", thinking: "p" }),
@@ -159,6 +160,14 @@ func TestPresentationItemsTable(t *testing.T) {
   for (var c = 0; c < cases.length; c++) {
     var err = check(cases[c][0], cases[c][1], cases[c][2], cases[c][3]);
     if (err) return T.fail(err);
+  }
+  var mergedView = U.presentationItems(cases[1][1]);
+  var mergedTh = mergedView[2] && mergedView[2].item;
+  if (!mergedTh || mergedTh.kind !== "thinking" || mergedTh.id !== "th1" || mergedTh.thinking !== "one\n\ntwo") {
+    return T.fail("turn-group thinking items must merge into first thinking record with joined text: " + JSON.stringify(mergedTh));
+  }
+  if (mergedTh.turn_id !== "t2" || mergedView[2].activity !== true) {
+    return T.fail("merged thinking must keep turn_id and activity flag");
   }
   if (U.presentationItems(null).length !== 0) return T.fail("null input must return empty array");
   if (U.presentationItems([]).length !== 0) return T.fail("empty input must return empty array");
@@ -194,8 +203,8 @@ func TestPresentationKeepsNonPrimaryAssistantCanonicalOrder(t *testing.T) {
     ];
     var before = JSON.stringify(input);
     var view = U.presentationItems(input);
-    if (ids(view) !== "u,a-late,a-early,tl,th") {
-      return T.fail("primary featured first then canonical activity order expected, got " + ids(view));
+    if (ids(view) !== "u,a-late,th,a-early,tl") {
+      return T.fail("primary first, merged thinking then canonical non-thinking activity order expected, got " + ids(view));
     }
     if (acts(view) !== "00111") return T.fail("activity flags wrong: " + acts(view));
     if (JSON.stringify(input) !== before) return T.fail("presentationItems mutated canonical input");
@@ -209,7 +218,12 @@ func TestPresentationKeepsNonPrimaryAssistantCanonicalOrder(t *testing.T) {
 
     // Same property end-to-end through message.upsert + keyed DOM reconcile.
     for (var i = 0; i < input.length; i++) upsert(input[i]);
-    if (order() !== "u,a-late,a-early,tl,th") return T.fail("DOM order must keep earlier assistant above newer tools/thinking: " + order());
+    if (order() !== "u,a-late,th,a-early,tl") return T.fail("DOM order must keep earlier assistant above newer tools: " + order());
+    var reversedInput = [input[0], input[2], input[1], input[3], input[4]];
+    var reversedView = U.presentationItems(reversedInput);
+    if (ids(reversedView) !== "u,a-late,th,tl,a-early") {
+      return T.fail("non-primary assistant after tool must stay after tool (not hoisted): " + ids(reversedView));
+    }
     var stIds = [];
     for (var j = 0; j < G.getState().items.length; j++) stIds.push(G.getState().items[j].id);
     if (stIds.join(",") !== "u,a-early,tl,th,a-late") return T.fail("canonical state.items order changed: " + stIds.join(","));

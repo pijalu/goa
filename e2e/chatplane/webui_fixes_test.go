@@ -332,10 +332,22 @@ func probeOrder(p *page) orderReport {
     if (id === toolID) { rep.domToolIdx = j; rep.domToolActivity = cls.indexOf('gchat-turn-activity') >= 0; }
     if (id === answerID) { rep.domAnswerIdx = j; rep.domAnswerActivity = cls.indexOf('gchat-turn-activity') >= 0; }
   }
-  for (var k = 0; k < st.items.length; k++) {
-    var it2 = st.items[k];
-    if (!it2 || it2.id === undefined || it2.id === null) continue;
-    if (!seen[String(it2.id)]) rep.missingFromDOM.push(String(it2.id));
+  // <li> nodes render one-per presentation view record: thinking segments
+  // coalesced into a single merged thinking view record render under its
+  // first non-blank segment id, not one <li> per canonical segment.
+  var view = (GoaChat.ui && GoaChat.ui.presentationItems) ? GoaChat.ui.presentationItems(st.items) : null;
+  if (view) {
+    for (var k = 0; k < view.length; k++) {
+      var vit = view[k] && view[k].item;
+      if (!vit || vit.id === undefined || vit.id === null) continue;
+      if (!seen[String(vit.id)]) rep.missingFromDOM.push(String(vit.id));
+    }
+  } else {
+    for (var k2 = 0; k2 < st.items.length; k2++) {
+      var it2 = st.items[k2];
+      if (!it2 || it2.id === undefined || it2.id === null) continue;
+      if (!seen[String(it2.id)]) rep.missingFromDOM.push(String(it2.id));
+    }
   }
   return rep;
 })()`
