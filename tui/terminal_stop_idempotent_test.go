@@ -71,6 +71,8 @@ func newRunningProcessTerminalForStopTest(t *testing.T, restores *atomic.Int32) 
 		running:     true,
 		done:        make(chan struct{}),
 		restore:     func() { restores.Add(1) },
+		kittyPushed: true, // Stop pops Kitty once when this instance pushed it
+		mokEnabled:  true, // and resets modifyOtherKeys once when it enabled it
 	}
 }
 
@@ -105,6 +107,9 @@ func assertProcessTerminalStoppedOnce(t *testing.T, out string, restores *atomic
 	}
 	if got := restores.Load(); got != 1 {
 		t.Errorf("termios restore called %d times, want exactly 1", got)
+	}
+	if got := strings.Count(out, "\x1b[>4;0m"); got != 1 {
+		t.Errorf("modifyOtherKeys reset \\x1b[>4;0m emitted %d times, want exactly 1 (output %q)", got, out)
 	}
 	if !strings.Contains(out, "\x1b[?25h") {
 		t.Errorf("cursor-show \\x1b[?25h missing in stop output %q", out)

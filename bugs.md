@@ -270,98 +270,6 @@ Client protocol handling (`internal/attach/client.go`):
 
 ---
 
-## `goa attach` misses typed input (keys and pastes do not reach the editor/session)
-
-### Observed behavior
-Typing in `goa attach` loses keys, modified keys (Backspace/Ctrl/Shift/Enter
-variants) or bursts of characters, and short/multi-line pastes do not insert as
-expected — making input unreliable or seemingly missing.
-
-### Expected behavior
-Keystrokes and pastes in `goa attach` reach the remote session identically to
-typing directly on a local TUI terminal, with no keys dropped during bursts or
-while frames are streaming.
-
-### Root cause / code explanation
-1. Client `ProcessTerminal` turns on keyboard protocols that the remote server
-   cannot decode (`tui/terminal.go` `Start` / `queryKitty` / `enableModifyOtherKeys`):
-   - `ProcessTerminal.Start` pushes Kitty flags 7 (`\x1b[>7u` = disambiguate +
-     report event types + report alternate keys) on the LOCAL terminal, and if
-     no Kitty response arrives within 150ms it writes `\x1b[>4;2m` (xterm
-     modifyOtherKeys mode 2).
-   - With modifyOtherKeys=2, keys such as Ctrl+C/Ctrl+D arrive as
-     `\x1b[27;5;99~` / `\x1b[27;5;100~` and Shift+Enter as `\x1b[27;2;13~`.
-     Server `handleKey` → `decodeKeyForRouting` → `decodeCSI` →
-     `parseCSIModifier` + `decodeStandardCSI` (`tui/keys.go`) strips `"27"`
-     before `"~"`, looks up `"~"`, finds nothing and returns `""` — the key is
-     dropped.
-   - With Kitty flags=7, event-type subparameters (`\x1b[97;1:3u`) and alternate
-     key params (`code:shifted`) are produced on a terminal whose modes the
-     server `VirtualTerminal` never negotiated (`tui.TUI` thinks `VirtualTerminal`
-     is a plain terminal).
-   - Note `TUI` on server expects `handleKey(data)` to receive canonical raw
-     sequences/bytes (or `decodeKeyForRouting` key names). The browser avoids
-     this problem by sending normalized `KeyEvent`s encoded via `EncodeKey`;
-     `goa attach` forwards raw local-protocol sequences blindly over `MsgInput`.
-2. Outbound send queue overflow strands keystrokes forever while connected
-   (`internal/attach/client.go` `sendInput` ~lines 426-440 and `queue` ~lines
-   514-530):
-   - `sends` is a 64-slot channel with non-blocking `select ... default:`.
-   - When `queue` returns `"send queue full"`, `sendInput` appends bytes to
-     `c.pendingInput` — but `replayPending()` is ONLY called in `attachAndServe`
-     right after dialing. Nothing flushes `pendingInput` while the socket
-     stays up, so overflowed keystrokes sit in memory until a disconnect!
-3. Client `ProcessTerminal` + raw rendering writes share `os.Stdout` with
-   protocol queries (`queryKitty` writes directly to `os.Stdout` instead of the
-   injected `writer`), and `StdinBuffer` emits bare Escape immediately if a
-   single `\x1b` is read apart from its CSI tail (mitigated by
-   `escapeDebounce` in `readLoop` only when `n == 1`).
-4. (Rendering side of missing echo) Even when input reaches the server editor,
-   `wsClient` dropping delta frames or a second stale `Full` snapshot arriving
-   after echo (see previous item) wipes echoed characters from the client's
-   screen so it looks like typing did nothing.
-
-### Fix plan
-- Add a clean input mode on `tui.ProcessTerminal` for attach (e.g.
-  `NewProcessTerminalAttach()` or `ProcessTerminal` option struct) that:
-  - Enters raw mode and enables bracketed paste (`\x1b[?2004h`) as today, but
-    does NOT push Kitty keyboard flags and does NOT enable modifyOtherKeys, so
-    local keys arrive as standard VT bytes (`\r`, `\x7f`, `\t`, `\x1b[A`, control
-    bytes `0x01`..`0x1a`, UTF-8 runes) which server `decodeKeys` decodes
-    identically to a local TUI session.
-  - Tracks `kittyPushed` explicitly; `Stop()` emits `\x1b[<u` Kitty pop ONLY if
-    `kittyPushed` is true, and resets modifyOtherKeys only if it enabled it —
-    never popping a parent terminal's own Kitty stack.
-  - Keeps `StdinBuffer` bracketed-paste assembly (strips `\x1b[200~`/`\x1b[201~`
-    and delivers paste content as one non-escape string, which server
-    `decodeKeyForRouting` passes through unchanged for editor paste handling).
-- Fix `sendInput` flush so keystrokes are never stranded in `pendingInput` while
-  connected:
-  - Drain `pendingInput` from the writer goroutine itself (e.g. dedicated input
-    queue protected by `pmu` with an `inputWake` channel of capacity 1, drained
-    by `writeLoop` whenever a live `conn` exists; `sendInput` appends under `pmu`
-    and signals `inputWake` non-blockingly, never failing into a black hole).
-  - Clear `pendingInput` on detach/finish.
-- `client.go` already forwards one decoded event per `MsgInput`; with standard
-  VT bytes from attach terminal mode, Enter/Backspace/arrows/UTF-8/paste all
-  reach `s.term.Input` cleanly (and fix items above prevent echo frame loss).
-
-### Test approach and validation steps
-- `TestProcessTerminalAttachModeAvoidsKittyAndModifyOtherKeys` (pty unit test on
-  `tui.ProcessTerminal`): Start in attach mode under a pty, write marker input,
-  assert emitted terminal mode sequences contain `\x1b[?2004h` and do NOT
-  contain `\x1b[>7u` or `\x1b[>4;2m`; assert `Stop()` does not emit `\x1b[<u`
-  pop; typing `a`, `\r`, `\x7f`, `\x1b[A` yields standard events.
-- `TestAttachSendInputFlushesWithoutReconnect`: construct `Client` with live
-  test WS server and tiny/saturated `sends` queue or concurrent burst of 500
-  keystrokes; assert all 500 arrive at server handler without reconnecting.
-- End-to-end pty attach test: type >120 characters in fast bursts, Backspace
-  corrections, Enter submit and a short paste (`"hi"`, multi-line paste) into
-  `goa attach`; assert remote editor text matches exactly and submitted prompt
-  appears on server.
-
----
-
 ## Ctrl+C in `goa attach` stops the session/server instead of exiting attach
 
 ### Observed behavior
@@ -506,11 +414,10 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
-2. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
-3. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-4. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-5. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+1. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
+2. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+3. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+4. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)

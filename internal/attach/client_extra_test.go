@@ -141,33 +141,32 @@ func TestSendInputBuffersWhileDisconnected(t *testing.T) {
 	c := &Client{opts: Options{Server: "x"}, sends: make(chan []byte, 4), done: make(chan struct{})}
 
 	c.sendInput("hello")
-	if string(c.pendingInput) != "hello" {
+	if strings.Join(c.pendingInput, "") != "hello" {
 		t.Fatalf("pending = %q, want hello", c.pendingInput)
 	}
 
-	// The bound holds: overflow past pendingInputLimit is dropped, not
-	// stored.
+	// The bound holds while offline: overflow past pendingInputLimit bytes
+	// is dropped, not stored, while event boundaries stay separate.
 	c.sendInput(strings.Repeat("x", pendingInputLimit))
-	if got := len(c.pendingInput); got != pendingInputLimit {
-		t.Fatalf("pending grew to %d, want the %d bound", got, pendingInputLimit)
+	if got := c.pendingBytes; got != pendingInputLimit {
+		t.Fatalf("pending grew to %d bytes, want the %d bound", got, pendingInputLimit)
 	}
 }
 
-// replayPending keeps the buffer until a connection is live; queue() is
-// what it hands the held bytes to once one is.
+// replayPending keeps the buffer until a writer with a live connection
+// flushes it; non-input documents still travel via queue() on sends.
 func TestReplayPendingFlushesOnce(t *testing.T) {
 	c := &Client{
 		sends:        make(chan []byte, 8),
 		done:         make(chan struct{}),
-		pendingInput: []byte("buffered"),
+		pendingInput: []string{"buffered"},
+		pendingBytes: len("buffered"),
 	}
-	// No conn: replay keeps the buffer.
+	// No writer/connection: replay keeps the buffer intact.
 	c.replayPending()
-	if len(c.pendingInput) != 8 {
-		t.Fatalf("replay without a connection consumed the buffer")
+	if len(c.pendingInput) != 1 || c.pendingInput[0] != "buffered" {
+		t.Fatalf("replay without a connection consumed the buffer: %q", c.pendingInput)
 	}
-	// A queued send is observable on the channel when the writer side is
-	// bypassed: queue() is what replayPending calls once a conn exists.
 	if err := c.queue(map[string]any{"t": webui.MsgInput, "data": "direct"}); err != nil {
 		t.Fatalf("queue: %v", err)
 	}

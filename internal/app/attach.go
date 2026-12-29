@@ -110,7 +110,7 @@ func runAttachCLI(argv []string) bool {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := attach.Run(ctx, opts, tui.NewProcessTerminal()); err != nil {
+	if err := attach.Run(ctx, opts, tui.NewProcessTerminalAttach()); err != nil {
 		var end *attach.SessionEnded
 		if errors.As(err, &end) {
 			// The server said goodbye: not a failure.

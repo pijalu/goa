@@ -53,9 +53,9 @@ type Options struct {
 }
 
 // Terminal is the local half of an attach session: everything a real TTY
-// needs to offer. *tui.ProcessTerminal implements it — the client reuses the
-// production raw-mode, key-debouncing and Kitty-negotiation logic unchanged,
-// because the bytes it forwards are the bytes a local session would read.
+// needs to offer. *tui.ProcessTerminal in attach mode implements it — raw
+// mode, key debouncing and bracketed-paste assembly producing standard VT
+// bytes, which are the bytes a local session would read.
 type Terminal interface {
 	Start(onInput func(string), onResize func())
 	Stop()
@@ -99,13 +99,20 @@ type Client struct {
 	wmu  sync.Mutex
 	conn atomic.Pointer[websocket.Conn]
 
-	// sends carries outbound documents to the writer goroutine; bounded like
-	// every other queue on this path.
+	// sends carries non-input outbound documents (resize, hello) to the writer
+	// goroutine; bounded like every other queue on this path.
 	sends chan []byte
-	// pendingInput holds keystrokes typed while disconnected, replayed on
-	// the next attach. Guarded by pmu.
+	// inputWake signals writeLoop that pendingInput has queued input (or that
+	// a fresh socket arrived). Capacity 1: tokens are hints only; pendingInput
+	// under pmu is the source of truth.
+	inputWake chan struct{}
+	// pendingInput holds queued input events — each element is one MsgInput
+	// payload so key/escape/paste boundaries stay intact on the server. Held
+	// bounded by pendingInputLimit total bytes while disconnected; while a
+	// socket is live writeLoop drains it continuously. Guarded by pmu.
 	pmu          sync.Mutex
-	pendingInput []byte
+	pendingInput []string
+	pendingBytes int
 
 	// done is closed when the session is over (bye, detach, or cancelled
 	// context): the writer goroutine exits, and the read loop's transport
@@ -164,11 +171,12 @@ func Run(ctx context.Context, opts Options, term Terminal) error {
 // geometry and starts the writer goroutine.
 func newClient(opts Options, term Terminal) (*Client, error) {
 	c := &Client{
-		opts:    opts,
-		term:    term,
-		sends:   make(chan []byte, 64),
-		done:    make(chan struct{}),
-		session: opts.Session,
+		opts:      opts,
+		term:      term,
+		sends:     make(chan []byte, 64),
+		inputWake: make(chan struct{}, 1),
+		done:      make(chan struct{}),
+		session:   opts.Session,
 	}
 	base, err := baseURL(opts.Server)
 	if err != nil {
@@ -254,37 +262,52 @@ func backoff(d time.Duration) time.Duration {
 // the writer's mutex: a stalled socket write holds it for up to the write
 // deadline, and detach (Ctrl+] or signal) has to feel instant (issue 4).
 // websocket Close is documented safe alongside a concurrent write.
+// pendingInput is cleared atomically with closing done under pmu so no
+// producer or failed-write requeue can add input back after teardown.
 func (c *Client) finish(reason error) {
 	if reason == nil {
 		c.detached.Store(true)
 	}
-	if prev := c.conn.Swap(nil); prev != nil {
-		_ = prev.Close()
-	}
+	c.pmu.Lock()
 	select {
 	case <-c.done:
 	default:
 		close(c.done)
 	}
+	c.pendingInput = nil
+	c.pendingBytes = 0
+	c.pmu.Unlock()
+
+	if prev := c.conn.Swap(nil); prev != nil {
+		_ = prev.Close()
+	}
 }
 
-// writeLoop owns every socket write for the client's lifetime. While
-// disconnected the queue drains into the void (keystrokes land in the
-// pending buffer on the input side instead).
+// writeLoop owns every socket write for the client's lifetime. Non-input
+// documents travel through sends; input events travel through pendingInput
+// drained here so bursts beyond sends capacity never strand while connected.
 func (c *Client) writeLoop() {
 	for {
+		c.flushPendingInput()
 		select {
 		case <-c.done:
 			return
 		case data := <-c.sends:
-			c.wmu.Lock()
-			if conn := c.conn.Load(); conn != nil {
-				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				if conn.WriteMessage(websocket.TextMessage, data) != nil {
-					_ = conn.Close()
-				}
-			}
-			c.wmu.Unlock()
+			c.writeOutbound(data)
+		case <-c.inputWake:
+		}
+	}
+}
+
+// writeOutbound writes one already-marshaled non-input document on the live
+// socket (if any) under the single-flight writer mutex.
+func (c *Client) writeOutbound(data []byte) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if conn := c.conn.Load(); conn != nil {
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if conn.WriteMessage(websocket.TextMessage, data) != nil {
+			_ = conn.Close()
 		}
 	}
 }
@@ -420,43 +443,142 @@ func (c *Client) control(ctrl webui.Control) error {
 	return nil
 }
 
-// sendInput forwards raw terminal bytes. Live socket → straight out;
-// otherwise (or when the queue refuses) they are held bounded and replayed
-// on the next attach, so a short reconnect does not eat typing.
+// sendInput queues one decoded input event (key sequence, control byte, or
+// assembled paste). Events are never merged: each becomes its own MsgInput
+// frame on the wire, so escape sequences and paste payloads reach the server
+// intact. While a socket is live writeLoop drains the queue continuously (no
+// sends-channel cap overflow black hole); while disconnected the hold is
+// bounded to pendingInputLimit bytes so a long offline stretch cannot grow
+// memory without end.
 func (c *Client) sendInput(in string) {
+	if in == "" {
+		return
+	}
 	c.pmu.Lock()
-	defer c.pmu.Unlock()
-	if len(c.pendingInput) == 0 && c.connHeld() {
-		if c.queue(map[string]any{"t": webui.MsgInput, "data": in}) == nil {
+	if c.isDone() {
+		c.pmu.Unlock()
+		return
+	}
+	if c.conn.Load() == nil {
+		room := pendingInputLimit - c.pendingBytes
+		if room <= 0 {
+			c.pmu.Unlock()
 			return
 		}
-	}
-	if room := pendingInputLimit - len(c.pendingInput); room > 0 {
 		if len(in) > room {
 			in = in[:room]
 		}
-		c.pendingInput = append(c.pendingInput, in...)
+	}
+	if in != "" {
+		c.pendingInput = append(c.pendingInput, in)
+		c.pendingBytes += len(in)
+	}
+	c.pmu.Unlock()
+	c.signalInputWake()
+}
+
+// signalInputWake hints writeLoop that input is queued (non-blocking, safe on
+// a nil channel in tests that build Client literals without a writer).
+func (c *Client) signalInputWake() {
+	select {
+	case c.inputWake <- struct{}{}:
+	default:
 	}
 }
 
-// replayPending flushes keystrokes held while disconnected, oldest first.
-// Held bytes leave the buffer only when the socket accepted them.
+// drainInputWake consumes queued wake tokens before inspecting pendingInput.
+func (c *Client) drainInputWake() {
+	for {
+		select {
+		case <-c.inputWake:
+		default:
+			return
+		}
+	}
+}
+
+// replayPending wakes the writer to flush keystrokes held while disconnected,
+// oldest first. Held bytes leave pendingInput for the socket when written; on
+// a failed write the unwritten remainder is put back for the next reconnect.
 func (c *Client) replayPending() {
-	c.pmu.Lock()
-	defer c.pmu.Unlock()
-	if len(c.pendingInput) == 0 || !c.connHeld() {
+	c.signalInputWake()
+}
+
+// flushPendingInput drains queued input events to the live socket in FIFO
+// order. Called only by writeLoop, keeping input strictly ordered and single-
+// flight on the socket via wmu. pmu is never held across network I/O, so
+// sendInput and finish never block on a slow socket write.
+func (c *Client) flushPendingInput() {
+	c.drainInputWake()
+	for !c.isDone() {
+		conn := c.conn.Load()
+		if conn == nil {
+			return
+		}
+		c.pmu.Lock()
+		if len(c.pendingInput) == 0 {
+			c.pmu.Unlock()
+			return
+		}
+		batch := append([]string(nil), c.pendingInput...)
+		c.pendingInput = nil
+		c.pendingBytes = 0
+		c.pmu.Unlock()
+
+		if sent := c.writeInputBatch(conn, batch); sent < len(batch) {
+			c.requeueInputFront(batch[sent:])
+			// Drop the broken socket so the unwritten tail waits for the next
+			// attach (CompareAndSwap never clobbers a newer socket).
+			c.conn.CompareAndSwap(conn, nil)
+			_ = conn.Close()
+			return
+		}
+	}
+}
+
+// writeInputBatch marshals and writes batch frames oldest-first, returning
+// how many frames the socket accepted before any write error.
+func (c *Client) writeInputBatch(conn *websocket.Conn, batch []string) int {
+	for i, ev := range batch {
+		if c.isDone() {
+			return i
+		}
+		data, err := json.Marshal(map[string]any{"t": webui.MsgInput, "data": ev})
+		if err != nil {
+			continue // strings always marshal cleanly
+		}
+		c.wmu.Lock()
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		err = conn.WriteMessage(websocket.TextMessage, data)
+		c.wmu.Unlock()
+		if err != nil {
+			return i
+		}
+	}
+	return len(batch)
+}
+
+// requeueInputFront returns unsent frames to the front of pendingInput (ahead
+// of anything typed while the batch was being written), unless the client has
+// already finished and deliberately dropped pending input.
+func (c *Client) requeueInputFront(rem []string) {
+	if len(rem) == 0 {
 		return
 	}
-	data := string(c.pendingInput)
-	if c.queue(map[string]any{"t": webui.MsgInput, "data": data}) == nil {
-		c.pendingInput = nil
+	c.pmu.Lock()
+	defer c.pmu.Unlock()
+	if c.isDone() {
+		return
 	}
-}
-
-// connHeld reports whether a socket is live. Callers hold pmu; the peek is
-// what decides hold-vs-buffer.
-func (c *Client) connHeld() bool {
-	return c.conn.Load() != nil
+	merged := make([]string, 0, len(rem)+len(c.pendingInput))
+	merged = append(merged, rem...)
+	merged = append(merged, c.pendingInput...)
+	c.pendingInput = merged
+	extra := 0
+	for _, s := range rem {
+		extra += len(s)
+	}
+	c.pendingBytes += extra
 }
 
 // sendResize reports the local geometry to the server.
