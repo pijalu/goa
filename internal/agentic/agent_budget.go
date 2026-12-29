@@ -86,25 +86,19 @@ const defaultThinkingStallWarn = 60 * time.Second
 const defaultThinkingStallStop = 300 * time.Second
 
 // synthesizeAssistantBuffer creates an assistant message from accumulated buffers.
+//
+// Thinking and answer text always stay in their own fields. DeepSeek thinking
+// turns normally stream reasoning_content with empty content before a tool
+// call; promoting thinking into Content and clearing Thinking makes the next
+// request replay that reasoning as visible `content` with an empty
+// `reasoning_content`, which inverts DeepSeek's channels (literal `" "` in
+// thinking, reasoning leaking into content, and `<｜DSML｜ calls>` tool markup
+// emitted inside reasoning_content — export goa-export-20261229-203834).
+// OpenCode likewise replays text parts as content and reasoning parts as
+// reasoning_content, never merging them.
 func (a *Agent) synthesizeAssistantBuffer() Message {
 	content := a.contentBuf.String()
 	thinking := a.thinkingBuf.String()
-	// If content is empty but thinking was received (e.g., DeepSeek sends
-	// response in reasoning_content field with no content), promote thinking
-	// to content so the model knows it has produced output and does not try
-	// to continue an unfinished response (which created an infinite loop
-	// detected by the guardrail).
-	//
-	// The thinking field is CLEARED on promotion. Keeping it populated would
-	// cause migrateMessage to emit BOTH a text block AND a thinking block with
-	// the same text. The OpenAI completions protocol then maps those to BOTH
-	// `content` and `reasoning_content` in the API request, so DeepSeek sees
-	// its reasoning echoed as regular content — which it re-produces, causing
-	// visible duplication in the message bubble.
-	if content == "" && thinking != "" {
-		content = thinking
-		thinking = ""
-	}
 	msg := Message{
 		Type:     Content,
 		Role:     Assistant,

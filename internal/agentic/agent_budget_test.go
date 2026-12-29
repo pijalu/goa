@@ -30,15 +30,14 @@ func TestIsGuardrailResult(t *testing.T) {
 	}
 }
 
-// TestSynthesizeAssistantBuffer_PromotesThinkingClearsThinkingField verifies
-// that when content is empty but thinking is present (e.g., DeepSeek sends
-// reasoning_content but no content before a tool call), the thinking is
-// promoted to content AND the thinking field is cleared. Without clearing,
-// migrateMessage creates BOTH a text block and a thinking block with the same
-// text — the OpenAI completions protocol then maps those to both `content` and
-// `reasoning_content` in the API request, so DeepSeek sees its reasoning echoed
-// as regular content and re-produces it, causing visible duplication.
-func TestSynthesizeAssistantBuffer_PromotesThinkingClearsThinkingField(t *testing.T) {
+// TestSynthesizeAssistantBuffer_PreservesThinkingWithoutContent verifies that
+// a thinking-only round (DeepSeek reasoning_content with empty content — the
+// normal shape before a tool call) keeps thinking in Thinking and leaves
+// Content empty. Promoting reasoning into Content sends it back to DeepSeek
+// as visible answer text with an empty reasoning_content, which inverts the
+// model's channels (" " in thinking, reasoning in content, DSML calls inside
+// reasoning_content — export goa-export-20261229-203834).
+func TestSynthesizeAssistantBuffer_PreservesThinkingWithoutContent(t *testing.T) {
 	agent := NewAgent(Config{
 		SystemPrompt: "test",
 		Logger:       NewLogger(Error),
@@ -50,40 +49,41 @@ func TestSynthesizeAssistantBuffer_PromotesThinkingClearsThinkingField(t *testin
 
 	msg := agent.synthesizeAssistantBuffer()
 
-	// Content should be promoted from thinking.
-	if msg.Content != "I need to check the test file." {
-		t.Errorf("expected promoted content, got %q", msg.Content)
+	if msg.Content != "" {
+		t.Errorf("expected empty content (thinking must never be promoted), got %q", msg.Content)
+	}
+	if msg.Thinking != "I need to check the test file." {
+		t.Errorf("expected thinking preserved verbatim, got %q", msg.Thinking)
 	}
 
-	// Thinking MUST be cleared to prevent migrateMessage from creating a
-	// duplicate thinking block alongside the promoted text block.
-	if msg.Thinking != "" {
-		t.Errorf("expected thinking cleared after promotion, got %q", msg.Thinking)
-	}
-
-	// Verify migrateMessage produces only ONE block with the text (no
-	// duplicate thinking block).
+	// migrateMessage must produce a thinking block carrying the reasoning and
+	// no non-empty text block duplicating or replacing it.
 	pm := migrateMessage(msg)
 	var textBlocks, thinkingBlocks int
 	for _, b := range pm.Content {
 		switch b.Type {
 		case provider.ContentBlockText:
-			textBlocks++
+			if b.Text != "" {
+				textBlocks++
+			}
 		case provider.ContentBlockThinking:
 			thinkingBlocks++
+			if b.Thinking != "I need to check the test file." {
+				t.Errorf("unexpected thinking block text: %q", b.Thinking)
+			}
 		}
 	}
-	if textBlocks != 1 {
-		t.Errorf("expected exactly 1 text block, got %d", textBlocks)
+	if textBlocks != 0 {
+		t.Errorf("expected 0 non-empty text blocks, got %d", textBlocks)
 	}
-	if thinkingBlocks != 0 {
-		t.Errorf("expected 0 thinking blocks (cleared on promotion), got %d", thinkingBlocks)
+	if thinkingBlocks != 1 {
+		t.Errorf("expected exactly 1 thinking block, got %d", thinkingBlocks)
 	}
 }
 
 // TestSynthesizeAssistantBuffer_KeepsThinkingWhenContentExists verifies that
-// when both content and thinking are present, thinking is NOT cleared — only
-// the promotion path (empty content) clears it.
+// when both content and thinking are present, each stays in its own field and
+// maps to its own block type.
 func TestSynthesizeAssistantBuffer_KeepsThinkingWhenContentExists(t *testing.T) {
 	agent := NewAgent(Config{
 		SystemPrompt: "test",
@@ -100,5 +100,24 @@ func TestSynthesizeAssistantBuffer_KeepsThinkingWhenContentExists(t *testing.T) 
 	}
 	if msg.Thinking != "Let me think about this." {
 		t.Errorf("expected thinking preserved, got %q", msg.Thinking)
+	}
+
+	pm := migrateMessage(msg)
+	var texts, thinkings []string
+	for _, b := range pm.Content {
+		switch b.Type {
+		case provider.ContentBlockText:
+			if b.Text != "" {
+				texts = append(texts, b.Text)
+			}
+		case provider.ContentBlockThinking:
+			thinkings = append(thinkings, b.Thinking)
+		}
+	}
+	if len(texts) != 1 || texts[0] != "Here is the answer." {
+		t.Errorf("expected one text block with answer only, got %v", texts)
+	}
+	if len(thinkings) != 1 || thinkings[0] != "Let me think about this." {
+		t.Errorf("expected one thinking block with thinking only, got %v", thinkings)
 	}
 }

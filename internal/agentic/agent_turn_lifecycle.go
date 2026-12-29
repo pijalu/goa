@@ -194,7 +194,7 @@ func (a *Agent) finalizeStreamTurn(ctx context.Context) {
 	// with no explanation ("session stopped without any message"). When the
 	// turn produced no visible answer content, surface a non-transient system
 	// message so the stop is never silent. The thinking is still preserved in
-	// history (synthesizeAssistantBuffer promotes it to content), so a
+	// history (in Message.Thinking, never promoted into Content), so a
 	// follow-up "continue" resumes with full context.
 	//
 	// A reply that is empty in EVERY dimension (no content, no thinking, no
