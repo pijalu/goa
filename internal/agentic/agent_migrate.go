@@ -93,6 +93,9 @@ func migrateMessages(msgs []Message) []provider.Message {
 		if m.Role == ToolRole && m.ToolCallID != "" && !live[m.ToolCallID] {
 			continue
 		}
+		if isEmptyNonToolAssistant(m) {
+			continue
+		}
 		names := elidedToolCallNames(m)
 		if len(names) > 0 {
 			// Metadata precedes the assistant message so a mixed elided/live
@@ -107,7 +110,120 @@ func migrateMessages(msgs []Message) []provider.Message {
 		}
 		result = append(result, pm)
 	}
-	return result
+	return pairToolResults(result)
+}
+
+// isEmptyNonToolAssistant reports a non-tool assistant message carrying nothing
+// at all (no text, no reasoning, no images, no tool calls). Emitting one on the
+// wire produces an empty assistant turn (`content:""` with no tool_calls, which
+// DeepSeek renders as `<think></think>` after tool results). Skipping it in this
+// pure wire projection never touches append-only live history, and because it is
+// never sent it never breaks request prefix-extension.
+func isEmptyNonToolAssistant(m Message) bool {
+	return m.Role == Assistant &&
+		len(m.ToolCalls) == 0 &&
+		strings.TrimSpace(m.Content) == "" &&
+		strings.TrimSpace(m.Thinking) == "" &&
+		len(m.Images) == 0
+}
+
+const missingToolResultText = "[goa-system] Tool execution interrupted before a result was recorded; tool did not return a result."
+
+type toolCallRef struct {
+	id   string
+	name string
+}
+
+// pairToolResults enforces the OpenAI-compatible call/result adjacency contract
+// on provider-bound messages: every assistant message with tool_calls is
+// immediately followed by exactly one tool result per call ID, and no tool
+// result appears anywhere else. repairToolResultAdjacency reorders existing
+// results, but an interrupted or restored tool round may have NO recorded
+// results for some or all calls (export goa-export-20261229-231721: session
+// restored after tools started left assistant tool_calls followed directly by
+// user messages, permanently HTTP-400ing Kimi turns and /compress:summarize).
+// Missing results are synthesized here on the wire projection only — live
+// history stays append-only and untouched.
+func pairToolResults(msgs []provider.Message) []provider.Message {
+	out := make([]provider.Message, 0, len(msgs))
+	for i := 0; i < len(msgs); i++ {
+		m := msgs[i]
+		if m.Role == provider.RoleToolResult {
+			// Never emit a tool result that is not answering the assistant
+			// tool_calls message immediately above it.
+			continue
+		}
+		out = append(out, m)
+		if m.Role != provider.RoleAssistant {
+			continue
+		}
+		calls := assistantToolCallRefs(m.Content)
+		if len(calls) == 0 {
+			continue
+		}
+		var next int
+		out, next = appendToolRoundResults(msgs, i+1, out, calls)
+		i = next - 1
+	}
+	return out
+}
+
+// appendToolRoundResults consumes the contiguous tool-result run starting at
+// index start, keeping each matching result once in its original order, and
+// appends synthesized error results for any call still unanswered. It returns
+// the extended output slice and the index of the first message after the run.
+func appendToolRoundResults(msgs []provider.Message, start int, out []provider.Message, calls []toolCallRef) ([]provider.Message, int) {
+	want := make(map[string]bool, len(calls))
+	for _, c := range calls {
+		want[c.id] = true
+	}
+	answered := make(map[string]bool, len(calls))
+	j := start
+	for ; j < len(msgs) && msgs[j].Role == provider.RoleToolResult; j++ {
+		id := toolResultCallID(msgs[j].Content)
+		if want[id] && !answered[id] {
+			answered[id] = true
+			out = append(out, msgs[j])
+		}
+	}
+	for _, c := range calls {
+		if !answered[c.id] {
+			out = append(out, syntheticInterruptedToolResult(c.id, c.name))
+		}
+	}
+	return out, j
+}
+
+func assistantToolCallRefs(blocks []provider.ContentBlock) []toolCallRef {
+	var refs []toolCallRef
+	for _, b := range blocks {
+		if b.Type == provider.ContentBlockToolCall {
+			refs = append(refs, toolCallRef{id: b.ToolCallID, name: b.ToolName})
+		}
+	}
+	return refs
+}
+
+func toolResultCallID(blocks []provider.ContentBlock) string {
+	for _, b := range blocks {
+		if b.Type == provider.ContentBlockToolResult {
+			return b.ToolCallID
+		}
+	}
+	return ""
+}
+
+func syntheticInterruptedToolResult(callID, toolName string) provider.Message {
+	return provider.Message{
+		Role: provider.RoleToolResult,
+		Content: []provider.ContentBlock{{
+			Type:       provider.ContentBlockToolResult,
+			ToolCallID: callID,
+			ToolName:   toolName,
+			Text:       missingToolResultText,
+			IsError:    true,
+		}},
+	}
 }
 
 // repairToolResultAdjacency restores the pairing strict OpenAI-compatible
