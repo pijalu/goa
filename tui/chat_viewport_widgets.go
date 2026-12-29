@@ -305,8 +305,13 @@ func (m *thinkingBlock) Render(width int) []string {
 
 func (m *thinkingBlock) renderFrame(width int) []string {
 	clean := strings.TrimSpace(m.text)
+	if clean == "" {
+		// Never render a bare thinking header with no body (whitespace-only or
+		// markup-stripped thinking, e.g. after tool calls).
+		return nil
+	}
 	header := m.buildHeader()
-	if !m.expanded || clean == "" {
+	if !m.expanded {
 		return []string{"", padToWidth(header, width), ""}
 	}
 
