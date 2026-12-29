@@ -29,6 +29,16 @@ per item with a short title, the observed behavior, and the expected behavior.
 
 # To fix
 
+Execution contract for every fix goal working below (read first):
+`docs/plans/2026-12-28-webui-chrome-and-attach-fixes.md` section **Global execution
+contract (mandatory for every fix goal)** — binds scope per goal, union of `bugs.md`
++ spec plans, the user mandate to log in `bugs.md` AND fix any issue discovered
+regardless of source, one commit per fix with archival to
+`docs/archive/bugs.20261228-<slug>.md` (`**Resolution.**`) and removal from this
+file in the same commit, complexity/naming budgets, strict CSP rules, real PTY +
+headless Chromium validation, cleanup of all spawned server/browser processes,
+and goal completion protocol.
+
 Shared invariants for all WebUI items below:
 - Files: `internal/webui/assets/chat-ui.js`, `chat.js`, `chat-modal.js`, `chat.css`.
 - Strict CSP / static tests forbid `.style.`, `setAttribute("style", ...)`,
@@ -981,26 +991,220 @@ inside the session).
 
 ---
 
+## TUI startup mascot was replaced (terminator gopher head) instead of staying unchanged
+
+### Observed behavior
+The TUI splash mascot no longer matches the established Goa TUI mascot. Commit
+`11f9bb34` (`feat(mascot): terminator gopher head — TUI splash art + webui icon`)
+replaced `goaMascot` in `tui/header.go` with a 10-row x 38-column terminator
+Gopher head (sunglasses bar, red lens `38;5;196`, two teeth, `\u2584` half-blocks
+with explicit black `48;5;0` backgrounds on many cells).
+
+### Expected behavior
+The mascot in the TUI must NOT be changed: the TUI splash renders the original,
+pre-`11f9bb34` `goaMascot` ANSI art verbatim (9 rows, original colors and spacing).
+Scope is TUI-only: `internal/webui/assets/goa-icon.png` (WebUI favicon/sidebar
+icon) is not part of this revert and stays as-is unless separately requested.
+
+### Root cause / code explanation
+- `goaMascot` in `tui/header.go` (~lines 203-212) is the single embedded ANSI art
+  string rendered by `Header.Render` (`mascotLines := strings.Split(goaMascot, "\n")`
+  in `renderMascotLogoBand` / `renderSideBySide`).
+- Commit `11f9bb34` overwrote that string in place (9 rows -> 10 rows, different
+  palette and hardcoded black cell backgrounds that paint dark boxes on non-black
+  terminal backgrounds). The exact prior art is available via
+  `git show 11f9bb34~1:tui/header.go` (the `goaMascot` var block).
+- Existing tests derive expectations from `goaMascot` dynamically
+  (`TestHeader_MascotSurvivesLogoBand` in `tui/header_test.go`,
+  `MascotFirstRow()` used by `internal/app/webui_b3_geometry_test.go`), so they
+  pass with ANY mascot art and did not catch the unwanted replacement.
+
+### Fix plan
+- Restore `goaMascot` in `tui/header.go` byte-for-byte to the value from
+  `11f9bb34~1` (9 rows, original `\u2584`/`\u2580` half-block art and SGR colors).
+  Do not touch `internal/webui/assets/goa-icon.png` or `tui/logo.ansi`.
+- Do not change `Header.Render` band layout logic (wide = mascot + logo side by
+  side with 2-col gap, medium = logo only, narrow = info only) — restoring the
+  narrower/shorter 9-row art automatically flows through `maxLineWidth` and
+  `renderSideBySide`.
+
+### Test approach and validation steps
+- Add `TestHeader_TUIMascotMatchesCanonicalArt` in `tui/header_test.go`: compare
+  `goaMascot` byte-for-byte against a canonical golden fixture (e.g.
+  `tui/testdata/header_mascot.ansi` holding the exact pre-`11f9bb34` art) so any
+  future edit to the TUI mascot fails CI unless explicitly intended. Verify this
+  test FAILS before restoring `goaMascot` and passes after.
+- Keep `TestHeader_MascotSurvivesLogoBand`, `TestHeader_Wide_*`,
+  `TestHeader_Medium_*`, `TestSessionReplay_MascotNeverRedrawn` and the
+  `MascotFirstRow()` geometry tests green; run each separately:
+  - `go test -count=1 -timeout 120s ./tui`
+  - `go test -count=1 -timeout 180s ./internal/app -run 'Mascot|Geometry|B3'`
+- Render `NewHeader("goa", version).Render(200)` in a real pty / filmstrip (or
+  `goa` startup screenshot) on both dark and light terminal backgrounds and
+  visually confirm the original mascot appears unchanged beside the logo with no
+  black background box artifacts.
+
+---
+
+## Cross-platform Windows `go vet` fails on unix-only syscalls in untagged test files
+
+### Observed behavior
+Running the CI cross-platform vet check `GOOS=windows GOARCH=amd64 go vet ./...`
+(`darwin` and `linux` pass) fails on two `_test.go` files that have no build
+constraints:
+- `internal/webui/chat/read_attach_routes_test.go:629:20: undefined: syscall.Mkfifo`
+  (`mkfifoOrFatal`, called from `newFilePreviewFixture` to create
+  `filepath.Join(root, "pipe")`).
+- `internal/app/orchestrator_stream_bench_test.go:147:20: undefined: syscall.Getrusage`
+  (`getProcessCPUSeconds`, called by stream benchmark helpers at lines 202/225).
+CI (`.github/workflows/build.yml`, "Vet (cross-platform)") vets linux, darwin, and
+windows, so Windows CI vet fails on HEAD.
+
+### Expected behavior
+`GOOS=windows GOARCH=amd64 go vet ./...` (as well as linux, darwin, and native)
+passes with exit 0 while keeping FIFO file-preview coverage on Unix and working
+test compilation and semantics on Windows.
+
+### Root cause / code explanation
+- `mkfifoOrFatal` calls Unix-only `syscall.Mkfifo` directly in an untagged test
+  file. The fixture's `?path=pipe` case asserts `403 path_outside_workspace`
+  (same fixture directory `env.root` is outside the workspace — `?path=adir`,
+  created with plain `os.Mkdir`, also expects `403 path_outside_workspace`), so
+  path-outside-workspace rejection fires before file-type inspection.
+- `getProcessCPUSeconds` calls Unix-only `syscall.Getrusage` directly in an
+  untagged benchmark helper file.
+
+### Fix plan
+- Move `mkfifoOrFatal` out of `read_attach_routes_test.go` into:
+  - `internal/webui/chat/read_attach_mkfifo_unix_test.go` (`//go:build unix`)
+    using `syscall.Mkfifo(path, 0o600)` unchanged.
+  - `internal/webui/chat/read_attach_mkfifo_windows_test.go` (`//go:build windows`)
+    writing a placeholder regular file with `os.WriteFile(path, ..., 0o600)`
+    (outside-workspace gate still returns 403 `path_outside_workspace` just like
+    the plain `adir` case).
+  (Use `!unix` or `windows` tags matching the two build targets — only darwin/
+  linux/windows are shipped; cover `unix` and `windows` explicitly, or `unix`
+  and `!unix` so any non-unix GOOS compiles.)
+- Move `getProcessCPUSeconds` out of `orchestrator_stream_bench_test.go` into:
+  - `internal/app/orchestrator_stream_cpu_unix_test.go` (`//go:build unix`)
+    using `syscall.Getrusage(syscall.RUSAGE_SELF, &ru)` unchanged (drop
+    `"syscall"` import from `orchestrator_stream_bench_test.go` if unused).
+  - `internal/app/orchestrator_stream_cpu_windows_test.go` (`//go:build windows`)
+    using `golang.org/x/sys/windows` `GetCurrentProcess()` + `GetProcessTimes`
+    summing `kernel` + `user` `Filetime` intervals (100 ns units) into seconds
+    (signatures verified in `golang.org/x/sys@v0.47.0/windows`).
+  (Use `unix` / `!unix` pair so non-unix non-windows platforms also build if any
+  exist; verify which tags compile cleanly.)
+
+### Test approach and validation steps
+- Run each separately:
+  - `GOOS=windows GOARCH=amd64 go vet ./...` → exit 0 (was exit 1).
+  - `GOOS=linux GOARCH=amd64 go vet ./...` → exit 0.
+  - `go vet ./...` → exit 0.
+  - `go test -count=1 -timeout 120s ./internal/webui/chat -run 'ReadRoutes|FilePreview|Preview'`
+  - `go test -count=1 -timeout 120s ./internal/app -run 'OrchestratorStream|StreamBench'`
+- Commit as its own `fix(test): ...` commit moving this item to
+  `docs/archive` with `**Resolution.**` and removing it from `bugs.md`.
+
+---
+
+## Pre-existing cyclomatic complexity above 12 budget in seven functions
+
+### Observed behavior
+`gocyclo -over 12 .` reports 7 functions above the project's max 12 cyclomatic
+complexity budget (baseline captured 2026-12-29 on HEAD `fc7507bd`; `gocognit -over 15 .`
+is 0 and `staticcheck ./...` is 0). CI complexity job uses `|| true`, so these
+accumulated without failing CI:
+1. `TestProjectorSpinnerChangedOp` — 17 — `internal/webui/chat/projector_ops_spinner_test.go:13`
+2. `TestUixLoopStrikeWithBufferedCallsExecutesThem` — 14 — `internal/agentic/agent_tool_fix_uix_test.go:251`
+3. `(*Agent).classifyPrematureStop` — 13 — `internal/agentic/agent_stream_heal.go:375`
+4. `TestAttachPTYDetachExitsPromptlyAndKeepsServer` — 13 — `internal/app/attach_pty_e2e_unix_test.go:186`
+5. `(*App).pushPluginSegments` — 13 — `internal/app/app.go:481`
+6. `TestRunServerStopSelectsByAddrAmongSeveral` — 13 — `internal/app/server_stop_cli_test.go:152`
+7. `TestServerStateAddRemoveRoundtrip` — 13 — `internal/app/server_stop_cli_test.go:74`
+
+### Expected behavior
+`gocyclo -over 12 .` reports 0 functions and `gocognit -over 15 .` remains 0, with
+zero behavior change to production logic and identical test coverage.
+
+### Root cause / code explanation
+Long branching functions accumulate `if`/`for`/`case` paths in one function body
+(test bodies repeat per-case assertions/loops instead of table-driven helpers;
+production methods chain conditionals instead of early-return helpers). CI's
+complexity step appends `|| true` (`.github/workflows/build.yml:61-62`), so it is
+advisory only.
+
+### Fix plan
+- Refactor each remaining function above 12 (skip any already brought to ≤12 by
+  an earlier attach/WebUI fix goal — check `gocyclo` on the files first):
+  - Test functions: extract table-driven cases and small assertion helpers
+    named after behavior (`assert...`, `run...Case`), keeping every existing
+    scenario and assertion.
+  - `(*App).pushPluginSegments` (`internal/app/app.go`): extract pure helpers for
+    segment filtering/mapping/dedupe and change comparison (single
+    responsibility per helper).
+  - `(*Agent).classifyPrematureStop` (`internal/agentic/agent_stream_heal.go`):
+    extract small single-condition classifiers or a rule table so the main
+    classifier is a short dispatch loop / guard chain.
+- Pure refactor only (`refactor` mode): do not change behavior; run package
+  tests with `-race` before and after.
+
+### Test approach and validation steps
+- Run `go test -count=1 -race -timeout 180s` on each touched package
+  (`./internal/webui/chat`, `./internal/agentic`, `./internal/app` — note
+  `internal/app` with `-race` may take longer; use detached background run with
+  exit-code file if >250s).
+- Run `gocyclo -over 12 .` and `gocognit -over 15 .` separately (with
+  `PATH="$PATH:/Users/muaddib/go/bin"`): both produce zero code warnings.
+- Commit as `refactor: reduce pre-existing cyclomatic complexity below 12` moving
+  this item to `docs/archive` with `**Resolution.**` and removing it from
+  `bugs.md`.
+
+---
+
 ## Execution order and closure checklist
 
-Recommended order once fixes are approved (each as its own micro-goal with
-fresh context, committing after green tests; names below are behavior labels,
-not test/file names):
+Remaining work is executed as ordered fresh-context micro-goals via the `goal`
+queue (one active goal at a time, fresh context per goal, one commit per bug
+with per-bug `docs/archive/bugs.20261228-<slug>.md` + removal from this file in
+that commit). Titles in quotes below are the exact `##` section titles above
+owned by that step; remove a line from this list in the same commit that closes
+the item (and renumber). Newly discovered issues are inserted at the front of
+the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. WebUI single-line model detail + usage bar (TUI status parity).
-2. WebUI spinner above input bar + cog config menu in title bar + disclosure
-   dropdown menu (can be two commits: spinner/cog, then disclosure dropdown).
-3. WebUI collapsed title previews + streaming ticker (after disclosure state
-   helpers exist so ticker reads live `open` state cleanly).
-4. WebUI modal-scoped rendering + in-place modal updates.
-5. WebUI optimistic bubble reconciliation & ordering + per-turn single Think
-   block.
-6. Attach Ctrl+C detach + attach terminal keyboard mode + input flush fix.
-7. Server cells transport lossless ordered frame+batch delivery, non-mutating
-   snapshots, snapshot-before-hub registration, cells hello throttle.
-8. Attach `Screen` minimal-diff atomic single-write painting, seq/gap recovery,
-   resize coalescing, and full PTY parity gates (screen, scrollback, input,
-   Ctrl+C, redraw budget).
+1. "Model detail is a two-line card and lacks the inline usage bar" (spec G1, goal 1).
+2. "Busy spinner sits in the sidebar bottom instead of just above the input bar" (spec G2, goal 2 commit 1).
+3. "Show reasoning and theme (\"System\") clutter the status area; no `/config` cog menu in the title bar" (spec G2, goal 2 commit 2).
+4. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
+5. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
+6. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
+7. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
+8. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 7 because both touch `presentationItems`).
+9. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
+10. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
+11. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+12. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on item 11's `Screen`).
+13. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after items 2–12 have landed any overlapping refactors).
+
+(Match your item by exact `##` heading text in this file; remove its `##`
+section and its numbered line here, then renumber the remaining lines.)
+
+Final session closure (after items 1–13 are all committed and archived):
+- `go vet ./...`
+- `GOOS=linux GOARCH=amd64 go vet ./...` and `GOOS=windows GOARCH=amd64 go vet ./...`
+- `go vet -tags e2e ./e2e/chatplane`
+- `staticcheck ./...`
+- `gocognit -over 15 .` and `gocyclo -over 12 .` (both zero code warnings)
+- `go test -count=1 -race -cover ./...` (detached run with exit-code file if
+  >250s; must exit 0 — log and fix any failure found per rule 3, archive, commit)
+- PTY / filmstrip validation of actual terminal output for TUI and `goa attach`
+  (guideline 5) and headless Chromium validation of WebUI layout/menus/modals/
+  previews/presentation (targeted `e2e/chatplane` tests; shut down any manual
+  `goa server` with `kill -9` after `ps` check and close browsers with
+  `agent-browser close --all`, verifying `ps` clean).
+- Verify `bugs.md` contains only guidelines, report format, and empty `# To fix`,
+  tree clean, everything committed (never amend), and all closed items moved to
+  `docs/archive` with `**Resolution.**`.
 
 Before finishing the fix session (per guideline 6 — run each command separately,
 never chained with `;` or `&&`):
