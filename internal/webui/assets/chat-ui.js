@@ -111,6 +111,7 @@
     chevronUp: ["M18 15l-6-6-6 6"],
     chevronDown: ["M6 9l6 6 6-6"],
     expand: ["M15 3h6v6", "M9 21H3v-6", "M21 3l-7 7", "M3 21l7-7"],
+    settings: ["M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"],
     collapse: ["M4 14h6v6", "M20 10h-6V4", "M14 10l7-7", "M3 21l7-7"],
     link: ["M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71", "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"]
   };
@@ -745,17 +746,51 @@
     titleWrap.appendChild(doc().createTextNode("goa"));
     bar.appendChild(titleWrap);
 
-    var g2 = el("div", "gchat-sidebar-controls-section");
-    var pluginSegments = el("span", "gchat-plugin-segments");
-    pluginSegments.setAttribute("id", "gchat-plugin-segments");
-    pluginSegments.setAttribute("aria-label", "Plugin status");
-    g2.appendChild(pluginSegments);
-
     var roBadge = el("span", "gchat-badge-readonly", "Read-only");
     roBadge.setAttribute("id", "gchat-readonly-badge");
     roBadge.hidden = true;
-    g2.appendChild(roBadge);
+    bar.appendChild(roBadge);
 
+    var spacer = el("span", "gchat-topbar-spacer");
+    spacer.setAttribute("aria-hidden", "true");
+    bar.appendChild(spacer);
+
+    var group = el("div", "gchat-topbar-group gchat-topbar-actions");
+
+    var toolsBtn = iconBtn("tools", "gchat-icon-btn", "Configure tools");
+    toolsBtn.setAttribute("id", "gchat-tools-btn");
+    var toolsCount = el("span", "gchat-tool-count");
+    toolsCount.setAttribute("aria-hidden", "true");
+    toolsBtn.appendChild(toolsCount);
+    toolsBtn.addEventListener("click", function () {
+      setConfigMenuOpen(false, false);
+      if (G.modal) G.modal.openTools(getCtx());
+    });
+    group.appendChild(toolsBtn);
+
+    var diagBtn = iconBtn("diagnostics", "gchat-icon-btn", "Open diagnostics");
+    diagBtn.setAttribute("id", "gchat-diagnostics-btn");
+    diagBtn.addEventListener("click", function () {
+      setConfigMenuOpen(false, false);
+      if (G.modal) G.modal.openDiagnostics(getCtx());
+    });
+    group.appendChild(diagBtn);
+
+    var disclosureBtn = iconBtn("expand", "gchat-icon-btn gchat-disclosure-toggle", "Expand all cards and disclosures");
+    disclosureBtn.setAttribute("id", "gchat-disclosure-toggle");
+    disclosureBtn.addEventListener("click", function () { setDisclosuresExpanded(disclosuresExpanded === null || !disclosuresExpanded); });
+    group.appendChild(disclosureBtn);
+
+    var configBtn = iconBtn("settings", "gchat-icon-btn gchat-config-btn", "Settings");
+    configBtn.setAttribute("id", "gchat-config-btn");
+    configBtn.setAttribute("aria-haspopup", "true");
+    configBtn.setAttribute("aria-expanded", "false");
+    configBtn.setAttribute("aria-controls", "gchat-config-menu");
+    group.appendChild(configBtn);
+    bar.appendChild(group);
+
+    // Show reasoning and Theme live inside the cog menu mounted OUTSIDE
+    // #gchat-topbar (a <select> must never live inside #gchat-topbar).
     var reasonWrap = el("label", "gchat-toggle");
     reasonWrap.setAttribute("for", "gchat-show-reasoning");
     var reasonChk = el("input", "gchat-toggle-input");
@@ -768,50 +803,94 @@
     });
     reasonWrap.appendChild(reasonChk);
     reasonWrap.appendChild(el("span", "gchat-toggle-text", "Show reasoning"));
-    g2.appendChild(reasonWrap);
-    var disclosureBtn = iconBtn("expand", "gchat-icon-btn gchat-disclosure-toggle", "Expand all cards and disclosures");
-    disclosureBtn.setAttribute("id", "gchat-disclosure-toggle");
-    disclosureBtn.addEventListener("click", function () { setDisclosuresExpanded(disclosuresExpanded === null || !disclosuresExpanded); });
-    g2.appendChild(disclosureBtn);
+
     var themeSel = el("select", "gchat-select");
     themeSel.setAttribute("id", "gchat-theme-select");
     themeSel.setAttribute("aria-label", "Theme");
     themeSel.addEventListener("change", function () {
       if (themeSel.value) setThemePreference(themeSel.value);
     });
-    g2.appendChild(themeSel);
 
-    var toolsBtn = iconBtn("tools", "gchat-icon-btn", "Configure tools");
-    toolsBtn.setAttribute("id", "gchat-tools-btn");
-    var toolsCount = el("span", "gchat-tool-count");
-    toolsCount.setAttribute("aria-hidden", "true");
-    toolsBtn.appendChild(toolsCount);
-    toolsBtn.addEventListener("click", function () {
-      if (G.modal) G.modal.openTools(getCtx());
+    var configMenu = buildConfigMenu(reasonWrap, themeSel);
+    configBtn.addEventListener("click", function () {
+      setConfigMenuOpen(!isConfigMenuOpen(), false);
     });
-    g2.appendChild(toolsBtn);
 
-    var diagBtn = iconBtn("diagnostics", "gchat-icon-btn", "Open diagnostics");
-    diagBtn.setAttribute("id", "gchat-diagnostics-btn");
-    diagBtn.addEventListener("click", function () {
-      if (G.modal) G.modal.openDiagnostics(getCtx());
-    });
-    g2.appendChild(diagBtn);
-
-    // Config/status tools live in the sidebar (sessions-only panel); when the
-    // sidebar shell is absent they fall back to the topbar.
-    var sb = doc().getElementById("gchat-sidebar");
-    if (sb) sb.appendChild(g2);
-    else bar.appendChild(g2);
     topbarRefs = {
       summaryLine: null, summaryProvider: null, summaryName: null,
       summaryLevel: null, summaryQuota: null, usageLine: null,
       mode: null, autonomy: null,
-      steer: null, steerSlot: null, pluginSegments: pluginSegments, ctxWrap: null, ctxProg: null, ctxText: null,
+      steer: null, steerSlot: null, pluginSegments: null, ctxWrap: null, ctxProg: null, ctxText: null,
       spinnerFrame: null, spinnerText: null,
       roBadge: roBadge, theme: themeSel, showReasoning: reasonChk, disclosures: disclosureBtn,
-      tools: toolsBtn, toolsCount: toolsCount
+      tools: toolsBtn, toolsCount: toolsCount, configBtn: configBtn, configMenu: configMenu
     };
+  }
+
+  // buildConfigMenu mounts the cog dropdown as a sibling of #gchat-topbar under
+  // .gchat-main (position: relative), styled purely via CSS classes.
+  function buildConfigMenu(reasonWrap, themeSel) {
+    var bar = doc().getElementById("gchat-topbar");
+    var host = doc().querySelector(".gchat-main") || (bar && bar.parentNode);
+    if (!host) return null;
+    var prev = doc().getElementById("gchat-config-menu");
+    if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+
+    var menu = el("div", "gchat-config-menu");
+    menu.setAttribute("id", "gchat-config-menu");
+    menu.setAttribute("aria-label", "Configuration");
+    menu.hidden = true;
+
+    var cmdBtn = btn("", "gchat-config-cmd", "/config");
+    cmdBtn.setAttribute("id", "gchat-config-open-cmd");
+    cmdBtn.setAttribute("title", "Run /config — Configuration");
+    cmdBtn.appendChild(el("span", "gchat-config-cmd-name", "/config"));
+    cmdBtn.appendChild(el("span", "gchat-config-cmd-hint", "Configuration"));
+    cmdBtn.addEventListener("click", function () {
+      setConfigMenuOpen(false, false);
+      var c = getCtx();
+      if (c && c.sendAction) c.sendAction("command.run", { command: "/config", args: "" }, null);
+    });
+    menu.appendChild(cmdBtn);
+
+    var sep = el("div", "gchat-config-menu-sep");
+    sep.setAttribute("aria-hidden", "true");
+    menu.appendChild(sep);
+
+    menu.appendChild(reasonWrap);
+
+    var themeRow = el("div", "gchat-config-theme-row");
+    var themeLbl = el("label", "gchat-config-field-label", "Theme");
+    themeLbl.setAttribute("for", "gchat-theme-select");
+    themeRow.appendChild(themeLbl);
+    themeRow.appendChild(themeSel);
+    menu.appendChild(themeRow);
+
+    host.appendChild(menu);
+    return menu;
+  }
+
+  function isConfigMenuOpen() {
+    var m = topbarRefs && topbarRefs.configMenu;
+    return !!(m && !m.hidden);
+  }
+
+  function setConfigMenuOpen(open, restoreFocus) {
+    if (!topbarRefs || !topbarRefs.configMenu || !topbarRefs.configBtn) return;
+    var menu = topbarRefs.configMenu;
+    var btnEl = topbarRefs.configBtn;
+    menu.hidden = !open;
+    btnEl.setAttribute("aria-expanded", open ? "true" : "false");
+    if (!open && restoreFocus && typeof btnEl.focus === "function") {
+      try { btnEl.focus(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function handleConfigMenuOutsidePointer(ev) {
+    if (!isConfigMenuOpen()) return;
+    var target = ev && ev.target;
+    if (containsNode(topbarRefs.configMenu, target) || containsNode(topbarRefs.configBtn, target)) return;
+    setConfigMenuOpen(false, false);
   }
 
   // buildStatusBar mounts the single chat status line at the top of the
@@ -903,6 +982,11 @@
     steerSlot.setAttribute("id", "gchat-steer-target-slot");
     statusBar.appendChild(steerSlot);
 
+    var pluginSegments = el("span", "gchat-plugin-segments");
+    pluginSegments.setAttribute("id", "gchat-plugin-segments");
+    pluginSegments.setAttribute("aria-label", "Plugin status");
+    statusBar.appendChild(pluginSegments);
+
     region.appendChild(statusBar);
     if (!topbarRefs) topbarRefs = {};
     topbarRefs.summaryLine = line1;
@@ -918,6 +1002,7 @@
     topbarRefs.autonomy = autoSel;
     topbarRefs.steer = null;
     topbarRefs.steerSlot = steerSlot;
+    topbarRefs.pluginSegments = pluginSegments;
   }
 
   // buildSteerSelect creates the multi-target steering <select>.
@@ -4896,6 +4981,14 @@
 
     var modalOpen = !!(G.modal && G.modal.topOpenRecord && G.modal.topOpenRecord());
 
+    // Config cog menu Escape closes the dropdown and returns focus to cog.
+    if (ev.key === "Escape" && !modalOpen && isConfigMenuOpen()) {
+      ev.preventDefault();
+      if (ev.stopPropagation) ev.stopPropagation();
+      setConfigMenuOpen(false, true);
+      return;
+    }
+
     // Step 1.5: composer_prompt active + popup closed + no modal + Escape.
     if (ev.key === "Escape" && !modalOpen) {
       var cpId = G.modal ? G.modal.activeComposerPromptRequestID : null;
@@ -5157,6 +5250,7 @@
             !containsNode(composerRefs.wrap, ev && ev.target)) {
           closeCompletion();
         }
+        handleConfigMenuOutsidePointer(ev);
       });
     }
     render(ctxRef);

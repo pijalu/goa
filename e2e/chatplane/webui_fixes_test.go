@@ -125,21 +125,10 @@ func (p *page) evalStrings(expr string) []string {
 // selection fires. Headless Chromium cannot drive the native option popup, so
 // the event path the app listens on is the contract under test here.
 func setSelectValue(p *page, sel, value string) error {
-	expr := fmt.Sprintf(`(function(){
-  var s = document.querySelector(%s);
-  if (!s) return false;
-  s.value = %s;
-  s.dispatchEvent(new Event('change', { bubbles: true }));
-  return s.value === %s;
-})()`, jsonString(sel), jsonString(value), jsonString(value))
-	v, err := p.eval(expr)
-	if err != nil {
-		return err
+	if sel == "#gchat-theme-select" {
+		return setThemeSelectViaCogMenu(p, value)
 	}
-	if ok, _ := v.(bool); !ok {
-		return fmt.Errorf("select %s did not accept value %q", sel, value)
-	}
-	return nil
+	return setSelectValueRaw(p, sel, value)
 }
 
 // setInputValue sets an input value and dispatches the input event.
@@ -540,6 +529,9 @@ func assertReasoningSettledDisclosure(t *testing.T, p *page) {
 // the preference off/on preserves the user's expanded state.
 func assertReasoningDisclosureMemory(t *testing.T, p *page) {
 	t.Helper()
+	if err := openConfigCogMenu(p); err != nil {
+		t.Fatalf("open cog menu before Show reasoning toggle: %v", err)
+	}
 	if err := clickExpr(p, `document.getElementById('gchat-show-reasoning')`); err != nil {
 		t.Fatalf("click Show reasoning: %v", err)
 	}
@@ -566,13 +558,21 @@ func assertReasoningDisclosureMemory(t *testing.T, p *page) {
 	if !p.evalBool(`document.querySelector('details.gchat-reasoning-settled').open === true`) {
 		t.Fatal("disclosure open state was lost across Show reasoning toggle re-render")
 	}
+	if err := closeConfigCogMenu(p); err != nil {
+		t.Fatalf("close cog menu after Show reasoning toggle: %v", err)
+	}
 }
 
 // assertReasoningKeyboardAndReload flips the preference with the keyboard and
 // proves it survives a full reload.
 func assertReasoningKeyboardAndReload(t *testing.T, p *page) {
 	t.Helper()
-	// Keyboard path: Space on the focused checkbox flips the preference.
+	// Keyboard path: Space on the focused checkbox flips the preference. The
+	// checkbox lives in the cog menu, so open it with real mouse first so the
+	// control is visible and focusable in Chromium.
+	if err := openConfigCogMenu(p); err != nil {
+		t.Fatalf("open cog menu for keyboard toggle: %v", err)
+	}
 	if _, err := p.eval(`(function(){ document.getElementById('gchat-show-reasoning').focus(); return true; })()`); err != nil {
 		t.Fatal(err)
 	}
@@ -583,15 +583,24 @@ func assertReasoningKeyboardAndReload(t *testing.T, p *page) {
 		`document.getElementById('gchat-show-reasoning').checked === false && localStorage.getItem('goa.chat.showThinking') === '0'`); err != nil {
 		t.Fatalf("Space keyboard toggle failed: %v", err)
 	}
+	if err := closeConfigCogMenu(p); err != nil {
+		t.Fatalf("close cog menu after keyboard toggle: %v", err)
+	}
 
-	// Pref survives reload.
+	// Pref survives reload; cog menu re-opens with the persisted state.
 	if err := p.reload(); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
 	waitChatLive(t, p, 30*time.Second)
+	if err := openConfigCogMenu(p); err != nil {
+		t.Fatalf("reopen cog menu after reload: %v", err)
+	}
 	if err := p.waitFor("Show reasoning pref restored after reload", 10*time.Second,
 		`document.getElementById('gchat-show-reasoning').checked === false`); err != nil {
 		t.Fatalf("Show reasoning pref did not persist: %v", err)
+	}
+	if err := closeConfigCogMenu(p); err != nil {
+		t.Fatalf("close cog menu after reload check: %v", err)
 	}
 }
 
@@ -687,7 +696,7 @@ func assertToolsInitialState(t *testing.T, p *page, initial toolsStateReport) {
 }
 
 // titlebarIconIds are the icon-first title-bar controls every chat tab renders.
-var titlebarIconIds = []string{"gchat-sidebar-toggle", "gchat-tools-btn", "gchat-diagnostics-btn"}
+var titlebarIconIds = []string{"gchat-sidebar-toggle", "gchat-tools-btn", "gchat-diagnostics-btn", "gchat-config-btn"}
 
 // assertTitlebarIconsPaint proves the inline SVG icons are real painted nodes in
 // the browser: an <svg> child with a sized box, holding at least one <path>

@@ -23,7 +23,8 @@ const titlebarIconControlsJS = `
   var controls = [
     { id: "gchat-sidebar-toggle", label: "Toggle sidebar" },
     { id: "gchat-tools-btn", label: "Configure tools" },
-    { id: "gchat-diagnostics-btn", label: "Open diagnostics" }
+    { id: "gchat-diagnostics-btn", label: "Open diagnostics" },
+    { id: "gchat-config-btn", label: "Settings" }
   ];
   for (var i = 0; i < controls.length; i++) {
     var want = controls[i];
@@ -128,8 +129,15 @@ func TestTitlebarIconControlsUseInlineSVGAndAccessibleNames(t *testing.T) {
   if (!bar || !sidebar) return T.fail("title bar or sidebar missing");
   var statusBar = doc.getElementById("gchat-status-bar");
   if (!statusBar) return T.fail("chat status bar missing");
-  var svgs = sidebar.querySelectorAll("svg");
-  if (svgs.length < 2) return T.fail("sidebar must render tools and diagnostics icons, got " + svgs.length);
+  var tools = doc.getElementById("gchat-tools-btn");
+  var diag = doc.getElementById("gchat-diagnostics-btn");
+  var cfgBtn = doc.getElementById("gchat-config-btn");
+  if (!bar.contains(tools) || !bar.contains(diag) || !bar.contains(cfgBtn)) {
+    return T.fail("title bar must host tools, diagnostics and settings cog icons");
+  }
+  if (sidebar.querySelector(".gchat-sidebar-controls-section")) {
+    return T.fail("sidebar must be sessions-only, without controls section");
+  }
   // The persona/autonomy selects live in the chat status bar above the
   // composer (issue 3); the title bar keeps no selects.
   var selects = bar.querySelectorAll("select");

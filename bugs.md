@@ -57,76 +57,143 @@ Shared invariants for all WebUI items below:
 
 ---
 
-## Show reasoning and theme ("System") clutter the status area; no `/config` cog menu in the title bar
+## WebUI e2e reasoning disclosure tests and `docs/WEBUI.md` still pin pre-rename `Thinking…`/`Thinking` summary labels
 
 ### Observed behavior
-`Show reasoning` checkbox and the theme dropdown (showing `System`) sit loose in
-the sidebar/status block. There is no top-bar cog menu offering `/config`,
-Show reasoning and theme/system settings, and the config/tools/diagnostics icon
-buttons live in the sidebar bottom block instead of the main title bar.
+`go test -tags e2e -count=1 -timeout 280s ./e2e/chatplane -run TestWebUIFix4ReasoningVisibilityAndDisclosureMemory`
+fails immediately on a running reasoning turn with:
+`active reasoning disclosure wrong: {"streaming":"1","summary":"Think…","open":true,"hidden":false}`.
+Even past that first check, the settled-summary and duplicate-title probes
+still expect `Thinking` and count `'Thinking'` substrings (finding 0), and
+`docs/WEBUI.md` parity matrix / reasoning bullet still document `Thinking…` →
+`Thinking`.
 
 ### Expected behavior
-A cog (gear) icon sits in the main title bar (`#gchat-topbar`). Opening it shows
-a dropdown menu containing `/config` (runs `/config` and opens its config menu),
-`Show reasoning` toggle, and Theme (`System`/`Light`/`Dark`). Tools and
-diagnostics icons belong on the title bar; sidebar bottom no longer holds loose
-config controls.
+`TestWebUIFix4ReasoningVisibilityAndDisclosureMemory` passes against the
+intentional `Think…` (streaming) and `Think` (settled) summary labels already
+pinned by `chat_client_reasoning_test.go` and `chat_thinking_card_test.go`, and
+`docs/WEBUI.md` documents those labels.
 
 ### Root cause / code explanation
-- `buildTopbar` builds `g2` (`.gchat-sidebar-controls-section`) containing
-  spinner, status pill, plugin segments, read-only badge, `Show reasoning`
-  checkbox, expand-all icon, theme `<select>`, tools button and diagnostics
-  button, then appends `g2` to `#gchat-sidebar`. That is why `#gchat-tools-btn`
-  and `#gchat-diagnostics-btn` are in the sidebar even though tests and comments
-  refer to them as topbar controls.
-- `/config` runs `ConfigCommand.Run` (`core/commands/config.go`): with no
-  subcommand in interactive mode it calls `newConfigMenu(ctx).showRoot()`, which
-  opens a broker `selector` interaction — the WebUI already renders broker
-  selector interactions as `<dialog>` modals via `G.modal`. So the menu item
-  only needs to invoke the existing `/config` command path on the server.
-- `command.run` is a registered action kind in `internal/webui/chat/actions.go`
-  (~line 245) routed to the server's command runner (`appCommandRunner` in
-  `internal/app/webui_chat.go`); exact body field names (`command` / `args`)
-  must be confirmed against the `CommandRunner` request struct when implementing.
+Commit `dfccee57` (`Improve WebUI sidebar and dialog controls`, 2026-12-28)
+changed `chat-ui.js` `renderThinkingRegion` summary text from
+`"Thinking…" : "Thinking"` to `"Think…" : "Think"` and updated the Go goja
+unit tests (`chat_client_reasoning_test.go`, `chat_thinking_card_test.go`) to
+`Think…`/`Think`, but missed three spots in `e2e/chatplane/webui_fixes_test.go`
+(`assertReasoningActiveDisclosure` expecting `"summary":"Thinking…"` around
+line 428, `probeReasoningTitle` checking `'Thinking'` and counting
+`txt.indexOf('Thinking', i)` around line 478, and
+`assertReasoningSettledDisclosure` expecting `"summary":"Thinking"` around
+line 498) and two lines in `docs/WEBUI.md` (parity matrix row and the reasoning
+visibility bullet).
 
 ### Fix plan
-- Add a gear path to `ICON_PATHS` (`settings`). In `#gchat-topbar`, keep sidebar
-  toggle and wordmark, append `#gchat-readonly-badge` (span), a
-  `.gchat-topbar-spacer`, and a right-aligned `.gchat-topbar-group` containing
-  `#gchat-tools-btn`, `#gchat-diagnostics-btn`, and cog button
-  `#gchat-config-btn` (`iconBtn("settings", "gchat-icon-btn gchat-config-btn", ...)`)
-  with `aria-haspopup="true"`, `aria-expanded="false"`,
-  `aria-controls="gchat-config-menu"`.
-- Create `#gchat-config-menu` as a sibling outside `#gchat-topbar` (appended to
-  `.gchat-main`, positioned by CSS `position: absolute` under the topbar right
-  edge) so its `<select>` is not inside `#gchat-topbar`. Toggle via `hidden` and
-  `aria-expanded`; close on Escape (return focus to cog) and on outside
-  `pointerdown` (guard `doc().addEventListener`).
-- Populate `#gchat-config-menu` with:
-  - `#gchat-config-open-cmd` button labelled `/config` (`/config` + hint
-    "Configuration"): closes the cog menu and sends `/config` via the verified
-    server command action (`command.run` or slash `prompt.submit` path).
-  - Theme label + existing `#gchat-theme-select` (`System`/`Light`/`Dark`).
-  - Existing `Show reasoning` `<label for="gchat-show-reasoning">` wrapping
-    `#gchat-show-reasoning` checkbox and visible text.
-- Move non-quota `#gchat-plugin-segments` into `#gchat-status-bar` and retire the
-  sidebar `g2` block (sidebar keeps sessions). Keep all `topbarRefs` pointers
-  (`theme`, `showReasoning`, `disclosures` — place `#gchat-disclosure-toggle` in
-  the display dropdown described in the disclosure-menu item below — `roBadge`,
-  `tools`, `toolsCount`, `pluginSegments`) non-null.
+- Update `assertReasoningActiveDisclosure` to expect `"summary":"Think…"`.
+- Update `assertReasoningSettledDisclosure` to expect `"summary":"Think"`.
+- Update `probeReasoningTitle` to require `s.textContent === 'Think'` and count
+  case-sensitive `'Think'` occurrences (`i += 5`, `n === 1`).
+- Update `docs/WEBUI.md` reasoning summary labels to `Think…` → `Think`.
+- Do not touch production label text (intentional `dfccee57` label, pinned by
+  unit tests).
 
 ### Test approach and validation steps
-- Add `TestConfigCogMenuLivesInTitleBarAndRunsConfig`, asserting cog is inside
-  `#gchat-topbar`, menu and theme `<select>` are outside `#gchat-topbar`,
-  `#gchat-theme-select` and `#gchat-show-reasoning` are inside the menu and work
-  unchanged, tools/diagnostics icons are inside `#gchat-topbar`, and clicking
-  `/config` menu item sends the config command once and closes the cog menu.
-- Update `chat_client_sidebar_sessions_overflow_test.go` stale
-  `.gchat-sidebar-controls-section` assertion to match the sessions-only sidebar.
-- Update `e2e/chatplane/webui_fixes_test.go` reasoning click/focus helpers to
-  open the cog menu before real-mouse clicks on `#gchat-show-reasoning`; verify
-  with `go vet -tags e2e ./e2e/chatplane` and `go test -count=1 -timeout 180s
-  ./internal/webui`.
+- The existing `TestWebUIFix4ReasoningVisibilityAndDisclosureMemory` is the
+  regression test: demonstrated failing on HEAD before the fix, and passing
+  after in real headless Chromium.
+- Also run `go vet -tags e2e ./e2e/chatplane`.
+
+---
+
+## Config menu action rows render bogus delete (trash) and Add controls that dismiss or ignore the menu
+
+### Observed behavior
+In real headless Chromium, opening `/config` via the new cog menu (`#gchat-config-open-cmd`)
+shows the `Settings:` selector dialog with a red trash delete icon on every
+row (`Mode`, `Active model`, `Bash`, `Goals`, `Theme`, …). Clicking trash on
+`Mode` sends a `delete` response, passes broker validation, and closes the
+dialog WITHOUT opening any setting or confirmation. The dialog also renders
+an `Add item` button below the options list and handles `+` as add; clicking
+it or pressing `+` in TUI `/config` root closes the selector without doing
+anything. TUI `/config` root also shows `+ add / - delete` in its hint line.
+Other non-deletable `configMenu.selectPage` pages (Members of …, MCP servers …,
+team detail/picker pages) and Model manager also get bogus trash icons whose
+`__delete__` emits hit wrong callbacks (e.g. `openMemberDetail(name, "__delete__alice")`
+or `editMenu("__delete__name")`).
+
+### Expected behavior
+Non-deletable action/value rows in config menus never show delete trash icons
+or delete hints, and `-`/Delete on them is consumed without emitting or closing
+the selector. Pages with no add handler never show an Add button or `+ add`
+hint and never emit `__add__` from `+`. Pages with real delete or add behavior
+keep it: Teams list still deletes real teams (via confirmation) and adds teams;
+Members/MCP lists still add via their explicit `__add__` rows and `+` hotkey;
+Model manager still adds via its explicit `Add model…` row and `+` hotkey and
+removes via its explicit `Remove …` rows.
+
+### Root cause / code explanation
+- `tui.CanDeleteItem` (`tui/selector.go:721`) returns `!item.NonDeletable &&
+  !isSelectorSentinel(item.Value)` and `tui.KeymapHasAdd` (`tui/selector.go:713`)
+  returns `!km.ReorderMode`. Those defaults serve `/model` and `/provider`
+  pickers. `SelectorItem.NonDeletable` doc explicitly says: "Use for action
+  rows, sentinel rows, and built-in entries".
+- `configMenu.selectPage` (`core/commands/config.go:210`) calls
+  `m.ctx.SelectOption` with unmarked action items (`NonDeletable` left `false`)
+  and zero `SelectorKeymap`. `config_orchestrator.go` sets `NonDeletable: true`
+  on its action rows, but `config.go` `showRoot` and ~40 `selectPage` pages do
+  not. `modelManagerItems` (`core/commands/config_tail.go:54`) likewise leaves
+  `Edit …`/`Remove …` action rows `NonDeletable: false` while its callback
+  handles `__remove__`/`__edit__`, not `__delete__`.
+- `optionItemsFromSelectorItems` (`internal/app/chat_serialize.go:100`) then
+  emits `can_delete: true` for every row and `buildSelectorInteractionView`
+  (`internal/app/chat_presenter.go:579`) emits `can_add: true`. `chat-modal.js`
+  renders `Delete …` trash buttons on `opt.can_delete` (line 867) and an `Add
+  item` button on `entry.can_add` (line 945, appended below the option list).
+- On non-sticky selectors `closesOnSelectorValue` returns `true` for every emit
+  (`tui/selector.go:705`), so a delete/add response produces a closing
+  `StatusAnswered` outcome with value `__delete__<key>` or `__add__`. The
+  command callback receives `ok=true` and either `showSubMenu("__delete__mode")`
+  (no handler → silent no-op after dialog closed), generic
+  `openMemberDetail(name, v)`/`editMenu(v)` with a garbage `__delete__` ID, or
+  `m.back()` on Model manager.
+
+### Fix plan
+- Add `DisableAdd bool` to `tui.SelectorKeymap` (zero value unchanged).
+  `KeymapHasAdd` returns `!km.ReorderMode && !km.DisableAdd`.
+  `Selector.handleHotkey` case `'+'` consumes the key without emitting when
+  `DisableAdd` (non-ReorderMode). `Selector.renderHint` omits `+ add` when
+  `DisableAdd` and shows `- delete` only if deletable items exist; keep zero-keymap
+  hint bytes identical.
+- In `core/commands/config.go`, give `selectPage` an internal primitive
+  `selectPageWith(title, items, current, km, nonDeletable, cb)` (preserving the
+  `pageGen`/`navSeq` generation guard and routing through `SelectOptionKeyed`):
+  - Default `selectPage` marks all items `NonDeletable: true` and passes
+    `SelectorKeymap{DisableAdd: true}`.
+  - Teams list (`openTeams`) uses `selectPageWith` with `SelectorKeymap{}` and
+    `nonDeletable=false` for team rows, marking `"active"` and `"__add__"` rows
+    `NonDeletable: true` in its items slice (so only real teams are deletable,
+    `+`/`-` hotkeys still work, and team delete still confirms via
+    `confirmRemoveTeam`).
+  - Members list (`config_teams.go:478`) and MCP server list (`mcp_wizard.go:61`)
+    use `selectPageWith` with `SelectorKeymap{}` and `nonDeletable=true` (rows
+    not deletable via `__delete__`, `+` add still works via their `__add__`
+    handlers).
+- Mark `modelManagerItems` items `NonDeletable: true` (`config_tail.go:54`) and
+  use `SelectOptionKeyed` with `SelectorKeymap{}` in `settingModels` (add stays
+  enabled and explicit `Edit`/`Remove` rows keep working).
+
+### Test approach and validation steps
+- `tui` unit tests: `SelectorKeymap{DisableAdd: true}` makes `+` consume without
+  emitting and omit `+ add` from hint, keeps `-`/`Delete` working on deletable
+  rows; zero keymap hint/`+` behavior unchanged.
+- `core/commands` unit tests: `Settings:` root items all `NonDeletable` and keys
+  have add disabled (`tui.KeymapHasAdd == false`); non-deletable pages emit no
+  `__delete__` on `-`/`Delete`; Teams list still deletes a team row through
+  confirmation; Model manager `modelManagerItems` non-deletable.
+- `internal/app` unit test: `buildSelectorInteractionView` with `DisableAdd`
+  keymap and `NonDeletable` items yields `CanAdd=false` and all `CanDelete=false`.
+- e2e `TestWebUIConfigCogMenuRunsConfigWithoutClearingDraft` extended to assert
+  zero `Delete …` buttons and no `Add item` button in the `/config` Settings
+  dialog, run in real headless Chromium with screenshot inspection.
 
 ---
 
@@ -976,18 +1043,19 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "Local stop (`turn.cancel`) writes `stoppingLocal` onto stale pre-send state so Stop feedback and Escape dedup never engage" (discovered during spinner text `stoppingLocal` verification — fixed in this goal in its own commit).
-2. "Show reasoning and theme (\"System\") clutter the status area; no `/config` cog menu in the title bar" (spec G2, goal 2 commit 2).
-3. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
-4. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
-5. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
-6. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
-7. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 6 because both touch `presentationItems`).
-8. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
-9. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
-10. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-11. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-12. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+1. "Config menu action rows render bogus delete (trash) and Add controls that dismiss or ignore the menu" (discovered from Chromium `/config` screenshot during this goal — fixed in this goal in its own commit).
+2. "WebUI e2e reasoning disclosure tests and `docs/WEBUI.md` still pin pre-rename `Thinking…`/`Thinking` summary labels" (discovered in e2e run during this goal — fixed in this goal in its own commit).
+3. "Local stop (`turn.cancel`) writes `stoppingLocal` onto stale pre-send state so Stop feedback and Escape dedup never engage" (discovered during spinner text `stoppingLocal` verification — fixed in this goal in its own commit).
+4. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
+5. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
+6. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
+7. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
+8. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 7 because both touch `presentationItems`).
+9. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
+10. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
+11. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+12. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+13. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)

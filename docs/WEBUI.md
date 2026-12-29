@@ -519,7 +519,7 @@ and running servers do not switch mid-stream.
 | Streaming & Markdown | TUI stream render | Server-rendered blocks | Terminal screen cells | Semantic `ChatItem` stream: DOM-only Markdown (`textContent` fragments), thinking `<details>`, keyed `<li data-item-id>` reconcile |
 | Message timestamps | TUI transcript time | — | — | Semantic `<time class="gchat-msg-time">` in user/assistant headers: local `HH:MM`, UTC ISO `datetime`, full local `title`; first-seen provenance, no placeholder for invalid values |
 | Reading order | Chronological transcript | Chronological blocks | Terminal cells | Response-first within a turn: the assistant response leads, thinking/tool entries follow as `gchat-turn-activity`; canonical `state.items` untouched |
-| Reasoning visibility | `/reasoning` on/off | Terminal text | Terminal cells | **Show reasoning** local toggle (`goa.chat.showThinking`) + item-keyed disclosures (`Thinking…` → `Thinking`); host-side redaction stays authoritative |
+| Reasoning visibility | `/reasoning` on/off | Terminal text | Terminal cells | **Show reasoning** local toggle in the title-bar Settings cog menu (`#gchat-show-reasoning`, `goa.chat.showThinking`) + item-keyed disclosures (`Thinking…` → `Thinking`); host-side redaction stays authoritative |
 | Code blocks & Copy | TUI rendering | Browser rendering | Terminal text | Language label + Copy + Wrap toggle + collapse on long fences; message Copy button (`navigator.clipboard`) |
 | Tool cards | TUI tool blocks | Blocks | Terminal cells | Collapsible `<details>` cards, inline output preview, paged full output (`/chat/items/<id>/output`), inline approve/deny on pending confirms |
 | Tools palette | `/tools`, `/tools:<name>:on\|off` | Terminal text | Terminal text | Header **Tools** modal over the shared configurable-tool catalog: search, per-row switch, availability/gate/restart reason, read-only locked, cross-tab `tools.changed` convergence |
@@ -529,7 +529,7 @@ and running servers do not switch mid-stream.
 | Slash & `@file` completion | TUI completion | Terminal popup | Terminal popup | Anchored popover using UTF-16 `replace_from`/`replace_to` spans (`/chat/complete`, stale `client_seq` drop, `Ctrl+.` manual trigger) |
 | Image upload | `/image` / paste per TUI | `/upload` to terminal | `/upload` to terminal | Magic-byte-sniffed upload to `/chat/attachments` returning opaque D9 `attachment_id`s; image refs never load external URLs |
 | Sessions | `/new`, `/session` | `/session` in terminal | `/session` in terminal | Sidebar catalog + read-only preview drawer + New Session / Resume with `expected_session_id` guard and `session.rotated` epoch rotation |
-| Themes | TUI palette | Server palette CSS | Server palette CSS | Server palette tokens in `#gchat-theme` (`--gchat-*`) plus a header **Theme** select: System / Light / Dark (`goa.chat.theme`, default **System**) |
+| Themes | TUI palette | Server palette CSS | Server palette CSS | Server palette tokens in `#gchat-theme` (`--gchat-*`) plus a **Theme** select in the title-bar Settings cog menu (`#gchat-theme-select`): System / Light / Dark (`goa.chat.theme`, default **System**) |
 | Keyboard model | Goa keymap | Terminal key encoder | Terminal key encoder | Dedicated DOM shortcuts (no `Cmd` chords; `Ctrl`/`Alt` chords only — see [HOTKEYS.md](HOTKEYS.md)) |
 | `goa attach` | — | Works (`plane=cells`) | Works (`plane=cells`) | Works unchanged (`plane=cells` via lazy `renderLoop`; `Ctrl+]` detach) |
 
@@ -600,7 +600,7 @@ and running servers do not switch mid-stream.
   empty (`value=0`) and the text reads `?` (TUI `formatContextUsage` parity)
   with an unknown-window `aria-label` and token-count tooltip. No inline
   `style` attributes are used anywhere.
-  * **Busy spinner status line.** Directly above the input box
+* **Busy spinner status line.** Directly above the input box
     (`#gchat-composer`), `#gchat-composer-region` holds a fixed-height
     (`20px` height/min-height, muted mono, `nowrap`) `#gchat-spinner-line`
     immediately after `#gchat-status-bar` (which stays `region.children[0]`)
@@ -613,18 +613,47 @@ and running servers do not switch mid-stream.
     when idle so the input box never jumps across turn boundaries. Neither the
     spinner nor an `Idle`/`Busy` status pill lives in `#gchat-sidebar` or
     `#gchat-topbar`.
-  * **Icon-first header controls.** The title bar controls are inline **SVG
-  icons**, never bare text labels: the sidebar toggle
-  (`#gchat-sidebar-toggle`, accessible name + tooltip `Toggle sidebar`), the
-  Tools control (`#gchat-tools-btn`, `Configure tools`) and Diagnostics
-  (`#gchat-diagnostics-btn`, `Open diagnostics`). Each is a native
-  `<button type="button">` with an `aria-label`, a matching `title` tooltip and a
-  decorative `aria-hidden` icon built locally via `createElementNS` — no remote
-  asset, no inline `style` or event attribute, so the strict nonce CSP stays
-  unchanged. The enabled tool count is a numeric badge
-  (`#gchat-tools-btn .gchat-tool-count`, `aria-hidden`) and the tooltip spells it
-  out (`Configure tools — N enabled`); the accessible name never changes with the
-  count.
+* **Icon-first header controls.** The title bar controls are inline **SVG
+  icons**, never bare text labels: on the left the sidebar toggle
+  (`#gchat-sidebar-toggle`, accessible name + tooltip `Toggle sidebar`) and
+  brand wordmark; then `#gchat-readonly-badge` (`span`, shown only in read-only
+  sessions) and `.gchat-topbar-spacer`; and on the right-aligned
+  `.gchat-topbar-group.gchat-topbar-actions` the Tools control
+  (`#gchat-tools-btn`, `Configure tools`), Diagnostics
+  (`#gchat-diagnostics-btn`, `Open diagnostics`), the disclosure toggle
+  (`#gchat-disclosure-toggle`) and the settings cog (`#gchat-config-btn`,
+  `Settings`). Each icon button is a native `<button type="button">` with an
+  `aria-label`, a matching `title` tooltip and a decorative `aria-hidden` icon
+  built locally via `createElementNS` — no remote asset, no inline `style` or
+  event attribute, so the strict nonce CSP stays unchanged. The enabled tool
+  count is a numeric badge (`#gchat-tools-btn .gchat-tool-count`, `aria-hidden`)
+  and the tooltip spells it out (`Configure tools — N enabled`); the accessible
+  name never changes with the count. `#gchat-topbar` never contains a `<select>`.
+* **Settings cog menu and sessions-only sidebar.** `#gchat-config-btn` carries
+  `aria-haspopup="true"`, `aria-expanded` (`false` when closed) and
+  `aria-controls="gchat-config-menu"`. The menu `#gchat-config-menu` is a sibling
+  outside `#gchat-topbar` (appended to `.gchat-main`, positioned by CSS class
+  `position: absolute` below the title bar's right edge; never inline `style`),
+  toggled by cog click via `hidden` and `aria-expanded`. Escape closes it and
+  returns focus to the cog (never cancelling an active turn), outside
+  `pointerdown` closes it without stealing focus from the clicked target, and
+  pointerdown inside the menu leaves it open; global keydown/pointerdown
+  listeners are bound once in `init` and never multiply across re-renders. Menu
+  contents: (1) `#gchat-config-open-cmd` (`/config` label + `Configuration`
+  hint), which closes the menu once and calls
+  `sendAction("command.run", { command: "/config", args: "" }, null)` directly
+  (never `submitSlashCommand`/`submitComposer`, so composer draft text and
+  prompt history are untouched) — the server runs `/config` with no subcommand
+  and opens its broker `selector` Settings dialog rendered by `chat-modal.js`;
+  (2) the `Show reasoning` `<label for="gchat-show-reasoning" class="gchat-toggle">`
+  wrapping `#gchat-show-reasoning` (`type="checkbox"`, `aria-label="Show
+  reasoning"`); (3) `Theme` label + `#gchat-theme-select` (`aria-label="Theme"`,
+  options `system`/`light`/`dark` labelled `System`/`Light`/`Dark`, its own
+  `.hidden` always `false`). `#gchat-sidebar` is sessions-only (session header
+  actions, sessions details, branches panel — no `.gchat-sidebar-controls-section`
+  and no spinner/theme/reasoning/tools/diagnostics controls). Non-quota plugin
+  segments (`#gchat-plugin-segments`) render inline inside `#gchat-status-bar`
+  (quota segments stay in `#gchat-model-line-quota` inside the model summary).
 * **Sidebar session rows.** A row's label is the session's conversation
   preview (a trimmed, whitespace-collapsed `first_message`, cut at 80 chars),
   falling back to the session file stem only when the session has no preview
@@ -673,7 +702,7 @@ and running servers do not switch mid-stream.
   reused across deltas, and a late response moves into the lead position at
   most once per turn. Entries with an empty `turn_id` (legacy data) stay in
   canonical order, and turns are never merged across user boundaries.
-* **Reasoning visibility.** A **Show reasoning** header checkbox controls only
+* **Reasoning visibility.** The **Show reasoning** checkbox in the title-bar **Settings** cog menu (`#gchat-show-reasoning` in `#gchat-config-menu`) controls only
   the *local* visibility of `thinking` content the host already sent. It is a
   display preference (`localStorage` `goa.chat.showThinking`, `"1"`/`"0"`,
   default shown) and is separate from the **Thinking level** select, which
@@ -729,7 +758,7 @@ Native Chat works through `goa server --server-projects-root <root>`:
   palettes win over that `:root` block, so a theme change never depends on a
   round trip to the server. Preference is `system` (default), `light`, or
   `dark`; `Alt+D` toggles explicit `light`/`dark`.
-* **Theme control:** a header **Theme** select (accessible name `Theme`)
+* **Theme control:** a **Theme** select in the title-bar **Settings** cog menu (`#gchat-theme-select` in `#gchat-config-menu`, outside `#gchat-topbar`; accessible name `Theme`)
   offers exactly **System**, **Light**, **Dark** (values `system`, `light`,
   `dark`), persisted to `goa.chat.theme`. *System* — the default when nothing is
   stored — tracks the OS preference through `prefers-color-scheme` and a single

@@ -75,13 +75,15 @@ func TestSidebarSessionsRowsStayInsideDetailsBox(t *testing.T) {
   T.batch("sessions.changed", { sessions: names });
   var list = doc.getElementById("gchat-session-list");
   if (!list || list.children.length < 10) return T.fail("session list must be populated");
-  var sb = doc.getElementById("gchat-sidebar").getBoundingClientRect();
+  var sidebarEl = doc.getElementById("gchat-sidebar");
+  var sb = sidebarEl.getBoundingClientRect();
   var det = sessions.getBoundingClientRect();
-  var section = doc.querySelector(".gchat-sidebar-controls-section");
-  if (!section) return T.fail("status section missing");
-  var sec = section.getBoundingClientRect();
+  if (doc.querySelector(".gchat-sidebar-controls-section")) return T.fail("sidebar must be sessions-only (no controls section)");
+  if (!sidebarEl.contains(sessions)) return T.fail("sessions details must stay inside sidebar");
+  if (sidebarEl.querySelector("#gchat-tools-btn, #gchat-diagnostics-btn, #gchat-theme-select, #gchat-show-reasoning")) {
+    return T.fail("moved chrome controls must not live in the sidebar");
+  }
   if (det.bottom > sb.bottom + 1) return T.fail("sessions details must stay inside the sidebar");
-  if (sec.top + 1 < det.bottom) return T.fail("status section must start after the sessions box");
   var content = sessions.querySelector(".gchat-sidebar-sessions-content");
   if (content.getBoundingClientRect().bottom > det.bottom + 1) {
     return T.fail("session list container overflows the details box");

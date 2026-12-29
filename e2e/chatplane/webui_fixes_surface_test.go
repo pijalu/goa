@@ -438,7 +438,7 @@ func TestWebUIFixLongMarkdownAndMobileLayout(t *testing.T) {
 		t.Fatalf("setViewport mobile: %v", err)
 	}
 	if err := p.waitFor("mobile layout applied", 10*time.Second,
-		`window.innerWidth <= 420 && document.querySelectorAll('#gchat-topbar select').length >= 3`); err != nil {
+		`window.innerWidth <= 420 && document.querySelectorAll('#gchat-topbar select').length === 0 && !!document.getElementById('gchat-status-bar') && !!document.getElementById('gchat-config-btn')`); err != nil {
 		t.Fatalf("mobile viewport did not apply: %v", err)
 	}
 	assertMobileTopbarLayout(t, p)

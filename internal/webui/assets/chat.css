@@ -684,8 +684,98 @@ progress.gchat-context-meter[data-tone="critical"] + .gchat-context-text {
   flex-wrap: wrap;
 }
 
+.gchat-topbar-actions {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  margin-left: auto;
+}
+
 .gchat-topbar-spacer {
   flex: 1 1 auto;
+}
+
+/* Cog configuration dropdown: mounted under .gchat-main (outside
+ * #gchat-topbar so its <select> never lives inside the title bar). */
+.gchat-config-menu {
+  position: absolute;
+  top: 54px;
+  right: 16px;
+  z-index: 45;
+  min-width: 240px;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 8px;
+  border: 1px solid var(--gchat-border-strong);
+  border-radius: var(--gchat-radius);
+  background: var(--gchat-panel-bg);
+  color: var(--gchat-fg);
+  box-shadow: var(--gchat-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gchat-config-menu[hidden] {
+  display: none;
+}
+
+.gchat-config-cmd {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--gchat-radius-sm);
+  background: transparent;
+  color: var(--gchat-fg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.gchat-config-cmd:hover,
+.gchat-config-cmd:focus-visible {
+  background: var(--gchat-hover-bg);
+}
+
+.gchat-config-cmd-name {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.gchat-config-cmd-hint {
+  color: var(--gchat-fg-muted);
+  font-size: 11px;
+}
+
+.gchat-config-menu-sep {
+  height: 1px;
+  background: var(--gchat-border);
+}
+
+.gchat-config-menu .gchat-toggle {
+  justify-content: flex-start;
+  width: 100%;
+  box-sizing: border-box;
+  border-color: transparent;
+  background: transparent;
+}
+
+.gchat-config-menu .gchat-toggle:hover {
+  background: var(--gchat-hover-bg);
+}
+
+.gchat-config-theme-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 8px;
+}
+
+.gchat-config-field-label {
+  font-size: 12px;
+  color: var(--gchat-fg);
 }
 
 .gchat-pill,
@@ -717,6 +807,27 @@ progress.gchat-context-meter[data-tone="critical"] + .gchat-context-text {
   border-color: var(--gchat-warning);
   background: var(--gchat-warning-bg);
   color: var(--gchat-warning);
+}
+
+.gchat-badge-readonly {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--gchat-warning);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.gchat-status-bar .gchat-plugin-segments:not([hidden]) {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
 }
 
 /* The TUI spinner line above the composer input: fixed height so toggling
