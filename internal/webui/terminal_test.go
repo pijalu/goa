@@ -6,7 +6,9 @@ package webui
 
 import (
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/pijalu/goa/tui"
 )
@@ -134,10 +136,11 @@ func TestVirtualTerminal_WriteUpdatesGrid(t *testing.T) {
 	vt.SetSink(rec)
 
 	vt.WriteString("\x1b[1;1Hgoa\x1b[0m")
-	if len(rec.frames) != 1 {
-		t.Fatalf("want 1 frame, got %d", len(rec.frames))
+	frames, _ := rec.snapshot()
+	if len(frames) != 1 {
+		t.Fatalf("want 1 frame, got %d", len(frames))
 	}
-	f := rec.frames[0]
+	f := frames[0]
 	if len(f.Patches) != 1 {
 		t.Fatalf("want 1 patched row, got %d", len(f.Patches))
 	}
@@ -146,8 +149,8 @@ func TestVirtualTerminal_WriteUpdatesGrid(t *testing.T) {
 	}
 
 	vt.WriteString("\x1b[0m") // no cell change
-	if len(rec.frames) != 1 {
-		t.Errorf("unchanged write published a frame: %d total", len(rec.frames))
+	if frames, _ := rec.snapshot(); len(frames) != 1 {
+		t.Errorf("unchanged write published a frame: %d total", len(frames))
 	}
 }
 
@@ -163,13 +166,15 @@ func TestVirtualTerminal_CursorVisibilityFollowsDECTCEM(t *testing.T) {
 	// startup (tui.Start) before rendering.
 	vt.HideCursor()
 	vt.WriteString("input>")
-	if got := rec.frames[len(rec.frames)-1].Cursor.Visible; got {
+	frames, _ := rec.snapshot()
+	if got := frames[len(frames)-1].Cursor.Visible; got {
 		t.Fatalf("cursor visible after HideCursor: %v", got)
 	}
 
 	// A render that wants the cursor emits \x1b[?25h in the same buffer.
 	vt.WriteString("\x1b[?25h")
-	if got := rec.frames[len(rec.frames)-1].Cursor.Visible; !got {
+	frames, _ = rec.snapshot()
+	if got := frames[len(frames)-1].Cursor.Visible; !got {
 		t.Error("cursor still hidden after \\x1b[?25h")
 	}
 
@@ -241,23 +246,116 @@ func TestVirtualTerminal_ResizeFiresCallbackAndFullFrame(t *testing.T) {
 	rec := &recordSink{}
 	vt.SetSink(rec)
 	resized := 0
-	vt.Start(nil, func() { resized++ })
+	framesBeforeCb, cbW, cbH := -1, 0, 0
+	vt.Start(nil, func() {
+		resized++
+		frames, _ := rec.snapshot()
+		framesBeforeCb = len(frames)
+		cbW, cbH = vt.Size()
+	})
 
 	vt.Resize(40, 10)
+	waitForResizeFrames(t, rec, 1)
+	frames, _ := rec.snapshot()
 	if resized != 1 {
 		t.Fatalf("resize callback fired %d times, want 1", resized)
+	}
+	if framesBeforeCb != 0 {
+		t.Errorf("%d frames were published BEFORE the resize callback (throwaway pre-layout publish)", framesBeforeCb)
+	}
+	if cbW != 40 || cbH != 10 {
+		t.Errorf("callback observed size %dx%d, want 40x10", cbW, cbH)
 	}
 	w, h := vt.Size()
 	if w != 40 || h != 10 {
 		t.Errorf("size = %dx%d, want 40x10", w, h)
 	}
-	if len(rec.frames) != 1 || !rec.frames[0].Full {
-		t.Errorf("resize did not publish a full frame: %+v", rec.frames)
+	if len(frames) != 1 || !frames[0].Full || len(frames[0].Patches) != 10 {
+		t.Errorf("resize did not publish one full 10-row frame: %+v", frames)
 	}
+	assertNoMoreResizeFrames(t, rec, 1)
 
-	vt.Resize(40, 10) // no change → no repaint, no callback
-	if resized != 1 || len(rec.frames) != 1 {
-		t.Errorf("idempotent resize published work: cb=%d frames=%d", resized, len(rec.frames))
+	vt.Resize(40, 10) // no change → no repaint, no callback, no replacePending churn
+	assertNoMoreResizeFrames(t, rec, 1)
+	if resized != 1 {
+		t.Errorf("idempotent resize fired callback: cb=%d", resized)
+	}
+}
+
+// TestVirtualTerminalResizeSynchronousRenderPublishesOnce verifies a resize
+// callback that renders synchronously ships exactly one authoritative full
+// frame — during the callback's render, never a pre-callback throwaway.
+func TestVirtualTerminalResizeSynchronousRenderPublishesOnce(t *testing.T) {
+	vt := NewVirtualTerminal(20, 3)
+	rec := &recordSink{}
+	vt.SetSink(rec)
+	cbCalls := 0
+	vt.Start(nil, func() {
+		cbCalls++
+		vt.WriteString("\x1b[1;1Hpost-layout engine render")
+	})
+
+	vt.Resize(50, 12)
+	frames, _ := rec.snapshot()
+	if cbCalls != 1 {
+		t.Fatalf("cb calls = %d, want 1", cbCalls)
+	}
+	if len(frames) != 1 || !frames[0].Full || frames[0].Cols != 50 || frames[0].Rows != 12 {
+		t.Fatalf("expected 1 full 50x12 frame from synchronous render, got %d: %+v", len(frames), frames)
+	}
+	if !strings.Contains(RunsText(frames[0].Patches[0].Runs), "post-layout engine render") {
+		t.Fatalf("published resize frame lacks post-layout render content: %q", RunsText(frames[0].Patches[0].Runs))
+	}
+	assertNoMoreResizeFrames(t, rec, 1)
+}
+
+// TestVirtualTerminalResizeAsyncRenderPublishesOnceAfterLayout verifies that
+// when cb only schedules an async render (like TUI.RequestRender), the resize
+// frame shipped to clients is the post-layout render, not a pre-layout
+// snapshot, and the fallback timer does not send a second one.
+func TestVirtualTerminalResizeAsyncRenderPublishesOnceAfterLayout(t *testing.T) {
+	vt := NewVirtualTerminal(20, 3)
+	vt.WriteString("\x1b[1;1Hstale pre-resize content")
+	rec := &recordSink{}
+	vt.SetSink(rec)
+	vt.Start(nil, func() {
+		go func() {
+			time.Sleep(15 * time.Millisecond)
+			vt.WriteString("\x1b[2J\x1b[H\x1b[1;1Hlayout rendered at new width")
+		}()
+	})
+
+	vt.Resize(60, 12)
+	waitForResizeFrames(t, rec, 1)
+	frames, _ := rec.snapshot()
+	if len(frames) != 1 || !frames[0].Full || frames[0].Cols != 60 || frames[0].Rows != 12 {
+		t.Fatalf("expected 1 full 60x12 resize frame, got %d", len(frames))
+	}
+	if got := RunsText(frames[0].Patches[0].Runs); !strings.Contains(got, "layout rendered at new width") {
+		t.Fatalf("resize frame was pre-layout, not post-layout: row0=%q", got)
+	}
+	assertNoMoreResizeFrames(t, rec, 1)
+}
+
+func waitForResizeFrames(t *testing.T, rec *recordSink, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if frames, _ := rec.snapshot(); len(frames) >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	frames, _ := rec.snapshot()
+	t.Fatalf("timed out waiting for %d resize frames, got %d", want, len(frames))
+}
+
+func assertNoMoreResizeFrames(t *testing.T, rec *recordSink, want int) {
+	t.Helper()
+	time.Sleep(3 * resizePublishDelay)
+	frames, _ := rec.snapshot()
+	if len(frames) != want {
+		t.Errorf("frame count grew past %d: got %d (redundant resize publish)", want, len(frames))
 	}
 }
 
@@ -298,6 +396,7 @@ func TestVirtualTerminal_ClearScreen(t *testing.T) {
 // planes one publish produces one frame per audience, and these tests assert
 // on the cells document the way every pre-blocks client saw it.
 type recordSink struct {
+	mu     sync.Mutex
 	frames []*Frame
 	titles []string
 }
@@ -306,6 +405,8 @@ func (r *recordSink) Publish(p Plane, f *Frame) {
 	if p != PlaneCells {
 		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.frames = append(r.frames, f)
 	if f.Title != "" {
 		r.titles = append(r.titles, f.Title)
@@ -316,7 +417,15 @@ func (r *recordSink) Publish(p Plane, f *Frame) {
 // and a test that installs one wants every frame built.
 func (r *recordSink) HasClientsFor(p Plane) bool { return p == PlaneCells }
 
+func (r *recordSink) snapshot() ([]*Frame, []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]*Frame(nil), r.frames...), append([]string(nil), r.titles...)
+}
+
 func (r *recordSink) lastTitle() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if len(r.titles) == 0 {
 		return ""
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/pijalu/goa/tui"
 )
@@ -57,6 +58,13 @@ type VirtualTerminal struct {
 	// client's snapshot cannot slip between a publish's grid diff and its
 	// fan-out.
 	publishMu sync.Mutex
+	// resizePending marks that grid.Resize ran and owes clients ONE
+	// authoritative full publish at the new geometry (after layout, never a
+	// throwaway pre-layout snapshot). resizeTimer is the coalesced fallback
+	// that publishes it only if neither a synchronous callback nor the
+	// engine's render loop already did. Guarded by publishMu.
+	resizePending bool
+	resizeTimer   *time.Timer
 
 	mu       sync.RWMutex
 	onInput  func(string)
@@ -287,6 +295,13 @@ func (v *VirtualTerminal) Stop() {
 	v.pendingInput.Reset()
 	v.mu.Unlock()
 	v.SetSink(nil)
+	v.publishMu.Lock()
+	if v.resizeTimer != nil {
+		v.resizeTimer.Stop()
+		v.resizeTimer = nil
+	}
+	v.resizePending = false
+	v.publishMu.Unlock()
 }
 
 // Write feeds compositor output into the grid and publishes a frame when the
@@ -306,9 +321,12 @@ func (v *VirtualTerminal) WriteString(s string) {
 	}
 	v.publishMu.Lock()
 	defer v.publishMu.Unlock()
-	if !v.grid.Process(s) {
+	if !v.grid.Process(s) && !v.resizePending {
 		return
 	}
+	// publishLocked upgrades to a full frame and consumes resizePending, so
+	// the engine's first post-layout render publishes the ONE authoritative
+	// resize frame instead of an incremental diff against a blank baseline.
 	v.publishLocked(false)
 }
 
@@ -359,24 +377,65 @@ func (v *VirtualTerminal) SetTitle(title string) {
 	v.publishLocked(false)
 }
 
+// resizePublishDelay is the fallback wait before publishing a pending
+// resize snapshot when no render has done so. It sits past one engine frame
+// interval (33ms) so the engine's post-layout render normally ships the one
+// authoritative frame first, while a resize without an engine render still
+// reaches attached clients promptly.
+const resizePublishDelay = 50 * time.Millisecond
+
 // Resize changes the virtual screen geometry and fires the engine's resize
 // callback — the same signal SIGWINCH delivers for a real terminal, so the
 // engine's geometry-reset full-repaint path is reused unchanged.
+//
+// The pre-layout full publish is deliberately gone: layout is applied on the
+// engine's next render (cb only marks renderDirty on TUI), so publishing here
+// before layout sent clients a throwaway snapshot immediately superseded by a
+// second one. Instead resizePending marks that ONE full frame at the new
+// geometry is owed: a synchronous cb render publishes it inside WriteString,
+// the engine's async render publishes it on its next frame, and a coalesced
+// fallback timer covers callbacks/render loops that publish nothing at all.
+// Unchanged geometry is a strict no-op (no replacePending, no callback, no
+// frame).
 func (v *VirtualTerminal) Resize(cols, rows int) {
+	cols, rows = clampSize(cols, rows)
 	v.publishMu.Lock()
 	if !v.resizeChanged(cols, rows) {
 		v.publishMu.Unlock()
 		return
 	}
 	v.grid.Resize(cols, rows)
-	v.publishLocked(true)
+	v.resizePending = true
 	v.publishMu.Unlock()
+
 	v.mu.RLock()
 	cb := v.onResize
 	v.mu.RUnlock()
 	if cb != nil {
 		cb()
 	}
+
+	v.publishMu.Lock()
+	if v.resizePending {
+		if v.resizeTimer != nil {
+			v.resizeTimer.Stop()
+		}
+		v.resizeTimer = time.AfterFunc(resizePublishDelay, v.publishPendingResize)
+	}
+	v.publishMu.Unlock()
+}
+
+// publishPendingResize runs on the coalesced fallback timer and ships the
+// owed resize frame only when nothing has shipped it yet.
+func (v *VirtualTerminal) publishPendingResize() {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
+	if !v.resizePending {
+		return
+	}
+	// resizePending still upgrades the cells frame to a full snapshot inside
+	// publishLocked; blocks follows its normal band/ops delta rules.
+	v.publishLocked(false)
 }
 
 // resizeChanged reports whether the requested geometry differs from the
@@ -459,6 +518,7 @@ func (v *VirtualTerminal) publishLocked(full bool) {
 	sink := v.sink
 	v.mu.RUnlock()
 	if sink == nil {
+		v.resizePending = false
 		return
 	}
 	cells := sink.HasClientsFor(PlaneCells)
@@ -470,8 +530,16 @@ func (v *VirtualTerminal) publishLocked(full bool) {
 	v.grid.SetScrollbackStorage(v.plane == PlaneCells || cells)
 	if !cells && !blocks {
 		v.grid.DiscardChanges()
+		v.resizePending = false
 		return
 	}
+	// A pending geometry resize owes CELLS clients one full-grid frame at the
+	// new size (blank rows omitted by a blank-baseline diff would leave stale
+	// cells on screen). Blocks clients follow their own band/ops diff and
+	// bandMoved checks — forcing Full on a band frame would reset cells a
+	// blocks band frame never repaints.
+	cellsFull := full || v.resizePending
+	v.resizePending = false
 	seq := v.frameNo.Add(1)
 	var patches []RowPatch
 	// taken records that the grid's dirty marks have been drained by a plane
@@ -482,13 +550,13 @@ func (v *VirtualTerminal) publishLocked(full bool) {
 	// comparing the whole screen (bugs.md B20).
 	taken := false
 	if cells {
-		if full {
+		if cellsFull {
 			patches = v.grid.FullPatches()
 		} else {
 			patches = v.grid.Patches()
 		}
 		taken = true
-		frame := NewFrame(seq, v.grid, patches, v.grid.Title(), full)
+		frame := NewFrame(seq, v.grid, patches, v.grid.Title(), cellsFull)
 		// Rows that scrolled off since the last publish ride this frame: the
 		// transport emits them as a separate "scrollback" message so the client
 		// can keep a transcript without disturbing the live grid. A batch that
@@ -698,6 +766,11 @@ func (v *VirtualTerminal) prepareCellsSnapshotLocked() {
 	// against exactly what this snapshot carries.
 	v.grid.FullPatches()
 	v.grid.TakeScrollback()
+	if v.sink == nil || !v.sink.HasClientsFor(PlaneBlocks) {
+		// No attached client needs a resize fan-out at all: the joining client
+		// receives its authoritative FullFrame snapshot right after this.
+		v.resizePending = false
+	}
 }
 
 // sendResyncTo answers a hello under the publish lock so a resync frame cannot

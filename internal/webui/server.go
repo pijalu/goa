@@ -698,20 +698,22 @@ func (s *Server) resyncer(client Client, plane Plane, attachSeq uint64) func(uin
 	throttle := helloThrottle{attachAt: time.Now(), attachSeq: attachSeq}
 	return func(since uint64) {
 		now := time.Now()
-		if plane == PlaneBlocks && !throttle.allow(since, now) {
+		if !throttle.allow(since, now) {
 			return
 		}
 		f, due := s.term.sendResyncTo(client, plane, since)
 		if !due {
 			return
 		}
-		if plane == PlaneBlocks {
-			throttle.record(rebuildsAllBlocks(f), f.Seq, now)
-		}
+		// Cells replies are screen snapshots, not multi-megabyte block
+		// journals: helloAttachGrace and helloReplyInterval bound them, and a
+		// genuine gap (since != attachSeq, after grace/reply interval) is
+		// answered with a full snapshot so the client heals immediately.
+		throttle.record(plane == PlaneBlocks && rebuildsAllBlocks(f), f.Seq, now)
 	}
 }
 
-// helloThrottle coalesces redundant resync requests from one PlaneBlocks client.
+// helloThrottle coalesces redundant resync requests from one client.
 // It is driven by the connection's read goroutine and tests pass explicit times.
 type helloThrottle struct {
 	attachAt       time.Time

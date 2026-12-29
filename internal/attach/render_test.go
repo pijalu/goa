@@ -18,6 +18,27 @@ type bufWriter struct{ b strings.Builder }
 
 func (w *bufWriter) WriteString(s string) { w.b.WriteString(s) }
 
+// countingWriter records WriteString call count, raw bytes, and optionally
+// decodes every write into a TermEmulator as a real terminal would.
+type countingWriter struct {
+	writes int
+	b      strings.Builder
+	emu    *tui.TermEmulator
+}
+
+func (w *countingWriter) WriteString(s string) {
+	w.writes++
+	w.b.WriteString(s)
+	if w.emu != nil {
+		w.emu.Process(s)
+	}
+}
+
+func (w *countingWriter) reset() {
+	w.writes = 0
+	w.b.Reset()
+}
+
 // The pen's SGR encoder: attributes in the classic order, colours as
 // truecolor parameters, defaults emitted as 39/49 — and no sequence at all
 // for the default pen.
@@ -99,8 +120,9 @@ func TestScreenWriteTranscript(t *testing.T) {
 		{Row: 0, Runs: []webui.Run{{Text: "one"}}},
 		{Row: 1, Runs: []webui.Run{{Text: "two"}}},
 	}}
-	s.writeTranscript(batch)
-	out := w.b.String()
+	var b strings.Builder
+	s.writeTranscript(&b, batch)
+	out := b.String()
 	// Two stamps: CUP(1,1) … CUP(4,1) + LF each; no 3J (not a replacement).
 	if got := strings.Count(out, "\x1b[1;1H"); got != 2 {
 		t.Errorf("stamps at top = %d, want 2", got)
@@ -112,10 +134,10 @@ func TestScreenWriteTranscript(t *testing.T) {
 		t.Errorf("append batch wiped scrollback: %q", out)
 	}
 
-	w.b.Reset()
-	s.writeTranscript(webui.TranscriptBatch{Replace: true, Rows: batch.Rows})
-	if !strings.Contains(w.b.String(), eraseScrol) {
-		t.Errorf("replacement batch must erase native scrollback: %q", w.b.String())
+	b.Reset()
+	s.writeTranscript(&b, webui.TranscriptBatch{Replace: true, Rows: batch.Rows})
+	if !strings.Contains(b.String(), eraseScrol) {
+		t.Errorf("replacement batch must erase native scrollback: %q", b.String())
 	}
 }
 
@@ -126,12 +148,13 @@ func TestScreenScrollUp(t *testing.T) {
 	s := NewScreen(&w, 10, 4)
 	s.Start()
 	w.b.Reset()
-	s.scrollUp(3)
-	if got := strings.Count(w.b.String(), "\n"); got != 3 {
+	var b strings.Builder
+	s.scrollUp(&b, 3)
+	if got := strings.Count(b.String(), "\n"); got != 3 {
 		t.Errorf("line feeds = %d, want 3", got)
 	}
-	if !strings.Contains(w.b.String(), "\x1b[4;1H") {
-		t.Errorf("scroll must feed from the bottom row: %q", w.b.String())
+	if !strings.Contains(b.String(), "\x1b[4;1H") {
+		t.Errorf("scroll must feed from the bottom row: %q", b.String())
 	}
 }
 
@@ -231,17 +254,19 @@ func normalizeCellsForTest(cells []tui.CellAttrs) []tui.CellAttrs {
 	return out
 }
 
-// A geometry change repaints the whole screen in the new size.
+// A geometry change overwrites every model row in the new size WITHOUT a
+// screen clear and performs a single WriteString.
 func TestScreenGeometryChangeRepaints(t *testing.T) {
-	var w bufWriter
-	s := NewScreen(&w, 20, 4)
+	w := &countingWriter{emu: tui.NewTermEmulator(4, 20)}
+	s := NewScreen(w, 20, 4)
 	s.Start()
 	s.Frame(&webui.Frame{
 		Seq: 1, Cols: 20, Rows: 4,
 		Cursor:  webui.Cursor{Row: 0, Col: 0, Visible: true},
 		Patches: []webui.RowPatch{{Row: 0, Runs: []webui.Run{{Text: "hello"}}}},
 	}, nil)
-	w.b.Reset()
+	w.reset()
+	w.emu.Resize(30, 6)
 	s.Frame(&webui.Frame{
 		Seq: 2, Cols: 30, Rows: 6, Full: true,
 		Cursor: webui.Cursor{Row: 0, Col: 5, Visible: true},
@@ -251,11 +276,25 @@ func TestScreenGeometryChangeRepaints(t *testing.T) {
 		},
 	}, nil)
 	out := w.b.String()
-	if !strings.Contains(out, clearScreen) {
-		t.Errorf("geometry change must clear before repainting: %q", out)
+	if strings.Contains(out, "\x1b[2J") {
+		t.Errorf("geometry change must overwrite rows without \x1b[2J: %q", out)
 	}
-	if !strings.Contains(out, "\x1b[6;1H") || !strings.Contains(out, "new bottom") {
-		t.Errorf("geometry change must paint rows of the new size: %q", out)
+	if w.writes != 1 {
+		t.Errorf("geometry change WriteString calls = %d, want 1", w.writes)
+	}
+	for r := 1; r <= 6; r++ {
+		if !strings.Contains(out, cup(r, 1)) {
+			t.Errorf("geometry change must overwrite row %d without clearing: %q", r, out)
+		}
+	}
+	if !strings.Contains(out, "new bottom") {
+		t.Errorf("geometry change lost bottom row content: %q", out)
+	}
+	if got := emuCellText(w.emu.Cells(0)); got != "hello resize" {
+		t.Errorf("emulator row 0 = %q, want %q", got, "hello resize")
+	}
+	if got := emuCellText(w.emu.Cells(5)); got != "new bottom" {
+		t.Errorf("emulator row 5 = %q, want %q", got, "new bottom")
 	}
 }
 

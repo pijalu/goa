@@ -99,9 +99,20 @@ type Client struct {
 	wmu  sync.Mutex
 	conn atomic.Pointer[websocket.Conn]
 
-	// sends carries non-input outbound documents (resize, hello) to the writer
+	// sends carries non-input outbound documents (hello) to the writer
 	// goroutine; bounded like every other queue on this path.
 	sends chan []byte
+	// Resize coalescing: SIGWINCH bursts overwrite the pending size slot and
+	// wake the writer once per burst; lastCols/lastRows tracks what was last
+	// announced to the server (initialized from URL handshake geometry) so
+	// unchanged sizes never send a redundant resize round trip. Guarded by rmu.
+	rmu           sync.Mutex
+	lastCols      int
+	lastRows      int
+	pendCols      int
+	pendRows      int
+	resizePending bool
+	resizeWake    chan struct{}
 	// inputWake signals writeLoop that pendingInput has queued input (or that
 	// a fresh socket arrived). Capacity 1: tokens are hints only; pendingInput
 	// under pmu is the source of truth.
@@ -181,6 +192,7 @@ func Run(ctx context.Context, opts Options, term Terminal) error {
 		pt.SetPasteHandler(c.handleLocalPaste)
 	}
 	term.Start(c.handleLocalInput, func() {
+		c.screen.InvalidatePhysical()
 		c.sendResize()
 	})
 
@@ -191,12 +203,13 @@ func Run(ctx context.Context, opts Options, term Terminal) error {
 // geometry and starts the writer goroutine.
 func newClient(opts Options, term Terminal) (*Client, error) {
 	c := &Client{
-		opts:      opts,
-		term:      term,
-		sends:     make(chan []byte, 64),
-		inputWake: make(chan struct{}, 1),
-		done:      make(chan struct{}),
-		session:   opts.Session,
+		opts:       opts,
+		term:       term,
+		sends:      make(chan []byte, 64),
+		inputWake:  make(chan struct{}, 1),
+		resizeWake: make(chan struct{}, 1),
+		done:       make(chan struct{}),
+		session:    opts.Session,
 	}
 	base, err := baseURL(opts.Server)
 	if err != nil {
@@ -341,6 +354,8 @@ func (c *Client) writeLoop() {
 		case data := <-c.sends:
 			c.writeOutbound(data)
 		case <-c.inputWake:
+		case <-c.resizeWake:
+			c.flushResize()
 		}
 	}
 }
@@ -377,11 +392,11 @@ func (c *Client) attachAndServe(ctx context.Context, base string) (err error) {
 	// The server sends its authoritative AttachFrame right after the upgrade
 	// (after applying our URL geometry). Rely on that snapshot as the base of
 	// this connection: reset per-socket seq/scrollback state and do NOT send a
-	// redundant connect-time hello — hello is sent only on a detected seq gap.
+	// redundant connect-time hello or duplicate sendResize — URL carried the
+	// geometry and hello is sent only on a detected seq gap.
 	c.resetStreamState()
 	c.screen.Start()
 	c.screenStarted.Store(true)
-	c.sendResize()
 	c.replayPending()
 
 	return c.readLoop(conn)
@@ -589,7 +604,7 @@ func (c *Client) onControl(codec *webui.FrameCodec, data []byte) error {
 // window title instead.
 func (c *Client) render(f *webui.Frame, batch *webui.TranscriptBatch) {
 	if c.readOnly {
-		c.screen.setTitle("goa attach [read-only] — " + f.Title)
+		c.screen.SetTitle("goa attach [read-only] — " + f.Title)
 		return
 	}
 	c.screen.Frame(f, batch)
@@ -605,7 +620,7 @@ func (c *Client) control(ctrl webui.Control) error {
 		return &SessionEnded{Reason: ctrl.Text}
 	case webui.CtrlReadOnly:
 		c.readOnly = true
-		c.screen.setTitle("goa attach [read-only]")
+		c.screen.SetTitle("goa attach [read-only]")
 	case webui.CtrlSessionRotated:
 		if ctrl.Session != "" {
 			c.session = ctrl.Session
@@ -752,10 +767,78 @@ func (c *Client) requeueInputFront(rem []string) {
 	c.pendingBytes += extra
 }
 
-// sendResize reports the local geometry to the server.
+// sendResize reports the local geometry to the server, coalescing SIGWINCH
+// bursts into the latest size and skipping geometry unchanged from the last
+// size announced to the server. Safe from the terminal's SIGWINCH goroutine:
+// it only updates the pending slot under rmu and signals writeLoop.
 func (c *Client) sendResize() {
 	cols, rows := c.term.Size()
-	_ = c.queue(map[string]any{"t": webui.MsgResize, "cols": cols, "rows": rows})
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	c.rmu.Lock()
+	if c.samePendingSize(cols, rows) || (!c.resizePending && cols == c.lastCols && rows == c.lastRows) {
+		c.rmu.Unlock()
+		return
+	}
+	c.pendCols, c.pendRows, c.resizePending = cols, rows, true
+	c.rmu.Unlock()
+
+	if c.resizeWake == nil {
+		c.flushResize()
+		return
+	}
+	select {
+	case c.resizeWake <- struct{}{}:
+	default:
+	}
+}
+
+// samePendingSize reports whether a resize for (cols, rows) is already queued.
+// Callers hold rmu.
+func (c *Client) samePendingSize(cols, rows int) bool {
+	return c.resizePending && c.pendCols == cols && c.pendRows == rows
+}
+
+// noteDialGeometry records the geometry carried by the handshake URL as the
+// last announced size (the server applies URL geometry before AttachFrame).
+// A pending resize already matching that size is satisfied by the handshake.
+func (c *Client) noteDialGeometry(cols, rows int) {
+	c.rmu.Lock()
+	c.lastCols, c.lastRows = cols, rows
+	if c.resizePending && c.pendCols == cols && c.pendRows == rows {
+		c.resizePending = false
+	}
+	c.rmu.Unlock()
+}
+
+// flushResize writes one coalesced resize message for the latest pending size
+// (if it differs from last announced geometry). Runs on writeLoop in
+// production, or synchronously from sendResize in writer-less unit tests.
+func (c *Client) flushResize() {
+	c.rmu.Lock()
+	if !c.resizePending {
+		c.rmu.Unlock()
+		return
+	}
+	cols, rows := c.pendCols, c.pendRows
+	c.resizePending = false
+	unchanged := cols == c.lastCols && rows == c.lastRows
+	if !unchanged {
+		c.lastCols, c.lastRows = cols, rows
+	}
+	c.rmu.Unlock()
+	if unchanged {
+		return
+	}
+	if c.resizeWake == nil {
+		_ = c.queue(map[string]any{"t": webui.MsgResize, "cols": cols, "rows": rows})
+		return
+	}
+	data, err := json.Marshal(map[string]any{"t": webui.MsgResize, "cols": cols, "rows": rows})
+	if err == nil {
+		c.writeOutbound(data)
+	}
 }
 
 // HandshakeError reports that the server refused the upgrade itself — bad
@@ -787,6 +870,7 @@ func (c *Client) dial(ctx context.Context, base string) (*websocket.Conn, error)
 	wsURL := wsScheme(base) + "/ws?s=" + url.QueryEscape(c.session) + "&plane=" + url.QueryEscape(c.opts.Plane)
 	if cols, rows := c.term.Size(); cols > 0 && rows > 0 {
 		wsURL += "&cols=" + strconv.Itoa(cols) + "&rows=" + strconv.Itoa(rows)
+		c.noteDialGeometry(cols, rows)
 	}
 	hdr := http.Header{}
 	c.opts.addAuth(hdr)

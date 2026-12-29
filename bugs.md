@@ -57,85 +57,6 @@ Shared invariants for all WebUI items below:
 
 ---
 
-## `goa attach` redraws too much (full-screen clears and stamp storms)
-
-### Observed behavior
-`goa attach` visibly repaints/redraws far too often: flickering screen clears,
-repeated whole-screen repaints on attach and while output streams, and long
-freezes/redraw storms when the transcript scrolls or history is re-emitted.
-
-### Expected behavior
-`goa attach` paints minimally and coalesces output like a well-behaved terminal
-client: steady-state updates repaint only changed rows (usually 1-2 rows),
-initial attach paints once from the authoritative snapshot, and each logical
-frame reaches the terminal in one contiguous write instead of a storm of small
-writes.
-
-### Root cause / code explanation
-1. Double full snapshot on every connect (`server.go` `handleWS` + `client.go`):
-   - `handleWS` (~line 641) always sends `AttachFrame` (`Full: true`) before
-     `ReadLoop`.
-   - Client `attachAndServe` (`internal/attach/client.go` ~lines 312-315) calls
-     `c.screen.Start()` and `sendResize()` and immediately queues
-     `hello{since: c.lastSeq}` (`since: 0` on first attach).
-   - `Server.resyncer` (`server.go` ~line 704) applies `helloThrottle` only when
-     `plane == PlaneBlocks`, so cells `hello{since: 0}` reaches
-     `VirtualTerminal.Resync` (~line 698) where `since != 0` guard fails for `0`
-     and returns `AttachFrame(plane)` again. Result: two full snapshots on every
-     fresh attach and every reconnect, plus a redundant resize round trip.
-2. `Screen.repaintAll` (`internal/attach/render.go` ~line 369) emits
-   `clearScreen` (`\x1b[2J\x1b[H`) and repaints all rows on every `f.Full`,
-   geometry change, or `batch.Replace` / `len(batch.Rows) > s.rows` event. The
-   TUI compositor's resize/replay path emits `CSI 3J` wipe + transcript batches
-   frequently (`replacePending`), and each one triggers `clearScreen` + full
-   repaint even when painting every row would overwrite every cell anyway.
-3. `writeTranscript` (~lines 339-351) stamps each transcript row individually
-   with `cup(1,1)` + runs + `cup(s.rows,1)` + `"\n"` — thousands of tiny
-   `WriteString` calls and thousands of physical screen scrolls when a large
-   `Replace` batch (or a snapshot batch split into separate scrollback
-   messages) arrives. `Scrollback` then also repaints `lastPatches` again.
-4. `Screen.paintRow` writes every row in `f.Patches` without checking whether
-   the row's runs actually changed from what is already on screen, and writes
-   each row/patch as separate small `WriteString` syscalls to the pty, so the
-   terminal renders partial/torn intermediate states.
-5. `VirtualTerminal.Resize` (`internal/webui/terminal.go` ~line 347) calls
-   `v.grid.Resize` + `v.publish(true)` (publishing a full snapshot immediately)
-   before invoking `onResize` (`engine.RequestRender`), which then renders the
-   engine layout at the new width and publishes a second full frame.
-
-### Fix plan
-- Server (`internal/webui`):
-  - Apply `helloThrottle` (at least `helloAttachGrace` and `helloReplyInterval`)
-    to `PlaneCells` in `resyncer` too so an `AttachFrame` already in flight is
-    not duplicated by a connect-time `hello`.
-  - In `VirtualTerminal.Resize`, avoid publishing a throwaway pre-layout full
-    frame before `cb()` — fire engine resize callback and let the engine's
-    render publish once (or coalesce the synchronous pre-publish so only one
-    authoritative post-resize frame is sent). Cover existing resize tests.
-- Client `Screen` (`internal/attach/render.go`):
-  - Buffer all escape sequences and row bytes for one logical update into a
-    single `strings.Builder` and flush with one `s.out.WriteString(buf.String())`
-    per `Frame`/`Attach`/`Stop` call.
-  - Remove `clearScreen` from `repaintAll`: painting every model row at
-    `cup(r+1,1)` with runs + SGR reset + `eraseBelow` (`EL`) already overwrites
-    every row on screen; `Start()` does the initial clear once only.
-  - Skip painting rows whose rendered runs equal what is already physically on
-    that terminal row (`runsEqual` comparison on normalized runs).
-
-### Test approach and validation steps
-- Add `TestAttachConnectSendsSingleFullSnapshot` (webui): dial WS with
-  `plane=cells`, send `hello{since:0}` immediately, assert only one initial full
-  frame is delivered in the attach grace window.
-- Add `TestAttachScreenFullRepaintDoesNotClearScreenOrDuplicateUnchangedRows`:
-  feed two identical `Full` frames and partial delta frames to `Screen` backed
-  by a `tui.TermEmulator` + write counter; assert zero `\x1b[2J` after `Start()`,
-  unchanged rows emit zero paint bytes, and each `Frame` performs one
-  `WriteString` call.
-- Run `go test -count=1 -timeout 180s ./internal/webui` and
-  `go test -count=1 -timeout 300s ./internal/attach`.
-
----
-
 ## Pre-existing cyclomatic complexity above 12 budget in seven functions
 
 ### Observed behavior
@@ -200,8 +121,7 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-2. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+1. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)

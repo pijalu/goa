@@ -6,6 +6,7 @@ package webui
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -387,7 +388,7 @@ func TestServerResyncerBlocksCoalescesHelloBursts(t *testing.T) {
 	}
 }
 
-func TestServerResyncerCellsUnthrottled(t *testing.T) {
+func TestServerResyncerCellsCoalescesBurstsAndHealsGaps(t *testing.T) {
 	srv, vt, _ := newEngineServer(t, 40, 10)
 	hubClient := &fakeClient{}
 	detach, _ := srv.hub.Attach(hubClient, PlaneCells)
@@ -396,12 +397,35 @@ func TestServerResyncerCellsUnthrottled(t *testing.T) {
 	joined := vt.AttachFrame(PlaneCells)
 	c := &fakeClient{}
 	hello := srv.resyncer(c, PlaneCells, joined.Seq)
+
+	// Connect-time hello with pre-attach since=0 inside grace: attach snapshot
+	// already covers it, so no duplicate full frame is sent.
+	hello(0)
+	if len(c.frames) != 0 {
+		t.Fatalf("connect grace hello{since:0} produced %d extra frames, want 0", len(c.frames))
+	}
+
+	// First genuine request for a newer revision is answered once; a burst
+	// repeating it inside helloReplyInterval is coalesced to that single reply.
 	vt.WriteString("\x1b[1;1Hfirst")
 	hello(joined.Seq)
 	vt.WriteString("\x1b[1;1Hsecond")
 	hello(joined.Seq)
+	if len(c.frames) != 1 {
+		t.Fatalf("burst of cells hellos inside reply interval produced %d replies, want 1", len(c.frames))
+	}
+
+	// After helloReplyInterval a genuine gap since an older seq IS answered
+	// with an authoritative full snapshot that carries the missed content.
+	time.Sleep(helloReplyInterval + 20*time.Millisecond)
+	vt.WriteString("\x1b[1;1Hthird")
+	hello(joined.Seq)
 	if len(c.frames) != 2 {
-		t.Errorf("cells resync hellos produced %d replies, want 2 (cells path unchanged)", len(c.frames))
+		t.Fatalf("post-throttle cells gap hello produced %d total replies, want 2", len(c.frames))
+	}
+	last := c.lastFrame()
+	if last == nil || !last.Full || !strings.Contains(patchText(last), "third") {
+		t.Errorf("gap-heal resync frame not an authoritative full snapshot: %+v", last)
 	}
 }
 
