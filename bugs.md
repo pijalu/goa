@@ -442,59 +442,6 @@ inside the session).
 
 ---
 
-## E2E steering/follow-up queue test references removed `#gchat-busy-mode` select
-
-### Observed behavior
-`TestSteeringFollowupQueueAfterTurnAndCancel` in `e2e/chatplane/session_test.go`
-fails in 0.13s with `TypeError: Cannot set properties of null (setting 'value')`
-in `setBusyMode` (`session_test.go:227`) because
-`document.getElementById('gchat-busy-mode')` is `null`.
-
-### Expected behavior
-The e2e steering/follow-up test drives the current composer/queue controls
-without referencing removed DOM elements, and verifies steering strip
-remove/send-now, follow-up queue-after-turn, drain completion, and cancel flows
-in real headless Chromium. `#gchat-busy-mode` remains absent (intentionally
-removed by commit `f7f8b44d` and pinned by `TestComposerOmitsObsoleteCommandButton`).
-
-### Root cause / code explanation
-- Commit `f7f8b44d` (`fix(webui): remove steering when-busy dropdown, label
-  persona control`) removed `#gchat-busy-mode` from `chat-ui.js` and made
-  `currentModeOrAuto()` return `"auto"` (submitting while busy steers by default).
-- `e2e/chatplane/session_test.go` still calls `setBusyMode(t, p, "steer")` and
-  `setBusyMode(t, p, "queue")` which set `.value` and dispatch `change` on
-  `#gchat-busy-mode`. `f7f8b44d` did not update `e2e/`.
-- Follow-up queueing is still supported on the server for `prompt.submit` with
-  `mode: "queue"` (`queueFollowupOnLoop` -> `delivered_as: "followup_queued"`),
-  and in the current UI via the `"Queue after turn"` retry button rendered on
-  `turn_busy` failed optimistic prompts (e.g. image prompts that cannot steer
-  into a busy turn, `steerBusyPromptOnLoop` returning `turn_busy`).
-
-### Fix plan
-- Delete `setBusyMode` and its calls in `e2e/chatplane/session_test.go`; steer
-  via the default busy composer submit (`mode: "auto"`) and assert
-  `!document.getElementById('gchat-busy-mode')`.
-- For follow-up queue-after-turn, attach a real PNG chip (existing
-  `writeTestPNG` + `#gchat-file-input` upload path, factored without its
-  `IMG-REPLY-OK` submit) and submit `"FOLLOWUP-MARK queued after turn"` via real
-  `#gchat-send` while the slow turn is busy so the image steer returns
-  `turn_busy`; then click the `"Queue after turn"` button on
-  `li.gchat-opt-failed` with real mouse to enqueue `mode: "queue"` and verify
-  the follow-up strip shows the item, the failed optimistic bubble is pruned,
-  and `FOLLOWUP-REPLY-OK` has not run yet while busy.
-- Keep strip Remove, `Send steering now`, drain completion (`STEER-REPLY-OK`
-  and `FOLLOWUP-REPLY-OK` both present, queues empty, idle) and Escape / Stop
-  cancel assertions unchanged.
-
-### Test approach and validation steps
-- Run in real headless Chromium (`-tags e2e`, mock LLM + `agent-browser`):
-  `go test -tags e2e -count=1 -timeout 280s ./e2e/chatplane -run 'TestSteeringFollowupQueueAfterTurnAndCancel'`
-  -> passes with `final_ps_leaked_processes=0`.
-- `go vet -tags e2e ./e2e/chatplane` -> exit 0; gocyclo/gocognit on touched Go
-  test functions within budget.
-
----
-
 ## Pre-existing cyclomatic complexity above 12 budget in seven functions
 
 ### Observed behavior
@@ -559,12 +506,11 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "E2E steering/follow-up queue test references removed `#gchat-busy-mode` select" (discovered during current micro-goal Chromium validation — own separate commit fixing `e2e/chatplane/session_test.go` helper).
-2. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
-3. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
-4. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-5. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-6. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+1. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
+2. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
+3. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+4. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+5. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)

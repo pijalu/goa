@@ -55,10 +55,17 @@ func startSlowTurn(t *testing.T, p *page) {
 	}
 }
 
+func assertObsoleteBusyModeSelectAbsent(t *testing.T, p *page) {
+	t.Helper()
+	if p.evalBool(`!!document.getElementById('gchat-busy-mode')`) {
+		t.Fatal("obsolete #gchat-busy-mode select must stay removed from composer")
+	}
+}
+
 func queueSteeringItemAndRemove(t *testing.T, p *page) {
 	t.Helper()
-	// Steer item then Remove it via steering strip button.
-	setBusyMode(t, p, "steer")
+	// Submitting while busy steers by default (mode auto); then Remove via strip button.
+	assertObsoleteBusyModeSelectAbsent(t, p)
 	p.typeInto("#gchat-input", "STEER-DROP-ME temporary")
 	p.click("#gchat-send")
 	if err := p.waitFor("steering strip shows item", 8*time.Second,
@@ -77,15 +84,38 @@ func queueSteeringItemAndRemove(t *testing.T, p *page) {
 	}
 }
 
+func queueAfterTurnButtonExpr() string {
+	return `(function(){
+  var bs = document.querySelectorAll('li.gchat-opt-failed .gchat-opt-actions button');
+  for (var i = 0; i < bs.length; i++) {
+    if ((bs[i].textContent || '').trim() === 'Queue after turn') return bs[i];
+  }
+  return null;
+})()`
+}
+
 func assertFollowupQueuedWhileBusy(t *testing.T, p *page) {
 	t.Helper()
-	// Queue a follow-up while busy (mode=queue) — must NOT run yet.
-	setBusyMode(t, p, "queue")
-	p.typeInto("#gchat-input", "FOLLOWUP-MARK queued after turn")
+	// Queue-after-turn path on a real turn_busy failure: an image prompt cannot
+	// steer into a running turn, so it fails with turn_busy and renders the
+	// "Queue after turn" action, which submits mode=queue.
+	pngPath, _ := writeTestPNG(t, t.TempDir())
+	stageReadyImageChip(t, p, pngPath)
+	if err := p.typeInto("#gchat-input", "FOLLOWUP-MARK queued after turn"); err != nil {
+		t.Fatal(err)
+	}
 	p.click("#gchat-send")
-	if err := p.waitFor("followup strip shows queued item", 8*time.Second,
-		`GoaChat.getState().followups.length === 1 && !document.getElementById('gchat-followups-strip').hidden`); err != nil {
-		t.Fatalf("followup queue strip missing item: %v", err)
+	if err := p.waitFor("turn_busy prompt renders Queue after turn action", 8*time.Second,
+		`!!`+queueAfterTurnButtonExpr()); err != nil {
+		t.Fatalf("Queue after turn retry action missing after turn_busy: %v\n%s", err, p.diag())
+	}
+	btnExpr := `(function(){ var b = ` + queueAfterTurnButtonExpr() + `; if (b && b.scrollIntoView) b.scrollIntoView({ block: 'center' }); return b; })()`
+	if err := clickExpr(p, btnExpr); err != nil {
+		t.Fatalf("click Queue after turn: %v", err)
+	}
+	if err := p.waitFor("followup strip shows queued item and optimistic pruned", 8*time.Second,
+		`GoaChat.getState().followups.length === 1 && !document.getElementById('gchat-followups-strip').hidden && GoaChat.getState().optimisticItems.length === 0 && document.querySelectorAll('li.gchat-opt').length === 0`); err != nil {
+		t.Fatalf("followup queue strip missing item or optimistic not pruned: %v\n%s", err, p.diag())
 	}
 	// Followup must not have produced its reply yet while original turn still streams.
 	time.Sleep(300 * time.Millisecond)
@@ -96,8 +126,7 @@ func assertFollowupQueuedWhileBusy(t *testing.T, p *page) {
 
 func sendPendingSteeringNow(t *testing.T, p *page) {
 	t.Helper()
-	// Add steering item and Send now -> delivers steering into live run.
-	setBusyMode(t, p, "steer")
+	// Add steering item via busy composer and Send now -> delivers steering into live run.
 	p.typeInto("#gchat-input", "STEER-MARK steer the live run")
 	p.click("#gchat-send")
 	if err := p.waitFor("second steering item queued", 8*time.Second,
@@ -128,6 +157,21 @@ func waitSteeringAndFollowupComplete(t *testing.T, p *page) {
 	if err := p.waitFor("steering + follow-up-after-turn completion", 40*time.Second, bothDone); err != nil {
 		detail := p.evalStringOrEmpty(`JSON.stringify((function(){var s=GoaChat.getState();return {busy:s.status.busy,steer:s.steering,follow:s.followups,stopHidden:document.getElementById('gchat-stop').hidden,lastSeq:s.lastSeq};})())`)
 		t.Fatalf("steering/followup flow did not converge: %v\nstate=%s\n%s", err, detail, p.diag())
+	}
+	// Convergence: no stuck optimistic bubbles and each queued/drained prompt rendered once.
+	if !p.evalBool(`GoaChat.getState().optimisticItems.length === 0 && document.querySelectorAll('#gchat-stream li.gchat-opt').length === 0`) {
+		t.Fatalf("leftover optimistic bubbles after steering/follow-up convergence: %s", p.diag())
+	}
+	if !p.evalBool(`(function(){
+  var n = 0;
+  var items = GoaChat.getState().items || [];
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    if (it && it.kind === 'user' && (it.markdown || '').indexOf('FOLLOWUP-MARK queued after turn') !== -1) n++;
+  }
+  return n === 1;
+})()`) {
+		t.Fatalf("follow-up prompt must appear as exactly one canonical user item: %s", p.diag())
 	}
 }
 
@@ -218,19 +262,6 @@ func assertRestoreTokensUnique(t *testing.T, p *page) {
 	// Restore tokens dedup array never contains duplicates.
 	if !p.evalBool(`(function(){ var a = GoaChat.getState().appliedRestoreTokens || []; return new Set(a).size === a.length; })()`) {
 		t.Fatal("appliedRestoreTokens contains duplicate tokens")
-	}
-}
-
-func setBusyMode(t *testing.T, p *page, mode string) {
-	t.Helper()
-	_, err := p.eval(`(function(){
-  var s = document.getElementById('gchat-busy-mode');
-  s.value = ` + jsonString(mode) + `;
-  s.dispatchEvent(new Event('change', { bubbles: true }));
-  return s.value;
-})()`)
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -419,19 +450,24 @@ func TestImageUploadD9OpaqueIDsAndSniffing(t *testing.T) {
 	assertBogusAttachmentIDsRejected(t, srv, p)
 }
 
-func uploadPNGUntilReady(t *testing.T, p *page, pngPath string) string {
+func stageReadyImageChip(t *testing.T, p *page, pngPath string) {
 	t.Helper()
 	if err := p.setFileInput("#gchat-file-input", pngPath); err != nil {
 		t.Fatalf("DOM.setFileInputFiles failed: %v", err)
 	}
 	readyCond := `(function(){
- var pa = GoaChat.getState().pendingAttachments || [];
- for (var i = 0; i < pa.length; i++) if (pa[i] && pa[i].status === 'ready' && pa[i].ref && /^[0-9a-f]{32}$/.test(pa[i].ref.attachment_id || '')) return true;
- return false;
+  var pa = GoaChat.getState().pendingAttachments || [];
+  for (var i = 0; i < pa.length; i++) if (pa[i] && pa[i].status === 'ready' && pa[i].ref && /^[0-9a-f]{32}$/.test(pa[i].ref.attachment_id || '')) return true;
+  return false;
 })()`
 	if err := p.waitFor("image attachment uploaded and chip ready", 20*time.Second, readyCond); err != nil {
 		t.Fatalf("image upload did not reach ready state: %v\n%s", err, p.diag())
 	}
+}
+
+func uploadPNGUntilReady(t *testing.T, p *page, pngPath string) string {
+	t.Helper()
+	stageReadyImageChip(t, p, pngPath)
 	refURL := p.evalStringOrEmpty(`(function(){
  var pa = GoaChat.getState().pendingAttachments || [];
  for (var i=0;i<pa.length;i++) if (pa[i] && pa[i].status === 'ready') return pa[i].ref.url || '';
