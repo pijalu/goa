@@ -321,3 +321,79 @@ Contract:
     server healthy and session alive (does not cancel active turn / quit).
   - Redraw budget: no `\x1b[2J` after `Start()`; steady idle ticks / spinner
     frame change repaint bounded rows (no whole-screen repaint per delta).
+
+## G8 — Top dropdown for tool/thinking collapse state + collapsed previews & streaming ticker
+
+User: "user should have a short cut in the WebUI to: collapse/uncollapse all /
+tool call / thinking block - this can be done via a menu option on top (drop down
+and selected the state of tool/thinking", "collapse should show in the title a
+preview of the content: bash the begining of the call - edit/write: file name /
+change size (if fit) / thinking: begining of the message - during streaming: a
+ticker of the content".
+
+Current state (`chat-ui.js`):
+- `fillToolItemContent` (`~3979`) builds `<details class="gchat-tool">` with
+  `<summary class="gchat-tool-summary">` (name, status pill,
+  `.gchat-tool-summary-text` from `toolCallDetail`). `toolCallDetail` (`~3956`)
+  only handles edit/write `path|file|filename` and search — no bash command,
+  no change size, and summary text renders even when expanded.
+- `renderThinkingRegion` (`~3826`) `<summary class="gchat-thinking-toggle">`
+  has only `Think` / `Think…`, no preview text.
+- `disclosureState` keys are `<itemId>:tool` and `<itemId>:reasoning` /
+  `<itemId>:activity`; `disclosuresExpanded` global default drives `open` in
+  `fillToolItemContent` and `disclosureOpenFor`. Existing `#gchat-disclosure-toggle`
+  button and `setDisclosuresExpanded` must keep working (`chat_client_disclosure_all_test.go`,
+  `chat_client_ghost_icons_test.go`).
+
+Contract:
+- Top-bar menu dropdown (`#gchat-display-menu-btn` button in `#gchat-topbar` with
+  `aria-haspopup`, `aria-expanded`, toggling `#gchat-display-menu` appended
+  OUTSIDE `#gchat-topbar` — note display menu may contain `<select>` elements so
+  must NOT live inside `#gchat-topbar` which forbids `<select>`). Place
+  `#gchat-disclosure-toggle` inside it or keep alongside — it must remain in DOM
+  with its icon and existing aria-label behavior.
+  `#gchat-display-menu` contents:
+  - All cards: Expand all / Collapse all actions (or `select` with
+    expanded/collapsed) wired to `setDisclosuresExpanded`.
+  - Tool calls state select (`#gchat-tool-state-select`, options Expanded/
+    Collapsed) → sets open state of ALL `details.gchat-tool` disclosures and
+    their `disclosureState` entries, updating open `<details>` nodes in place
+    (no full stream rebuild) and tracking per-scope default for future/new
+    items.
+  - Thinking state select (`#gchat-thinking-state-select`, options
+    Expanded/Collapsed) → same for `details.gchat-thinking` (`:reasoning` and
+    `:activity` disclosure keys).
+  - Individual `<details>` toggle keeps `disclosureState` in sync (listen to
+    `toggle` or read `details.open` when syncing scope).
+- Collapsed title preview (`chat-ui.js` + `chat.css`):
+  - Pure CSS hides preview when `details[open]` (`details[open] .gchat-preview
+    { display: none; }`) so expanding never needs re-render.
+  - Tool summary preview element (`.gchat-preview`, inside `<summary>`):
+    - bash / shell / terminal (`name` match or `parsed.command` string):
+      beginning of command (`cleanPlain`, whitespace-collapsed, truncated with
+      `…` to ~72 chars) — extend `toolCallDetail` (or dedicated preview helper)
+      to extract `parsed.command`.
+    - edit / write: file name/path (`parsed.path || parsed.file_path ||
+      parsed.file || parsed.filename`) + change size when available & fits:
+      `+adds/-dels` counted from `tool.diff` (`kind === "add"`/`"del"`), or
+      fallback size from content bytes; label + size separated cleanly.
+    - Other tools: existing `toolCallDetail` / `tool.summary` preview.
+  - Thinking `<summary>` preview span (`.gchat-preview`): beginning of thinking
+    text (`cleanPlain` / whitespace-collapsed first line prefix, ~80 chars).
+  - Streaming ticker: while an item is streaming (`item.streaming === true` or
+    `tool.status === "running" || tool.status === "pending"`) AND its
+    `<details>` is collapsed, a preview ticker cycles a window of the content
+    (e.g. sliding offset over the preview text / tail window every ~350ms on
+    `G._clock.setTimeout`, driven like `syncSpinnerAnim` with signature-based
+    start/stop so idle renders don't churn timers and timer stops when nothing
+    collapsed-streaming remains). Preview also updates live from latest content
+    on stream updates. Keep ticker deterministic and testable via harness
+    `window.__advance(ms)`. Never use `.style.` or inline `style` attributes.
+- Tests (goja): open top dropdown, select collapse for tool calls only →
+  `details.gchat-tool.open === false` while `details.gchat-thinking.open` stays
+  unchanged and stream `<li>` nodes are NOT replaced; select expand/collapse
+  for thinking only and all; bash preview shows command start; edit/write
+  preview shows file name and `+/-` change size from diff; thinking preview shows
+  start of message; collapsed streaming thinking/tool preview text advances as
+  ticker timer advances (`__advance`), and stops when expanded or finished;
+  all CSS in `chat.css` (no inline styles).
