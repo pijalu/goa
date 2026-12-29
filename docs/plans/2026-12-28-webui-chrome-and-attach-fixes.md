@@ -279,6 +279,17 @@ Conventions:
 
 ## G1 — Single-line model detail with usage bar (TUI status parity)
 
+MANDATORY: read and obey `## Global execution contract` at the top of this
+file and `bugs.md` guidelines. Your owned `bugs.md` item is
+`Model detail is a two-line card and lacks the inline usage bar` (and nothing
+else — mascot and Windows vet items are already fixed). Commit the fix with:
+regression tests, `bugs.md` item moved to
+`docs/archive/bugs.20261228-<slug>.md` with `**Resolution.**` (following
+`docs/archive/bugs.20261228-tui-mascot-canonical-art.md` format), that `##`
+section and numbered checklist line 1 removed from `bugs.md` (remaining
+numbered lines renumbered), `docs/WEBUI.md` updated if status bar layout is
+documented there, and `git status --porcelain` empty.
+
 User: "the model detail should be a single element/line and include the usage
 bar - it should match the TUI status bar".
 
@@ -336,8 +347,17 @@ Contract:
   `hidden` toggled by cog, Escape / outside pointerdown closes it, positioned via
   CSS class only. Contains:
   - `/config` entry button (`#gchat-config-open-cmd`) that closes the cog menu
-    and runs `/config` on the server (use the same WebUI action path as slash
-    commands — verify `command.run` vs `prompt.submit` in `chat_actions*.go`).
+    and runs `/config` on the server. VERIFIED production path: `command.run`
+    action (`internal/webui/chat/actions.go:245` → `SessionActions.RunCommand`,
+    `CommandRequest` JSON `{"command": "/config", "args": ""}`). Do NOT call
+    `submitSlashCommand` from the menu because it clears the composer's draft
+    `input.value` and pushes prompt history; call
+    `getCtx().sendAction("command.run", { command: "/config", args: "" }, null)`
+    (or `ctxRef.sendAction(...)` matching how sibling controls in
+    `chat-ui.js` get their context — verify the ctx accessor used in scope)
+    directly and close the cog menu. `/config` with no subcommand opens a
+    broker selector modal (`ConfigCommand` → `newConfigMenu(ctx).showRoot()`)
+    which `chat-modal.js` already renders as a `<dialog>` modal.
   - `Show reasoning` label+checkbox (`#gchat-show-reasoning`).
   - Theme label + `#gchat-theme-select` (`System`/`Light`/`Dark`).
 - Remove obsolete sidebar `g2` config block (sidebar stays sessions). Non-quota
