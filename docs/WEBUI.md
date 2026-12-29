@@ -514,7 +514,8 @@ and running servers do not switch mid-stream.
 | Surface navigation | — | none (surface fixed at start) | none (surface fixed at start) | none: no surface strip, no composer/modal surface links, no new-tab anchors |
 | Wire transport | TTY bytes | `/ws` or `/events` `plane=blocks` + `/input` | `/ws` `plane=cells` + `/input` | `/ws?plane=chat` (WS primary) or `/events?plane=chat` (SSE `fetch` stream) + `/chat/*` REST |
 | Envelope protocol | Terminal ANSI/CSI | Frame codec (`BlockOp` frames, `seq` resume) | Frame codec (row patches, `seq` resume) | `v=1` JSON `chat.hello`/`hello_ack`/`snapshot`/`events`/`action`/`ack`/`ctrl`/`session.rotated` (`ops[]`, `seq` on `events`/`snapshot` only) |
-| Prompt input | TUI editor | Terminal editor cells | Terminal grid cells | `<textarea>` composer (Enter send, Shift+Enter newline), attachment chips, context meter |
+| Prompt input | TUI editor | Terminal editor cells | Terminal grid cells | `<textarea>` composer (Enter send, Shift+Enter newline), attachment chips |
+| Status bar / model line | Footer modeline `(provider) model • level [quota]` + usage stats + context meter | Terminal status bar | Terminal status bar | Single nowrap row `#gchat-status-bar` above the composer: flat `#gchat-model-summary` button whose one child `#gchat-model-line` holds model provider/name/level/quota, `#gchat-usage-line` stats, and inline `#gchat-context-indicator` (`<progress>` meter + `%`) |
 | Streaming & Markdown | TUI stream render | Server-rendered blocks | Terminal screen cells | Semantic `ChatItem` stream: DOM-only Markdown (`textContent` fragments), thinking `<details>`, keyed `<li data-item-id>` reconcile |
 | Message timestamps | TUI transcript time | — | — | Semantic `<time class="gchat-msg-time">` in user/assistant headers: local `HH:MM`, UTC ISO `datetime`, full local `title`; first-seen provenance, no placeholder for invalid values |
 | Reading order | Chronological transcript | Chronological blocks | Terminal cells | Response-first within a turn: the assistant response leads, thinking/tool entries follow as `gchat-turn-activity`; canonical `state.items` untouched |
@@ -576,6 +577,26 @@ and running servers do not switch mid-stream.
   changed) and closes the dialog, while **✕ cancel** (`.gchat-picker-cancel`)
   discards the staged pick. Read-only viewers can open the picker but cannot
   stage rows.
+* **Single-line model detail with inline usage bar.** `#gchat-model-summary`
+  is a flat transparent button (`flex-direction: row`, `flex-wrap: nowrap`,
+  `white-space: nowrap`, no card border or background, no `420px` squeeze) with
+  exactly one child `#gchat-model-line` (`display: inline-flex`, row nowrap).
+  All six parts sit inline inside `#gchat-model-line`:
+  `#gchat-model-line-provider`, `#gchat-model-line-name`,
+  `#gchat-model-line-level`, `#gchat-model-line-quota`, `#gchat-usage-line`
+  (TUI `↑in ↓out tok/s CH:avg▸last TC:n pct%/max c:m-n $cost` figures), and
+  `#gchat-context-indicator` (`<progress id="gchat-context-progress"
+  class="gchat-context-meter">` + `#gchat-context-text` percentage). No
+  `#gchat-context-chat-slot` row floats above `#gchat-scroll`, and neither the
+  summary nor the context indicator lives in `#gchat-topbar`. Thinking level
+  `off` (or empty) omits the ` • level` suffix like TUI `orchThinkingSuffix`
+  (`summaryLevel.hidden = true`, empty text), and re-setting a non-`off` level
+  unhides it. `progress.gchat-context-meter` itself is styled (`64px × 6px`,
+  `accent-color: var(--gchat-accent)`, themed track/fill via
+  `::-webkit-progress-bar`/`::-webkit-progress-value`/`::-moz-progress-bar`)
+  and sets `data-tone` on the `<progress>` for TUI `formatContextUsage` tones:
+  `normal` (≤70%), `warn` (>70%, `--gchat-warning`), `critical` (>90%,
+  `--gchat-error`). No inline `style` attributes are used anywhere.
 * **Icon-first header controls.** The title bar controls are inline **SVG
   icons**, never bare text labels: the sidebar toggle
   (`#gchat-sidebar-toggle`, accessible name + tooltip `Toggle sidebar`), the

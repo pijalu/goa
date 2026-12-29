@@ -25,7 +25,7 @@ func TestWebUIModelSelectListsConfiguredModelsAndSwitches(t *testing.T) {
 		extraArgs: []string{"--server-ui", "chat"},
 		extraModels: []map[string]any{{
 			"id": "mock-chat-2", "provider": "mock", "model": "mock-chat-2",
-			"name": "Mock Chat Two", "thinking_level": "off",
+			"name": "Mock Chat Two", "thinking_level": "off", "context_window": 20000,
 		}},
 	})
 	p := openLiveChatPage(t, srv, "", "")
@@ -69,6 +69,8 @@ func TestWebUIModelSelectListsConfiguredModelsAndSwitches(t *testing.T) {
 		t.Fatalf("cancel sent an extra model.select: count=%d", n)
 	}
 	captureShot(t, p, "model-summary-after-switch")
+
+	assertModelSummarySingleLineLayout(t, p)
 
 	assertNoCSPOrErrors(t, p, "after model summary picker switch")
 	assertLoopbackOnly(t, p, "after model summary picker switch")

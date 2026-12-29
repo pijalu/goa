@@ -275,63 +275,101 @@ samp {
   align-self: flex-start;
 }
 
-/* Model summary: the TUI status-bar model line as one button. */
+/* Model summary: the TUI status-bar model line as one flat nowrap button. */
 .gchat-model-summary {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
-  flex: 1 1 260px;
-  min-width: 200px;
-  max-width: 420px;
-  padding: 5px 9px;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 4px;
   border-radius: var(--gchat-radius-sm);
-  border: 1px solid var(--gchat-border);
-  background: var(--gchat-panel-bg);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--gchat-fg);
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .gchat-model-summary:hover:not(:disabled) {
   background: var(--gchat-hover-bg);
-  border-color: var(--gchat-border-strong);
+  border-color: var(--gchat-border);
 }
 
-.gchat-model-line,
-.gchat-usage-line {
+.gchat-model-line {
+  display: inline-flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  min-width: 0;
   font-family: var(--gchat-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
+/* Flex-item line boxes trim boundary ASCII spaces; margins preserve the TUI
+   spacing visually while textContent keeps the exact TUI strings. */
 .gchat-model-provider {
+  display: block;
+  flex: 0 1 auto;
+  margin-right: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--gchat-fg-muted);
+  white-space: nowrap;
+}
+
+.gchat-model-provider[hidden] {
+  display: none;
 }
 
 .gchat-model-name {
+  display: block;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--gchat-fg);
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .gchat-model-level {
+  display: block;
+  flex: 0 0 auto;
+  margin-left: 5px;
   color: var(--gchat-fg-muted);
+  white-space: nowrap;
+}
+
+.gchat-model-level[hidden] {
+  display: none;
 }
 
 .gchat-model-quota-inline {
-  display: inline;
+  display: block;
+  flex: 0 0 auto;
+  margin-left: 5px;
+  white-space: nowrap;
 }
 
 .gchat-model-quota-inline[hidden] {
   display: none;
 }
 
-/* Usage line mirrors the TUI footer figures; tabular digits keep it steady. */
+/* Usage figures mirror the TUI footer; tabular digits keep them steady. */
 .gchat-usage-line {
+  flex: 0 0 auto;
+  margin-left: 10px;
   color: var(--gchat-fg-muted);
+  font-family: var(--gchat-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .gchat-usage-line[hidden] {
@@ -362,29 +400,83 @@ samp {
   text-align: center;
 }
 
-.gchat-context-chat-slot {
-  display: flex;
-  justify-content: flex-end;
-  min-height: 22px;
-  padding: 0 16px 3px;
-  color: var(--gchat-fg-muted);
-}
-
 .gchat-context-indicator {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 6px;
+  margin-left: 10px;
+  color: var(--gchat-fg-muted);
+  font-family: var(--gchat-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 11px;
+  white-space: nowrap;
 }
 
-.gchat-context-meter {
-  width: 54px;
-  height: 5px;
+progress.gchat-context-meter {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-block;
+  width: 64px;
+  height: 6px;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 3px;
+  background-color: var(--gchat-border);
+  accent-color: var(--gchat-accent);
+  overflow: hidden;
+}
+
+progress.gchat-context-meter::-webkit-progress-bar {
+  background-color: var(--gchat-border);
+  border-radius: 3px;
+}
+
+progress.gchat-context-meter::-webkit-progress-value {
+  background-color: var(--gchat-accent);
+  border-radius: 3px;
+}
+
+progress.gchat-context-meter::-moz-progress-bar {
+  background-color: var(--gchat-accent);
+  border-radius: 3px;
+}
+
+progress.gchat-context-meter[data-tone="warn"] {
+  accent-color: var(--gchat-warning);
+}
+
+progress.gchat-context-meter[data-tone="warn"]::-webkit-progress-value {
+  background-color: var(--gchat-warning);
+}
+
+progress.gchat-context-meter[data-tone="warn"]::-moz-progress-bar {
+  background-color: var(--gchat-warning);
+}
+
+progress.gchat-context-meter[data-tone="critical"] {
+  accent-color: var(--gchat-error);
+}
+
+progress.gchat-context-meter[data-tone="critical"]::-webkit-progress-value {
+  background-color: var(--gchat-error);
+}
+
+progress.gchat-context-meter[data-tone="critical"]::-moz-progress-bar {
+  background-color: var(--gchat-error);
 }
 
 .gchat-context-text {
+  color: var(--gchat-fg-muted);
   cursor: help;
   font-variant-numeric: tabular-nums;
+}
+
+progress.gchat-context-meter[data-tone="warn"] + .gchat-context-text {
+  color: var(--gchat-warning);
+}
+
+progress.gchat-context-meter[data-tone="critical"] + .gchat-context-text {
+  color: var(--gchat-error);
 }
 
 .gchat-sidebar-sessions {
@@ -467,7 +559,7 @@ samp {
    sidebar controls block; stays visible with the sidebar closed. */
 .gchat-status-bar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 10px;
   width: 100%;
@@ -635,20 +727,6 @@ samp {
   text-align: center;
   color: var(--gchat-accent);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-}
-
-.gchat-context-meter {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--gchat-fg-muted);
-  font-size: 12px;
-}
-
-.gchat-context-meter progress {
-  width: 80px;
-  height: 8px;
-  accent-color: var(--gchat-accent);
 }
 
 /* Buttons and inputs */

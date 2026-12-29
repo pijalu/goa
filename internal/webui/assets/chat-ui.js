@@ -759,26 +759,6 @@
       pluginSegments.setAttribute("aria-label", "Plugin status");
       g2.appendChild(pluginSegments);
 
-    var ctxWrap = el("span", "gchat-context-indicator");
-    ctxWrap.setAttribute("id", "gchat-context-indicator");
-    ctxWrap.setAttribute("aria-label", "Context usage");
-    var ctxProg = el("progress", "gchat-context-meter");
-    ctxProg.setAttribute("id", "gchat-context-progress");
-    ctxProg.setAttribute("max", "100");
-    ctxProg.setAttribute("value", "0");
-    ctxProg.max = 100;
-    ctxProg.value = 0;
-    ctxWrap.appendChild(ctxProg);
-    var ctxText = el("span", "gchat-context-text");
-    ctxText.setAttribute("id", "gchat-context-text");
-    ctxWrap.appendChild(ctxText);
-    var mainCtxSlot = el("div", "gchat-context-chat-slot");
-    mainCtxSlot.setAttribute("id", "gchat-context-chat-slot");
-    mainCtxSlot.appendChild(ctxWrap);
-    var scroll = doc().getElementById("gchat-scroll");
-    if (scroll) scroll.parentNode.insertBefore(mainCtxSlot, scroll);
-    else g2.appendChild(ctxWrap);
-
     var roBadge = el("span", "gchat-badge-readonly", "Read-only");
     roBadge.setAttribute("id", "gchat-readonly-badge");
     roBadge.hidden = true;
@@ -835,7 +815,7 @@
       summaryLine: null, summaryProvider: null, summaryName: null,
       summaryLevel: null, summaryQuota: null, usageLine: null,
       mode: null, autonomy: null,
-      steer: null, steerSlot: null, statusPill: statusPill, pluginSegments: pluginSegments, ctxProg: ctxProg, ctxText: ctxText,
+      steer: null, steerSlot: null, statusPill: statusPill, pluginSegments: pluginSegments, ctxWrap: null, ctxProg: null, ctxText: null,
       spinnerFrame: spinnerFrame,
       roBadge: roBadge, theme: themeSel, showReasoning: reasonChk, disclosures: disclosureBtn,
       tools: toolsBtn, toolsCount: toolsCount
@@ -853,9 +833,9 @@
     statusBar.setAttribute("role", "status");
     statusBar.setAttribute("aria-label", "Chat status: model, persona, autonomy and usage");
 
-    // Model summary button: the TUI status-bar model line as one control —
-    // "(provider) model • level • [quota]" plus the usage line underneath.
-    // Clicking it opens the model picker (search + model list + effort).
+    // Model summary button: the TUI status-bar model line on one nowrap row —
+    // "(provider) model • level • [quota]" plus usage figures and the inline
+    // context meter. Clicking it opens the model picker (search + list + effort).
     var summary = btn("", "gchat-model-summary", "Model, effort and usage — open model picker");
     summary.setAttribute("id", "gchat-model-summary");
     summary.addEventListener("click", function () {
@@ -875,10 +855,27 @@
     line1.appendChild(mName);
     line1.appendChild(mLevel);
     line1.appendChild(mQuota);
-    summary.appendChild(line1);
+
     var usageLine = el("span", "gchat-usage-line");
     usageLine.setAttribute("id", "gchat-usage-line");
-    summary.appendChild(usageLine);
+    line1.appendChild(usageLine);
+
+    var ctxWrap = el("span", "gchat-context-indicator");
+    ctxWrap.setAttribute("id", "gchat-context-indicator");
+    ctxWrap.setAttribute("aria-label", "Context usage");
+    var ctxProg = el("progress", "gchat-context-meter");
+    ctxProg.setAttribute("id", "gchat-context-progress");
+    ctxProg.setAttribute("max", "100");
+    ctxProg.setAttribute("value", "0");
+    ctxProg.setAttribute("data-tone", "normal");
+    ctxProg.max = 100;
+    ctxProg.value = 0;
+    ctxWrap.appendChild(ctxProg);
+    var ctxText = el("span", "gchat-context-text");
+    ctxText.setAttribute("id", "gchat-context-text");
+    ctxWrap.appendChild(ctxText);
+    line1.appendChild(ctxWrap);
+    summary.appendChild(line1);
     statusBar.appendChild(summary);
 
     // Persona + autonomy mirror the TUI modeline ("coder │ YOLO"): one row,
@@ -922,6 +919,9 @@
     topbarRefs.summaryLevel = mLevel;
     topbarRefs.summaryQuota = mQuota;
     topbarRefs.usageLine = usageLine;
+    topbarRefs.ctxWrap = ctxWrap;
+    topbarRefs.ctxProg = ctxProg;
+    topbarRefs.ctxText = ctxText;
     topbarRefs.mode = personaSel;
     topbarRefs.autonomy = autoSel;
     topbarRefs.steer = null;
@@ -1231,6 +1231,9 @@
     topbarRefs.ctxProg.setAttribute("max", String(pMax));
     topbarRefs.ctxProg.setAttribute("value", String(pVal));
     var percent = maxTok > 0 ? Math.round((pVal / pMax) * 100) : 0;
+    var pctExact = maxTok > 0 ? (curTok / maxTok) * 100 : 0;
+    var tone = pctExact > 90 ? "critical" : (pctExact > 70 ? "warn" : "normal");
+    topbarRefs.ctxProg.setAttribute("data-tone", tone);
     topbarRefs.ctxText.textContent = percent + "%";
     topbarRefs.ctxText.setAttribute("title", curTok + " / " + (maxTok > 0 ? maxTok : "auto") + " tokens");
     topbarRefs.ctxText.setAttribute("aria-label", "Context usage " + percent + " percent; " + curTok + " of " + (maxTok > 0 ? maxTok : "automatic") + " tokens");
@@ -1251,9 +1254,10 @@
     return (n / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
   }
 
-  // renderModelSummary fills the TUI-shaped model line and usage line:
-  // "(provider) model • level • [quota]" and
-  // "↑in ↓out N tok/s CH:avg▸last TC:n p%/max c:m-n $cost".
+  // renderModelSummary fills the single TUI-shaped model line: model spans
+  // "(provider) model • level • [quota]" plus #gchat-usage-line figures
+  // "↑in ↓out N tok/s CH:avg▸last TC:n p%/max c:m-n $cost" inline beside the
+  // context meter. Like TUI orchThinkingSuffix, "" and "off" omit the level.
   function renderModelSummary(st, ro, reason) {
     if (!topbarRefs.summaryName) return;
     var model = st.model || {};
@@ -1267,12 +1271,14 @@
 
     topbarRefs.summaryName.textContent = name || "—";
 
+    var showLevel = level !== "" && level !== "off";
     clearNode(topbarRefs.summaryLevel);
-    if (level) {
+    topbarRefs.summaryLevel.hidden = !showLevel;
+    if (showLevel) {
       topbarRefs.summaryLevel.textContent = " • " + level;
       topbarRefs.summaryLevel.setAttribute("data-level", level);
     } else {
-      topbarRefs.summaryLevel.hidden = true;
+      topbarRefs.summaryLevel.removeAttribute("data-level");
     }
 
     clearNode(topbarRefs.summaryQuota);

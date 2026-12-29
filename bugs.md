@@ -55,79 +55,6 @@ Shared invariants for all WebUI items below:
   `#gchat-diagnostics-btn` SVGs must stay painted with non-zero bounding boxes
   (`e2e/chatplane/webui_fixes_test.go` `titlebarIconIds`).
 
-## Model detail is a two-line card and lacks the inline usage bar
-
-### Observed behavior
-In the WebUI chat status bar (`#gchat-status-bar` above the composer), the model
-summary button (`#gchat-model-summary`) renders as a boxed card with two stacked
-lines: `(provider) model • level • [quota]` on line 1 and token/usage figures
-(`↑in ↓out ...`) on line 2 underneath. The context usage meter (`<progress>` +
-percentage) is not part of this element at all — it floats in a separate row
-above the message scroll area. The thinking level also renders `• off` when
-thinking is off, unlike the TUI.
-
-### Expected behavior
-The model detail is a single element on a single horizontal line that includes
-the usage bar (context meter) and matches the TUI status bar's content and
-formatting: usage figures and context meter together with
-`(provider) model • level • [quota]` on one nowrap line, `off` thinking omitted.
-
-### Root cause / code explanation
-- `buildStatusBar` in `internal/webui/assets/chat-ui.js` (~lines 850-929) appends
-  two sibling `<span>` blocks to `#gchat-model-summary`: `#gchat-model-line` and
-  `#gchat-usage-line`.
-- `.gchat-model-summary` in `chat.css` (~lines 279-294) is styled as a card:
-  `flex-direction: column`, `align-items: stretch`, `gap: 2px`, `padding: 5px 9px`,
-  `border: 1px solid`, `background: var(--gchat-panel-bg)`, `max-width: 420px`.
-  That forces the two-line card look and clips content at 420px.
-- The usage meter `#gchat-context-indicator` (`#gchat-context-progress` +
-  `#gchat-context-text`) is created in `buildTopbar` (~lines 762-780) inside
-  `mainCtxSlot` (`#gchat-context-chat-slot`), which is inserted directly before
-  `#gchat-scroll` — a separate full-width row above the transcript.
-- Broken meter CSS: `<progress>` itself has class `gchat-context-meter`, while
-  `chat.css` line ~640 declares `.gchat-context-meter { display: flex; ... }` and
-  line ~648 declares `.gchat-context-meter progress { ... }`. Setting
-  `display: flex` on a native `<progress>` element breaks its native bar
-  rendering, and the descendant selector matches nothing.
-- `renderModelSummary` (~lines 1257-1315) renders `level` whenever non-empty, so
-  `off` becomes ` • off` (TUI `orchThinkingSuffix` in `tui/footer_render.go`
-  omits `""` and `"off"`). It also only sets `summaryLevel.hidden = true` in the
-  `else` branch and never resets `hidden = false`, so once hidden by an empty
-  initial level the suffix stays hidden forever.
-
-### Fix plan
-- Keep `#gchat-model-summary` as the picker trigger button with exactly ONE
-  line child `#gchat-model-line` (`display: inline-flex`, `flex-direction: row`,
-  `flex-wrap: nowrap`, `align-items: center`, `white-space: nowrap`).
-- Put `#gchat-usage-line`, `#gchat-context-indicator` (inline `<progress>` +
-  `#gchat-context-text`), and the model spans (`#gchat-model-line-provider`,
-  `-name`, `-level`, `-quota`) inside that single line row. Keep all existing
-  element IDs.
-- Remove the floating `#gchat-context-chat-slot` wrapper row above `#gchat-scroll`;
-  update its unit test to assert the indicator lives inside the model summary
-  line (still outside `#gchat-topbar`).
-- Restyle `.gchat-model-summary` flat (single row, transparent/subtle background,
-  compact padding, no fixed 420px squeeze) and `.gchat-status-bar` with
-  `flex-wrap: nowrap`. Fix progress CSS so `progress.gchat-context-meter` itself
-  is sized (`~64px × 6px`), painted with `accent-color: var(--gchat-accent)` plus
-  themed track/fill pseudo-elements, and colored `warn`/`critical` via a
-  `data-tone` attribute when context exceeds 70% / 90% (matching TUI
-  `formatContextUsage` thresholds).
-- Omit `level` when `""` or `"off"`, and always assign `summaryLevel.hidden` on
-  both branches.
-
-### Test approach and validation steps
-- Update `chat_client_status_bar_test.go`, `chat_client_model_summary_test.go`
-  and `chat_client_titlebar_icons_test.go` context test; add behavior-named tests
-  such as `TestModelSummarySingleLineContainsUsageBar` and
-  `TestModelSummaryThinkingSuffixMatchesTUIParity` (goja DOM harness asserting
-  `summary.children.length === 1`, single child `#gchat-model-line` containing
-  usage line and context indicator, absence of `#gchat-context-chat-slot`, level
-  `off` hidden and later `high` visible with `hidden === false`, progress
-  `value`/`max` and `data-tone` at 25%, 75%, 95%).
-- Run `go test -count=1 -timeout 180s ./internal/webui` and visually check the
-  status line in headless Chromium (dark + light theme, narrow and wide widths).
-
 ---
 
 ## Busy spinner sits in the sidebar bottom instead of just above the input bar
@@ -1055,19 +982,18 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "Model detail is a two-line card and lacks the inline usage bar" (spec G1, goal 1).
-2. "Busy spinner sits in the sidebar bottom instead of just above the input bar" (spec G2, goal 2 commit 1).
-3. "Show reasoning and theme (\"System\") clutter the status area; no `/config` cog menu in the title bar" (spec G2, goal 2 commit 2).
-4. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
-5. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
-6. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
-7. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
-8. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 7 because both touch `presentationItems`).
-9. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
-10. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
-11. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-12. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-13. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+1. "Busy spinner sits in the sidebar bottom instead of just above the input bar" (spec G2, goal 2 commit 1).
+2. "Show reasoning and theme (\"System\") clutter the status area; no `/config` cog menu in the title bar" (spec G2, goal 2 commit 2).
+3. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
+4. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
+5. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
+6. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
+7. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 6 because both touch `presentationItems`).
+8. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
+9. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
+10. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+11. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+12. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)

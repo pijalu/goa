@@ -32,10 +32,22 @@ func TestStatusBarMountsInComposerRegion(t *testing.T) {
   if (!composer || !composer.contains(doc.getElementById("gchat-input"))) return T.fail("composer input must survive the rework");
   var summary = doc.getElementById("gchat-model-summary");
   if (!summary || !bar.contains(summary)) return T.fail("model summary must live in the status bar");
-  for (var i = 0; i < ["gchat-model-line", "gchat-model-line-provider", "gchat-model-line-name", "gchat-model-line-level", "gchat-model-line-quota", "gchat-usage-line", "gchat-steer-target-slot"].length; i++) {
-    var id = ["gchat-model-line", "gchat-model-line-provider", "gchat-model-line-name", "gchat-model-line-level", "gchat-model-line-quota", "gchat-usage-line", "gchat-steer-target-slot"][i];
-    if (!bar.querySelector("#" + id)) return T.fail("status bar missing #" + id);
+  if (summary.childNodes.length !== 1 || summary.children[0] !== doc.getElementById("gchat-model-line")) {
+    return T.fail("model summary must have #gchat-model-line as its only child");
   }
+  var modelLine = doc.getElementById("gchat-model-line");
+  var inlineIds = ["gchat-model-line-provider", "gchat-model-line-name", "gchat-model-line-level", "gchat-model-line-quota", "gchat-usage-line", "gchat-context-indicator"];
+  for (var i = 0; i < inlineIds.length; i++) {
+    var part = bar.querySelector("#" + inlineIds[i]);
+    if (!part || part.parentNode !== modelLine) return T.fail("#" + inlineIds[i] + " must be a direct child of #gchat-model-line");
+  }
+  for (var j = 0; j < ["gchat-context-progress", "gchat-context-text"].length; j++) {
+    var sub = bar.querySelector("#" + ["gchat-context-progress", "gchat-context-text"][j]);
+    if (!sub || sub.parentNode !== doc.getElementById("gchat-context-indicator") || !modelLine.contains(sub)) {
+      return T.fail("context progress/text must live inside the inline #gchat-context-indicator");
+    }
+  }
+  if (!bar.querySelector("#gchat-steer-target-slot")) return T.fail("status bar missing #gchat-steer-target-slot");
   // Issue 9: the brand wordmark stays in the main topbar, outside the sidebar.
   var title = doc.getElementById("gchat-topbar-title");
   if (!title || !top || !top.contains(title)) return T.fail("topbar wordmark missing");

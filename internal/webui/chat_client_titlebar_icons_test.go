@@ -108,7 +108,9 @@ func TestContextUsageShowsPercentInChatWithTokenTooltip(t *testing.T) {
   if (!indicator || !pct) return T.fail("context indicator missing");
   if (pct.textContent !== "25%") return T.fail("context usage must show percentage, got " + pct.textContent);
   if (pct.getAttribute("title") !== "2500 / 10000 tokens") return T.fail("token count must be available on hover");
-  if (!doc.getElementById("gchat-context-chat-slot")) return T.fail("context usage must live in chat UI");
+  if (doc.getElementById("gchat-context-chat-slot")) return T.fail("floating context chat slot above #gchat-scroll must be removed");
+  var modelLine = doc.getElementById("gchat-model-line");
+  if (!modelLine || !modelLine.contains(indicator)) return T.fail("context indicator must live inside the model summary line");
   if (doc.getElementById("gchat-topbar").contains(indicator)) return T.fail("context indicator must not remain in titlebar");
   return T.ok();
   `)
