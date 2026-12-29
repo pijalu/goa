@@ -229,6 +229,66 @@ func TestRouterParseWithAlias(t *testing.T) {
 	}
 }
 
+type spaceArgsTestCommand struct {
+	testCommand
+	allow bool
+}
+
+func (c *spaceArgsTestCommand) AcceptsSpaceArgs() bool { return c.allow }
+
+func TestRouterSpaceArgsOptIn(t *testing.T) {
+	reg := NewCommandRegistry()
+	if err := reg.Register(&spaceArgsTestCommand{testCommand: testCommand{name: "team"}, allow: true}); err != nil {
+		t.Fatalf("register team: %v", err)
+	}
+	if err := reg.Register(&spaceArgsTestCommand{testCommand: testCommand{name: "mode"}, allow: false}); err != nil {
+		t.Fatalf("register mode: %v", err)
+	}
+	if err := reg.Register(&testCommand{name: "plain"}); err != nil {
+		t.Fatalf("register plain: %v", err)
+	}
+	router := NewCommandRouter(reg, nil)
+
+	cases := []struct {
+		name    string
+		input   string
+		wantCmd string
+		wantArg []string
+	}{
+		{"opt-in resolves space-only subcommand", "/team run qa-pair fix the bug", "team", []string{"run", "qa-pair", "fix", "the", "bug"}},
+		{"opt-in bare name resolves without args", "/team", "team", nil},
+		{"opt-in colon form args", "/team:run:qa-pair:fix a:b", "team", []string{"run", "qa-pair", "fix a", "b"}},
+		{"opt-out explicit false stays colon-only", "/mode confirm", "", nil},
+		{"command without interface stays colon-only", "/plain run x", "", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { assertSpaceArgsParseCase(t, router, tc.input, tc.wantCmd, tc.wantArg) })
+	}
+}
+
+func assertSpaceArgsParseCase(t *testing.T, router *CommandRouter, input, wantCmd string, wantArg []string) {
+	t.Helper()
+	res := router.Parse(input)
+	if res == nil {
+		t.Fatalf("Parse(%q) returned nil", input)
+	}
+	if wantCmd == "" {
+		if res.Command != nil {
+			t.Fatalf("Parse(%q) resolved %q, want space-only not resolved", input, res.Command.Name())
+		}
+		return
+	}
+	if res.Command == nil || res.Command.Name() != wantCmd {
+		t.Fatalf("Parse(%q) command = %+v, want %q", input, res.Command, wantCmd)
+	}
+	if !equalArgs(res.Args, wantArg) {
+		t.Fatalf("Parse(%q) args = %v, want %v", input, res.Args, wantArg)
+	}
+	if res.RawInput != input {
+		t.Fatalf("Parse(%q) RawInput = %q", input, res.RawInput)
+	}
+}
+
 // TestRouterCanonicalColonForms locks the colon-only syntax the help docs now
 // describe. Each entry is a documented canonical form and the args the
 // corresponding command's Run must receive. If the router ever regressed to
@@ -410,11 +470,19 @@ func TestRouterParseSpaceBeforeColonHead(t *testing.T) {
 		t.Fatalf("register orchestrate: %v", err)
 	}
 
-	cases := []struct {
-		input    string
-		wantCmd  string
-		wantArgs []string
-	}{
+	for _, tc := range spaceColonParseCases() {
+		t.Run(tc.input, tc.run(router))
+	}
+}
+
+type spaceColonParseCase struct {
+	input    string
+	wantCmd  string
+	wantArgs []string
+}
+
+func spaceColonParseCases() []spaceColonParseCase {
+	return []spaceColonParseCase{
 		{"/orchestrate :template:xyz", "orchestrate", []string{"template", "xyz"}},
 		{"/orchestrate new :template:xyz", "orchestrate", []string{"new", "template", "xyz"}},
 		{"/orchestrate new template:xyz", "orchestrate", []string{"new", "template", "xyz"}},
@@ -422,31 +490,46 @@ func TestRouterParseSpaceBeforeColonHead(t *testing.T) {
 		{"/mode:confirm", "mode", []string{"confirm"}},
 		{"/mode confirm", "", nil},
 	}
+}
 
-	for _, tc := range cases {
-		t.Run(tc.input, func(t *testing.T) {
-			res := router.Parse(tc.input)
-			if res == nil {
-				t.Fatalf("Parse(%q) returned nil", tc.input)
-			}
-			if tc.wantCmd == "" {
-				if res.Command != nil {
-					t.Fatalf("Parse(%q) resolved %v; want no command", tc.input, res.Command.Name())
-				}
-				return
-			}
-			if res.Command == nil || res.Command.Name() != tc.wantCmd {
-				t.Fatalf("Parse(%q).Command = %v, want %q", tc.input, res.Command, tc.wantCmd)
-			}
-			if len(res.Args) != len(tc.wantArgs) {
-				t.Fatalf("Parse(%q).Args = %#v, want %#v", tc.input, res.Args, tc.wantArgs)
-			}
-			for i := range res.Args {
-				if res.Args[i] != tc.wantArgs[i] {
-					t.Fatalf("Parse(%q).Args = %#v, want %#v", tc.input, res.Args, tc.wantArgs)
-				}
-			}
-		})
+func (c spaceColonParseCase) run(router *CommandRouter) func(*testing.T) {
+	return func(t *testing.T) {
+		res := router.Parse(c.input)
+		if res == nil {
+			t.Fatalf("Parse(%q) returned nil", c.input)
+		}
+		if c.wantCmd == "" {
+			assertNoSpaceColonCommand(t, res, c.input)
+			return
+		}
+		assertSpaceColonCommand(t, res, c)
+		assertSpaceColonArgs(t, res, c)
+	}
+}
+
+func assertNoSpaceColonCommand(t *testing.T, res *RouteResult, input string) {
+	t.Helper()
+	if res.Command != nil {
+		t.Fatalf("Parse(%q) resolved %v; want no command", input, res.Command.Name())
+	}
+}
+
+func assertSpaceColonCommand(t *testing.T, res *RouteResult, c spaceColonParseCase) {
+	t.Helper()
+	if res.Command == nil || res.Command.Name() != c.wantCmd {
+		t.Fatalf("Parse(%q).Command = %v, want %q", c.input, res.Command, c.wantCmd)
+	}
+}
+
+func assertSpaceColonArgs(t *testing.T, res *RouteResult, c spaceColonParseCase) {
+	t.Helper()
+	if len(res.Args) != len(c.wantArgs) {
+		t.Fatalf("Parse(%q).Args = %#v, want %#v", c.input, res.Args, c.wantArgs)
+	}
+	for i := range res.Args {
+		if res.Args[i] != c.wantArgs[i] {
+			t.Fatalf("Parse(%q).Args = %#v, want %#v", c.input, res.Args, c.wantArgs)
+		}
 	}
 }
 

@@ -56,6 +56,15 @@ type Editor struct {
 	scroll    int // vertical scroll offset in visual lines
 	lastWidth int // width used for last render (for visual line calc)
 
+	// wrapCache memoizes wrapChunks for unchanged (prompt, buf, width) so
+	// per-frame layout computation avoids re-segmenting unchanged input.
+	wrapCachePrompt string
+	wrapCacheBuf    string
+	wrapCacheFull   string
+	wrapCacheWidth  int
+	wrapCacheChunks []wrapChunk
+	wrapCacheValid  bool
+
 	// stableMaxLines tracks the largest maxLines value seen since the last
 	// terminal resize. The editor never renders below this height so that the
 	// input line and the footer below it do not jump up when the buffer shrinks.
@@ -100,7 +109,12 @@ type Editor struct {
 	onSubmit func(string)
 	OnEscape func()
 
-	focused bool
+	// promptInputMode is set by the host while a main-input prompt owns the
+	// editor: Enter submits once (including an empty "" value to clear) and
+	// resets the flag so normal chat empty Enter stays a no-op.
+	promptInputMode bool
+
+	focused atomic.Bool
 	kb      *KeybindingsManager
 
 	// Jump mode (Ctrl+]/Ctrl+Alt+]) for character navigation
@@ -171,6 +185,14 @@ func NewEditor() *Editor {
 func (e *Editor) SetOnSubmit(fn func(string)) {
 	e.onSubmit = fn
 }
+
+// SetPromptInputMode enables or disables one-shot prompt submission on Enter.
+func (e *Editor) SetPromptInputMode(active bool) {
+	e.promptInputMode = active
+}
+
+// PromptInputMode reports whether one-shot prompt submission is active.
+func (e *Editor) PromptInputMode() bool { return e.promptInputMode }
 
 // SetCompleter sets the tab completion provider.
 func (e *Editor) SetCompleter(c Completer) {
@@ -344,6 +366,14 @@ func (e *Editor) SetText(s string) {
 
 // setTextLocked replaces the buffer and resets position. Internal helper;
 // runs on the commandLoop like every Editor method.
+//
+// NOTE: SetText deliberately KEEPS the reserved height (stableMaxLines): the
+// hysteresis exists so history browsing and mid-edit replacements do not
+// jitter the layout. Hosts that tear down a prompt and restore a draft must
+// pair the SetText with Clear() (which resets the reserved height) when the
+// restored content is not meant to keep the prompt's grown layout — the
+// multiline review-comment restore left an oversized editor box that kept
+// the review overlay clamped above rows the input no longer occupied.
 func (e *Editor) setTextLocked(s string) {
 	e.bufMu.Lock()
 	defer e.bufMu.Unlock()

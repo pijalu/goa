@@ -307,11 +307,7 @@ func TestGoalQueueStore_Handover(t *testing.T) {
 	if !strings.Contains(string(data), `"handover": "State: done. Next: verify."`) {
 		t.Errorf("queue file must persist the handover key: %s", data)
 	}
-	// Over-long handover is rejected at enqueue.
-	tooLong := strings.Repeat("z", goal.MaxHandoverLength+1)
-	if _, err := store.AppendGoal(goal.UpcomingGoalInput{Objective: "too long", Handoff: &tooLong}); err == nil {
-		t.Error("expected cap error for over-long handover")
-	}
+	// Over-long handover rejection without a store is covered in goal_queue_handoff_test.go.
 }
 
 // TestGoalQueueStore_InsertValidatesObjective: the queue is a CREATION

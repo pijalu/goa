@@ -364,13 +364,14 @@ func (rt *pluginRuntime) makeOutput(s *subsystems) func(string) {
 // permission — enforced here by masking at this layer (the quota plugin
 // declares the permission, so the loader passes keys through for it).
 func pluginConfigFor(s *subsystems) map[string]any {
-	if s.cfg == nil {
+	if s == nil {
 		return map[string]any{}
 	}
+	activeProvider, activeModel := sessionModelSelection(s)
 	return map[string]any{
 		"providers":      pluginProvidersMap(s),
-		"activeProvider": s.cfg.ActiveProvider,
-		"activeModel":    s.cfg.ActiveModel,
+		"activeProvider": activeProvider,
+		"activeModel":    activeModel,
 	}
 }
 
@@ -389,7 +390,14 @@ func pluginConfigFor(s *subsystems) map[string]any {
 // rewrite the identity every fetcher resolves on.
 func pluginProvidersMap(s *subsystems) map[string]any {
 	out := map[string]any{}
-	for _, p := range s.cfg.Providers {
+	if s == nil {
+		return out
+	}
+	cfg := s.liveConfig()
+	if cfg == nil {
+		return out
+	}
+	for _, p := range cfg.Providers {
 		apiKey := p.APIKey
 		// Fall back to the auth store (e.g. key set via /login) so providers
 		// authenticated outside ProviderConfig.APIKey are still seen as

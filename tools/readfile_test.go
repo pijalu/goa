@@ -405,6 +405,14 @@ func TestReadFileGoaDocURLNotFound(t *testing.T) {
 	if !strings.Contains(err.Error(), "read_error") {
 		t.Errorf("Expected read_error, got: %v", err)
 	}
+	if strings.Contains(err.Error(), "/docs") {
+		t.Errorf("goa:// read not-found error must not tell the model to run /docs: %v", err)
+	}
+	for _, want := range []string{"goa://", "<goa_documentation>", "goa://CONFIGURATION"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("goa:// read not-found error must mention %q, got: %v", want, err)
+		}
+	}
 }
 
 func TestReadDirectory(t *testing.T) {

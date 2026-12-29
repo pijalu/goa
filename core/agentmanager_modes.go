@@ -4,6 +4,7 @@ package core
 import (
 	"fmt"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
 
@@ -23,11 +24,29 @@ func (am *AgentManager) GetAndClearPendingInputHistory() []string {
 	return h
 }
 func (am *AgentManager) SetAgentDrivenEnabled(enabled bool) error {
+	return am.applyAgentDriven(enabled, true)
+}
+
+// SetSessionAgentDrivenEnabled updates the runtime agent-driven gate, prompt,
+// tool reconciliation (via the gate change callback) and composed system
+// prompt WITHOUT persisting to the session state store. Team review policies
+// use this so they never overwrite the user's persisted agent_driven choice.
+func (am *AgentManager) SetSessionAgentDrivenEnabled(enabled bool) error {
+	return am.applyAgentDriven(enabled, false)
+}
+
+func (am *AgentManager) applyAgentDriven(enabled bool, persist bool) error {
 	if err := am.modeMgr.SetAgentDrivenEnabled(enabled); err != nil {
 		am.emitFlash("Failed to load agent-driven prompt: " + err.Error())
+		if !persist {
+			return err
+		}
 	}
-	if err := am.persistState(); err != nil {
-		return fmt.Errorf("failed to save agent-driven state: %w", err)
+	am.refreshSystemPrompt()
+	if persist {
+		if err := am.persistState(); err != nil {
+			return fmt.Errorf("failed to save agent-driven state: %w", err)
+		}
 	}
 	return nil
 }
@@ -36,8 +55,29 @@ func (am *AgentManager) AgentDrivenPrompt() string { return am.modeMgr.AgentDriv
 func (am *AgentManager) SetAgentDrivenChangeCallback(cb func(bool)) {
 	am.agentDriven.SetChangeCallback(cb)
 }
+
+// SetToolAvailabilityFunc installs a callback consulted when composing the
+// system prompt so tool instructions are only emitted for currently available
+// (registered and enabled) tools. Passing nil restores legacy prompt behavior.
+// Safe to call before or after StartSession; refreshes the composed prompt.
+func (am *AgentManager) SetToolAvailabilityFunc(fn func(name string) bool) {
+	am.mu.Lock()
+	am.toolAvailabilityFn = fn
+	am.mu.Unlock()
+	am.refreshSystemPrompt()
+}
 func (am *AgentManager) CurrentMode() internal.ModeState { return am.modeMgr.CurrentMode() }
 func (am *AgentManager) SetMode(ms internal.ModeState) internal.ModeState {
+	return am.applyMode(ms, true)
+}
+
+// SetSessionMode applies a mode state to the running session without
+// persisting it to the session state store (team mode overlays and restores).
+func (am *AgentManager) SetSessionMode(ms internal.ModeState) internal.ModeState {
+	return am.applyMode(ms, false)
+}
+
+func (am *AgentManager) applyMode(ms internal.ModeState, persist bool) internal.ModeState {
 	old := am.CurrentMode()
 	if info := am.modeMgr.SetMode(ms); info != nil {
 		am.emitModeChange(info.OldMode, info.NewMode, info.Source)
@@ -45,8 +85,10 @@ func (am *AgentManager) SetMode(ms internal.ModeState) internal.ModeState {
 		am.dispatchLifecycle("mode_enter", map[string]any{"old_mode": string(old.Major), "new_mode": string(info.NewMode.Major), "autonomy": string(info.NewMode.Autonomy), "source": info.Source})
 		am.queueMajorModePrompt(ms.Major)
 	}
-	if err := am.persistState(); err != nil {
-		am.emitFlash("Failed to save mode state: " + err.Error())
+	if persist {
+		if err := am.persistState(); err != nil {
+			am.emitFlash("Failed to save mode state: " + err.Error())
+		}
 	}
 	return ms
 }
@@ -128,46 +170,63 @@ func (am *AgentManager) SetThinkingLevel(level string) error {
 func (am *AgentManager) RestoreThinkingLevel(level string) error {
 	return am.applySessionThinkingLevel(level)
 }
+// SetSessionThinkingLevel applies a session thinking level without writing
+// either the session state store or the model's saved thinking_level config.
+func (am *AgentManager) SetSessionThinkingLevel(level string) error {
+	return am.applyThinkingLevel(level, false)
+}
+
 func (am *AgentManager) applySessionThinkingLevel(level string) error {
+	return am.applyThinkingLevel(level, true)
+}
+
+func (am *AgentManager) applyThinkingLevel(level string, persist bool) error {
 	am.modeMgr.SetThinkingLevel(level)
 	am.queueThinkingLevel(level)
-	if err := am.persistState(); err != nil {
-		return fmt.Errorf("failed to save thinking level: %w", err)
+	if persist {
+		if err := am.persistState(); err != nil {
+			return fmt.Errorf("failed to save thinking level: %w", err)
+		}
 	}
 	am.emitThinkingLevel(level)
 	return nil
 }
 func (am *AgentManager) saveModelThinkingLevel(level string) error {
 	am.mu.Lock()
-	cfg := am.cfg
 	saver := am.configSaver
 	suppressed := am.modelPersistenceSuppressed
-	am.mu.Unlock()
 	if suppressed {
+		am.mu.Unlock()
 		// A team (session-level or goal overlay) currently governs the session
 		// model: persisting now would write the TEAM's model as the user's
-		// saved choice (RC-5 — observed: project config ended up with the
-		// companion's model). The session-level change still applies.
+		// saved choice (RC-5). The session-level change still applies.
 		return nil
 	}
-	if cfg == nil || cfg.ActiveModel == "" {
+	if am.cfg == nil || am.cfg.ActiveModel == "" {
+		am.mu.Unlock()
 		return nil
 	}
-	mdl := cfg.GetModelByID(cfg.ActiveModel)
+	mdl := am.cfg.GetModelByID(am.cfg.ActiveModel)
 	if mdl == nil {
+		am.mu.Unlock()
 		return nil
 	}
 	mdl.ThinkingLevel = level
-	if saver == nil {
+	var saveCfg *config.Config
+	if saver != nil {
+		saveCfg = am.cfg.DeepCopy()
+	}
+	am.mu.Unlock()
+	if saveCfg == nil {
 		return nil
 	}
-	if err := saver.SaveHomeProvidersAndModels(cfg); err != nil {
+	if err := saver.SaveHomeProvidersAndModels(saveCfg); err != nil {
 		return fmt.Errorf("failed to save model thinking level: %w", err)
 	}
-	if cfg.Execution.AutoSaveModelEnabled() {
+	if saveCfg.Execution.AutoSaveModelEnabled() {
 		// Thinking levels live in the global model catalog. The project layer
 		// may pin the selection, but must never receive a copy of that catalog.
-		if err := saver.SaveProjectActiveModel(cfg); err != nil {
+		if err := saver.SaveProjectActiveModel(saveCfg); err != nil {
 			return fmt.Errorf("failed to save active model to project: %w", err)
 		}
 	}

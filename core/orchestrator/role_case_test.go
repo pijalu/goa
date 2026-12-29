@@ -56,7 +56,7 @@ func TestBoundedAgentPool_AcquireCaseInsensitiveRole(t *testing.T) {
 // fix, runHub saw no exact "orchestrator" key, fell back to fanout, and ran
 // BOTH Orchestrator and Executor as independent fanout workers.
 func TestRuntime_HubWithCapitalizedRolesRunsHubLoop(t *testing.T) {
-	var orchTurns, execTurns atomic.Int32
+	h := &hubCapRolesHarness{}
 	cfg := config.OrchestratorConfig{
 		Roles: map[string]config.OrchestratorRole{
 			"Orchestrator": {Model: "orch-m"},
@@ -66,41 +66,64 @@ func TestRuntime_HubWithCapitalizedRolesRunsHubLoop(t *testing.T) {
 		Defaults: config.OrchestratorDefaultsConfig{Topology: "hub"},
 	}
 
-	var rtRef *Runtime
-	pool := NewBoundedAgentPool(cfg, func(role, model string, _ AcquireOptions) (*AgentHandle, error) {
-		h := NewAgentHandle("", role, model)
-		switch role {
-		case "orchestrator":
-			h.Run = func(_ context.Context, prompt string) error {
-				orchTurns.Add(1)
-				if !strings.Contains(prompt, "Specialist outputs:") {
-					rtRef.SetLastAction(actionDelegate)
-					// Kick off async delegation directly like the delegate tool does.
-					if _, err := rtRef.DelegateAsync(context.Background(), "executor", "do work", AcquireOptions{}); err != nil {
-						return err
-					}
-					rtRef.SetLastAction(actionDelegate)
-				}
-				return nil
-			}
-		case "executor":
-			h.Run = func(_ context.Context, _ string) error {
-				execTurns.Add(1)
-				rtRef.RecordAgentMessage(h, "executor finished task")
-				return nil
-			}
-		default:
-			t.Errorf("unexpected factory role %q", role)
-		}
-		return h, nil
-	})
-
+	pool := NewBoundedAgentPool(cfg, h.agentFactory(t))
 	rt, err := NewRuntime(cfg, pool, nil, t.TempDir())
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
 	}
-	rtRef = rt
+	h.rt = rt
+	h.assertHubLoop(t, rt)
+}
 
+type hubCapRolesHarness struct {
+	orchTurns atomic.Int32
+	execTurns atomic.Int32
+	rt        *Runtime
+}
+
+func (h *hubCapRolesHarness) agentFactory(t *testing.T) func(role, model string, _ AcquireOptions) (*AgentHandle, error) {
+	return func(role, model string, _ AcquireOptions) (*AgentHandle, error) {
+		return h.buildAgent(t, role, model), nil
+	}
+}
+
+func (h *hubCapRolesHarness) buildAgent(t *testing.T, role, model string) *AgentHandle {
+	handle := NewAgentHandle("", role, model)
+	switch role {
+	case "orchestrator":
+		handle.Run = h.orchestratorTurn
+	case "executor":
+		handle.Run = h.executorTurn(handle)
+	default:
+		t.Errorf("unexpected factory role %q", role)
+	}
+	return handle
+}
+
+func (h *hubCapRolesHarness) orchestratorTurn(_ context.Context, prompt string) error {
+	h.orchTurns.Add(1)
+	if strings.Contains(prompt, "Specialist outputs:") {
+		return nil
+	}
+	h.rt.SetLastAction(actionDelegate)
+	// Kick off async delegation directly like the delegate tool does.
+	if _, err := h.rt.DelegateAsync(context.Background(), "executor", "do work", AcquireOptions{}); err != nil {
+		return err
+	}
+	h.rt.SetLastAction(actionDelegate)
+	return nil
+}
+
+func (h *hubCapRolesHarness) executorTurn(handle *AgentHandle) TurnFunc {
+	return func(_ context.Context, _ string) error {
+		h.execTurns.Add(1)
+		h.rt.RecordAgentMessage(handle, "executor finished task")
+		return nil
+	}
+}
+
+func (h *hubCapRolesHarness) assertHubLoop(t *testing.T, rt *Runtime) {
+	t.Helper()
 	roles := rt.managedRoles()
 	if len(roles) != 1 || roles[0] != "executor" {
 		t.Fatalf("managedRoles = %v, want [executor]", roles)
@@ -110,8 +133,8 @@ func TestRuntime_HubWithCapitalizedRolesRunsHubLoop(t *testing.T) {
 	if err := rt.Run(ctx, "build feature"); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if orchTurns.Load() != 2 || execTurns.Load() != 1 {
-		t.Fatalf("expected hub loop (2 orchestrator turns, 1 executor turn), got orch=%d exec=%d", orchTurns.Load(), execTurns.Load())
+	if h.orchTurns.Load() != 2 || h.execTurns.Load() != 1 {
+		t.Fatalf("expected hub loop (2 orchestrator turns, 1 executor turn), got orch=%d exec=%d", h.orchTurns.Load(), h.execTurns.Load())
 	}
 }
 

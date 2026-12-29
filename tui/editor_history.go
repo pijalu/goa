@@ -9,9 +9,13 @@ import "strings"
 // ── History ──
 
 func (e *Editor) submit() {
+	promptMode := e.promptInputMode
 	text := strings.TrimSpace(string(e.buf))
-	if text == "" {
+	if text == "" && !promptMode {
 		return
+	}
+	if promptMode {
+		e.promptInputMode = false
 	}
 	text = e.expandPasteMarkers(text)
 	e.addHistory(text)

@@ -43,6 +43,9 @@ func attachGoalMutator(reg *tools.ToolRegistry, confirm goaltools.MutationConfir
 // is scoped to one operation on one goal, never a standing permission.
 func (a *App) goalMutationConfirmer(engine *tui.TUI) goaltools.MutationConfirmer {
 	return func(ctx context.Context, req goal.MutationRequest) error {
+		if a.prompter != nil {
+			return a.goalMutationConfirmViaPrompter(ctx, a.prompter, req)
+		}
 		if engine == nil {
 			return fmt.Errorf("no interactive user is available to confirm this operation")
 		}
@@ -57,6 +60,26 @@ func (a *App) goalMutationConfirmer(engine *tui.TUI) goaltools.MutationConfirmer
 			return ctx.Err()
 		}
 	}
+}
+
+func (a *App) goalMutationConfirmViaPrompter(ctx context.Context, p Prompter, req goal.MutationRequest) error {
+	opts := ConfirmOptions{
+		Title:       goalMutationDialogTitle,
+		Body:        req.Describe(),
+		BodyFormat:  "plain",
+		Items:       goalMutationDialogItems(req),
+		DefaultID:   goalMutationCancelValue,
+		AllowCancel: true,
+		Variant:     "goal_mutation",
+	}
+	choice, err := askPrompterChoice(ctx, p, opts)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(choice) != goalMutationConfirmValue {
+		return fmt.Errorf("the user cancelled the confirmation")
+	}
+	return nil
 }
 
 const (

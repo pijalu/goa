@@ -63,6 +63,9 @@ func (a *App) drainPluginConfirms(engine *tui.TUI, rt *pluginRuntime) {
 //
 // Returns false only when the engine stopped while presenting.
 func (a *App) presentConfirm(engine *tui.TUI, job plugins.ConfirmJob) bool {
+	if cp, ok := a.prompter.(coordinatedPrompter); ok && cp.coord != nil {
+		return cp.coord.presentPluginConfirm(engine, job)
+	}
 	var (
 		results <-chan string
 		handle  *tui.OverlayHandle

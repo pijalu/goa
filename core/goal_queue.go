@@ -40,11 +40,26 @@ type GoalQueueStore struct {
 	// CreateGoal, which holds the mode lock and reads the queue for name
 	// uniqueness).
 	onChange func()
+	// handoffStore offloads oversized handover notes to Markdown files under
+	// <queue-dir>/handoffs (default when queue path has a directory). Guarded by mu.
+	handoffStore goal.HandoffStore
 }
 
 // NewGoalQueueStore creates a queue store backed by the given path.
 func NewGoalQueueStore(path string) *GoalQueueStore {
-	return &GoalQueueStore{path: path}
+	s := &GoalQueueStore{path: path}
+	if dir := filepath.Dir(path); path != "" && dir != "." && dir != "" {
+		s.handoffStore = goal.NewFileHandoffStore(filepath.Join(dir, "handoffs"))
+	}
+	return s
+}
+
+// SetHandoffStore replaces the store used to offload oversized handover notes
+// (pass nil to enforce strict inline-only handover caps).
+func (s *GoalQueueStore) SetHandoffStore(store goal.HandoffStore) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.handoffStore = store
 }
 
 // SetOnChange wires the change hook invoked after every successful queue
@@ -161,7 +176,7 @@ func (s *GoalQueueStore) insertGoal(input goal.UpcomingGoalInput, front bool) ([
 	if err := goal.ValidateObjective(input.Objective); err != nil {
 		return nil, err
 	}
-	handoff, err := goal.NormalizeHandover(input.Handoff)
+	handoff, err := goal.NormalizeHandoffWithStore(input.Handoff, s.handoffStore)
 	if err != nil {
 		return nil, err
 	}
@@ -368,21 +383,26 @@ func (s *GoalQueueStore) setHandover(id string, note *string) ([]goal.UpcomingGo
 	if err != nil {
 		return nil, err
 	}
-	normalized, err := goal.NormalizeHandover(note)
+	idx := -1
+	for i := range goals {
+		if goals[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, fmt.Errorf("queued goal %q not found", id)
+	}
+	normalized, err := goal.NormalizeHandoffWithStore(note, s.handoffStore)
 	if err != nil {
 		return nil, err
 	}
-	for i := range goals {
-		if goals[i].ID == id {
-			goals[i].Handoff = normalized
-			goals[i].UpdatedAt = time.Now()
-			if err := s.writeLocked(goals); err != nil {
-				return nil, err
-			}
-			return goals, nil
-		}
+	goals[idx].Handoff = normalized
+	goals[idx].UpdatedAt = time.Now()
+	if err := s.writeLocked(goals); err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("queued goal %q not found", id)
+	return goals, nil
 }
 
 // Move shifts a goal up or down by one position.

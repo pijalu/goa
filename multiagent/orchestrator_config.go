@@ -92,9 +92,32 @@ func (o *ForegroundOrchestrator) ModeLabel() string {
 		return "companion"
 	case WorkflowAgentDriven:
 		return "agent-driven"
+	case WorkflowCompanionGated:
+		return "gated"
 	default:
 		return ""
 	}
+}
+
+// SetReviewGate attaches (or clears with nil) the team gated review gate. Safe
+// for concurrent callers; guarded by o.mu.
+func (o *ForegroundOrchestrator) SetReviewGate(g *ReviewGate) {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	o.reviewGate = g
+	o.mu.Unlock()
+}
+
+// ReviewGate returns the currently attached team gated review gate (nil if none).
+func (o *ForegroundOrchestrator) ReviewGate() *ReviewGate {
+	if o == nil {
+		return nil
+	}
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.reviewGate
 }
 
 // Events returns the channel for orchestrator messages (sent to TUI).

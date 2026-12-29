@@ -94,7 +94,12 @@ The agent itself can install and drive servers mid-session through the
 built-in `mcp` tool (enabled by default, opt out with
 `tools.enabled.mcp: false`): its `config_add` action upserts a stdio or
 remote server into the agent-mcp config without manual editing, then the
-agent verifies with `list_tools` and calls it — no restart, no TUI. The
+agent verifies with `list_tools` and calls it — no restart, no TUI.
+`list_tools` defaults to compact name + short-description pages (default
+limit 20, `next_cursor`/`next_offset` continuation, `search` filter) so
+schema-heavy servers do not overflow tool output; pass `tool: "<name>"` or
+`compact: false` for full `inputSchema` before `call_tool`. `call_tool`
+`args` accepts any JSON value (object, array, string, etc.). The
 agent-mcp client/server library is compiled into Goa, and the shared daemon
 re-executes Goa on auto-start, so no `agent-mcp` executable install is needed.
 See

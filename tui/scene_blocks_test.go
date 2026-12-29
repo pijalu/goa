@@ -16,7 +16,11 @@ import (
 // same way production does.
 func newBlockTestTUI(t *testing.T, w, h int) (*TUI, *ChatViewport) {
 	t.Helper()
-	term := &fakeTerminal{w: w, h: h}
+	return newBlockTestTUIWithTerminal(t, &fakeTerminal{w: w, h: h}, w, h)
+}
+
+func newBlockTestTUIWithTerminal(t *testing.T, term Terminal, w, h int) (*TUI, *ChatViewport) {
+	t.Helper()
 	engine := NewTUI(term)
 	cv := NewChatViewport()
 	cv.SetAllocatedHeight(h - 6)
@@ -119,7 +123,7 @@ func TestExportBlocks_ToolMeta(t *testing.T) {
 // TestScene_CarriesBlocksAndHeader asserts buildScene attaches the header art
 // block (id 0) ahead of the conversation blocks.
 func TestScene_CarriesBlocksAndHeader(t *testing.T) {
-	engine, cv := newBlockTestTUI(t, 80, 24)
+	engine, cv := newBlockTestTUIWithTerminal(t, &observingTestTerminal{fakeTerminal: &fakeTerminal{w: 80, h: 24}}, 80, 24)
 	cv.AddAssistantMessage("answer")
 	scene := engine.buildScene(80, 24)
 	if len(scene.Blocks) < 2 {
@@ -171,7 +175,9 @@ func TestScene_OverlayCapturesInputFlags(t *testing.T) {
 // overlayTestComponent is a tiny fixed-height overlay body.
 type overlayTestComponent struct{ lines int }
 
-func newOverlayTestComponent(lines int) *overlayTestComponent { return &overlayTestComponent{lines: lines} }
+func newOverlayTestComponent(lines int) *overlayTestComponent {
+	return &overlayTestComponent{lines: lines}
+}
 
 func (o *overlayTestComponent) Render(width int) []string {
 	out := make([]string, o.lines)

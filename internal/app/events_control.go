@@ -7,6 +7,7 @@ package app
 import (
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/internal/event"
+	"github.com/pijalu/goa/internal/webui/chat"
 	"github.com/pijalu/goa/multiagent"
 	"github.com/pijalu/goa/tui"
 )
@@ -60,7 +61,21 @@ func (a *App) handleNewSession() bool {
 		a.subs.replayRunner.Cancel()
 		a.subs.tuiEngine.SetReplaySuppressed(false)
 	}
-	startAgentSession(a.subs, a.subs.chat)
+	if a.subs.providerMgr != nil {
+		startAgentSession(a.subs, a.subs.chat)
+	}
+	if a.subs.chatRT != nil {
+		if a.chatActions != nil {
+			a.chatActions.resetFollowupsOnLoop()
+			a.chatActions.requestSessionsRefresh()
+		}
+		if srv := a.subs.chatRT.chatServer(); srv != nil {
+			srv.BumpSessionGenOnLoop("new")
+			if a.chatTap != nil {
+				srv.Projector().UpdateFullToolOutputs(a.chatTap.toolFullOutputs)
+			}
+		}
+	}
 	if a.subs.tuiEngine != nil {
 		a.subs.tuiEngine.RequestRender()
 	}
@@ -68,6 +83,17 @@ func (a *App) handleNewSession() bool {
 }
 
 func (a *App) handleRunWizard() bool {
+	if a.subs.opts.Server {
+		// Never stop the server engine or touch process stdin for the wizard.
+		if a.subs.chatRT != nil && a.subs.chatRT.proj != nil {
+			m := buildUIModalData("output", "Setup wizard", setupWizardTTYMessage, "plain")
+			a.subs.chatRT.proj.Emit([]chat.Op{{
+				Op:   chat.OpUIModal,
+				Data: mustRawJSON(m),
+			}})
+		}
+		return true
+	}
 	a.subs.runWizard = true
 	if a.subs.tuiEngine != nil {
 		a.subs.tuiEngine.Stop()
@@ -91,8 +117,10 @@ func (a *App) handleSteeringInputControl(si *event.SteeringInput) bool {
 	return true
 }
 
+const reviewPagerChatBanner = "Interactive hunk actions are available in Console view (?ui=blocks)\n\n"
+
 func (a *App) showGateApprovalSelector(gate *event.GateApproval) {
-	if a.subs.tuiEngine == nil || a.subs.foregroundOrch == nil {
+	if gate == nil || a.subs.foregroundOrch == nil {
 		return
 	}
 	items := []tui.SelectorItem{
@@ -100,16 +128,38 @@ func (a *App) showGateApprovalSelector(gate *event.GateApproval) {
 		{Value: "skip", Label: "Skip", Description: "Skip this stage"},
 		{Value: "retry", Label: "Retry", Description: "Re-run this stage"},
 	}
+	if a.prompter != nil {
+		p := a.prompterForOrigin(a.originClientID)
+		p.Select(SelectOptions{
+			Title:       gate.Prompt,
+			Items:       items,
+			AllowCancel: true,
+			Variant:     "gate",
+		}, func(selected string, _ bool) {
+			submitGateChoice(a.subs.foregroundOrch, selected)
+		})
+		return
+	}
+	if a.subs.tuiEngine == nil {
+		return
+	}
 	ch := a.subs.tuiEngine.ShowSelector(gate.Prompt, items, "")
 	go func() {
 		selected := <-ch
-		if selected != "" {
-			a.subs.foregroundOrch.SubmitGateDecision(multiagent.GateDecision{Action: selected})
-		} else {
-			// Default to skip on cancel
-			a.subs.foregroundOrch.SubmitGateDecision(multiagent.GateDecision{Action: "skip"})
-		}
+		submitGateChoice(a.subs.foregroundOrch, selected)
 	}()
+}
+
+func submitGateChoice(orch *multiagent.ForegroundOrchestrator, selected string) {
+	if orch == nil {
+		return
+	}
+	if selected != "" {
+		orch.SubmitGateDecision(multiagent.GateDecision{Action: selected})
+		return
+	}
+	// Default to skip on cancel
+	orch.SubmitGateDecision(multiagent.GateDecision{Action: "skip"})
 }
 
 func (a *App) handleFooterEvent(ev event.FooterEvent) {
@@ -170,7 +220,20 @@ func (a *App) refreshFooterFromConfig() {
 	subs.tuiEngine.RequestRender()
 }
 
+// handleChatEvent dispatches a chat-plane event to its viewport/overlay
+// handler. ChatEvent is a union (producers set exactly one field); the two
+// halves below keep the field declaration order, so a multi-field event still
+// resolves to the earliest matching field, exactly like one flat switch.
 func (a *App) handleChatEvent(ev event.ChatEvent) {
+	if a.handleChatMessageEvent(ev) {
+		return
+	}
+	a.handleChatOverlayEvent(ev)
+}
+
+// handleChatMessageEvent handles the message/transcript half of ChatEvent and
+// reports whether ev carried one of its fields.
+func (a *App) handleChatMessageEvent(ev event.ChatEvent) bool {
 	switch {
 	case ev.ClearChat:
 		a.clearChat()
@@ -184,6 +247,15 @@ func (a *App) handleChatEvent(ev event.ChatEvent) {
 		a.showDiagnostic(ev.Diagnostic)
 	case ev.ShowOutputModal != nil:
 		a.showOutputModal(ev.ShowOutputModal)
+	default:
+		return false
+	}
+	return true
+}
+
+// handleChatOverlayEvent handles the overlay/progress half of ChatEvent.
+func (a *App) handleChatOverlayEvent(ev event.ChatEvent) {
+	switch {
 	case ev.ShowReviewPager != nil:
 		a.showReviewPager(ev.ShowReviewPager)
 	case ev.ShowFileReviewPager != nil:
@@ -238,10 +310,19 @@ func (a *App) clearChat() {
 }
 
 func (a *App) showFlash(f *event.Flash) {
-	if a.subs.chat == nil || f == nil {
+	if f == nil {
 		return
 	}
-	a.subs.chat.AddFlashMessage("⚡ " + f.Text)
+	text := "⚡ " + f.Text
+	if a.subs.chat != nil {
+		a.subs.chat.AddFlashMessage(text)
+	}
+	if a.subs.flashLine != nil {
+		a.subs.flashLine.Show(text)
+	}
+	if a.subs.tuiEngine != nil {
+		a.subs.tuiEngine.RequestRender()
+	}
 }
 
 // showSystemMessage appends a durable system message posted from a background
@@ -271,18 +352,40 @@ func (a *App) showSystemMessage(m *event.SystemMessage) {
 }
 
 func (a *App) showOutputModal(m *event.ShowOutputModal) {
-	if a.subs.chat == nil || m == nil || m.Content == "" {
+	if m == nil || m.Content == "" || a.subs == nil {
+		return
+	}
+	if a.subs.chatRT != nil && a.subs.chatRT.shouldRouteViewToChat() {
+		if proj := a.subs.chatRT.proj; proj != nil {
+			md := buildUIModalData("output", m.Title, m.Content, "markdown")
+			proj.Emit([]chat.Op{{
+				Op:   chat.OpUIModal,
+				Data: mustRawJSON(md),
+			}})
+			return
+		}
+	}
+	if a.subs.chat == nil {
 		return
 	}
 	a.subs.chat.AddSystemMessage(m.Title + ":\n" + m.Content)
 }
 
 func (a *App) showReviewPager(m *event.ShowReviewPager) {
-	if a.subs.tuiEngine == nil || m == nil || m.Pager == nil {
+	if m == nil || m.Pager == nil {
 		return
 	}
 	pager, ok := m.Pager.(*tui.ReviewPager)
 	if !ok {
+		return
+	}
+	if a.subs.chatRT != nil && a.subs.chatRT.shouldRouteViewToChat() {
+		plain := pager.PlainTextSnapshot(100000)
+		if a.subs.chatRT.openPagerView("Review", reviewPagerChatBanner, plain, nil) {
+			return
+		}
+	}
+	if a.subs.tuiEngine == nil {
 		return
 	}
 	opts := a.setupReviewPager(pager)

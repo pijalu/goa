@@ -58,13 +58,23 @@ func (a *App) promoteQueuedGoalPaused(cause promotePauseCause) {
 // the cause-specific reason and message.
 func (a *App) promoteQueuedGoal(pauseCause *promotePauseCause) {
 	queue, err := a.subs.goalManager.Queue.Read()
-	if err != nil || len(queue) == 0 {
+	if err != nil {
+		a.goalCompletionHandoff = nil
+		a.reportPromotionIssue(fmt.Sprintf("queue read failed during promotion: %v", err))
+		return
+	}
+	if len(queue) == 0 {
 		a.goalCompletionHandoff = nil
 		return
 	}
 	next := queue[0]
 	_, removed, err := a.subs.goalManager.Queue.Remove(next.ID)
-	if err != nil || removed == nil {
+	if err != nil {
+		a.reportPromotionIssue(fmt.Sprintf("queue remove failed while promoting %q: %v", queuedGoalLabel(next), err))
+		return
+	}
+	if removed == nil {
+		a.reportPromotionIssue(fmt.Sprintf("queued goal %q disappeared during promotion", queuedGoalLabel(next)))
 		return
 	}
 	// Consume the stashed completion handover (if any) into the promoted
@@ -87,14 +97,16 @@ func (a *App) promoteQueuedGoal(pauseCause *promotePauseCause) {
 		Team:                removed.Team,
 		Handoff:             handoff,
 	}, goal.GoalActorUser); err != nil {
-		_, _ = a.subs.goalManager.Queue.Restore(*removed)
+		a.restoreAfterFailedPromotion(*removed, err)
 		return
 	}
 	if pauseCause != nil {
 		a.pausePromotedGoal(*removed, *pauseCause)
 		return
 	}
-	a.subs.chat.AddSystemMessage(fmt.Sprintf("[goal] auto-promoted queued goal: %s", removed.Objective))
+	if a.subs.chat != nil {
+		a.subs.chat.AddSystemMessage(fmt.Sprintf("[goal] auto-promoted queued goal: %s", removed.Objective))
+	}
 	// The promotion runs on the event-forwarder goroutine, after the clear
 	// event crossed the async bus: the post-turn hook and the previous drive
 	// loop both already observed "no active goal" and stood down. Kick the
@@ -106,6 +118,36 @@ func (a *App) promoteQueuedGoal(pauseCause *promotePauseCause) {
 	}
 }
 
+// restoreAfterFailedPromotion rolls back a removed queue entry after a failed
+// activation and reports both errors — never silently dropping a queued goal.
+func (a *App) restoreAfterFailedPromotion(removed goal.UpcomingGoal, cause error) {
+	label := queuedGoalLabel(removed)
+	if _, restoreErr := a.subs.goalManager.Queue.Restore(removed); restoreErr != nil {
+		a.reportPromotionIssue(fmt.Sprintf(
+			"promotion of queued goal %q failed (%v) AND restore to queue failed: %v — item may be missing from queue",
+			label, cause, restoreErr))
+		return
+	}
+	a.reportPromotionIssue(fmt.Sprintf(
+		"promotion of queued goal %q failed: %v (restored to queue — /goal:resume to retry)", label, cause))
+}
+
+func queuedGoalLabel(item goal.UpcomingGoal) string {
+	if item.Name != "" {
+		return item.Name
+	}
+	return goal.Excerpt(item.Objective, 80)
+}
+
+// reportPromotionIssue logs and surfaces promotion failures so a stalled
+// queue is never silent in either TUI or log. Safe when chat is nil.
+func (a *App) reportPromotionIssue(msg string) {
+	log.Printf("[goal] %s", msg)
+	if a.subs != nil && a.subs.chat != nil {
+		a.subs.chat.AddSystemMessage("[goal] " + msg)
+	}
+}
+
 // pausePromotedGoal parks a just-promoted queued goal in the paused state:
 // the successor waits for the user to resume it explicitly. The runtime actor
 // marks this as a framework pause, not a user pause. On pause failure the
@@ -113,10 +155,12 @@ func (a *App) promoteQueuedGoal(pauseCause *promotePauseCause) {
 func (a *App) pausePromotedGoal(removed goal.UpcomingGoal, cause promotePauseCause) {
 	reason := cause.pauseReason()
 	if _, err := a.subs.goalManager.Mode.PauseGoal(goal.GoalReasonInput{Reason: &reason}, goal.GoalActorRuntime); err != nil {
-		_, _ = a.subs.goalManager.Queue.Restore(removed)
+		a.restoreAfterFailedPromotion(removed, fmt.Errorf("pause promoted goal: %w", err))
 		return
 	}
-	a.subs.chat.AddSystemMessage(cause.chatMessage(removed.Objective))
+	if a.subs.chat != nil {
+		a.subs.chat.AddSystemMessage(cause.chatMessage(removed.Objective))
+	}
 }
 
 // showPanicError displays a rendering panic in the chat and creates an export

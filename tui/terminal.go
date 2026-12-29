@@ -40,6 +40,35 @@ type SceneObserver interface {
 	ObserveScene(scene *Scene)
 }
 
+// ScrollbackConsumer is an optional Terminal extension for terminals that serve
+// different planes (such as WebUI's cell and blocks planes). It reports whether
+// any attached audience consumes terminal scrollback rows. When it reports
+// false, session-restore batch drain skips pushing the off-screen backlog into
+// emulator scrollback and commits one final window frame instead; the semantic
+// transcript still reaches blocks clients via SceneObserver.
+type ScrollbackConsumer interface {
+	ConsumesScrollback() bool
+}
+
+// BatchPreviewBlocks is an optional Terminal extension for block-plane
+// terminals. When DeferPreviewBlocks reports true during batch preview, the TUI
+// skips exporting transient conversation blocks on preview snapshots and calls
+// ObservePreviewScene instead of ObserveScene so chrome/band geometry updates
+// without shipping partial block histories. The complete block set is delivered
+// once via ObserveScene when batch commit runs.
+type BatchPreviewBlocks interface {
+	DeferPreviewBlocks() bool
+	ObservePreviewScene(scene *Scene)
+}
+
+// BandScenePublisher is an optional Terminal extension for block-plane
+// terminals that ship transcript blocks via SceneObserver and paint only the
+// bottom chrome band into the cell grid. PublishBandScene flushes observed block
+// deltas and band patches even when a frame wrote no cell bytes.
+type BandScenePublisher interface {
+	PublishBandScene()
+}
+
 // screenOwnerCount tracks live ProcessTerminal sessions holding raw mode —
 // i.e. a full-screen TUI currently owns the display. While it is non-zero,
 // stray process-level writes to stdout/stderr (macOS libmalloc warnings such
@@ -64,6 +93,7 @@ func releaseScreen() { screenOwnerCount.Add(-1) }
 type ProcessTerminal struct {
 	fd        int
 	onInput   func(string)
+	onPaste   func(string) // optional bracketed-paste sink (set via SetPasteHandler)
 	onResize  func()
 	restore   func()
 	restoreCP func() // restores the console output code page (Windows only)
@@ -97,6 +127,15 @@ type ProcessTerminal struct {
 	protoPending atomic.Bool
 	protoBuf     string // buffer for split protocol responses
 	protoTimer   *time.Timer
+	// kittyPushed and mokEnabled record which keyboard protocols THIS
+	// instance actually enabled, so Stop only undoes our own modes and never
+	// pops a parent terminal's Kitty stack (guarded by mu).
+	kittyPushed bool
+	mokEnabled  bool
+	// attachMode is the clean client keyboard mode for `goa attach`: raw mode
+	// + bracketed paste only, never Kitty push or modifyOtherKeys. Immutable
+	// after construction.
+	attachMode bool
 
 	// escapeDebounce handles the classic Escape-vs-CSI-start ambiguity.
 	// When a single 0x1b byte arrives, we wait briefly for more bytes
@@ -107,6 +146,15 @@ type ProcessTerminal struct {
 	escapeMu      sync.Mutex
 }
 
+// SetPasteHandler registers an optional sink for assembled bracketed-paste
+// payloads (200~/201~ wrappers stripped, delivered as one string). When set,
+// pastes go to fn instead of onInput so callers like `goa attach` can tell
+// pasted bytes apart from keyboard chords (e.g. a literal 0x03 in pasted
+// text). Set it before Start; safe when nil (all events then go to onInput).
+func (t *ProcessTerminal) SetPasteHandler(fn func(string)) {
+	t.onPaste = fn
+}
+
 // NewProcessTerminal creates a ProcessTerminal.
 func NewProcessTerminal() *ProcessTerminal {
 	return &ProcessTerminal{
@@ -115,7 +163,21 @@ func NewProcessTerminal() *ProcessTerminal {
 	}
 }
 
-// Start enters raw mode, enables bracketed paste, queries Kitty protocol.
+// NewProcessTerminalAttach creates a ProcessTerminal for `goa attach`:
+// raw mode and bracketed paste only — no Kitty keyboard protocol push and
+// no modifyOtherKeys fallback, so local keys arrive as standard VT bytes
+// (`\r`, `\x7f`, `\t`, `\x1b[A`, control bytes, UTF-8) that a remote goa
+// server decodes identically to a local TTY session.
+func NewProcessTerminalAttach() *ProcessTerminal {
+	return &ProcessTerminal{
+		fd:          int(os.Stdin.Fd()),
+		stdinBuffer: NewStdinBuffer(),
+		attachMode:  true,
+	}
+}
+
+// Start enters raw mode, enables bracketed paste, and (in default mode)
+// queries Kitty protocol. Attach mode skips Kitty/modifyOtherKeys entirely.
 // If raw mode setup fails (e.g., not a terminal), the read loop still starts
 // so the application can process keyboard input from pipes or other sources.
 func (t *ProcessTerminal) Start(onInput func(string), onResize func()) {
@@ -161,13 +223,59 @@ func (t *ProcessTerminal) Start(onInput func(string), onResize func()) {
 		// Enable bracketed paste mode
 		os.Stdout.WriteString("\x1b[?2004h")
 
-		// Query Kitty keyboard protocol
-		t.queryKitty()
+		// Query Kitty keyboard protocol (default local TUI only; attach mode
+		// deliberately keeps standard VT input so remote decodeKeys handles it).
+		if !t.attachMode {
+			t.queryKitty()
+		}
 	}
 
 	// Always start the read loop — even without raw mode, this allows
 	// processing commands from pipes and non-terminal stdin.
+	t.startResizeWatch(onResize)
 	go t.readLoop()
+}
+
+// startResizeWatch delivers platform resize notifications (SIGWINCH on Unix,
+// console window-size events with poller fallback elsewhere) to onResize.
+// Terminal consumers that do not run a tui.TUI loop of their own — such as
+// `goa attach`'s Client — rely on this callback to forward geometry to the
+// remote session. The loop stops when t.done closes in Stop.
+func (t *ProcessTerminal) startResizeWatch(onResize func()) {
+	if onResize == nil || t.done == nil {
+		return
+	}
+	go t.watchResizeLoop(t.done, resizeEvents(t.done))
+}
+
+// watchResizeLoop invokes the current onResize callback on each resize event,
+// never holding t.mu across user code and never firing after done closes.
+func (t *ProcessTerminal) watchResizeLoop(done <-chan struct{}, events <-chan struct{}) {
+	for {
+		select {
+		case <-done:
+			return
+		case <-events:
+			if doneClosed(done) {
+				return
+			}
+			t.mu.Lock()
+			cb := t.onResize
+			t.mu.Unlock()
+			if cb != nil {
+				cb()
+			}
+		}
+	}
+}
+
+func doneClosed(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
 // queryKitty sends the Kitty keyboard protocol query and starts negotiation.
@@ -177,27 +285,41 @@ func (t *ProcessTerminal) Start(onInput func(string), onResize func()) {
 // Query: ESC [ > flags u  ESC [ ? u  ESC [ c
 // flags = 7 (1|2|4 = disambiguate + event types + alternate keys).
 func (t *ProcessTerminal) queryKitty() {
+	if t.attachMode {
+		return
+	}
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.attachMode || !t.running {
+		return
+	}
 	t.protoPending.Store(true)
 	t.protoBuf = ""
-	t.mu.Unlock()
 	os.Stdout.WriteString("\x1b[>7u\x1b[?u\x1b[c")
+	t.kittyPushed = true
 
 	// Fallback timer: if no response within 150ms, assume no Kitty support.
+	if t.protoTimer != nil {
+		t.protoTimer.Stop()
+	}
 	t.protoTimer = time.AfterFunc(150*time.Millisecond, func() {
-		if !t.protoPending.Load() {
-			return
+		t.mu.Lock()
+		pending := t.protoPending.Swap(false)
+		t.mu.Unlock()
+		if pending {
+			t.enableModifyOtherKeys()
 		}
-		t.protoPending.Store(false)
-		t.enableModifyOtherKeys()
 	})
 }
 
 func (t *ProcessTerminal) enableModifyOtherKeys() {
-	if !t.running || t.kittyActive {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.attachMode || !t.running || t.kittyActive {
 		return
 	}
 	os.Stdout.WriteString("\x1b[>4;2m") // Enable modifyOtherKeys mode 2
+	t.mokEnabled = true
 }
 
 const escapeDebounceTimeout = 20 * time.Millisecond
@@ -440,6 +562,8 @@ func isDADeviceAttributes(seq string) bool {
 // handleProtoResponse processes a detected protocol response.
 // Sets kittyActive so the TUI knows Kitty keyboard protocol is available.
 func (t *ProcessTerminal) handleProtoResponse(seq string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.protoTimer != nil {
 		t.protoTimer.Stop()
 		t.protoTimer = nil
@@ -455,6 +579,8 @@ func (t *ProcessTerminal) handleProtoResponse(seq string) {
 
 // finishProto aborts protocol negotiation (timeout or unexpected data).
 func (t *ProcessTerminal) finishProto() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.protoTimer != nil {
 		t.protoTimer.Stop()
 		t.protoTimer = nil
@@ -473,27 +599,34 @@ func (t *ProcessTerminal) finishProto() {
 // recovered, logged to stderr, and the loop continues so a single malformed
 // event cannot kill all keyboard input.
 func (t *ProcessTerminal) forwardToInput(data string) {
-	events := t.stdinBuffer.Process([]byte(data))
-	for _, ev := range events {
+	for _, ev := range t.stdinBuffer.ProcessEvents([]byte(data)) {
 		select {
 		case <-t.done:
 			return
 		default:
 		}
-		if t.onInput != nil {
-			t.dispatchInput(ev)
+		if ev.Paste && t.onPaste != nil {
+			t.dispatchTo(t.onPaste, ev.Data)
+		} else if t.onInput != nil {
+			t.dispatchInput(ev.Data)
 		}
 	}
 }
 
 // dispatchInput invokes the registered input handler with panic recovery.
 func (t *ProcessTerminal) dispatchInput(ev string) {
+	t.dispatchTo(t.onInput, ev)
+}
+
+// dispatchTo invokes fn with panic recovery so a handler panic on the stdin
+// read goroutine cannot kill input processing.
+func (t *ProcessTerminal) dispatchTo(fn func(string), ev string) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "goa: input handler panic recovered: %v\n", r)
 		}
 	}()
-	t.onInput(ev)
+	fn(ev)
 }
 
 // Stop restores terminal settings.
@@ -538,33 +671,19 @@ func (t *ProcessTerminal) stopNow() {
 		return
 	}
 
-	// Stop any pending protocol negotiation timer so a late fallback cannot
-	// re-enable modifyOtherKeys/Kitty after shutdown.
-	if t.protoTimer != nil {
-		t.protoTimer.Stop()
-		t.protoTimer = nil
-	}
-	t.protoPending.Store(false)
-	t.protoBuf = ""
-
-	// Cancel any pending escape debounce.
-	t.escapeMu.Lock()
-	t.escapePending.Store(false)
-	if t.escapeTimer != nil {
-		t.escapeTimer.Stop()
-		t.escapeTimer = nil
-	}
-	t.escapeMu.Unlock()
+	// Stop protocol negotiation and read our keyboard-mode ownership before
+	// disabling modes, so a late fallback timer cannot re-enable them.
+	kittyPushed, mokEnabled := t.stopProtocolNegotiation()
+	t.cancelEscapeDebounceTimers()
 
 	// Disable bracketed paste first; this stops the terminal from wrapping
 	// pasted content in 200~...201~ sequences.
 	os.Stdout.WriteString("\x1b[?2004l")
 
-	// Disable Kitty keyboard protocol and modifyOtherKeys before draining so
-	// no new escape sequences are generated while we read out the queue.
-	os.Stdout.WriteString("\x1b[<u")    // Disable Kitty protocol
-	os.Stdout.WriteString("\x1b[>4;0m") // Disable modifyOtherKeys
-	t.kittyActive = false
+	// Disable Kitty/modifyOtherKeys only if THIS instance enabled them, so
+	// no new escape sequences are generated during drain and we never pop a
+	// parent shell's Kitty stack.
+	disableKeyboardProtocols(kittyPushed, mokEnabled)
 
 	// Ensure the disable sequences have actually left the process before
 	// restoring cooked mode; otherwise they can be buffered and leak into
@@ -594,8 +713,10 @@ func (t *ProcessTerminal) stopNow() {
 	os.Stdout.WriteString("\r\n")
 	_ = os.Stdout.Sync()
 
+	t.mu.Lock()
 	t.running = false
 	t.protoBuf = ""
+	t.mu.Unlock()
 
 	// Restore the pre-session console output code page (Windows only; the
 	// CP was switched to UTF-8 in Start so UTF-8 art renders correctly).
@@ -619,6 +740,46 @@ func (t *ProcessTerminal) stopNow() {
 // non-blocking I/O where available.
 func (t *ProcessTerminal) drainInput(maxMs, idleMs int) {
 	drainInputNonBlocking(t.fd, maxMs, idleMs)
+}
+
+// stopProtocolNegotiation stops the modifyOtherKeys fallback timer and returns
+// which keyboard protocols this instance had enabled (and clears them).
+func (t *ProcessTerminal) stopProtocolNegotiation() (kittyPushed, mokEnabled bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.protoTimer != nil {
+		t.protoTimer.Stop()
+		t.protoTimer = nil
+	}
+	t.protoPending.Store(false)
+	t.protoBuf = ""
+	kittyPushed, mokEnabled = t.kittyPushed, t.mokEnabled
+	t.kittyPushed = false
+	t.mokEnabled = false
+	t.kittyActive = false
+	return kittyPushed, mokEnabled
+}
+
+// cancelEscapeDebounceTimers disarms any pending Escape-vs-CSI debounce so a
+// timer cannot emit a stray Escape into the shell after restore.
+func (t *ProcessTerminal) cancelEscapeDebounceTimers() {
+	t.escapeMu.Lock()
+	defer t.escapeMu.Unlock()
+	t.escapePending.Store(false)
+	if t.escapeTimer != nil {
+		t.escapeTimer.Stop()
+		t.escapeTimer = nil
+	}
+}
+
+// disableKeyboardProtocols writes the inverse of only the sequences emitted.
+func disableKeyboardProtocols(kittyPushed, mokEnabled bool) {
+	if kittyPushed {
+		os.Stdout.WriteString("\x1b[<u") // Pop Kitty protocol we pushed
+	}
+	if mokEnabled {
+		os.Stdout.WriteString("\x1b[>4;0m") // Disable modifyOtherKeys we enabled
+	}
 }
 
 // termLog is the optional terminal-output capture (GOA_TERM_LOG). When set,

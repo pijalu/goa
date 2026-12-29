@@ -55,40 +55,81 @@ func (p *idlePoolProvider) count() int {
 // arms after a completed turn, and runs summarize compression once the model
 // has been waiting/idle for the configured delay (avoiding cache TTL expiry).
 func TestAgentPool_EphemeralIdleSummarizeOverrideRunsAfterIdle(t *testing.T) {
-	p := &idlePoolProvider{api: provider.Api(fmt.Sprintf("pool-idle-%d", time.Now().UnixNano()))}
-	provider.RegisterApiProvider(p)
-	mdl := provider.Model{ID: "idle-model", Name: "idle-model", Api: p.API(), Provider: provider.ProviderCustom, ContextWindow: 200_000}
-
-	pool := NewAgentPool(mdl, provider.StreamOptions{}, nil)
-	inherited := agentic.IdleSummarizeConfig{TriggerPercent: 50, Delay: time.Hour}
-	pool.CompressionConfigFor = func(string) agentic.ContextCompressionConfig {
-		return agentic.ContextCompressionConfig{IdleSummarize: inherited}
-	}
+	f := newIdleSummarizeFixture()
+	inherited := f.installInheritedPolicy()
 
 	// nil override keeps pool-inherited compression policy.
-	inheritAgent, err := pool.CreateEphemeralAgent("executor", AgentConfig{ModelName: mdl.ID})
-	if err != nil {
-		t.Fatalf("CreateEphemeralAgent (inherit): %v", err)
-	}
-	if got := inheritAgent.CompressionConfig().IdleSummarize; got != inherited {
-		t.Fatalf("nil override changed inherited IdleSummarize: got %+v, want %+v", got, inherited)
-	}
+	inheritAgent := f.mustEphemeral(t, "inherit", AgentConfig{ModelName: f.model.ID})
+	assertInheritedIdleSummarize(t, inheritAgent, inherited)
 
 	idle := agentic.IdleSummarizeConfig{TriggerPercent: 0, Delay: 50 * time.Millisecond}
-	agent, err := pool.CreateEphemeralAgent("executor", AgentConfig{
-		ModelName:     mdl.ID,
+	agent := f.mustEphemeral(t, "", AgentConfig{
+		ModelName:     f.model.ID,
 		SystemPrompt:  "You are executor.",
 		IdleSummarize: &idle,
 	})
-	if err != nil {
-		t.Fatalf("CreateEphemeralAgent: %v", err)
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := agent.Run(ctx, strings.Repeat("initial task details ", 100)); err != nil {
 		t.Fatalf("first turn failed: %v", err)
 	}
+	assertIdleSummarizeArmedAfterTurn(t, agent, idle)
+	if calls := f.provider.count(); calls != 1 {
+		t.Fatalf("expected 1 provider call before idle delay, got %d", calls)
+	}
+	f.awaitIdleSummarizeCall(t)
+
+	// A subsequent turn on the summarized context must succeed cleanly.
+	if err := agent.Run(ctx, "continue with next step"); err != nil {
+		t.Fatalf("turn after idle summarize failed: %v", err)
+	}
+}
+
+// idleSummarizeFixture bundles the provider, model and pool shared by the
+// idle-summarize pool tests.
+type idleSummarizeFixture struct {
+	provider *idlePoolProvider
+	model    provider.Model
+	pool     *AgentPool
+}
+
+func newIdleSummarizeFixture() *idleSummarizeFixture {
+	p := &idlePoolProvider{api: provider.Api(fmt.Sprintf("pool-idle-%d", time.Now().UnixNano()))}
+	provider.RegisterApiProvider(p)
+	mdl := provider.Model{ID: "idle-model", Name: "idle-model", Api: p.API(), Provider: provider.ProviderCustom, ContextWindow: 200_000}
+	return &idleSummarizeFixture{provider: p, model: mdl, pool: NewAgentPool(mdl, provider.StreamOptions{}, nil)}
+}
+
+func (f *idleSummarizeFixture) installInheritedPolicy() agentic.IdleSummarizeConfig {
+	inherited := agentic.IdleSummarizeConfig{TriggerPercent: 50, Delay: time.Hour}
+	f.pool.CompressionConfigFor = func(string) agentic.ContextCompressionConfig {
+		return agentic.ContextCompressionConfig{IdleSummarize: inherited}
+	}
+	return inherited
+}
+
+func (f *idleSummarizeFixture) mustEphemeral(t *testing.T, label string, cfg AgentConfig) *agentic.Agent {
+	t.Helper()
+	a, err := f.pool.CreateEphemeralAgent("executor", cfg)
+	if err != nil {
+		if label != "" {
+			t.Fatalf("CreateEphemeralAgent (%s): %v", label, err)
+		}
+		t.Fatalf("CreateEphemeralAgent: %v", err)
+	}
+	return a
+}
+
+func assertInheritedIdleSummarize(t *testing.T, agent *agentic.Agent, inherited agentic.IdleSummarizeConfig) {
+	t.Helper()
+	if got := agent.CompressionConfig().IdleSummarize; got != inherited {
+		t.Fatalf("nil override changed inherited IdleSummarize: got %+v, want %+v", got, inherited)
+	}
+}
+
+func assertIdleSummarizeArmedAfterTurn(t *testing.T, agent *agentic.Agent, idle agentic.IdleSummarizeConfig) {
+	t.Helper()
 	if got := agent.CompressionConfig().IdleSummarize; got != idle {
 		t.Fatalf("agent IdleSummarize = %+v, want override %+v", got, idle)
 	}
@@ -96,20 +137,15 @@ func TestAgentPool_EphemeralIdleSummarizeOverrideRunsAfterIdle(t *testing.T) {
 	if !armed || delay != 50*time.Millisecond {
 		t.Fatalf("after turn completion IdleSummarizeState = (delay=%v, armed=%v), want (50ms, true)", delay, armed)
 	}
-	if calls := p.count(); calls != 1 {
-		t.Fatalf("expected 1 provider call before idle delay, got %d", calls)
-	}
+}
 
+func (f *idleSummarizeFixture) awaitIdleSummarizeCall(t *testing.T) {
+	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && p.count() < 2 {
+	for time.Now().Before(deadline) && f.provider.count() < 2 {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if p.count() < 2 {
+	if f.provider.count() < 2 {
 		t.Fatal("idle summarize compression did NOT run after model waited past configured idle delay")
-	}
-
-	// A subsequent turn on the summarized context must succeed cleanly.
-	if err := agent.Run(ctx, "continue with next step"); err != nil {
-		t.Fatalf("turn after idle summarize failed: %v", err)
 	}
 }

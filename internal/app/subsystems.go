@@ -7,12 +7,14 @@ package app
 import (
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
 	commands "github.com/pijalu/goa/core/commands"
 	"github.com/pijalu/goa/core/orchestrator"
+	"github.com/pijalu/goa/core/sessiontree"
 	"github.com/pijalu/goa/core/swarm"
 	"github.com/pijalu/goa/core/tasks"
 	"github.com/pijalu/goa/core/team"
@@ -35,6 +37,7 @@ import (
 	"github.com/pijalu/goa/tools"
 	"github.com/pijalu/goa/tools/ask"
 	goaltools "github.com/pijalu/goa/tools/goal"
+	"github.com/pijalu/goa/tools/imagegen"
 	"github.com/pijalu/goa/tui"
 	"github.com/pijalu/goa/tui/agentctx"
 	bgpanel "github.com/pijalu/goa/tui/background"
@@ -44,26 +47,45 @@ import (
 
 // subsystems bundles all initialized subsystems for clean return from InitSubsystems.
 type subsystems struct {
-	cfg            *config.Config
-	loader         *config.CascadeLoader
-	worktreeMgr    *internal.WorktreeManager
-	memStore       *memory.MemoryStore
-	sessionStore   *core.SessionStore
-	skillRegistry  *skills.SkillRegistry
-	promptReg      *prompts.Registry
-	providerMgr    *provider.ProviderManager
-	modelValidator *provider.ModelValidator
-	agentMgr       *core.AgentManager
-	execCtrl       *core.ExecutionController
-	cmdRouter      *core.CommandRouter
-	docEngine      *core.DocEngine
-	modeRegistry   *core.ModeRegistry
-	toolRegistry   *tools.ToolRegistry
-	ptyMgr         *internal.PTYManager
-	pipelineRunner *multiagent.PipelineRunner
-	foregroundOrch *multiagent.ForegroundOrchestrator
-	workflowReg    *multiagent.WorkflowRegistry
-	agentPool      *multiagent.AgentPool
+	cfg *config.Config
+	// cfgStore holds the immutable published live config snapshot (never
+	// mutated after Store). Readers load it via liveConfig.
+	cfgStore atomic.Pointer[config.Config]
+	// configApplyMu serializes live config apply/publish transactions; it is
+	// acquired ONLY inside the command-loop (or inline) closure.
+	configApplyMu     sync.Mutex
+	loopRunnerMu      sync.RWMutex
+	commandLoopRunner func(func() error) error
+	loader            *config.CascadeLoader
+	worktreeMgr       *internal.WorktreeManager
+	memStore          *memory.MemoryStore
+	sessionStore      *core.SessionStore
+	skillRegistry     *skills.SkillRegistry
+	promptReg         *prompts.Registry
+	providerMgr       *provider.ProviderManager
+	modelValidator    *provider.ModelValidator
+	agentMgr          *core.AgentManager
+	execCtrl          *core.ExecutionController
+	cmdRouter         *core.CommandRouter
+	docEngine         *core.DocEngine
+	modeRegistry      *core.ModeRegistry
+	toolRegistry      *tools.ToolRegistry
+	// imageGenExhaustion is the lazy singleton of session quota-exhausted
+	// provider marks shared by every generate_image Tool instance.
+	imageGenExhaustionMu sync.Mutex
+	imageGenExhaustion   *imagegen.ExhaustionTracker
+	ptyMgr               *internal.PTYManager
+	pipelineRunner       *multiagent.PipelineRunner
+	foregroundOrch       *multiagent.ForegroundOrchestrator
+	workflowReg          *multiagent.WorkflowRegistry
+	agentPool            *multiagent.AgentPool
+	// reconfigurePoolRoles re-applies live multi_agent and thinking_levels role
+	// settings onto agentPool's managed roles. Rebuilt with the subsystems; nil-safe.
+	reconfigurePoolRoles func(*config.Config)
+	// agentDrivenEnsureMu guards lazy singleton/reconciler creation on subsystems.
+	agentDrivenEnsureMu *sync.Mutex
+	// agentDrivenRec reconciles request_review/delegate_to singletons and prompts.
+	agentDrivenRec *agentDrivenToolReconciler
 	teamManager    *team.Manager
 	events         *event.Bus
 	goaTool        *core.GoaCommandTool // retained so /tools:goa:on can re-register at runtime
@@ -76,6 +98,9 @@ type subsystems struct {
 	// TUI is built, can be pushed into the live completer.
 	cmdCompleter      *tui.CommandCompleter
 	commandStats      *CommandStats
+	sessionTree       *sessiontree.Manager
+	chatRT            *chatAppRuntime
+	onRenderActive    func()
 	stateStore        *core.StateStore
 	goalManager       *core.GoalManager
 	todoList          *tools.TodoListTool // app-owned standalone list; shared by startup/runtime lifecycle
@@ -172,6 +197,7 @@ type subsystems struct {
 	// Logger for structured stats output
 	logger    *agentic.Logger
 	statusMsg *tui.StatusMsg
+	flashLine *tui.FlashLine
 
 	// Perf-load mode settings.
 	perfLoad         bool
@@ -241,7 +267,7 @@ type subsystems struct {
 	mcpManager *mcp.Manager
 
 	// configWatcher watches the writable config cascade layers and hot-applies
-	// reloaded provider profiles. Started for the interactive TUI session and
+	// reloaded live config snapshots. Started for the interactive TUI session and
 	// closed on shutdown (no goroutine leaks). configWatchWG tracks the change
 	// consumer goroutine so stopConfigWatcher can wait for it to exit.
 	configWatcher *config.ConfigWatcher
@@ -250,14 +276,20 @@ type subsystems struct {
 
 func (s *subsystems) getInput() *tui.Editor { return s.inputEditor }
 
-// liveConfig returns the config for the next request: the hot-reloaded config
-// once the config watcher has published one, otherwise the boot config. The
-// request path (StartSession) must read through here — never the static
-// subs.cfg — so an external config edit applies on the next request without a
-// restart (P22/DS6).
+// liveConfig returns the authoritative published live config snapshot.
+// Immutability rule: snapshots in cfgStore are NEVER mutated after Store; every
+// modification creates a DeepCopy, mutates the clone privately, and Stores it.
+// subs.cfg is the static boot pointer and is never swapped or written by config
+// transactions. When cfgStore is uninitialized (bare test subsystems), a config
+// published directly through providerMgr is read without caching so direct
+// pm.SetConfig calls stay visible; with no providerMgr (or nil manager config)
+// the boot pointer is returned directly without caching into cfgStore.
 func (s *subsystems) liveConfig() *config.Config {
 	if s == nil {
 		return nil
+	}
+	if c := s.cfgStore.Load(); c != nil {
+		return c
 	}
 	if s.providerMgr != nil {
 		if c := s.providerMgr.Config(); c != nil {
@@ -286,8 +318,8 @@ func (s *subsystems) startConfigWatcher() {
 	s.configWatchWG.Add(1)
 	go func() {
 		defer s.configWatchWG.Done()
-		for cfg := range w.Changes() {
-			s.applyReloadedConfig(cfg)
+		for range w.Changes() {
+			s.applyReloadedConfigFromDisk()
 		}
 	}()
 }
@@ -303,29 +335,46 @@ func (s *subsystems) stopConfigWatcher() {
 	s.configWatcher = nil
 }
 
-// applyReloadedConfig swaps the live provider profile to a freshly reloaded
-// config so the next request resolves the new provider/model/effort. The
-// boot-time subs.cfg is intentionally not replaced: it is read from many
-// goroutines without synchronization, and the request path already reads the
-// live config via liveConfig.
+// applyReloadedConfig applies a freshly loaded external config through the shared
+// live snapshot pipeline on the command loop (pools, pool roles, tools.enabled,
+// thinking levels, teams, orchestrator getters, provider manager, ansi/imagegen
+// host gates). Session /model selection and session-only thinking survive. The
+// static boot subs.cfg is never swapped or mutated in place. If startup left an
+// interactive session without an agent (e.g. defaults had no providers) and the
+// new config resolves a model, a session is started.
+//
+// Only for configs already loaded in memory (tests, in-process callers). The
+// watcher hot-reload path must use applyReloadedConfigFromDisk: a cfg loaded
+// off the command loop can be stale by the time its apply task runs (a
+// concurrent on-loop reload published a newer snapshot in between), and
+// publishing it regresses the live snapshot — split brain until the next event.
 func (s *subsystems) applyReloadedConfig(cfg *config.Config) {
-	if cfg == nil {
+	if s == nil || cfg == nil {
 		return
 	}
-	applyANSIOutputConfig(cfg)
-	if s.providerMgr != nil {
-		s.providerMgr.SetConfig(cfg)
+	if err := s.applyLiveConfigSnapshot(cfg, keepSessionSelection()); err != nil {
+		log.Printf("config hot-reload apply failed, keeping last-good config: %v", err)
+		return
 	}
-	if s.agentPool != nil {
-		s.agentPool.SetGoaConfig(cfg)
+	log.Printf("config hot-reloaded: live snapshot updated from disk")
+}
+
+// applyReloadedConfigFromDisk hot-applies the on-disk cascade through the shared
+// live snapshot pipeline. The cascade is loaded ON the command loop so the load
+// and the publish are one atomic loop task, the same as /config:reload
+// (reloadConfigFromDisk) and strict config:set: every publish is therefore
+// derived from a disk read at or after every previously published disk read, so
+// the live snapshot can never regress to an older generation. Refuses
+// fallback/dropped-layer loads and keeps the last-good snapshot on failure.
+func (s *subsystems) applyReloadedConfigFromDisk() {
+	if s == nil || s.loader == nil {
+		return
 	}
-	// Config-gated tools are re-evaluated on reload: the tool registry is built once
-	// at boot, so a provider added (or an image generation switch flipped) in the file
-	// would otherwise only apply after a restart. generate_image is the first such
-	// tool; the hook is scoped to the gates that read config rather than re-running
-	// the whole registration.
-	s.refreshImageGenTool()
-	log.Printf("config hot-reloaded: provider profile updated from disk")
+	if err := s.reloadConfigFromDisk(); err != nil {
+		log.Printf("config hot-reload apply failed, keeping last-good config: %v", err)
+		return
+	}
+	log.Printf("config hot-reloaded: live snapshot updated from disk")
 }
 
 // effectiveModeState returns the live session mode — the value restored from
@@ -426,6 +475,7 @@ func InitSubsystems(cfg *config.Config, loader *config.CascadeLoader, projectDir
 	var foregroundOrch *multiagent.ForegroundOrchestrator
 	var requestReviewTool *multiagent.RequestReviewTool
 	var delegateTool *multiagent.DelegateTool
+	var agentDrivenRec *agentDrivenToolReconciler
 	if subs.providerMgr != nil {
 		if mdl, err := subs.providerMgr.ResolveActiveModel(); err == nil {
 			agentDrivenTools := multiagent.AgentDrivenTools(nil, nil)
@@ -449,9 +499,9 @@ func InitSubsystems(cfg *config.Config, loader *config.CascadeLoader, projectDir
 			wireCompanionCreation(agentPool, agentBundle.agentMgr, agentBundle.stateSnapshot)
 			registerSkillRunner(subs.toolRegistry, skillBundle.skillRegistry, agentPool, promptReg, cfg)
 			registerBuiltinWorkflows(workflowReg)
-			restoreSessionState(agentBundle.agentMgr, agentBundle.stateSnapshot, requestReviewTool, delegateTool, cfg)
-			wireAgentBus(agentBundle.agentMgr, agentPool, foregroundOrch, cfg.MultiAgent.MaxCompanionCycles)
 			attachAgentDrivenToolPools(agentDrivenTools, agentPool)
+			wireAgentBus(agentBundle.agentMgr, agentPool, foregroundOrch, cfg.MultiAgent.MaxCompanionCycles)
+			agentDrivenRec = restoreAgentDrivenSessionState(subs.toolRegistry, agentBundle.agentMgr, agentBundle.stateSnapshot, requestReviewTool, delegateTool, cfg)
 			// Sticky knowledge skills (sticky: true frontmatter): always-on
 			// instruction blocks persisted into every agent's history — main
 			// agent and all pool-created sub-agents ("new context" agents).
@@ -472,6 +522,8 @@ func InitSubsystems(cfg *config.Config, loader *config.CascadeLoader, projectDir
 
 	assembled := assembleSubsystems(cfg, loader, projectDir, subs, agentBundle, skillBundle, promptReg, workflowReg, agentPool, foregroundOrch, requestReviewTool, delegateTool, pipelineRunner, goalManager, goalDriver, opts, registry, swarmState, taskBus)
 	assembled.todoList = todoList
+	assembled.reconfigurePoolRoles = newPoolRolesReconciler(assembled)
+	finishAgentDrivenToolWiring(assembled, agentDrivenRec)
 	// generate_image (specs/image-generation-plan.md §6.3): registered only when a
 	// configured provider can serve images. The gate is a provider capability — not a
 	// model list, and not the active chat model — so it is decided once here and

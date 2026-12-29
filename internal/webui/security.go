@@ -188,12 +188,30 @@ func stripCORS(h http.Header) {
 // SameSite=Strict cookie it is the second of the two walls that matter.
 func (g *Guard) originGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !safeMethod(r.Method) && !sameOrigin(r) {
+		if !safeMethod(r.Method) && !sameOrigin(r) && !loginFormOrigin(r, g.LoginPath()) {
 			http.Error(w, "cross-origin request refused", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// loginFormOrigin allows a native browser form POST to the login page to carry
+// Origin: null. Both loginPage and securityHeaders set Referrer-Policy:
+// no-referrer, which makes browsers serialize Origin as "null" on form POSTs
+// even when the form came from this server's own login page. Sec-Fetch-Site is
+// a forbidden header set by the browser itself (cross-origin pages and scripts
+// cannot forge "same-origin"); we require it to be exactly "same-origin" and a
+// single Origin header on the exact login path. Cross-site, same-site, missing
+// metadata, duplicate Origin and non-login requests never match.
+func loginFormOrigin(r *http.Request, loginPath string) bool {
+	if loginPath == "" || r.URL.Path != loginPath {
+		return false
+	}
+	if r.Header.Get("Origin") != "null" || len(r.Header.Values("Origin")) != 1 {
+		return false
+	}
+	return r.Header.Get("Sec-Fetch-Site") == "same-origin"
 }
 
 // safeMethod reports whether a method is read-only by HTTP definition.

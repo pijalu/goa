@@ -270,14 +270,12 @@ func TestSSE_AdvertisesRetry(t *testing.T) {
 func TestSSE_DeliversLiveFrames(t *testing.T) {
 	srv, vt, _ := newEngineServer(t, 40, 6)
 	base := live(t, srv)
-	s, first := openSSE(t, base)
-	_ = first
+	s, _ := openSSE(t, base)
 
 	vt.WriteString("\x1b[1;1Hlive update")
-	payload := s.next(t)
-	if !strings.Contains(payload, "live update") {
-		t.Errorf("stream event does not carry the update: %q", payload)
-	}
+	// The attach snapshot's transcript baseline (sbr) rides as its own SSE
+	// event alongside the frame; await the live update event itself.
+	s.awaitEvent(t, "live update")
 }
 
 // An unknown session id must be refused before the stream opens.

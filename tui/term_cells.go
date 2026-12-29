@@ -223,10 +223,12 @@ func (e *TermEmulator) Reset() {
 	e.scrollbackBase = 0
 	e.row, e.col, e.pendingWrap = 0, 0, false
 	e.escBuf = ""
+	e.u8Buf = e.u8Buf[:0]
 	e.dropCtrlStr = false
 	e.curFg, e.curBg, e.curFlags, e.curLink = "", "", 0, ""
 	e.scrollTop, e.scrollBot = 0, e.h-1
 	e.cursorVisible = true
+	e.autoWrap = true
 	e.markAllDirty()
 }
 

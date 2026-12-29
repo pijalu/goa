@@ -12,8 +12,8 @@
 //   blocks the conversation as semantic blocks rendered into HTML flow
 //          content (#blocks) — native reflow, native history — while the
 //          bottom chrome band (editor + status) stays cell-rendered in
-//          #grid. An input-capturing overlay flips the page to full-cell
-//          rendering until it closes. PLANE === "blocks".
+//          #grid. An input-capturing overlay renders inside a band window
+//          (overlay-mode cell band) until it closes. PLANE === "blocks".
 
 (function () {
   "use strict";
@@ -67,6 +67,7 @@
   var BLOCKS_TRIM_BATCH = 50;
 
   var transcriptRows = 0; // rows currently in the transcript list (cells plane)
+  var transcriptNextRow = -1; // high-water next absolute transcript row (-1 = unmarked)
 
   // raf is requestAnimationFrame where it exists; the timer fallback keeps the
   // page working in an engine that only has timers.
@@ -174,37 +175,107 @@
     return div;
   }
 
+  // The band window: #rows materializes only the rows it is responsible for.
+  // The cells plane owns the whole screen (every model row from 0); the
+  // blocks plane owns JUST the chrome band — the LAST bandChrome rows —
+  // because the conversation above it is HTML flow content in #blocks, never
+  // cell rows. Keeping transcript/mascot rows out of #grid's DOM (rather than
+  // materializing the whole screen and clipping it with CSS) is what makes the
+  // console page hold only the band.
+  var renderedTop = 0;   // model row index of #rows' first child
+  var renderedCount = 0; // number of row elements #rows holds
+
+  // bandTop is the model row index the visible band starts at.
+  function bandTop() {
+    if (PLANE !== "blocks") return 0;
+    return Math.max(0, rows.length - bandChrome);
+  }
+
+  // bandCount is how many row elements #rows must hold.
+  function bandCount() {
+    if (PLANE !== "blocks") return rows.length;
+    return Math.min(rows.length, Math.max(0, bandChrome));
+  }
+
+  // paintRow fills one row element with runs (textContent, never markup).
+  function paintRow(div, runs) {
+    div.textContent = "";
+    var list = runs || [];
+    for (var i = 0; i < list.length; i++) div.appendChild(runElement(list[i]));
+  }
+
+  // syncRows brings #rows in line with the current band window: child k paints
+  // model row bandTop()+k. Runs after any geometry change (screen rows or band
+  // height) and is a no-op whenever the window did not move — the per-frame
+  // case.
+  function syncRows() {
+    var top = bandTop();
+    var want = bandCount();
+    if (top === renderedTop && want === renderedCount) return;
+    var children = rowsEl.children;
+    while (children.length > want) {
+      rowsEl.removeChild(children[children.length - 1]);
+    }
+    for (var k = 0; k < want; k++) {
+      var div = children[k];
+      if (!div) div = rowsEl.appendChild(buildRow(null));
+      paintRow(div, rows[top + k]);
+    }
+    renderedTop = top;
+    renderedCount = want;
+  }
+
   function applyRow(patch) {
     var idx = patch.row;
-    while (rows.length <= idx) rows.push(null);
-    var div = rowsEl.children[idx];
-    if (!div) div = rowsEl.appendChild(buildRow(null));
-    div.textContent = "";
-    var runs = patch.runs || [];
-    for (var i = 0; i < runs.length; i++) div.appendChild(runElement(runs[i]));
+    if (idx >= rows.length) {
+      while (rows.length <= idx) rows.push(null);
+      // A row past the model the last resize asked for grows the window with
+      // it (cells plane: the whole screen is the grid).
+      syncRows();
+    }
     rows[idx] = patch.runs;
+    var k = idx - renderedTop;
+    // A row outside the window lives in the model only: the blocks plane gets
+    // band patches exclusively, and a patch above the band (a stale geometry)
+    // must not silently land in the band's rows.
+    if (k < 0 || k >= renderedCount) return;
+    var div = rowsEl.children[k];
+    if (!div) return;
+    paintRow(div, patch.runs);
   }
 
   // onScrollback appends the rows that scrolled off the live grid to the
-  // transcript (cells plane only; the blocks plane never receives one). Each
-  // row is shipped exactly once, so a plain append is all that is needed —
-  // except when the server says the batch REPLACES the transcript (msg.sbr):
-  // the transcript was wiped there (the compositor clears it before
-  // re-emitting the whole history at a new width, exactly as CSI 3J empties a
-  // terminal's scrollback), so the rows it holds now are the whole transcript
-  // and appending them would paint the same lines twice.
+  // transcript (cells plane only; the blocks plane never receives one).
+  // Rows carry their absolute transcript index (row.row): a snapshot or
+  // resync batch overlaps rows an earlier batch already shipped, so rows
+  // below the high-water mark are skipped. A replacement batch (msg.sbr —
+  // transcript wiped/re-emitted, or an attach snapshot baseline) clears the
+  // list and resets the mark so its rows rebuild the transcript.
   function onScrollback(msg) {
     if (PLANE !== "cells" || !scrollEl) return;
     if (msg.sbr) clearTranscript();
     var list = msg.sb || [];
     if (!list.length) return;
-    appendTranscript(list);
+    var fresh = [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i] || {};
+      var idx = typeof item.row === "number"
+        ? item.row
+        : (transcriptNextRow >= 0 ? transcriptNextRow : 0);
+      if (transcriptNextRow >= 0 && idx < transcriptNextRow) continue;
+      fresh.push(item);
+      transcriptNextRow = idx + 1;
+    }
+    if (!fresh.length) return;
+    appendTranscript(fresh);
     followTail();
   }
 
   // clearTranscript empties the transcript list — the server's statement that
   // the rows it holds now are the whole history (a wipe it then re-emitted).
+  // The high-water mark resets even when the list is already empty.
   function clearTranscript() {
+    transcriptNextRow = -1;
     if (transcriptRows === 0 && scrollEl.children.length === 0) return;
     scrollEl.textContent = "";
     transcriptRows = 0;
@@ -290,15 +361,11 @@
   function resizeRows(n) {
     if (n === rows.length) return;
     var wasFollowing = following;
-    while (rows.length < n) {
-      rows.push(null);
-      rowsEl.appendChild(document.createElement("div")).className = "row";
-    }
-    while (rows.length > n) {
-      rows.pop();
-      var last = rowsEl.children[rowsEl.children.length - 1];
-      if (last) rowsEl.removeChild(last);
-    }
+    while (rows.length < n) rows.push(null);
+    while (rows.length > n) rows.pop();
+    // The model changed size, so the band window moved with it: #rows holds
+    // the band rows (blocks) or the whole screen (cells) only.
+    syncRows();
     if (wasFollowing && screenEl) {
       following = true;
       screenEl.scrollTop = screenEl.scrollHeight;
@@ -312,9 +379,10 @@
   var cursor = null;
 
   // bandChrome/overlayMode describe the blocks-plane band the caret lives in:
-  // the caret is positioned relative to #grid, which shows only the LAST
-  // bandChrome rows of the grid model until an overlay flips the page to
-  // full-cell rendering. In cells mode bandChrome stays 0 (grid == screen).
+  // the caret is positioned relative to #grid, which holds only the LAST
+  // bandChrome rows of the grid model in both normal band mode and overlay
+  // mode (where those rows are the overlay window + chrome band). In cells
+  // mode bandChrome stays 0 and the caret uses whole-screen coordinates.
   var bandChrome = 0;
   var overlayMode = false;
 
@@ -326,15 +394,14 @@
     }
     cursor = cur;
     caret.style.left = (PAD + cur.c * charWidth) + "px";
-    // The blocks-plane band renders only the input line and the status
-    // rows: the caret is LIMITED to it. A frame whose cursor sits outside
-    // the band (mid-transcript output positions the emulator cursor
-    // elsewhere) draws nothing — the grid-absolute fallback used here
-    // before placed the caret outside the window, where the clip made it
-    // invisible after a command like /quota.
-    if (PLANE === "blocks" && !overlayMode) {
-      var rel = cur.r - Math.max(0, rows.length - bandChrome);
-      if (rel < 0 || rel >= bandChrome) {
+    // The blocks-plane band window renders only the overlay window (when
+    // open) plus the pinned chrome rows: the caret is LIMITED to it. A frame
+    // whose cursor sits outside that window (mid-transcript output, or a
+    // row above the compact overlay window) draws nothing — a grid-absolute
+    // position would place the caret over the HTML blocks above #grid.
+    if (PLANE === "blocks") {
+      var rel = cur.r - renderedTop;
+      if (rel < 0 || rel >= renderedCount) {
         caret.hidden = true;
         return;
       }
@@ -407,13 +474,23 @@
     var kids = blocksEl.children;
     if (kids.length <= BLOCKS_MAX + BLOCKS_TRIM_BATCH) return;
     var drop = kids.length - BLOCKS_MAX;
+    // Measure and resolve all removed heights BEFORE removing any element:
+    // interleaving offsetHeight reads with removeChild forces one synchronous
+    // layout reflow per removed block (O(drop^2) reflow stall on big restores).
+    var doomed = [];
     var height = 0;
     for (var i = 0; i < drop; i++) {
-      var el = kids[0];
+      var el = kids[i];
       if (!el) break;
+      doomed.push(el);
       height += el.offsetHeight;
-      delete blocks[Number(el.getAttribute("data-bid"))];
-      blocksEl.removeChild(el);
+    }
+    for (var j = 0; j < doomed.length; j++) {
+      var goneEl = doomed[j];
+      if (typeof goneEl.getAttribute === "function") {
+        delete blocks[Number(goneEl.getAttribute("data-bid"))];
+      }
+      blocksEl.removeChild(goneEl);
     }
     if (!following && screenEl.scrollTop > 0) {
       screenEl.scrollTop = Math.max(0, screenEl.scrollTop - height);
@@ -813,12 +890,11 @@
 
   function onFrame(msg) {
     cols = msg.cols || cols;
-    resizeRows(msg.rows || 0);
-    // The band state is applied BEFORE the patches and the caret: the caret
-    // is positioned relative to the band window, and a frame that resized
-    // the band (popup opened/filtered/closed, editor wrapped) must not place
-    // it against the previous height — that put it outside the window on
-    // every band-resizing keystroke.
+    // The band state is applied BEFORE the row geometry, the patches and the
+    // caret: the band height decides which model rows #rows materializes (and
+    // where the caret sits in them), so a frame that resized the band (popup
+    // opened/filtered/closed, editor wrapped) must not lay the rows out against
+    // the previous height.
     if (PLANE === "blocks") {
       var chrome = msg.chrome | 0;
       if (chrome !== bandChrome) {
@@ -832,6 +908,8 @@
       }
       if (msg.blocks) applyBlocks(msg.blocks);
     }
+    resizeRows(msg.rows || 0);
+    syncRows();
     (msg.patches || []).forEach(applyRow);
     placeCaret(msg.cur);
     if (msg.title) document.title = msg.title;
@@ -867,11 +945,11 @@
 
               function wsURL() {
                 var proto = location.protocol === "https:" ? "wss:" : "ws:";
-                return proto + "//" + location.host + "/ws?s=" + encodeURIComponent(SESSION);
+                return proto + "//" + location.host + "/ws?s=" + encodeURIComponent(SESSION) + "&plane=" + encodeURIComponent(PLANE);
               }
 
               function eventsURL(since) {
-                var url = "/events?s=" + encodeURIComponent(SESSION);
+                var url = "/events?s=" + encodeURIComponent(SESSION) + "&plane=" + encodeURIComponent(PLANE);
                 // A resume carries the revision the page holds; a first connection has
                 // nothing to resume from and says so by omitting it.
                 if (since) url += "&since=" + encodeURIComponent(since);
@@ -1037,10 +1115,25 @@
             msg.text ? "read-only — " + msg.text : "read-only viewer");
         }
         else if (msg.t === "bye") {
-          // The session is over (Ctrl+D, /quit, server shutdown): the tab's
-          // life as a terminal ends with it — no reconnect machinery.
-          detached = true;
-          setStatus("closed", "closed: " + (msg.text || "session ended"));
+          if (msg.text === "slow_client") {
+            // Dropped for backpressure, not session end: close the live
+            // transport so its normal reconnect path re-attaches for an
+            // authoritative full snapshot (detached stays false).
+            if (mode === "sse") {
+              if (stream) {
+                stream.close();
+                stream = null;
+                setTimeout(openStream, streamDelay);
+              }
+            } else if (socket) {
+              socket.close();
+            }
+          } else {
+            // The session is over (Ctrl+D, /quit, server shutdown): the tab's
+            // life as a terminal ends with it — no reconnect machinery.
+            detached = true;
+            setStatus("closed", "closed: " + (msg.text || "session ended"));
+          }
         }
         else if (msg.t === "error") setStatus("error", msg.text || "error");
       }
@@ -1479,11 +1572,12 @@
   // there, then Backspace (delete behind the cursor) or Delete (delete ahead of
   // it) removes exactly the selected characters.
   //
-  // In both planes #rows holds the whole grid model and the cursor indexes it,
-  // so the cursor's row element is looked up the same way; the blocks plane
-  // merely HIDES the rows above the band with CSS.
+  // The cursor's model row is mapped into #rows' band window (rows above the
+  // blocks-plane band are not materialized, so the DOM index is the model row
+  // minus the window's top). In the cells plane the window starts at row 0 and
+  // the mapping is the identity.
   function deleteSelectedRange(range) {
-    var row = cursor && rowsEl ? rowsEl.children[cursor.r] : null;
+    var row = cursor && rowsEl ? rowsEl.children[cursor.r - renderedTop] : null;
     if (!row) return;
     var rects = range.getClientRects ? range.getClientRects() : null;
     if (!rects || !rects.length) return;

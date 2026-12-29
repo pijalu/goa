@@ -19,8 +19,8 @@ itself; installing the `agent-mcp` executable is not required.
 | action | required params | notes |
 |---|---|---|
 | `list_servers` | — | answers from the agent-mcp config; never spawns a daemon |
-| `list_tools` | `server` | paginated; pass `cursor` from a previous result |
-| `call_tool` | `server`, `tool` | `args` is a JSON object; tool-reported errors surface as tool errors |
+| `list_tools` | `server` | compact name + one-line description by default; page with `cursor` or `offset`; `tool` or `compact:false` fetch `inputSchema` |
+| `call_tool` | `server`, `tool` | `args` is any JSON value (object in normal cases; array/string/scalar also supported); tool-reported errors surface as tool errors |
 | `list_resources` | `server` | paginated |
 | `read_resource` | `server`, `uri` | returns the resource body |
 | `list_prompts` | `server` | paginated |
@@ -57,12 +57,38 @@ the JSON by a short marker naming the file:
 Read artifacts back with `read_media` (images/video) or the shell; files are
 removed when goa closes the tool.
 
-## Filtering and shaping
+## Discovering tools safely on schema-heavy servers
 
-`search` filters discovery lists across name/title/description/URI.
-`limit` caps the returned entries; the result reports `total` and
-`truncated` so a capped list is never mistaken for a short one.
-`raw: true` returns the untouched MCP payload instead.
+Schema-heavy MCP servers (hundreds of tools with multi-KB JSON Schemas) must
+be discovered in two steps so tool results never hit goa's 50,000-byte output
+guard:
+
+1. **Compact discovery (default)** — `{"action":"list_tools","server":"S"}`
+   returns `tools` with only `name`, `title` (when present), and a one-line
+   `description` (whitespace collapsed, capped at 200 runes), **omitting
+   `inputSchema` bodies**. Default `limit` is **20** when `limit` is omitted
+   (pass explicit `limit: 0` for all items — still byte-budgeted with
+   continuation). `search` filters case-insensitively across
+   name/title/description/URI (`agent-mcp` discovery semantics).
+2. **Fetch only the schema you need** — pass `"tool":"<exact name>"` to
+   `list_tools` to get that tool's complete `inputSchema`, or
+   `"compact":false` with a small `limit`/`search` to get full `inputSchema`
+   for a filtered page. Both still respect the byte budget (44 KB) and emit
+   continuation tokens when trimmed — full schemas are never middle-elided
+   silently.
+
+**Local continuation (nothing beyond `limit` is ever dropped):**
+The result always reports `total` (all matches before local limit), `count`
+(returned items), and — when more items remain — `next_offset` (integer) and
+`next_cursor` (opaque `goa-mcp-off:...` local continuation cursor).
+Continue by passing either `"cursor": <next_cursor>` or
+`"offset": <next_offset>` back to `list_tools`. A non-`goa-mcp-off:` `cursor`
+is treated as an upstream MCP pagination cursor and passed to the server.
+
+`list_resources` and `list_prompts` follow the agent-mcp discovery behavior
+(`limit: 0` = all when omitted, `total` and `truncated` reported, upstream
+`nextCursor` passthrough). For any discovery list, `raw: true` bypasses
+compact projection and returns the untouched upstream MCP payload.
 
 ## Errors
 

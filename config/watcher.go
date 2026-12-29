@@ -226,7 +226,7 @@ func (w *ConfigWatcher) reload() {
 		w.warn("config hot-reload failed, keeping last-good config: %v", err)
 		return
 	}
-	if rep.UsedDefaults || len(rep.Dropped) > 0 {
+	if rep == nil || rep.FallbackErr != nil || rep.UsedDefaults || len(rep.Dropped) > 0 {
 		w.warn("config hot-reload found invalid config, keeping last-good config: %s",
 			FallbackProblemSummary(rep))
 		return

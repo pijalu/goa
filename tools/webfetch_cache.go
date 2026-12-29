@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -333,6 +334,9 @@ func (c *WebFetchCache) ttl(meta WebFetchMeta) time.Duration {
 
 func (c *WebFetchCache) currentSessionID() string {
 	if c.sessionProvider == nil {
+		return ""
+	}
+	if pv := reflect.ValueOf(c.sessionProvider); pv.Kind() == reflect.Ptr && pv.IsNil() {
 		return ""
 	}
 	return c.sessionProvider.SessionID()

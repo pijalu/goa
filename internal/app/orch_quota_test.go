@@ -278,10 +278,25 @@ func TestOrchQuotaForProvider_RealBundledPlugin(t *testing.T) {
 		t.Fatalf("real plugin local-llama quota = %q, want [∞]", got)
 	}
 	// anthropic configured without key -> no_api_key -> authoritative empty.
+	// local-llama renders [∞] without consulting the plugin's async _cache, so
+	// the local check above can finish before the prime-at-load timer has
+	// populated _cache. Poll fresh (bypassing TTL cache of the pending "[…]")
+	// until the anthropic entry resolves; never relax the final assertion.
+	awaitQuotaFreshEmpty(sc.app, "anthropic")
 	if got := sc.app.orchQuotaForProvider("anthropic"); got != "" {
 		t.Errorf("real plugin keyless anthropic quota = %q, want empty", got)
 	}
 	if got := sc.app.orchQuotaForProvider(""); got != "" {
 		t.Errorf("empty provider id quota = %q, want empty", got)
+	}
+}
+
+func awaitQuotaFreshEmpty(a *App, pid string) {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if a.orchQuotaForProviderFresh(pid) == "" {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

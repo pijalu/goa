@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/internal"
@@ -48,6 +49,43 @@ type SessionController interface {
 	SetThinkingLevel(level string) error
 	// CurrentThinkingLevel returns the session's effective thinking level.
 	CurrentThinkingLevel() string
+}
+
+// SessionModeController is an optional SessionController extension that
+// applies a mode state to the runtime session only (never persisted to the
+// session state store). Manager falls back to SetMode when unimplemented.
+type SessionModeController interface {
+	SetSessionMode(ms internal.ModeState) error
+}
+
+// SessionThinkingController is an optional SessionController extension that
+// applies a thinking level to the runtime session only (never persisted to
+// state store or model YAML). Manager falls back to SetThinkingLevel.
+type SessionThinkingController interface {
+	SetSessionThinkingLevel(level string) error
+}
+
+// SessionAgentDrivenController is an optional SessionController extension
+// exposing session-only agent-driven autonomy so team review policies can be
+// applied and restored without overwriting the user's persisted preference.
+type SessionAgentDrivenController interface {
+	AgentDrivenEnabled() bool
+	SetSessionAgentDrivenEnabled(enabled bool) error
+}
+
+// DefinitionReviewController is an optional ReviewController extension that
+// receives the full team definition on review policy application so review
+// gates (triggers, quorum, etc.) reach the controller intact.
+type DefinitionReviewController interface {
+	ApplyReviewDefinition(def config.TeamDefinition) error
+}
+
+// SessionTurnBudgetController is an optional SessionController extension that
+// applies a team defaults.turn_budget value to the session's new-goal budget
+// override only (0 clears the override so goals.default_turn_budget applies).
+type SessionTurnBudgetController interface {
+	SessionTurnBudget() int
+	SetSessionTurnBudget(budget int)
 }
 
 // PoolConfigurer applies team members to the agent pool.
@@ -87,14 +125,20 @@ type MemberApplier interface {
 // sessionSnapshot captures the pre-team session state for restore (§4.2
 // step 2). Pool role configs are snapshotted separately per touched role.
 type sessionSnapshot struct {
-	providerID    string
-	modelID       string
-	mode          internal.ModeState
-	thinkingLevel string
-	reviewPolicy  string
-	reviewTrigger []string
-	roleConfigs   map[string]multiagent.AgentConfig
-	roleExisted   map[string]bool
+	providerID     string
+	modelID        string
+	mode           internal.ModeState
+	thinkingLevel  string
+	agentDriven    bool
+	hasAgentDriven bool
+	reviewPolicy   string
+	reviewTrigger  []string
+	reviewDef      config.TeamDefinition
+	hasReviewDef   bool
+	turnBudget     int
+	hasTurnBudget  bool
+	roleConfigs    map[string]multiagent.AgentConfig
+	roleExisted    map[string]bool
 }
 
 // Manager applies team definitions to the session with snapshot/restore
@@ -105,6 +149,7 @@ type Manager struct {
 	mu sync.Mutex
 
 	cfg     *config.Config
+	cfgPtr  atomic.Pointer[config.Config] // lock-free mirror of cfg for re-entrant Resolve calls
 	session SessionController
 	pool    PoolConfigurer
 	review  ReviewController
@@ -124,6 +169,69 @@ type Manager struct {
 	// refresh so a team is never hidden from the user (team UI bug RC-4).
 	// Called with the manager lock NOT held; must not re-enter the manager.
 	onChange func(effective, reason string)
+
+	// runs tracks at most one in-flight /team:run workflow pipeline; its
+	// mutex is independent of mu and never nested with mu.
+	runs workflowRunTracker
+
+	// effDelegation is the lock-free snapshot of the effective team's delegation
+	// policy. Read by prompt/tool-availability hooks that fire re-entrantly while
+	// applyLocked/restoreLocked hold m.mu (e.g. SetSessionAgentDrivenEnabled
+	// refreshing the system prompt), so those hooks never re-lock m.mu.
+	effDelegation atomic.Pointer[effectiveDelegationState]
+}
+
+type effectiveDelegationState struct {
+	team string
+	off  bool
+}
+
+// EffectiveDelegationState returns the effective team name and whether it sets
+// delegation: off, read from an atomic snapshot without acquiring m.mu. Safe
+// for re-entrant callers inside session/model/prompt hooks run under m.mu.
+func (m *Manager) EffectiveDelegationState() (teamName string, delegationOff bool) {
+	st := m.effDelegation.Load()
+	if st == nil {
+		return "", false
+	}
+	return st.team, st.off
+}
+
+// storeEffectiveDelegationForTeamLocked publishes the lock-free snapshot for
+// teamName ("" = no effective team). Caller holds m.mu.
+func (m *Manager) storeEffectiveDelegationForTeamLocked(teamName string) {
+	st := &effectiveDelegationState{team: teamName}
+	if teamName != "" && m.cfg != nil {
+		if def, ok := m.cfg.Teams.Definitions[teamName]; ok {
+			st.off = def.EffectiveDelegation() == config.TeamDelegationOff
+		}
+	}
+	m.effDelegation.Store(st)
+}
+
+// storeCurrentEffectiveDelegationLocked publishes the snapshot matching the
+// current m.overlayTeam / m.active fields. Caller holds m.mu.
+func (m *Manager) storeCurrentEffectiveDelegationLocked() {
+	name := m.overlayTeam
+	if name == "" {
+		name = m.active
+	}
+	m.storeEffectiveDelegationForTeamLocked(name)
+}
+
+// postRestoreEffectiveTeamLocked returns the effective team that will remain
+// after restoreLocked removes overlay or session team. Caller holds m.mu.
+func (m *Manager) postRestoreEffectiveTeamLocked() string {
+	if m.overlaySnapshot != nil {
+		return m.active
+	}
+	if m.activeSnapshot != nil {
+		return ""
+	}
+	if m.overlayTeam != "" {
+		return m.overlayTeam
+	}
+	return m.active
 }
 
 // SetChangeCallback installs the transition observer (nil disables).
@@ -151,10 +259,12 @@ func (m *Manager) notifyChange(reason string) {
 // manager can be constructed before all subsystems exist; operations that
 // need a missing dependency return an error.
 func NewManager(cfg *config.Config, session SessionController, pool PoolConfigurer, review ReviewController, members MemberApplier, emitLog func(string, map[string]any)) *Manager {
-	return &Manager{
+	m := &Manager{
 		cfg: cfg, session: session, pool: pool, review: review,
 		members: members, emitLog: emitLog,
 	}
+	m.cfgPtr.Store(cfg)
+	return m
 }
 
 // Active returns the session-level active team name ("" = none).
@@ -173,13 +283,16 @@ func (m *Manager) OverlayTeam() string {
 
 // EffectiveTeam returns the team currently governing the session: the
 // goal overlay when present, else the session-level team (§5.2 precedence).
+// Lock-free (reads effDelegation, which already publishes the steady-state
+// effective team and the incoming/post-restore team during transitions):
+// session/prompt/tool-schema hooks re-enter TeamManager synchronously while
+// applyLocked/restoreLocked hold m.mu, so locking m.mu here self-deadlocks.
 func (m *Manager) EffectiveTeam() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.overlayTeam != "" {
-		return m.overlayTeam
+	st := m.effDelegation.Load()
+	if st == nil {
+		return ""
 	}
-	return m.active
+	return st.team
 }
 
 // Drifted reports whether the active team has been manually overridden
@@ -199,10 +312,92 @@ func (m *Manager) MarkDrift() {
 	}
 }
 
-// Resolve returns a defined team by name.
+// UpdateConfig swaps the team's config pointer (teams.definitions etc.) under
+// the manager lock so subsequent Resolve/EffectiveDefinition calls read the
+// updated definitions without activating, switching, or persisting a team.
+func (m *Manager) UpdateConfig(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	m.mu.Lock()
+	m.cfg = cfg
+	m.cfgPtr.Store(cfg)
+	m.mu.Unlock()
+}
+
+// SetConfigProvider wires a live config getter into the session and member
+// adapters so team switches/member configs read the published live snapshot.
+func (m *Manager) SetConfigProvider(fn func() *config.Config) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p, ok := m.session.(interface{ SetConfigProvider(func() *config.Config) }); ok {
+		p.SetConfigProvider(fn)
+	}
+	if p, ok := m.members.(interface{ SetConfigProvider(func() *config.Config) }); ok {
+		p.SetConfigProvider(fn)
+	}
+}
+
+// Resolve returns a defined team by name. Lock-free: cfg is immutable after
+// publication (UpdateConfig swaps the pointer), so reading cfgPtr never races
+// with config swaps and never re-locks m.mu from apply/restore callbacks.
 func (m *Manager) Resolve(name string) (config.TeamDefinition, bool) {
+	cfg := m.cfgPtr.Load()
+	if cfg == nil {
+		return config.TeamDefinition{}, false
+	}
+	def, ok := cfg.Teams.Definitions[name]
+	return def, ok
+}
+
+func (m *Manager) resolveLocked(name string) (config.TeamDefinition, bool) {
+	if m.cfg == nil {
+		return config.TeamDefinition{}, false
+	}
 	def, ok := m.cfg.Teams.Definitions[name]
 	return def, ok
+}
+
+// EffectiveDefinition returns the definition of the currently effective team
+// (goal overlay first, else session team) and whether one is active/defined.
+func (m *Manager) EffectiveDefinition() (config.TeamDefinition, bool) {
+	name := m.EffectiveTeam()
+	if name == "" {
+		return config.TeamDefinition{}, false
+	}
+	return m.Resolve(name)
+}
+
+// EffectiveTurnBudget returns the effective team default turn budget: the
+// active (or overlay) team's positive defaults.turn_budget, else the configured
+// goals.default_turn_budget (0 when unset). Never mutates config state.
+func (m *Manager) EffectiveTurnBudget() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	name := m.overlayTeam
+	if name == "" {
+		name = m.active
+	}
+	if name != "" {
+		if def, ok := m.resolveLocked(name); ok && def.Defaults.TurnBudget > 0 {
+			return def.Defaults.TurnBudget
+		}
+	}
+	if m.cfg != nil && m.cfg.Goals.DefaultTurnBudget > 0 {
+		return m.cfg.Goals.DefaultTurnBudget
+	}
+	return 0
+}
+
+// ConfiguredActive returns the configured teams.active value (startup/local
+// config default), distinct from the live session Active()/EffectiveTeam().
+func (m *Manager) ConfiguredActive() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cfg == nil {
+		return ""
+	}
+	return m.cfg.Teams.Active
 }
 
 // Activate applies a session-level team (§4.2). Re-activation restores the
@@ -310,10 +505,14 @@ func (m *Manager) applyLocked(name string, overlay bool) error {
 	// Suppress model persistence for the team's duration (RC-5): the team's
 	// model switch must never be written back as the user's saved model.
 	m.setModelPersistenceSuppressedLocked(true)
+	// Publish incoming delegation state before applying so re-entrant prompt
+	// refreshes during apply observe the policy being installed.
+	m.storeEffectiveDelegationForTeamLocked(name)
 	if err := m.applyDefinitionLocked(def); err != nil {
 		// All-or-nothing: attempt to restore whatever was applied.
 		_ = m.restoreSnapshotLocked(snap)
 		m.setModelPersistenceSuppressedLocked(m.overlaySnapshot != nil || m.activeSnapshot != nil)
+		m.storeCurrentEffectiveDelegationLocked()
 		return fmt.Errorf("apply team %q: %w", name, err)
 	}
 	if overlay {
@@ -321,6 +520,7 @@ func (m *Manager) applyLocked(name string, overlay bool) error {
 	} else {
 		m.active, m.activeSnapshot = name, snap
 	}
+	m.storeCurrentEffectiveDelegationLocked()
 	m.drifted = false
 	m.emitLocked("team.activated", map[string]any{
 		"team": name, "overlay": overlay, "review": def.EffectiveReview(),
@@ -333,9 +533,13 @@ func (m *Manager) applyLocked(name string, overlay bool) error {
 // param ("overlay removed" / "deactivated" / "" when nothing was active) so
 // callers can notify after releasing the lock.
 func (m *Manager) restoreLocked(reason *string) error {
+	// Publish post-restore delegation state before session setters run (they
+	// may refresh the system prompt re-entrantly while m.mu is still held).
+	m.storeEffectiveDelegationForTeamLocked(m.postRestoreEffectiveTeamLocked())
 	switch {
 	case m.overlaySnapshot != nil:
 		if err := m.restoreSnapshotLocked(m.overlaySnapshot); err != nil {
+			m.storeCurrentEffectiveDelegationLocked()
 			return err
 		}
 		m.emitLocked("team.deactivated", map[string]any{"team": m.overlayTeam, "overlay": true})
@@ -343,12 +547,14 @@ func (m *Manager) restoreLocked(reason *string) error {
 		*reason = "overlay removed"
 	case m.activeSnapshot != nil:
 		if err := m.restoreSnapshotLocked(m.activeSnapshot); err != nil {
+			m.storeCurrentEffectiveDelegationLocked()
 			return err
 		}
 		m.emitLocked("team.deactivated", map[string]any{"team": m.active, "overlay": false})
 		m.active, m.activeSnapshot = "", nil
 		*reason = "deactivated"
 	}
+	m.storeCurrentEffectiveDelegationLocked()
 	m.drifted = false
 	// Persistence guard follows the remaining team state: when nothing is
 	// active anymore the user's own model choices may be saved again (RC-5).
@@ -386,8 +592,19 @@ func (m *Manager) snapshotLocked(def config.TeamDefinition) (*sessionSnapshot, e
 		roleExisted:   map[string]bool{},
 	}
 	snap.providerID, snap.modelID = m.session.CurrentModel()
+	if ad, ok := m.session.(SessionAgentDrivenController); ok {
+		snap.agentDriven, snap.hasAgentDriven = ad.AgentDrivenEnabled(), true
+	}
+	if sb, ok := m.session.(SessionTurnBudgetController); ok {
+		snap.turnBudget, snap.hasTurnBudget = sb.SessionTurnBudget(), true
+	}
 	if m.review != nil {
 		snap.reviewPolicy, snap.reviewTrigger = m.review.CurrentReview()
+		if rdc, ok := m.review.(interface {
+			CurrentReviewDefinition() (config.TeamDefinition, bool)
+		}); ok {
+			snap.reviewDef, snap.hasReviewDef = rdc.CurrentReviewDefinition()
+		}
 	}
 	m.snapshotPoolRolesLocked(def, snap)
 	return snap, nil
@@ -431,7 +648,23 @@ func (m *Manager) applyDefinitionLocked(def config.TeamDefinition) error {
 	if err := m.applyPoolMembersLocked(def); err != nil {
 		return err
 	}
+	m.applySessionTurnBudgetLocked(def)
 	return m.applyReviewPolicyLocked(def)
+}
+
+// applySessionTurnBudgetLocked applies defaults.turn_budget to the session's
+// new-goal override (0 clears the override so goals.default_turn_budget
+// applies). Existing goals are untouched.
+func (m *Manager) applySessionTurnBudgetLocked(def config.TeamDefinition) {
+	sb, ok := m.session.(SessionTurnBudgetController)
+	if !ok {
+		return
+	}
+	budget := def.Defaults.TurnBudget
+	if budget < 0 {
+		budget = 0
+	}
+	sb.SetSessionTurnBudget(budget)
 }
 
 // applyMainMemberLocked implements §4.2 step 3: the main member drives the
@@ -443,14 +676,36 @@ func (m *Manager) applyMainMemberLocked(def config.TeamDefinition, main config.R
 	if err := m.applyMainModeLocked(def, main); err != nil {
 		return err
 	}
-	if tl := main.Member.ThinkingLevel; tl != "" {
-		// Member override wins (§3.6); the model's own saved level already
-		// applies via SwitchModel (SetModel restores the per-model level).
-		if err := m.session.SetThinkingLevel(tl); err != nil {
+	// Always apply the resolved effective thinking level for the main member
+	// (member override → model thinking_level → global default) so activating
+	// a member with empty thinking_level after a prior override never leaves
+	// the previous team's thinking stuck on the session.
+	tl := main.Member.ThinkingLevel
+	if m.cfg != nil {
+		tl = m.cfg.TeamMemberEffectiveThinking(def, main)
+	}
+	if tl != "" {
+		if err := m.setSessionThinkingLevel(tl); err != nil {
 			return fmt.Errorf("apply thinking level: %w", err)
 		}
 	}
 	return nil
+}
+
+// setSessionMode applies a runtime-only mode change when supported.
+func (m *Manager) setSessionMode(ms internal.ModeState) error {
+	if sc, ok := m.session.(SessionModeController); ok {
+		return sc.SetSessionMode(ms)
+	}
+	return m.session.SetMode(ms)
+}
+
+// setSessionThinkingLevel applies a runtime-only thinking level when supported.
+func (m *Manager) setSessionThinkingLevel(level string) error {
+	if sc, ok := m.session.(SessionThinkingController); ok {
+		return sc.SetSessionThinkingLevel(level)
+	}
+	return m.session.SetThinkingLevel(level)
 }
 
 // applyMainModeLocked switches the session mode when the main member names
@@ -467,7 +722,7 @@ func (m *Manager) applyMainModeLocked(def config.TeamDefinition, main config.Res
 	if reflect.DeepEqual(next, cur) {
 		return nil
 	}
-	if err := m.session.SetMode(next); err != nil {
+	if err := m.setSessionMode(next); err != nil {
 		return fmt.Errorf("switch mode: %w", err)
 	}
 	return nil
@@ -511,6 +766,12 @@ func (m *Manager) applyPoolMembersLocked(def config.TeamDefinition) error {
 // applyReviewPolicyLocked implements §4.2 step 5.
 func (m *Manager) applyReviewPolicyLocked(def config.TeamDefinition) error {
 	if m.review == nil {
+		return nil
+	}
+	if rc, ok := m.review.(DefinitionReviewController); ok {
+		if err := rc.ApplyReviewDefinition(def); err != nil {
+			return fmt.Errorf("apply review policy: %w", err)
+		}
 		return nil
 	}
 	policy := def.EffectiveReview()
@@ -557,6 +818,14 @@ func (m *Manager) restoreReviewLocked(snap *sessionSnapshot) error {
 	if m.review == nil {
 		return nil
 	}
+	if snap.hasReviewDef {
+		if rc, ok := m.review.(DefinitionReviewController); ok {
+			if err := rc.ApplyReviewDefinition(snap.reviewDef); err != nil {
+				return fmt.Errorf("restore review definition: %w", err)
+			}
+			return nil
+		}
+	}
 	policy := snap.reviewPolicy
 	if policy == "" {
 		policy = ReviewApplyOff
@@ -567,20 +836,40 @@ func (m *Manager) restoreReviewLocked(snap *sessionSnapshot) error {
 	return nil
 }
 
-// restoreSessionLocked re-applies the snapshotted model/mode/thinking.
+// restoreSessionLocked re-applies the snapshotted model/mode/thinking and
+// pre-team agent-driven state through non-persisting session setters.
 func (m *Manager) restoreSessionLocked(snap *sessionSnapshot) error {
 	if err := m.session.SwitchModel(snap.providerID, snap.modelID); err != nil {
 		return fmt.Errorf("restore model: %w", err)
 	}
-	if err := m.session.SetMode(snap.mode); err != nil {
+	if err := m.setSessionMode(snap.mode); err != nil {
 		return fmt.Errorf("restore mode: %w", err)
 	}
 	if snap.thinkingLevel != "" {
-		if err := m.session.SetThinkingLevel(snap.thinkingLevel); err != nil {
+		if err := m.setSessionThinkingLevel(snap.thinkingLevel); err != nil {
 			return fmt.Errorf("restore thinking level: %w", err)
 		}
 	}
+	if snap.hasAgentDriven {
+		if ad, ok := m.session.(SessionAgentDrivenController); ok {
+			if err := ad.SetSessionAgentDrivenEnabled(snap.agentDriven); err != nil {
+				return fmt.Errorf("restore agent-driven state: %w", err)
+			}
+		}
+	}
+	m.restoreSessionTurnBudgetLocked(snap)
 	return nil
+}
+
+// restoreSessionTurnBudgetLocked restores the snapshotted session-only turn
+// budget override so switching or deactivating teams leaves no residue.
+func (m *Manager) restoreSessionTurnBudgetLocked(snap *sessionSnapshot) {
+	if !snap.hasTurnBudget {
+		return
+	}
+	if sb, ok := m.session.(SessionTurnBudgetController); ok {
+		sb.SetSessionTurnBudget(snap.turnBudget)
+	}
 }
 
 // emitLocked appends to the team event log when configured (§9).

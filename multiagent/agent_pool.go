@@ -136,10 +136,29 @@ type AgentPool struct {
 	// orch is the orchestrator that runs workflows. When set, agents created
 	// by this pool get the WorkflowNextTool for stage advancement.
 	orch *ForegroundOrchestrator
+
+	// specs records the resolved build fingerprint per cached role so live
+	// model/provider/effort changes rebuild cached agents on lookup.
+	specs map[string]poolAgentSpec
+	// roleRunLocks serializes tool-driven turns per shared pooled role so
+	// concurrent tool callers never call Run concurrently on one Agent.
+	roleRunLocks map[string]*sync.Mutex
+	// managedRoles tracks roles owned by ConfigureRoles reconciliation.
+	managedRoles map[string]bool
+	// configGen increments on explicit config changes so in-flight builds
+	// never overwrite newer configuration.
+	configGen map[string]uint64
+	// defaultModelProvider resolves the live main model when a role inherits it.
+	defaultModelProvider func() provider.Model
+	// DefaultProviderIDFor resolves the live active provider ID when a role
+	// does not pin a provider.
+	DefaultProviderIDFor func() string
 }
 
 // SetOrchestrator sets the orchestrator for this pool, enabling workflow tools.
 func (p *AgentPool) SetOrchestrator(orch *ForegroundOrchestrator) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.orch = orch
 }
 
@@ -160,13 +179,6 @@ func NewAgentPool(defaultModel provider.Model, defaultOpts provider.StreamOption
 		defaultOpts:  defaultOpts,
 		tools:        tools,
 	}
-}
-
-// SetConfig sets the configuration for a role.
-func (p *AgentPool) SetConfig(role string, cfg AgentConfig) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.configs[role] = cfg
 }
 
 // SetGoaConfig sets the Goa configuration used for creating sub-agents.
@@ -214,25 +226,7 @@ func (p *AgentPool) RoleConfig(role string) AgentConfig {
 
 // CreateTaskAgent creates a one-off agent for a task role using the provided config.
 func (p *AgentPool) CreateTaskAgent(role string, cfg AgentConfig) (*agentic.Agent, error) {
-	p.mu.Lock()
-	p.configs[role] = cfg
-	onCreated := p.OnAgentCreated
-	p.mu.Unlock()
-
-	systemPrompt := p.resolveSystemPrompt(role, cfg)
-	mdl := p.resolveRoleModel(cfg)
-	ac := p.buildAgentConfig(role, mdl, cfg, systemPrompt)
-	a := agentic.NewAgent(ac)
-
-	p.mu.Lock()
-	p.agents[role] = a
-	p.wireAgentBusLocked(role, a)
-	p.mu.Unlock()
-
-	if onCreated != nil {
-		onCreated(role, a)
-	}
-	return a, nil
+	return p.createTaskAgent(role, cfg)
 }
 
 // GetOrCreate returns an agent for the given role, creating it if needed.
@@ -246,35 +240,7 @@ func (p *AgentPool) CreateTaskAgent(role string, cfg AgentConfig) (*agentic.Agen
 //     but shares state across roles — safe under the pool's mutex).
 //  3. Use the default provider model.
 func (p *AgentPool) GetOrCreate(role string) (*agentic.Agent, error) {
-	p.mu.Lock()
-	if a, ok := p.agents[role]; ok {
-		p.mu.Unlock()
-		return a, nil
-	}
-	cfg := p.configs[role]
-	onCreated := p.OnAgentCreated
-	p.mu.Unlock()
-
-	// Build the agent without holding the mutex so callbacks and external
-	// factories (which may block or acquire other locks) never deadlock.
-	systemPrompt := p.resolveSystemPrompt(role, cfg)
-	mdl := p.resolveRoleModel(cfg)
-	ac := p.buildAgentConfig(role, mdl, cfg, systemPrompt)
-	a := agentic.NewAgent(ac)
-
-	p.mu.Lock()
-	if existing, ok := p.agents[role]; ok {
-		p.mu.Unlock()
-		return existing, nil
-	}
-	p.agents[role] = a
-	p.wireAgentBusLocked(role, a)
-	p.mu.Unlock()
-
-	if onCreated != nil {
-		onCreated(role, a)
-	}
-	return a, nil
+	return p.getOrCreateLive(role)
 }
 
 // CreateEphemeralAgent builds a fresh, isolated agent for role that is NOT
@@ -297,11 +263,7 @@ func (p *AgentPool) GetOrCreate(role string) (*agentic.Agent, error) {
 //
 // The caller owns the agent's full lifecycle (it is GC'd once released).
 func (p *AgentPool) CreateEphemeralAgent(role string, cfg AgentConfig) (*agentic.Agent, error) {
-	systemPrompt := p.resolveSystemPrompt(role, cfg)
-	mdl := p.resolveRoleModel(cfg)
-	tools := p.baseToolsForConfig(role, cfg)
-	ac := p.assembleConfig(mdl, cfg, systemPrompt, tools, false)
-	return agentic.NewAgent(ac), nil
+	return p.buildRoleAgent(role, cfg, true), nil
 }
 
 func (p *AgentPool) wireAgentBusLocked(role string, a *agentic.Agent) {
@@ -352,82 +314,13 @@ func defaultRolePrompt(role string) string {
 	return "You are a " + role + " agent. Be concise and thorough."
 }
 
-func (p *AgentPool) resolveRoleModel(cfg AgentConfig) provider.Model {
-	mdl := p.defaultModel
-	if cfg.ProviderID != "" && p.ProviderModelFactory != nil {
-		if roleModel, err := p.ProviderModelFactory(cfg.ProviderID, cfg.ModelName); err == nil {
-			return roleModel
-		}
-		log.Printf("warning: ProviderModelFactory failed for provider %q model %q, using default", cfg.ProviderID, cfg.ModelName)
-		return mdl
-	}
-	if cfg.ModelName == "" || p.ModelFactory == nil {
-		return mdl
-	}
-	if roleModel, err := p.ModelFactory(cfg.ModelName); err == nil {
-		return roleModel
-	}
-	log.Printf("warning: ModelFactory failed for model %q, using default", cfg.ModelName)
-	return mdl
-}
-
-func (p *AgentPool) buildAgentConfig(role string, mdl provider.Model, cfg AgentConfig, systemPrompt string) agentic.Config {
-	tools := p.toolsForRole(role, cfg.AllowedTools)
-	force := role == gorole.Planner || role == gorole.Coder || role == gorole.Reviewer || role == gorole.Companion
-	return p.assembleConfig(mdl, cfg, systemPrompt, tools, force)
-}
-
 // assembleConfig builds an agentic.Config from a resolved model, prompt, and
 // tool set. forceToolUse sets tool_choice=required and appends the "you MUST
 // use these tools" directive (workflow stage agents); orchestration ephemeral
 // agents pass false so a specialist can return a plain text answer as its
 // delegation result.
 func (p *AgentPool) assembleConfig(mdl provider.Model, cfg AgentConfig, systemPrompt string, tools []agentic.Tool, forceToolUse bool) agentic.Config {
-	opts := p.streamOptionsFor(cfg)
-	// Sub-agents are normal agents (spec G6, async-delegation.md): their stream
-	// options come from their own provider/model (streamOptionsFor). Do NOT
-	// inject a MaxTokens floor here — a forced floor once made the codex
-	// transport emit max_output_tokens, which the ChatGPT Codex subscription
-	// backend rejects with a 400 (silent sub-agent failure; the main agent was
-	// unaffected because BuildStreamOptions leaves MaxTokens = 0 and omits the
-	// field).
-	if forceToolUse {
-		opts.ToolChoice = "required"
-		systemPrompt = appendToolDirective(systemPrompt, tools)
-	}
-	ac := agentic.Config{
-		Model:              mdl,
-		APIKey:             opts.APIKey,
-		StreamOptions:      opts,
-		SystemPrompt:       systemPrompt,
-		Tools:              tools,
-		AllowEmptyResponse: true,
-	}
-	if cfg.ReasoningEffort != "" {
-		ac.ReasoningEffort = cfg.ReasoningEffort
-	}
-	p.mu.Lock()
-	ac.StickyProvider = p.stickyProvider
-	p.mu.Unlock()
-	p.inheritGoaConfig(&ac, cfg)
-	if cfg.IdleSummarize != nil {
-		ac.ContextCompression.IdleSummarize = *cfg.IdleSummarize
-	}
-	return ac
-}
-
-// streamOptionsFor returns the stream options a role agent is built with:
-// the role's own provider/model options when a resolver is wired, else the
-// pool defaults (the active pair's options — correct only when every role
-// shares the active provider and model). The role's explicit ReasoningEffort
-// travels as the role thinking level so the wire reasoning and the displayed
-// level agree (a role level set only on the display side would make the stats
-// table claim a level the model never received).
-func (p *AgentPool) streamOptionsFor(cfg AgentConfig) provider.StreamOptions {
-	if p.StreamOptionsForRole != nil {
-		return p.StreamOptionsForRole(cfg.ProviderID, cfg.ModelName, string(cfg.ReasoningEffort))
-	}
-	return p.defaultOpts
+	return p.assembleConfigWithTarget(mdl, cfg, systemPrompt, tools, forceToolUse, p.targetForModel(cfg, mdl))
 }
 
 // appendToolDirective adds the available-tools list and the "you MUST use
@@ -443,17 +336,21 @@ func appendToolDirective(systemPrompt string, tools []agentic.Tool) string {
 
 func (p *AgentPool) toolsForRole(role string, allowed []string) []agentic.Tool {
 	result := p.baseToolsForRole(role, allowed)
-	if p.agentBus != nil {
+	p.mu.Lock()
+	bus := p.agentBus
+	orch := p.orch
+	p.mu.Unlock()
+	if bus != nil {
 		result = append(result, &agentic.SendMessageTool{
-			Bus:      p.agentBus,
+			Bus:      bus,
 			FromName: role,
 		})
 	}
 	// Add WorkflowNextTool so stage agents can advance. The tool validates
 	// that actual work was done before allowing advancement — see Execute().
-	if p.orch != nil {
+	if orch != nil {
 		result = append(result, &WorkflowNextTool{
-			Orchestrator: p.orch,
+			Orchestrator: orch,
 		})
 	}
 	return result
@@ -473,8 +370,12 @@ func (p *AgentPool) baseToolsForConfig(role string, cfg AgentConfig) []agentic.T
 // single-task workers (not companion or workflow-stage agents). The role
 // argument is accepted for symmetry with toolsForRole.
 func (p *AgentPool) baseToolsForRole(_ string, allowed []string) []agentic.Tool {
-	result := make([]agentic.Tool, 0, len(p.tools))
-	for _, t := range p.tools {
+	p.mu.Lock()
+	poolTools := make([]agentic.Tool, len(p.tools))
+	copy(poolTools, p.tools)
+	p.mu.Unlock()
+	result := make([]agentic.Tool, 0, len(poolTools))
+	for _, t := range poolTools {
 		if len(allowed) == 0 || containsString(allowed, t.Schema().Name) {
 			result = append(result, t)
 		}
@@ -495,12 +396,6 @@ func (p *AgentPool) ToolNames() []string {
 	return names
 }
 
-func (p *AgentPool) inheritGoaConfig(ac *agentic.Config, cfg AgentConfig) {
-	p.inheritSafetyPolicy(ac)
-	p.inheritPerModelPolicy(ac, cfg)
-	p.inheritGoaExecution(ac)
-}
-
 // inheritSafetyPolicy copies the main agent's safety gating onto a sub-agent.
 // It is independent of p.Config: sub-agents must be subject to the same
 // autonomy/guard/confirm gating as the main agent even when no Goa config is
@@ -508,6 +403,9 @@ func (p *AgentPool) inheritGoaConfig(ac *agentic.Config, cfg AgentConfig) {
 // leaves the agent's zero value (no gating), which callers treat as "not
 // configured" rather than "allow all".
 func (p *AgentPool) inheritSafetyPolicy(ac *agentic.Config) {
+	p.mu.Lock()
+	sink := p.pluginHookSink
+	p.mu.Unlock()
 	if p.GetAutonomy != nil {
 		ac.GetAutonomy = p.GetAutonomy
 	}
@@ -520,42 +418,8 @@ func (p *AgentPool) inheritSafetyPolicy(ac *agentic.Config) {
 	if p.ProjectDir != "" {
 		ac.ProjectDir = p.ProjectDir
 	}
-	if p.pluginHookSink != nil {
-		ac.PluginHookSink = p.pluginHookSink
-	}
-}
-
-// inheritPerModelPolicy resolves the role's reasoning effort and compression
-// policy through the per-model hooks. They are independent of p.Config too
-// (hosts may wire them without handing the pool the whole Goa config).
-func (p *AgentPool) inheritPerModelPolicy(ac *agentic.Config, cfg AgentConfig) {
-	if ac.ReasoningEffort == "" && p.ReasoningEffortFor != nil {
-		ac.ReasoningEffort = p.ReasoningEffortFor(cfg.ModelName)
-	}
-	if p.CompressionConfigFor != nil {
-		ac.ContextCompression = p.CompressionConfigFor(cfg.ModelName)
-	}
-}
-
-// inheritGoaExecution applies the Goa execution limits and, for hosts that do
-// not wire CompressionConfigFor, the legacy global-only compression copy.
-func (p *AgentPool) inheritGoaExecution(ac *agentic.Config) {
-	if p.Config == nil {
-		return
-	}
-	if ac.ReasoningEffort == "" {
-		ac.ReasoningEffort = agentic.ReasoningEffort(p.Config.GetReasoningEffort())
-	}
-	ac.MaxToolRepeatTotal = p.Config.Execution.MaxToolRepeatTotal
-	ac.MaxToolRepeatConsecutive = p.Config.Execution.MaxToolRepeatConsecutive
-	ac.MaxToolCalls = p.Config.Execution.MaxToolCalls
-	ac.MaxToolErrorStreak = p.Config.Execution.MaxToolErrorStreak
-	ac.DisableToolBudget = p.Config.Execution.DisableToolBudget
-	ac.ToolCallLimitResetWindow = p.Config.Execution.ToolCallLimitResetWindow
-	ac.ToolResultAsUser = p.Config.GetToolResultAsUser()
-	ac.SkillExecutionMode = agentic.SkillExecutionMode(p.Config.Skills.ExecutionMode)
-	if p.CompressionConfigFor == nil && (p.Config.ContextCompression.EnabledValue() || p.Config.ContextCompression.MaxTokens > 0) {
-		ac.ContextCompression = legacyGlobalCompression(*p.Config)
+	if sink != nil {
+		ac.PluginHookSink = sink
 	}
 }
 
@@ -614,20 +478,7 @@ func (p *AgentPool) Get(role string) *agentic.Agent {
 // maps over a long session (BUG-10). It is safe to call concurrently and is a
 // no-op for roles that do not exist.
 func (p *AgentPool) Evict(role string) {
-	p.mu.Lock()
-	delete(p.agents, role)
-	delete(p.configs, role)
-	conn, ok := p.connectors[role]
-	if ok {
-		delete(p.connectors, role)
-	}
-	p.mu.Unlock()
-
-	// Stop the connector outside the lock: it calls agent.Run's cancellation
-	// path and may block on an in-flight turn.
-	if ok && conn != nil {
-		conn.Stop()
-	}
+	p.evictRole(role)
 }
 
 // Roles returns the list of roles that have been created.

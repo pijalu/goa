@@ -121,7 +121,11 @@ func (t *ReadFileTool) ExecuteWithResult(input string) (agentic.ToolResult, erro
 	if docName, ok := parseGoaDocPath(p.Path); ok {
 		data, err := docs.Get(docName)
 		if err != nil {
-			return agentic.ToolResult{}, t.readFileError(p.Path, err)
+			return agentic.ToolResult{}, &internal.ToolError{
+				Tool: "read", Type: "read_error",
+				Detail:   fmt.Sprintf("Error reading %s: documentation not found: %s", p.Path, docName),
+				HintText: "Use a goa://DOCNAME URL from <goa_documentation> (for configuration help use read on goa://CONFIGURATION).",
+			}
 		}
 		docPath := goaDocDisplayPath(docName)
 		return agentic.ToolResult{Output: t.renderFile(docPath, []byte(data), p)}, nil

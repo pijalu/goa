@@ -30,8 +30,12 @@ import (
 // restart it. There must never be a stored goal that is "too big" to run.
 const MaxObjectiveLength = 4000
 
-// MaxHandoverLength caps the handover continuity note (free text, untrusted
-// data). Inputs longer than this are rejected at create/enqueue time.
+// MaxHandoverLength caps the inline handover continuity note (free text,
+// untrusted data) stored directly in goal state and queue JSON. When a
+// HandoffStore is wired (production default), notes longer than this are
+// written verbatim to a handover Markdown file and replaced inline by a
+// compact file-path reference; without a store, they are rejected at create
+// or enqueue time so inline handover text never silently truncates.
 const MaxHandoverLength = 4096
 
 // ValidateObjective rejects an over-long objective at creation time. The
@@ -71,7 +75,10 @@ type GoalMode struct {
 	publisher  EventPublisher
 	reminderFn ReminderFunc
 	namePool   NamePool
-	doneGate   DoneGateMode
+	// handoffStore, when non-nil, persists oversized handover notes to files
+	// so CreateGoal never rejects them for exceeding MaxHandoverLength.
+	handoffStore HandoffStore
+	doneGate     DoneGateMode
 	// verifier runs recorded verify commands at completion time (nil =
 	// command verification unavailable). verifyCommandsEnabled gates it.
 	verifier              CommandVerifier
@@ -83,7 +90,15 @@ type GoalMode struct {
 	maxVerifyFailures int
 	// defaultTurnBudget, when > 0, gives every newly created goal a hard
 	// turn ceiling unless one is set explicitly later.
-	defaultTurnBudget int
+	defaultTurnBudget  int
+	sessionTurnBudget  int
+	teamBudgetFn       func(teamName string) int
+	completionReviewFn CompletionReviewFunc
+	// stateObserver is invoked synchronously AFTER the deferred
+	// m.mu.Unlock() of lifecycle methods that can create/replace/clear the
+	// goal record. Guarded by stateObsMu; never called while holding m.mu.
+	stateObsMu    sync.RWMutex
+	stateObserver func()
 }
 
 // NamePool returns the set of friendly names already in use, so newly created
@@ -115,6 +130,39 @@ func NewGoalMode(store EventStore, publisher EventPublisher, telemetry Telemetry
 // SetNamePool wires a source of already-used friendly names (typically the
 // goal queue) so CreateGoal can generate a collision-free alias.
 func (m *GoalMode) SetNamePool(pool NamePool) { m.namePool = pool }
+
+// SetStateObserver registers a callback invoked synchronously after public
+// lifecycle methods that can create, replace, or clear the goal record finish
+// mutating state and release m.mu (never while m.mu is held). Running outside
+// m.mu lets the callback call GetGoal/GetActiveGoal and TeamManager overlay
+// methods without self-deadlocking or inverting the lock order
+// team.Manager.mu -> GoalMode.mu. Passing nil clears the observer.
+func (m *GoalMode) SetStateObserver(fn func()) {
+	m.stateObsMu.Lock()
+	m.stateObserver = fn
+	m.stateObsMu.Unlock()
+}
+
+// notifyStateObserver runs the registered observer outside m.mu. Callers
+// holding m.mu must register `defer m.notifyStateObserver()` BEFORE
+// `defer m.mu.Unlock()` so LIFO defer order unlocks m.mu first.
+func (m *GoalMode) notifyStateObserver() {
+	m.stateObsMu.RLock()
+	fn := m.stateObserver
+	m.stateObsMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// SetHandoffStore wires durable offloading for oversized handover notes
+// (typically <project>/.goa/goals/handoffs via FileHandoffStore). Set nil to
+// restore strict inline-only cap validation.
+func (m *GoalMode) SetHandoffStore(store HandoffStore) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.handoffStore = store
+}
 
 // SetDoneGate configures how strictly model-initiated completion is checked
 // before the goal may close (see DoneGateMode). It only affects future
@@ -156,11 +204,19 @@ func (m *GoalMode) SetMaxVerifyFailures(n int) { m.maxVerifyFailures = n }
 
 // SetDefaultTurnBudget gives newly created goals a hard turn ceiling when
 // n > 0; 0 means no implicit budget.
-func (m *GoalMode) SetDefaultTurnBudget(n int) { m.defaultTurnBudget = n }
+func (m *GoalMode) SetDefaultTurnBudget(n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.defaultTurnBudget = n
+}
 
 // CreateGoal creates a new active goal.
 func (m *GoalMode) CreateGoal(input CreateGoalInput, actor GoalActor) (GoalSnapshot, error) {
+	// Resolve any bound-team budget before taking m.mu: teamBudgetFn may acquire
+	// team.Manager.mu, and lock order is always team.Manager.mu -> GoalMode.mu.
+	teamBudget := m.teamBudgetFor(strings.TrimSpace(input.Team))
 	m.mu.Lock()
+	defer m.notifyStateObserver()
 	defer m.mu.Unlock()
 	objective := strings.TrimSpace(input.Objective)
 	if objective == "" {
@@ -176,12 +232,16 @@ func (m *GoalMode) CreateGoal(input CreateGoalInput, actor GoalActor) (GoalSnaps
 		if !input.Replace {
 			return GoalSnapshot{}, errors.New("a goal already exists; use replace to start a new one")
 		}
-		m.clearInternal(GoalActorSystem, emitOption{Emit: true, Track: true})
+		// Atomic replace: journal the clear for audit, but do not publish an
+		// intermediate nil-snapshot event — subscribers treat a standalone clear
+		// as goal termination (e.g. auto-promoting the queue) and would race the
+		// replacement snapshot emitted by persistState below.
+		m.clearInternal(GoalActorSystem, emitOption{Emit: false, Track: true})
 	}
 
 	completionCriterion := normalizeCompletionCriterion(input.CompletionCriterion)
 	verifyCommand := NormalizeOptionalText(input.VerifyCommand)
-	handoff, err := NormalizeHandover(input.Handoff)
+	handoff, err := NormalizeHandoffWithStore(input.Handoff, m.handoffStore)
 	if err != nil {
 		return GoalSnapshot{}, err
 	}
@@ -204,8 +264,7 @@ func (m *GoalMode) CreateGoal(input CreateGoalInput, actor GoalActor) (GoalSnaps
 		name = internal.FriendlyNameUnique(m.queuedGoalNames())
 	}
 	budgetLimits := GoalBudgetLimits{}
-	if m.defaultTurnBudget > 0 {
-		budget := m.defaultTurnBudget
+	if budget := m.resolveNewGoalTurnBudgetLocked(strings.TrimSpace(input.Team), teamBudget); budget > 0 {
 		budgetLimits.TurnBudget = &budget
 	}
 	state := &goalStage{
@@ -333,6 +392,7 @@ func (m *GoalMode) resumeGoalLocked(state *goalStage, input GoalReasonInput, act
 // CancelGoal discards the current goal entirely.
 func (m *GoalMode) CancelGoal(actor GoalActor) (GoalSnapshot, error) {
 	m.mu.Lock()
+	defer m.notifyStateObserver()
 	defer m.mu.Unlock()
 	return m.cancelGoalLocked(actor)
 }
@@ -359,11 +419,34 @@ func (m *GoalMode) cancelGoalLocked(actor GoalActor) (GoalSnapshot, error) {
 	return snapshot, nil
 }
 
+// ClearForQueuePark clears the active goal after postpone parked it at the back
+// of an otherwise-empty queue. It writes the durable goal.clear record and runs
+// state observers like CancelGoal, but marks ParkQueue on the clear event so the
+// host leaves the queue parked rather than immediately re-promoting the goal
+// that was just appended to it.
+func (m *GoalMode) ClearForQueuePark(actor GoalActor) (GoalSnapshot, error) {
+	m.mu.Lock()
+	defer m.notifyStateObserver()
+	defer m.mu.Unlock()
+	state, err := m.requireState()
+	if err != nil {
+		return GoalSnapshot{}, err
+	}
+	snapshot := m.toSnapshot(state)
+	m.clearInternal(actor, emitOption{Emit: true, Track: true, Change: &GoalChange{
+		Kind:      GoalChangeClear,
+		Actor:     &actor,
+		ParkQueue: true,
+	}})
+	return snapshot, nil
+}
+
 // CancelGoalByID discards the current goal only if its ID matches the given
 // ID. It returns ErrNoGoal if there is no current goal and ErrGoalIDMismatch if
 // the IDs differ (both with their legacy error text preserved).
 func (m *GoalMode) CancelGoalByID(goalID string, actor GoalActor) (GoalSnapshot, error) {
 	m.mu.Lock()
+	defer m.notifyStateObserver()
 	defer m.mu.Unlock()
 	state, err := m.requireState()
 	if err != nil {
@@ -413,6 +496,7 @@ func (m *GoalMode) PauseGoalByID(goalID string, input GoalReasonInput, actor Goa
 // goalID and is active. Any other state returns (nil, nil).
 func (m *GoalMode) MarkCompleteByID(goalID string, input GoalReasonInput, actor GoalActor) (*GoalSnapshot, error) {
 	m.mu.Lock()
+	defer m.notifyStateObserver()
 	defer m.mu.Unlock()
 	if m.state == nil || m.state.goalID != goalID || m.state.status != GoalActive {
 		return nil, nil
@@ -475,6 +559,7 @@ func (m *GoalMode) markBlockedLocked(input GoalReasonInput, actor GoalActor) (*G
 // use RequestComplete instead.
 func (m *GoalMode) MarkComplete(input GoalReasonInput, actor GoalActor) (*GoalSnapshot, error) {
 	m.mu.Lock()
+	defer m.notifyStateObserver()
 	defer m.mu.Unlock()
 	return m.markCompleteLocked(input, actor)
 }
@@ -510,6 +595,7 @@ func (m *GoalMode) PauseOnInterrupt(reason string) (*GoalSnapshot, error) {
 // negative means "keep forever".
 func (m *GoalMode) CleanupExpired(retentionDays int) error {
 	m.mu.Lock()
+	defer m.notifyStateObserver()
 	defer m.mu.Unlock()
 	if retentionDays <= 0 {
 		return nil

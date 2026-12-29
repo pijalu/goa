@@ -441,18 +441,22 @@ func TestStripToolMarkup_WhitespaceDialect(t *testing.T) {
 	}
 }
 
-// TestClosedInvokeCallNames_WhitespaceDialect pins the detector used for the
+// TestFoldedInvokes_WhitespaceDialect pins the detector used for the
 // "emitted as text and NOT executed" report: it must see the whitespace
 // dialect as a closed call naming the tool.
-func TestClosedInvokeCallNames_WhitespaceDialect(t *testing.T) {
-	names := closedInvokeCallNames(exportWhitespaceDSML, func(string) bool { return true })
+func TestFoldedInvokes_WhitespaceDialect(t *testing.T) {
+	names := newToolCallMarkup().FoldedInvokes(exportWhitespaceDSML)
 	if len(names) != 1 || names[0] != "goal" {
 		t.Fatalf("closed-call detector missed the whitespace dialect: %v", names)
 	}
-	// An unterminated block is not judged (the stream may still complete it).
+	// An unterminated block is not judged by FoldedInvokes (the stream may
+	// still complete it) — NamedInvokes is the surface for those.
 	open := `<｜｜DSML｜｜ invoke name="goal"><｜｜DSML｜｜ parameter name="action">create</｜｜DSML｜｜ parameter>`
-	if names := closedInvokeCallNames(open, func(string) bool { return true }); len(names) != 0 {
-		t.Errorf("unterminated block must not be reported: %v", names)
+	if names := newToolCallMarkup().FoldedInvokes(open); len(names) != 0 {
+		t.Errorf("unterminated block must not be reported as folded: %v", names)
+	}
+	if names := newToolCallMarkup().NamedInvokes(open); len(names) != 1 || names[0] != "goal" {
+		t.Errorf("unterminated block must still expose its name via NamedInvokes: %v", names)
 	}
 }
 

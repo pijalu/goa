@@ -269,7 +269,38 @@ func Strip(s string) string {
 	if strings.IndexByte(s, 0x1b) < 0 {
 		return s // fast path: no escape sequences to strip
 	}
-	return ansiRe.ReplaceAllString(s, "")
+	// Use the strict ansiRe grammar scanner instead of regexp replacement:
+	// byte-identical to ansiRe.ReplaceAllString(s, "") but allocates only the
+	// single output buffer (no NFA state slices or match-index slices).
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			if end := scanAnsiLikeRegex(s, i); end != 0 {
+				i = end
+				continue
+			}
+		}
+		sb.WriteByte(s[i])
+		i++
+	}
+	return sb.String()
+}
+
+// HasPlainText reports whether Strip(s) would be non-empty, i.e. whether s
+// contains at least one byte outside complete ansiRe escape spans. It scans
+// without allocating, unlike Strip(s) != "".
+func HasPlainText(s string) bool {
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			if end := scanAnsiLikeRegex(s, i); end != 0 {
+				i = end
+				continue
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // Sanitize makes untrusted text (file contents, command output) safe to show
@@ -319,18 +350,175 @@ func Width(s string) int {
 	if w, ok := asciiWidth(s); ok {
 		return w
 	}
-	plain := Strip(s)
+	// Typical terminal rows fit in a stack scratch buffer so stripping and
+	// cluster segmentation run with zero heap allocations.
+	var scratch [1024]byte
+	if len(s) <= len(scratch) {
+		n := stripInto(s, scratch[:])
+		return plainClusterWidth(scratch[:n])
+	}
+	return plainClusterWidth([]byte(plainTextForWidth(s)))
+}
+
+// WidthBytes returns the display width of b, identical to Width(string(b)),
+// without converting b to a heap string on the common <=1KB path.
+func WidthBytes(b []byte) int {
+	var scratch [1024]byte
+	if len(b) <= len(scratch) {
+		n := stripBytesInto(b, scratch[:])
+		return plainClusterWidth(scratch[:n])
+	}
+	return plainClusterWidth([]byte(plainTextForWidth(string(b))))
+}
+
+// stripBytesInto is the []byte twin of stripInto.
+func stripBytesInto(b []byte, dst []byte) int {
+	n := 0
+	for i := 0; i < len(b); {
+		if b[i] == 0x1b {
+			if end := scanAnsiLikeRegexBytes(b, i); end != 0 {
+				i = end
+				continue
+			}
+		}
+		dst[n] = b[i]
+		n++
+		i++
+	}
+	return n
+}
+
+func scanAnsiLikeRegexBytes(b []byte, start int) int {
+	if start+1 >= len(b) || b[start] != 0x1b {
+		return 0
+	}
+	switch b[start+1] {
+	case ']':
+		return scanOSCLikeRegexBytes(b, start+2)
+	case '[':
+		return scanCSILikeRegexBytes(b, start+2)
+	}
+	return 0
+}
+
+func scanOSCLikeRegexBytes(b []byte, i int) int {
+	for ; i < len(b); i++ {
+		switch b[i] {
+		case 0x07:
+			return i + 1
+		case 0x1b:
+			if i+1 < len(b) && b[i+1] == '\\' {
+				return i + 2
+			}
+			return 0
+		}
+	}
+	return 0
+}
+
+func scanCSILikeRegexBytes(b []byte, i int) int {
+	for i < len(b) && isCSIParam(b[i]) {
+		i++
+	}
+	for i < len(b) && b[i] >= ' ' && b[i] <= '/' {
+		i++
+	}
+	if i < len(b) && b[i] >= '@' && b[i] <= '~' {
+		return i + 1
+	}
+	return 0
+}
+
+// stripInto copies s into dst without complete ansiRe escape spans and returns
+// the byte count written. dst must be at least len(s) bytes long.
+func stripInto(s string, dst []byte) int {
+	n := 0
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			if end := scanAnsiLikeRegex(s, i); end != 0 {
+				i = end
+				continue
+			}
+		}
+		dst[n] = s[i]
+		n++
+		i++
+	}
+	return n
+}
+
+// asciiAfterASCIIGraphemeState is uniseg's grapheme parser state immediately
+// before a printable ASCII rune that follows another printable ASCII rune
+// (boundary already confirmed). Derived through the public API so it never
+// assumes uniseg's internal state bit packing.
+var asciiAfterASCIIGraphemeState = func() int {
+	_, _, _, st := uniseg.FirstGraphemeCluster([]byte("aa"), -1)
+	return st
+}()
+
+// plainClusterWidth sums cluster base widths of ANSI-stripped text with
+// tab-stop expansion. Interior bytes of a printable-ASCII run (each flanked on
+// both sides by printable ASCII) are provably standalone width-1 clusters under
+// UAX #29 — printable ASCII is neither Prepend nor Extend/ZWJ/SpacingMark — so
+// long runs skip uniseg segmentation for all but their boundary bytes.
+func plainClusterWidth(plain []byte) int {
 	w := 0
-	gr := uniseg.NewGraphemes(plain)
-	for gr.Next() {
-		cluster := gr.Str()
-		if strings.ContainsRune(cluster, '\t') {
+	state := -1
+	for len(plain) > 0 {
+		if isPrintableASCIIByte(plain[0]) {
+			n := asciiPrintablePrefixLen(plain)
+			if n >= 4 {
+				// Both plain[0] and plain[1] are prAny ASCII, so uniseg always
+				// breaks between them regardless of incoming state. Skip bytes
+				// [0, n-2] (n-1 columns) and leave byte n-1 for uniseg so it
+				// can join a following Extend/ZWJ/SpacingMark.
+				plain = plain[n-1:]
+				w += n - 1
+				state = asciiAfterASCIIGraphemeState
+				continue
+			}
+		}
+		var cluster []byte
+		cluster, plain, _, state = uniseg.FirstGraphemeCluster(plain, state)
+		// Tab (U+0009) is a grapheme Control and always forms its own cluster.
+		if len(cluster) == 1 && cluster[0] == '\t' {
 			w += TabWidth - (w % TabWidth)
 			continue
 		}
-		w += clusterBaseWidth(cluster)
+		w += clusterBaseWidthBytes(cluster)
 	}
 	return w
+}
+
+// clusterBaseWidthBytes is clusterBaseWidth for byte slices, avoiding string
+// conversions. Keep its rune rules identical to ClusterWidth.
+func clusterBaseWidthBytes(cluster []byte) int {
+	r, _ := utf8.DecodeRune(cluster)
+	if r == utf8.RuneError {
+		return 0
+	}
+	if r >= 0x1F1E6 && r <= 0x1F1FF {
+		return 2
+	}
+	return runewidth.RuneWidth(r)
+}
+
+func isPrintableASCIIByte(b byte) bool {
+	return b >= 0x20 && b < 0x7f
+}
+
+func asciiPrintablePrefixLen(b []byte) int {
+	n := 1
+	for n < len(b) && isPrintableASCIIByte(b[n]) {
+		n++
+	}
+	return n
+}
+
+// plainTextForWidth strips ansiRe escape spans identically to Strip (it is
+// Strip's scanner-based implementation).
+func plainTextForWidth(s string) string {
+	return Strip(s)
 }
 
 // asciiWidth reports the display width of s (and true) when s consists solely
@@ -631,38 +819,98 @@ func Wrap(text string, width int) []string {
 // splitBodyTrailing splits text into its non-trailing-space body and any
 // trailing spaces.
 func splitBodyTrailing(text string) (body, trailing string) {
-	runes := []rune(text)
-	bodyEnd := len(runes)
-	for bodyEnd > 0 && runes[bodyEnd-1] == ' ' {
-		bodyEnd--
-	}
-	return string(runes[:bodyEnd]), string(runes[bodyEnd:])
+	// Only ASCII spaces (' ') are trimmed: byte scan avoids converting the
+	// whole line to []rune and copying both halves into new strings.
+	body = strings.TrimRight(text, " ")
+	return body, text[len(body):]
 }
 
 // lineWrapper accumulates wrapped lines for a single paragraph. It tracks the
 // active ANSI state so continuation lines can re-emit open attributes.
 type lineWrapper struct {
-	width     int
-	lines     []string
-	line      strings.Builder
-	lineWidth int
-	state     *AnsiState
+	width          int
+	lines          []string
+	lineBuf        []byte // reused across lines via lineBuf[:0]; string() copies per line
+	lineWidth      int
+	state          *AnsiState
+	activeCache    string
+	lineEndCache   string
+	activeCacheOK  bool
+	lineEndCacheOK bool
 }
 
 func newLineWrapper(width int) *lineWrapper {
-	return &lineWrapper{width: width, state: &AnsiState{}}
+	return &lineWrapper{
+		width:   width,
+		lines:   make([]string, 0, 4),
+		lineBuf: make([]byte, 0, width+32),
+		state:   &AnsiState{},
+	}
+}
+
+func (w *lineWrapper) isPlainState() bool {
+	return w.state.isDefaultSGR() && w.state.hyperlinkURL == ""
+}
+
+// cachedActiveCodes returns state.GetActiveCodes(), memoized between words
+// that contain no escape sequences (only those can mutate w.state).
+func (w *lineWrapper) cachedActiveCodes() string {
+	if w.activeCacheOK {
+		return w.activeCache
+	}
+	w.activeCache = w.state.GetActiveCodes()
+	w.activeCacheOK = true
+	return w.activeCache
+}
+
+// cachedLineEndReset returns state.GetLineEndReset() memoized the same way.
+func (w *lineWrapper) cachedLineEndReset() string {
+	if w.lineEndCacheOK {
+		return w.lineEndCache
+	}
+	w.lineEndCache = w.state.GetLineEndReset()
+	w.lineEndCacheOK = true
+	return w.lineEndCache
+}
+
+func (w *lineWrapper) invalidateStateCache() {
+	w.activeCacheOK = false
+	w.lineEndCacheOK = false
 }
 
 func (w *lineWrapper) addWord(word string, isFirst bool) {
-	preState := w.state.GetActiveCodes()
+	if strings.IndexByte(word, 0x1b) < 0 {
+		w.addEscapeFreeWord(word, isFirst)
+		return
+	}
+	preState := w.cachedActiveCodes()
 	updateStateFromSGR(w.state, word)
+	w.invalidateStateCache()
 	ww := Width(word)
-
 	if ww > w.width {
 		w.addWideWord(word, preState)
 		return
 	}
-	w.addFittingWord(word, ww, isFirst, preState)
+	w.addFittingWordWithReset(word, ww, isFirst, preState, w.cachedLineEndReset())
+}
+
+func (w *lineWrapper) addEscapeFreeWord(word string, isFirst bool) {
+	ww := Width(word)
+	if w.isPlainState() {
+		if ww > w.width {
+			w.addPlainWideWord(word)
+			return
+		}
+		w.addPlainFittingWord(word, ww, isFirst)
+		return
+	}
+	preState := w.cachedActiveCodes()
+	lineEnd := w.cachedLineEndReset()
+	if ww > w.width {
+		w.addWideWord(word, preState)
+		return
+	}
+	w.addFittingWordWithReset(word, ww, isFirst, preState, lineEnd)
 }
 
 func (w *lineWrapper) addWideWord(word, preState string) {
@@ -682,44 +930,84 @@ func (w *lineWrapper) addWideWord(word, preState string) {
 			w.lines = append(w.lines, activeBefore+bw+Reset+chunkState.GetLineEndReset())
 			continue
 		}
-		w.line.WriteString(activeBefore + bw)
+		w.lineBuf = append(w.lineBuf, activeBefore...)
+		w.lineBuf = append(w.lineBuf, bw...)
 		w.lineWidth = Width(bw)
 	}
 }
 
-func (w *lineWrapper) addFittingWord(word string, ww int, isFirst bool, preState string) {
+// addPlainFittingWord is addFittingWord for words without escapes in a default
+// state: preState and GetLineEndReset() are both "".
+func (w *lineWrapper) addPlainFittingWord(word string, ww int, isFirst bool) {
+	space := 0
+	if !isFirst {
+		space = 1
+	}
+	if w.lineWidth+space+ww > w.width && w.lineWidth > 0 {
+		w.lines = append(w.lines, string(w.lineBuf))
+		w.lineBuf = w.lineBuf[:0]
+		w.lineWidth = 0
+		space = 0
+	}
+	if space > 0 {
+		w.lineBuf = append(w.lineBuf, ' ')
+		w.lineWidth++
+	}
+	w.lineBuf = append(w.lineBuf, word...)
+	w.lineWidth += ww
+}
+
+// addPlainWideWord is addWideWord for a word without escapes in a default
+// state: activeBefore and chunkState resets are empty, so non-final chunks
+// receive the same Reset suffix as the general path.
+func (w *lineWrapper) addPlainWideWord(word string) {
+	if w.lineWidth > 0 {
+		w.flushLine()
+	}
+	broken := breakLongWord(word, w.width)
+	for j, bw := range broken {
+		if j < len(broken)-1 {
+			w.lines = append(w.lines, bw+Reset)
+			continue
+		}
+		w.lineBuf = append(w.lineBuf, bw...)
+		w.lineWidth = Width(bw)
+	}
+}
+
+func (w *lineWrapper) addFittingWordWithReset(word string, ww int, isFirst bool, preState, lineEnd string) {
 	space := 0
 	if !isFirst {
 		space = 1
 	}
 	if w.lineWidth+space+ww > w.width && w.lineWidth > 0 {
 		// Flush with line-end reset for underline/hyperlink bleed.
-		w.line.WriteString(w.state.GetLineEndReset())
-		w.lines = append(w.lines, w.line.String())
-		w.line.Reset()
-		w.line.WriteString(preState) // Use PRE-word state for continuation header.
+		w.lineBuf = append(w.lineBuf, lineEnd...)
+		w.lines = append(w.lines, string(w.lineBuf))
+		w.lineBuf = w.lineBuf[:0]
+		w.lineBuf = append(w.lineBuf, preState...) // PRE-word state header.
 		w.lineWidth = 0
 		space = 0
 	}
 	if space > 0 {
-		w.line.WriteString(" ")
+		w.lineBuf = append(w.lineBuf, ' ')
 		w.lineWidth++
 	}
-	w.line.WriteString(word)
+	w.lineBuf = append(w.lineBuf, word...)
 	w.lineWidth += ww
 }
 
 func (w *lineWrapper) flushLine() {
 	if w.lineWidth > 0 {
-		w.lines = append(w.lines, w.line.String())
-		w.line.Reset()
+		w.lines = append(w.lines, string(w.lineBuf))
+		w.lineBuf = w.lineBuf[:0]
 		w.lineWidth = 0
 	}
 }
 
 func (w *lineWrapper) result() []string {
-	if w.line.Len() > 0 {
-		w.lines = append(w.lines, w.line.String())
+	if len(w.lineBuf) > 0 {
+		w.lines = append(w.lines, string(w.lineBuf))
 	}
 	return w.lines
 }
@@ -855,6 +1143,87 @@ func scanOSC(s string, start int) int {
 // splitWords splits text on spaces while keeping ANSI sequences attached
 // to the words they precede or follow.
 func splitWords(text string) []string {
+	if !utf8.ValidString(text) {
+		return splitWordsRuneSafe(text)
+	}
+	if strings.IndexByte(text, 0x1b) < 0 {
+		return splitPlainWords(text)
+	}
+	return splitANSIWords(text)
+}
+
+// splitWordCapHint bounds word-slice preallocation so long ANSI-heavy lines do
+// not allocate kilobytes of mostly-unused string headers per line.
+func splitWordCapHint(text string) int {
+	n := len(text)/8 + 4
+	if n > 32 {
+		return 32
+	}
+	return n
+}
+
+// splitPlainWords slices substrings of text on ' ' without copying strings.
+func splitPlainWords(text string) []string {
+	words := make([]string, 0, splitWordCapHint(text))
+	start := -1
+	for i := 0; i < len(text); i++ {
+		if text[i] == ' ' {
+			words = appendWordSpan(words, text, start, i)
+			start = -1
+			continue
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	return appendWordSpan(words, text, start, len(text))
+}
+
+// splitANSIWords slices substrings of valid-UTF-8 text between ' ' separators
+// outside escape spans; escape spans (even ones containing spaces) attach to
+// the current word exactly like splitAnsiSegments + builder accumulation.
+func splitANSIWords(text string) []string {
+	words := make([]string, 0, splitWordCapHint(text))
+	start, lastEnd := -1, 0
+	for i := 0; i < len(text); i++ {
+		if end := escapeSpanEnd(text, i); end > 0 {
+			if start < 0 {
+				start = i
+			}
+			lastEnd = end
+			i = end - 1
+			continue
+		}
+		if text[i] == ' ' {
+			words = appendWordSpan(words, text, start, lastEnd)
+			start = -1
+			continue
+		}
+		if start < 0 {
+			start = i
+		}
+		lastEnd = i + 1
+	}
+	return appendWordSpan(words, text, start, lastEnd)
+}
+
+func escapeSpanEnd(s string, i int) int {
+	if s[i] != 0x1b {
+		return 0
+	}
+	return scanAnsiSequence(s, i)
+}
+
+func appendWordSpan(words []string, text string, start, end int) []string {
+	if start < 0 {
+		return words
+	}
+	return append(words, text[start:end])
+}
+
+// splitWordsRuneSafe is the rune-decoding reference loop for invalid UTF-8
+// where WriteRune(U+FFFD) replaces malformed bytes.
+func splitWordsRuneSafe(text string) []string {
 	var words []string
 	var cur strings.Builder
 	flush := func() {

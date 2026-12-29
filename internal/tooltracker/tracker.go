@@ -128,6 +128,9 @@ func (t *Tracker) onResult(ev *agentic.OutputEvent, isErr bool) *tui.ToolExecuti
 		return nil
 	}
 	t.applyResult(tc, ev.Text, isErr)
+	if ev.FullToolResult != "" {
+		tc.SetFullOutput(ev.FullToolResult)
+	}
 	t.retire(tc)
 	return tc
 }
@@ -214,6 +217,7 @@ func (t *Tracker) onCallFinal(ev *agentic.OutputEvent) (*tui.ToolExecutionCompon
 		if tc == nil {
 			return nil, false
 		}
+		tc.SetToolCallID(ev.ToolCallID)
 		t.finalize(tc, ev)
 		t.byID[ev.ToolCallID] = tc
 		return tc, true
@@ -237,6 +241,7 @@ func (t *Tracker) onCallFinal(ev *agentic.OutputEvent) (*tui.ToolExecutionCompon
 
 func (t *Tracker) register(tc *tui.ToolExecutionComponent, id string) {
 	if id != "" {
+		tc.SetToolCallID(id)
 		t.byID[id] = tc
 		return
 	}
@@ -300,6 +305,7 @@ func (t *Tracker) adoptStreamingNoID(id string, names ...string) *tui.ToolExecut
 		for i, tc := range t.noID {
 			if tc.ToolName() == name && isStreaming(tc) {
 				t.noID = append(t.noID[:i], t.noID[i+1:]...)
+				tc.SetToolCallID(id)
 				t.byID[id] = tc
 				return tc
 			}

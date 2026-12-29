@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" data-theme="{{.Theme}}" data-theme-pref="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>goa</title>
+  <link rel="icon" type="image/png" href="/assets/goa-icon.png?v={{.ChatAssetV}}">
+  <link rel="stylesheet" href="/assets/chat.css?v={{.ChatAssetV}}">
+  <style nonce="{{.Nonce}}" id="gchat-theme">{{.ThemeCSS}}</style>
+  <script nonce="{{.Nonce}}">(function(){try{var d=document.documentElement,L=localStorage,t=L.getItem("goa.chat.theme");if(t!=="dark"&&t!=="light"&&t!=="system"){if(t!==null)L.setItem("goa.chat.theme","system");t="system";}d.dataset.themePref=t;d.dataset.theme=t==="system"?(window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):t;}catch(e){}})();</script>
+</head>
+<body data-session="{{.SessionID}}" data-plane="chat" data-default-ui="{{.DefaultUI}}"
+      data-server-read-only="{{.ServerReadOnly}}" data-asset-v="{{.ChatAssetV}}">
+  <a class="gchat-skip" href="#gchat-input">Skip to message composer</a>
+  <a class="gchat-skip" href="#gchat-stream">Skip to conversation</a>
+  <div id="gchat-app" class="gchat-app">
+    <aside id="gchat-sidebar" class="gchat-sidebar" aria-label="Sessions"></aside>
+    <div id="gchat-backdrop" class="gchat-backdrop" hidden></div>
+    <div class="gchat-main">
+      <header id="gchat-topbar" class="gchat-topbar"></header>
+      <div id="gchat-notices" class="gchat-notices" aria-label="Notices"></div>
+      <main id="gchat-scroll" class="gchat-scroll">
+        <ol id="gchat-stream" class="gchat-stream" aria-label="Conversation"></ol>
+        <div id="gchat-bottom-anchor" class="gchat-bottom-anchor"></div>
+      </main>
+      <button id="gchat-jump-latest" class="gchat-jump-latest" type="button" hidden>
+        ↓ Scroll to latest <span id="gchat-unread-count"></span>
+      </button>
+      <section id="gchat-interactions-dock" class="gchat-interactions-dock" aria-label="Pending questions"></section>
+      <section id="gchat-composer-region" class="gchat-composer-region" aria-label="Message composer"></section>
+    </div>
+  </div>
+  <div id="gchat-modal-root"></div>
+  <div id="gchat-announcer" class="gchat-sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="gchat-alerts" class="gchat-sr-only" role="alert" aria-live="assertive"></div>
+  <noscript>
+    <div class="gchat-noscript">JavaScript is disabled. Use the <a href="/s/{{.SessionID}}/text">plain-text transcript</a>.</div>
+  </noscript>
+  <script defer src="/assets/chat-md.js?v={{.ChatAssetV}}"></script>
+  <script defer src="/assets/chat-modal.js?v={{.ChatAssetV}}"></script>
+  <script defer src="/assets/chat-ui.js?v={{.ChatAssetV}}"></script>
+  <script defer src="/assets/chat.js?v={{.ChatAssetV}}"></script>
+</body>
+</html>

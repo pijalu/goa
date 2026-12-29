@@ -16,7 +16,7 @@ func (e *Editor) HandleInput(data string) {
 // that must be executed after dispatch completes (state fully mutated).
 func (e *Editor) handleInputLocked(data string) []func() {
 	e.pendingCallbacks = nil
-	if !e.focused {
+	if !e.focused.Load() {
 		return nil
 	}
 

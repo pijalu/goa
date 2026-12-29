@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/pijalu/goa/internal/agentic/provider/images"
@@ -127,17 +128,106 @@ func refusalSuffix(refusal string) string {
 	return ": " + refusal
 }
 
-// chatFailure classifies an error object from either error channel. There is no
-// HTTP status to lean on here — the failure arrived inside a 200 — so the kind is
-// `server`: the host reported an error where it should have reported an image, and
-// nothing in the body distinguishes a policy refusal from a backend fault more
-// reliably than the `finish_reason` path above already does.
+// chatFailure classifies an error object from either error channel. The failure
+// arrived inside an HTTP 200, so its own `code`/`type` and key-limit message are
+// the only evidence of a spent key, a policy refusal or a backend fault. An error
+// with no usable code defaults to `server` (never `network`: the host answered).
 func chatFailure(provider string, failure *chatErrorObject) *schema.ImageError {
 	detail := failure.Message
 	if detail == "" {
 		detail = failure.Type
 	}
-	return &schema.ImageError{Kind: schema.ImageErrorServer, Provider: provider, Detail: detail}
+	kind, status, code := classifyChatError(failure, detail)
+	return refineQuota(&schema.ImageError{
+		Kind:     kind,
+		Provider: provider,
+		Status:   status,
+		Code:     code,
+		Detail:   detail,
+	})
+}
+
+// classifyChatError derives the kind, HTTP status hint and code string from an
+// in-band error object, falling back to `type` when `code` is absent or generic.
+func classifyChatError(failure *chatErrorObject, detail string) (schema.ImageErrorKind, int, string) {
+	code := chatErrorCodeString(failure.Code)
+	status := statusFromChatCode(code)
+	kind := chatKindForCode(status, code, detail)
+	if isGenericChatKind(kind) {
+		if typeKind := chatTypeCodeKind(strings.TrimSpace(failure.Type)); typeKind != "" {
+			kind = typeKind
+		}
+	}
+	return kind, status, code
+}
+
+// chatErrorCodeString renders an error `code` of any JSON shape as a trimmed string.
+func chatErrorCodeString(c any) string {
+	switch v := c.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		if v == float64(int64(v)) {
+			return strconv.FormatInt(int64(v), 10)
+		}
+		return fmt.Sprint(v)
+	case json.Number:
+		return v.String()
+	default:
+		return strings.TrimSpace(fmt.Sprint(v))
+	}
+}
+
+// statusFromChatCode returns the HTTP status restated in a numeric `code`, or 0.
+func statusFromChatCode(codeStr string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(codeStr))
+	if err != nil || n < 100 || n > 599 {
+		return 0
+	}
+	return n
+}
+
+func chatKindForCode(status int, code, detail string) schema.ImageErrorKind {
+	kind := schema.KindForCode(status, code)
+	if status == 0 && kind == schema.ImageErrorNetwork {
+		kind = schema.ImageErrorServer
+	}
+	return chatQuotaMessageKind(kind, detail)
+}
+
+func chatQuotaMessageKind(kind schema.ImageErrorKind, detail string) schema.ImageErrorKind {
+	if kind != schema.ImageErrorServer {
+		return kind
+	}
+	lowered := strings.ToLower(detail)
+	if strings.Contains(lowered, "key limit exceeded") || strings.Contains(lowered, "insufficient_quota") {
+		return schema.ImageErrorInsufficientQuota
+	}
+	return kind
+}
+
+// isGenericChatKind reports kinds a decisive `type` quota/policy code may refine.
+func isGenericChatKind(kind schema.ImageErrorKind) bool {
+	switch kind {
+	case schema.ImageErrorServer, schema.ImageErrorInvalidRequest, schema.ImageErrorAuth, schema.ImageErrorRateLimit:
+		return true
+	default:
+		return false
+	}
+}
+
+// chatTypeCodeKind reads `type` only when it names a quota or moderation code.
+func chatTypeCodeKind(typ string) schema.ImageErrorKind {
+	if typ == "" {
+		return ""
+	}
+	kind := schema.KindForCode(statusFromChatCode(typ), typ)
+	if kind == schema.ImageErrorInsufficientQuota || kind == schema.ImageErrorContentPolicy {
+		return kind
+	}
+	return ""
 }
 
 // chatImageURL extracts the URL from one element of `message.images`, accepting

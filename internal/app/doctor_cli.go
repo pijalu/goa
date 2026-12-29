@@ -46,47 +46,90 @@ func runDoctorConsole(projectDir string, input io.Reader, output io.Writer) erro
 	for _, model := range cfg.Models {
 		known[model.ID] = true
 	}
+	stale, err := collectStaleModelConfigs(loader, known)
+	if err != nil {
+		return err
+	}
+	if len(stale) == 0 {
+		fmt.Fprintln(output, "No stale model-specific configuration found.")
+		return nil
+	}
+	removed, err := confirmAndRemoveStaleModelConfigs(loader, stale, input, output)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(output, "Removed %d stale model-specific configuration entr(y/ies).\n", removed)
+	return nil
+}
+
+// collectStaleModelConfigs gathers and orders every stale model-specific
+// configuration entry across the writable config paths.
+func collectStaleModelConfigs(loader *config.CascadeLoader, known map[string]bool) ([]staleModelConfig, error) {
 	var stale []staleModelConfig
 	for _, path := range loader.WritableConfigPaths() {
 		ids, err := stalePerModelIDs(path, known)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, entry := range ids {
 			entry.path = path
 			stale = append(stale, entry)
 		}
 	}
-	sort.Slice(stale, func(i, j int) bool {
-		if stale[i].path == stale[j].path {
-			return stale[i].id < stale[j].id
-		}
-		return stale[i].path < stale[j].path
-	})
-	if len(stale) == 0 {
-		fmt.Fprintln(output, "No stale model-specific configuration found.")
-		return nil
+	sort.Slice(stale, func(i, j int) bool { return staleModelConfigLess(stale[i], stale[j]) })
+	return stale, nil
+}
+
+// staleModelConfigLess orders config entries by path then model ID.
+func staleModelConfigLess(a, b staleModelConfig) bool {
+	if a.path == b.path {
+		return a.id < b.id
 	}
+	return a.path < b.path
+}
+
+// confirmAndRemoveStaleModelConfigs prompts for each stale entry and removes the
+// accepted ones, stopping at EOF.
+func confirmAndRemoveStaleModelConfigs(loader *config.CascadeLoader, stale []staleModelConfig, input io.Reader, output io.Writer) (int, error) {
 	reader := bufio.NewReader(input)
 	removed := 0
 	for _, entry := range stale {
-		fmt.Fprintf(output, "Remove config for model %s in %s? (y/N) ", entry.id, entry.path)
-		answer, readErr := reader.ReadString('\n')
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return fmt.Errorf("read confirmation: %w", readErr)
+		ok, eof, err := promptRemoveStaleModelConfig(loader, entry, reader, output)
+		if err != nil {
+			return removed, err
 		}
-		if strings.EqualFold(strings.TrimSpace(answer), "y") || strings.EqualFold(strings.TrimSpace(answer), "yes") {
-			if err := removeStaleModelConfig(loader, entry); err != nil {
-				return err
-			}
+		if ok {
 			removed++
 		}
-		if errors.Is(readErr, io.EOF) {
+		if eof {
 			break
 		}
 	}
-	fmt.Fprintf(output, "Removed %d stale model-specific configuration entr(y/ies).\n", removed)
-	return nil
+	return removed, nil
+}
+
+// promptRemoveStaleModelConfig asks about one entry and removes it on a yes
+// answer. It reports whether the entry was removed and whether input hit EOF.
+func promptRemoveStaleModelConfig(loader *config.CascadeLoader, entry staleModelConfig, reader *bufio.Reader, output io.Writer) (bool, bool, error) {
+	fmt.Fprintf(output, "Remove config for model %s in %s? (y/N) ", entry.id, entry.path)
+	answer, readErr := reader.ReadString('\n')
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return false, false, fmt.Errorf("read confirmation: %w", readErr)
+	}
+	eof := errors.Is(readErr, io.EOF)
+	if !isYesAnswer(answer) {
+		return false, eof, nil
+	}
+	if err := removeStaleModelConfig(loader, entry); err != nil {
+		return false, eof, err
+	}
+	return true, eof, nil
+}
+
+// isYesAnswer reports whether the confirmation answer accepts the prompt.
+func isYesAnswer(answer string) bool {
+	trimmed := strings.TrimSpace(answer)
+	return strings.EqualFold(trimmed, "y") || strings.EqualFold(trimmed, "yes")
 }
 
 func stalePerModelIDs(path string, known map[string]bool) ([]staleModelConfig, error) {

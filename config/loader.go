@@ -197,17 +197,26 @@ func (r *LoadReport) HealedSources() []string {
 // log-worthy line (the watcher, the bootstrap warning and the TUI banner use
 // it).
 func FallbackProblemSummary(rep *LoadReport) string {
+	if rep == nil {
+		return "cascade load returned no report"
+	}
 	if rep.UsedDefaults && rep.FallbackErr != nil {
 		return "falling back to defaults: " + rep.FallbackErr.Error()
 	}
 	if rep.UsedDefaults {
 		return "falling back to defaults"
 	}
-	parts := make([]string, 0, len(rep.Dropped))
-	for _, p := range rep.Dropped {
-		parts = append(parts, p.Error())
+	if len(rep.Dropped) > 0 {
+		parts := make([]string, 0, len(rep.Dropped))
+		for _, p := range rep.Dropped {
+			parts = append(parts, p.Error())
+		}
+		return "ignored: " + strings.Join(parts, "; ")
 	}
-	return "ignored: " + strings.Join(parts, "; ")
+	if rep.FallbackErr != nil {
+		return rep.FallbackErr.Error()
+	}
+	return "cascade load reported a fallback or dropped-layer problem"
 }
 
 // Load implements the full configuration cascade.
@@ -262,6 +271,11 @@ func (cl *CascadeLoader) loadCascade(useLayers bool, rep *LoadReport) (*Config, 
 	}
 
 	if err := cfg.Validate(); err != nil {
+		if useLayers && cl.recoverInvalidTeamsOnly(cfg, rep) {
+			if verr := cfg.Validate(); verr == nil {
+				return cfg, nil
+			}
+		}
 		return nil, err
 	}
 	return cfg, nil
@@ -283,6 +297,13 @@ func (cl *CascadeLoader) normalizeWithReport(cfg *Config, rep *LoadReport) error
 	}
 	cl.applyEnvOverrides(cfg)
 	cl.applyCLIOverrides(cfg)
+
+	// Canonicalize server.ui after all layers/env/flags applied; empty falls
+	// back to the chat default, unknown non-empty values fail cfg.Validate().
+	cfg.Server.UI = normalizeServerUI(cfg.Server.UI)
+	if cfg.Server.UI == "" {
+		cfg.Server.UI = "chat"
+	}
 
 	// Migrate deprecated active_profile to mode.default.major. This runs after
 	// CLI/env overrides so that legacy configs are upgraded without losing the
@@ -320,6 +341,11 @@ func (cl *CascadeLoader) normalizeWithReport(cfg *Config, rep *LoadReport) error
 	// persisted). An empty model falls back to the active model at activation
 	// time, so heal instead of failing validation and refusing to start.
 	cfg.sanitizeDanglingModelRefs(report)
+
+	// Heal narrow cross-field team review/gate/quorum/delegation/turn_budget
+	// inconsistencies in memory (never touching member models or providers)
+	// and record them in LoadReport so user layers are never discarded.
+	cl.healTeamReviewFieldsWithReport(cfg, rep)
 
 	return nil
 }

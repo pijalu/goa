@@ -39,33 +39,57 @@ func (pm *ProviderManager) BuildStreamOptions() agenticprovider.StreamOptions {
 // level on the wire so two roles on the same model can run at different
 // levels (xhigh for review, high for work). Empty keeps the model's level.
 //
-// An unknown provider id falls back to the active provider; an unknown model
-// id falls back to the first configured model of that provider, then to none
-// (provider defaults only).
+// An unknown provider id falls back to the active provider; a model id matches
+// models[].id first, then the provider-scoped API model name (models[].model),
+// then any provider's API model name; otherwise it falls back to the first
+// configured model of that provider, then to none (provider defaults only).
 func (pm *ProviderManager) BuildStreamOptionsFor(providerID, modelID, roleThinkingLevel string) agenticprovider.StreamOptions {
 	cfg := pm.cfg.Load()
 	pCfg := cfg.GetProviderByID(providerID)
 	if pCfg == nil {
 		pCfg = cfg.GetActiveProviderConfig()
 	}
-	mCfg := config.ModelConfig{}
-	if modelID != "" {
-		if mc := cfg.GetModelByID(modelID); mc != nil {
-			mCfg = *mc
-		}
-	}
-	if mCfg.ID == "" && pCfg != nil {
-		for i := range cfg.Models {
-			if cfg.Models[i].ProviderID == pCfg.ID {
-				mCfg = cfg.Models[i]
-				break
-			}
-		}
-	}
+	mCfg := resolveModelConfigForStreamOptions(cfg, pCfg, modelID)
 	if roleThinkingLevel != "" {
 		mCfg.ThinkingLevel = roleThinkingLevel
 	}
 	return pm.buildStreamOptions(cfg, pCfg, mCfg)
+}
+
+func resolveModelConfigForStreamOptions(cfg *config.Config, pCfg *config.ProviderConfig, modelID string) config.ModelConfig {
+	if modelID != "" {
+		if mc := cfg.GetModelByID(modelID); mc != nil {
+			return *mc
+		}
+		if mc := findModelByAPINameForOptions(cfg, pCfg, modelID); mc != nil {
+			return *mc
+		}
+	}
+	if pCfg != nil {
+		for i := range cfg.Models {
+			if cfg.Models[i].ProviderID == pCfg.ID {
+				return cfg.Models[i]
+			}
+		}
+	}
+	return config.ModelConfig{}
+}
+
+func findModelByAPINameForOptions(cfg *config.Config, pCfg *config.ProviderConfig, modelID string) *config.ModelConfig {
+	var fallback *config.ModelConfig
+	for i := range cfg.Models {
+		mc := &cfg.Models[i]
+		if mc.Model != modelID {
+			continue
+		}
+		if pCfg != nil && mc.ProviderID == pCfg.ID {
+			return mc
+		}
+		if fallback == nil {
+			fallback = mc
+		}
+	}
+	return fallback
 }
 
 // buildStreamOptions assembles the fully-resolved options for one

@@ -183,10 +183,8 @@ func renderDeferredToolsSection(toolsList []agentic.Tool) string {
 	}
 	var b strings.Builder
 	b.WriteString("<deferred_tools>\n")
-	b.WriteString("These tools exist but their schemas are not in your tool list (withheld to save context). " +
-		"Run any of them through the `tool` proxy: {\"operation\":\"exec\",\"name\":\"<name>\",\"args\":{...}} — " +
-		"it validates the arguments against the tool's own schema and applies every policy a direct call would. " +
-		"If you need a tool's exact schema first, ask tool with {\"operation\":\"search\",\"query\":\"select:<name>\"}.")
+	b.WriteString("Withheld schemas (run via `tool` proxy): {\"operation\":\"exec\",\"name\":\"<name>\",\"args\":{...}} " +
+		"(validates args against schema and policies). Exact schema: tool {\"operation\":\"search\",\"query\":\"select:<name>\"}.")
 	for _, name := range withheld {
 		fmt.Fprintf(&b, "\n- %s: %s", name, desc[name])
 	}
@@ -345,22 +343,20 @@ func runSkillToolAvailable(subs *subsystems) bool {
 	return ok
 }
 
-// buildSelfDocSection returns a minimal <goa_documentation> section that lists
-// embedded documents and how to read them via the goa:// scheme. It is
-// intentionally short because context is expensive for every model.
+// buildSelfDocSection returns a compact <goa_documentation> section explaining
+// offline goa:// reading, pointing at the model self-service configuration
+// runbook, and listing curated reference doc names (not internal trackers).
 func buildSelfDocSection() string {
-	docList, err := docs.List()
-	if err != nil || len(docList) == 0 {
+	refs := docs.ReferenceList()
+	if len(refs) == 0 {
 		return ""
 	}
 
 	var b strings.Builder
 	b.WriteString("<goa_documentation>\n")
-	b.WriteString("Read embedded docs via goa:// URLs (read or webfetch tool).")
-	for _, d := range docList {
-		b.WriteByte(' ')
-		b.WriteString(d.Name)
-	}
+	b.WriteString("Read embedded docs via goa:// URLs (read or webfetch) — bundled in binary, any directory, no source or network needed.\n")
+	b.WriteString("Config self-service: goa://CONFIGURATION \"Model self-service configuration\" (/config:get, /config:set, goa config CLI, YAML) for orchestrator, delegate_to, agent, agent_swarm, teams (provider, model, thinking_level).\n")
+	b.WriteString(strings.Join(refs, " "))
 	b.WriteString("\n</goa_documentation>")
 	return b.String()
 }
@@ -608,6 +604,39 @@ func startAgentSession(subs *subsystems, chat *tui.ChatViewport) {
 	msg := fmt.Sprintf("⟡ Connected to %s (%s).", providerName, model)
 	addStartupInfo(chat, msg)
 	subs.tuiEngine.RequestRender()
+}
+
+// maybeStartSessionAfterConfigApply starts a main session after a successful
+// live config apply when an interactive TUI session has none (for example
+// startup ran on defaults without providers, then a confirmed repair or
+// external edit supplied loadable config). An active session is never
+// restarted, and reloads without a resolvable provider/model do nothing.
+// Caller runs on the command loop holding configApplyMu.
+func (s *subsystems) maybeStartSessionAfterConfigApply() {
+	if !s.readyForSessionAutoStart() {
+		return
+	}
+	startAgentSession(s, s.chat)
+}
+
+func (s *subsystems) readyForSessionAutoStart() bool {
+	if s == nil || s.headless || s.agentMgr == nil || s.agentMgr.CurrentAgent() != nil {
+		return false
+	}
+	return s.hasInteractiveSessionDeps() && s.hasResolvableActiveModel()
+}
+
+func (s *subsystems) hasInteractiveSessionDeps() bool {
+	return s.tuiEngine != nil && s.chat != nil && s.footer != nil &&
+		s.providerMgr != nil && s.toolRegistry != nil && s.skillRegistry != nil
+}
+
+func (s *subsystems) hasResolvableActiveModel() bool {
+	if providerCfg, _ := s.providerMgr.Active(); providerCfg == nil {
+		return false
+	}
+	_, err := s.providerMgr.ResolveActiveModel()
+	return err == nil
 }
 
 // maybeInjectBashComplexityNotice sends a durable system message to the LLM

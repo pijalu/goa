@@ -608,6 +608,18 @@ func TestBuildSelfDocSection_GeneratedFromEmbeddedDocs(t *testing.T) {
 	if !strings.Contains(section, "Read embedded docs") {
 		t.Errorf("missing read-tool guidance:\n%s", section)
 	}
+	for _, want := range []string{"goa://CONFIGURATION", "Model self-service configuration", "TEAMS"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("missing %q self-service/reference pointer:\n%s", want, section)
+		}
+	}
+	for _, excluded := range []string{"TEAMS-PLAN", "TUI-REWORK-PROGRESS", "ORCHESTRATION-DESIGN", "ORCHESTRATION-RESEARCH"} {
+		for _, tok := range strings.Fields(section) {
+			if strings.Trim(tok, ".,;:\"'()") == excluded {
+				t.Errorf("<goa_documentation> must not advertise non-reference tracker %q:\n%s", excluded, section)
+			}
+		}
+	}
 }
 
 // TestAvailableSkillsSection_FiltersModelInvocable is the P16 acceptance for

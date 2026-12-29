@@ -183,7 +183,9 @@ func (to *TaskOrchestrator) runTaskPhase(ctx context.Context, task *Task, role s
 		return err
 	}
 	prompt := fmt.Sprintf("%s%s", prefix, task.Description)
+	to.resetAgentOutput(role, agent)
 	if err := agent.Run(ctx, prompt); err != nil {
+		to.resetAgentOutput(role, agent)
 		return err
 	}
 	return nil

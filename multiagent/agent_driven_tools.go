@@ -8,12 +8,34 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/internal/agentic"
 	gorole "github.com/pijalu/goa/internal/role"
 )
+
+// runtimeEnabledGate backs Enabled bool struct literals with an atomic runtime
+// flag: the plain field is read ONLY inside sync.Once on first use (never
+// written after construction) so SetEnabled/IsEnabled are race-free alongside
+// concurrent Execute calls and legacy `Enabled: true` literals keep working.
+type runtimeEnabledGate struct {
+	once  sync.Once
+	value atomic.Bool
+}
+
+func (g *runtimeEnabledGate) set(v, legacyField bool) {
+	g.once.Do(func() { g.value.Store(legacyField) })
+	g.value.Store(v)
+}
+
+func (g *runtimeEnabledGate) get(legacyField bool) bool {
+	g.once.Do(func() { g.value.Store(legacyField) })
+	return g.value.Load()
+}
 
 // RequestReviewTool allows the main agent to request a code review
 // from the companion sub-agent via the AgentPool and AgentBus.
@@ -21,12 +43,43 @@ type RequestReviewTool struct {
 	agentic.BaseTool
 	Pool         *AgentPool
 	Orchestrator *ForegroundOrchestrator
-	Enabled      bool // set by AgentManager; when false, calls are rejected
+	// Enabled is the initial execution gate for struct literals. After
+	// construction use SetEnabled/IsEnabled (which never write Enabled).
+	Enabled bool
+	gate    runtimeEnabledGate
 
 	// ids mints per-role delegation ids (`dlg-<role>-<NN>`) so the review's
 	// stream is attributable to its own per-delegation view (T4). Shared with
 	// DelegateTool's minter shape; concurrency-safe.
 	ids delegationIDMinter
+
+	mu           sync.RWMutex
+	teamReviewFn func(ctx context.Context, content string) (string, error)
+}
+
+// SetTeamReviewFunc installs (or clears with nil) the active-team review
+// override. When set, review runs through the team quorum coordinator and its
+// text is returned directly as the tool result (no sendToMain duplicate).
+func (t *RequestReviewTool) SetTeamReviewFunc(fn func(ctx context.Context, content string) (string, error)) {
+	t.mu.Lock()
+	t.teamReviewFn = fn
+	t.mu.Unlock()
+}
+
+func (t *RequestReviewTool) teamReviewFunc() func(ctx context.Context, content string) (string, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.teamReviewFn
+}
+
+// SetEnabled updates the runtime execution gate atomically.
+func (t *RequestReviewTool) SetEnabled(enabled bool) {
+	t.gate.set(enabled, t.Enabled)
+}
+
+// IsEnabled reports the effective runtime execution gate.
+func (t *RequestReviewTool) IsEnabled() bool {
+	return t.gate.get(t.Enabled)
 }
 
 func (t *RequestReviewTool) Schema() agentic.ToolSchema {
@@ -80,7 +133,17 @@ func beginDelegation(orch *ForegroundOrchestrator, role, delegationID string) fu
 }
 
 func (t *RequestReviewTool) Execute(input string) (string, error) {
-	if !t.Enabled {
+	return t.executeReview(delegationContext(t.Orchestrator), input)
+}
+
+// ExecuteContext implements agentic.ContextTool so team review rounds inherit
+// the calling main turn's cancellation context.
+func (t *RequestReviewTool) ExecuteContext(ctx context.Context, input string) (string, error) {
+	return t.executeReview(ctx, input)
+}
+
+func (t *RequestReviewTool) executeReview(ctx context.Context, input string) (string, error) {
+	if !t.IsEnabled() {
 		return "", fmt.Errorf("agent-driven workflows are disabled. Enable with /companion:on, or use framework-driven companion mode with /companion:framework")
 	}
 	var params struct {
@@ -96,6 +159,15 @@ func (t *RequestReviewTool) Execute(input string) (string, error) {
 	if t.Pool == nil {
 		return "", fmt.Errorf("agent pool not configured")
 	}
+	if ctx == nil {
+		ctx = delegationContext(t.Orchestrator)
+	}
+	if fn := t.teamReviewFunc(); fn != nil {
+		return fn(ctx, params.Content)
+	}
+
+	releaseRun := t.Pool.LockRoleRun(gorole.Companion)
+	defer releaseRun()
 
 	companion, err := t.Pool.GetOrCreate(gorole.Companion)
 	if err != nil {
@@ -108,8 +180,7 @@ func (t *RequestReviewTool) Execute(input string) (string, error) {
 	delegationID := t.ids.mint(gorole.Companion)
 	defer beginDelegation(t.Orchestrator, gorole.Companion, delegationID)()
 
-	ctx := delegationContext(t.Orchestrator)
-	if err := companion.Run(ctx, params.Content); err != nil {
+	if err := runFreshRoleTurn(ctx, companion, params.Content); err != nil {
 		emitDelegationState(t.Orchestrator, gorole.Companion, delegationID, DelegationFailed, err.Error())
 		return "", fmt.Errorf("companion run: %w", err)
 	}
@@ -133,12 +204,125 @@ type DelegateTool struct {
 	agentic.BaseTool
 	Orchestrator *ForegroundOrchestrator
 	Pool         *AgentPool
-	Enabled      bool // set by AgentManager; when false, calls are rejected
+	// Enabled is the initial execution gate for struct literals. After
+	// construction use SetEnabled/IsEnabled (which never write Enabled).
+	Enabled bool
+	gate    runtimeEnabledGate
+
+	mu sync.RWMutex // guards RoleNamesFunc, ConfigFunc, ActiveTeamFunc, delegationAllowedFn
+
+	// RoleNamesFunc optionally supplies dynamic target role names (such as
+	// defined/active team member names). When nil, built-in roles plus existing
+	// pool roles are accepted. Schema() calls it fresh on every invocation so
+	// the role enum never goes stale across team changes. Read under mu.
+	RoleNamesFunc func() []string
+	// ConfigFunc returns live config for tools.delegate_to bindings and team
+	// member defaults. Nil defaults to Pool.GoaConfig(). Read under mu.
+	ConfigFunc func() *config.Config
+	// ActiveTeamFunc optionally returns the active team name (session/overrides)
+	// ahead of cfg.Teams.Active for team member default lookup. Read under mu.
+	ActiveTeamFunc func() string
+	// delegationAllowedFn optionally checks team delegation policy for a target
+	// role before any role binding, pool lock, or sub-agent creation. A nil
+	// function means allow. Read under mu.
+	delegationAllowedFn func(agentRole string) (bool, string)
 
 	// ids mints per-role delegation ids (`dlg-<role>-<NN>`). Keyed by role so
 	// two concurrent delegations to DIFFERENT roles never collide, and two to
 	// the SAME role get 01/02/… in call order. Concurrency-safe.
 	ids delegationIDMinter
+}
+
+// SetRoleNamesFunc sets the dynamic target role name provider for delegate_to.
+func (t *DelegateTool) SetRoleNamesFunc(fn func() []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.RoleNamesFunc = fn
+}
+
+// SetConfigFunc sets the live config provider for delegate_to bindings.
+func (t *DelegateTool) SetConfigFunc(fn func() *config.Config) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.ConfigFunc = fn
+}
+
+// SetActiveTeamFunc sets the active team name provider for member defaults.
+func (t *DelegateTool) SetActiveTeamFunc(fn func() string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.ActiveTeamFunc = fn
+}
+
+// SetDelegationAllowedFunc sets the runtime policy predicate consulted on
+// delegate_to Execute calls before pool locking or agent creation. Nil clears
+// the hook (default allow). Thread-safe.
+func (t *DelegateTool) SetDelegationAllowedFunc(fn func(agentRole string) (bool, string)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.delegationAllowedFn = fn
+}
+
+func (t *DelegateTool) delegationAllowedFunc() func(string) (bool, string) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.delegationAllowedFn
+}
+
+func (t *DelegateTool) checkDelegationPolicy(agentName string) error {
+	fn := t.delegationAllowedFunc()
+	if fn == nil {
+		return nil
+	}
+	allow, reason := fn(agentName)
+	if allow {
+		return nil
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = fmt.Sprintf("delegation to %q is disabled by the active team policy", agentName)
+	}
+	return fmt.Errorf("%s", reason)
+}
+
+// SetEnabled updates the runtime execution gate atomically.
+func (t *DelegateTool) SetEnabled(enabled bool) {
+	t.gate.set(enabled, t.Enabled)
+}
+
+// IsEnabled reports the effective runtime execution gate.
+func (t *DelegateTool) IsEnabled() bool {
+	return t.gate.get(t.Enabled)
+}
+
+// AllowedAgentNames returns the sorted deduplicated set of configured target
+// names: built-ins (coder, companion, planner) union non-empty RoleNamesFunc
+// entries. Pool-only cached roles are accepted additionally by Execute.
+func (t *DelegateTool) AllowedAgentNames() []string {
+	seen := map[string]bool{}
+	var names []string
+	add := func(s string) {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			names = append(names, s)
+		}
+	}
+	for _, r := range delegateBuiltinRoleNames() {
+		add(r)
+	}
+	t.mu.RLock()
+	fn := t.RoleNamesFunc
+	t.mu.RUnlock()
+	if fn != nil {
+		for _, r := range fn() {
+			add(r)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+func delegateBuiltinRoleNames() []string {
+	return []string{gorole.Coder, gorole.Companion, gorole.Planner}
 }
 
 // delegationIDMinter allocates `dlg-<role>-<NN>` ids. The per-role counter is
@@ -164,41 +348,156 @@ func (t *DelegateTool) mintDelegationID(role string) string {
 	return t.ids.mint(role)
 }
 
+// Schema builds a fresh schema (maps and slices) on every call. The agent enum
+// is computed dynamically from AllowedAgentNames; `agent` is canonical and
+// `role` is an optional alias (static required lists only `task` so role-only
+// calls pass schema validation; Execute enforces agent-or-role presence).
 func (t *DelegateTool) Schema() agentic.ToolSchema {
+	allowed := t.AllowedAgentNames()
 	return agentic.ToolSchema{
 		Name:        "delegate_to",
-		Description: "Delegate a task to a specific sub-agent (coder, companion, planner).",
+		Description: "Delegate a task to a specific sub-agent (built-ins: coder, companion, planner, plus defined team member names).",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"agent": map[string]any{
 					"type":        "string",
-					"description": "The role of the agent to delegate to",
-					"enum":        []string{gorole.Coder, gorole.Companion, gorole.Planner},
+					"description": "Canonical target role to delegate to: a built-in role (coder, companion, planner) or a defined team member name. Model, provider, and thinking level resolve from tools.delegate_to bindings (roles.<target> over tool defaults, then role defaults and live session values).",
+					"enum":        append([]string(nil), allowed...),
+				},
+				"role": map[string]any{
+					"type":        "string",
+					"description": "Optional alias of agent (same built-in and team member targets and tools.delegate_to bindings). If both agent and role are set, they must match.",
+					"enum":        append([]string(nil), allowed...),
 				},
 				"task": map[string]any{
 					"type":        "string",
 					"description": "The task description for the sub-agent",
 				},
 			},
-			"required": []string{"agent", "task"},
+			"required": []string{"task"},
 		},
 	}
 }
 
+func resolveDelegateTargetName(agent, roleAlias string) (string, error) {
+	if agent != "" && roleAlias != "" && agent != roleAlias {
+		return "", fmt.Errorf("agent and role must match when both are provided (got agent=%q, role=%q)", agent, roleAlias)
+	}
+	if agent == "" {
+		return roleAlias, nil
+	}
+	return agent, nil
+}
+
+func (t *DelegateTool) isAllowedExecuteTarget(target string) bool {
+	if containsString(t.AllowedAgentNames(), target) {
+		return true
+	}
+	return t.Pool != nil && containsString(t.Pool.Roles(), target)
+}
+
+func (t *DelegateTool) configFn() func() *config.Config {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.ConfigFunc
+}
+
+func (t *DelegateTool) activeTeamFn() func() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.ActiveTeamFunc
+}
+
+func (t *DelegateTool) applyDelegateBinding(target string) {
+	lcfg := LivePoolConfig(t.configFn(), t.Pool)
+	if lcfg == nil || t.Pool == nil {
+		return
+	}
+	roleDefault := t.delegateRoleDefault(lcfg, target)
+	if b, ok := ResolveToolRoleBindingWithDefault(lcfg, lcfg.Tools.DelegateTo, target, roleDefault); ok {
+		t.Pool.ApplyRoleBinding(target, b)
+	}
+}
+
+func (t *DelegateTool) delegateRoleDefault(lcfg *config.Config, target string) config.ModelBinding {
+	if b, ok := findTeamMemberBinding(lcfg.Teams.Definitions, t.activeTeamName(lcfg), target); ok {
+		return b
+	}
+	return lcfg.MultiAgentRoleDefault(target)
+}
+
+func (t *DelegateTool) activeTeamName(lcfg *config.Config) string {
+	if fn := t.activeTeamFn(); fn != nil {
+		if name := fn(); name != "" {
+			return name
+		}
+	}
+	if lcfg != nil {
+		return lcfg.Teams.Active
+	}
+	return ""
+}
+
+func findTeamMemberBinding(defs map[string]config.TeamDefinition, activeTeam, target string) (config.ModelBinding, bool) {
+	if activeTeam != "" {
+		if def, ok := defs[activeTeam]; ok {
+			if b, found := memberBindingInDef(def, target); found {
+				return b, true
+			}
+		}
+	}
+	for _, name := range sortedDefinitionNames(defs) {
+		if name == activeTeam {
+			continue
+		}
+		if b, found := memberBindingInDef(defs[name], target); found {
+			return b, true
+		}
+	}
+	return config.ModelBinding{}, false
+}
+
+func sortedDefinitionNames(defs map[string]config.TeamDefinition) []string {
+	names := make([]string, 0, len(defs))
+	for name := range defs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func memberBindingInDef(def config.TeamDefinition, target string) (config.ModelBinding, bool) {
+	members, err := def.ResolvedMembers()
+	if err != nil {
+		return config.ModelBinding{}, false
+	}
+	for _, rm := range members {
+		if rm.Name == target {
+			return config.ModelBinding{Provider: rm.Member.Provider, Model: rm.Member.Model, ThinkingLevel: rm.Member.ThinkingLevel}, true
+		}
+	}
+	return config.ModelBinding{}, false
+}
+
 func (t *DelegateTool) Execute(input string) (string, error) {
-	if !t.Enabled {
+	if !t.IsEnabled() {
 		return "", fmt.Errorf("agent-driven workflows are disabled. Enable with /companion:on, or use framework-driven companion mode with /companion:framework")
 	}
 	var params struct {
 		Agent string `json:"agent"`
+		Role  string `json:"role"`
 		Task  string `json:"task"`
 	}
 	if err := json.Unmarshal([]byte(input), &params); err != nil {
 		return "", fmt.Errorf("invalid input: %w", err)
 	}
 
-	if params.Agent == "" {
+	agentName, err := resolveDelegateTargetName(params.Agent, params.Role)
+	if err != nil {
+		return "", err
+	}
+	if agentName == "" {
 		return "", fmt.Errorf("agent is required")
 	}
 	if params.Task == "" {
@@ -207,20 +506,31 @@ func (t *DelegateTool) Execute(input string) (string, error) {
 	if t.Pool == nil {
 		return "", fmt.Errorf("agent pool not configured")
 	}
+	if !t.isAllowedExecuteTarget(agentName) {
+		return "", fmt.Errorf("unknown agent role %q (valid targets: %s)", agentName, strings.Join(t.AllowedAgentNames(), ", "))
+	}
+	if err := t.checkDelegationPolicy(agentName); err != nil {
+		return "", err
+	}
 
-	subAgent, err := t.Pool.GetOrCreate(params.Agent)
+	releaseRun := t.Pool.LockRoleRun(agentName)
+	defer releaseRun()
+
+	t.applyDelegateBinding(agentName)
+
+	subAgent, err := t.Pool.GetOrCreate(agentName)
 	if err != nil {
-		return "", fmt.Errorf("create sub-agent %q: %w", params.Agent, err)
+		return "", fmt.Errorf("create sub-agent %q: %w", agentName, err)
 	}
 
 	// Mint a stable id for THIS delegation; runDelegation binds it to the role
 	// for the run's duration so streamed messages are attributable. Additive to
 	// the ack JSON (`id` field); the full DelegationRegistry is out of scope.
-	delegationID := t.mintDelegationID(params.Agent)
-	if err := t.runDelegation(subAgent, params.Agent, params.Task, delegationID); err != nil {
+	delegationID := t.mintDelegationID(agentName)
+	if err := t.runDelegation(subAgent, agentName, params.Task, delegationID); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(`{"status":"completed","agent":"%s","id":"%s"}`, params.Agent, delegationID), nil
+	return fmt.Sprintf(`{"status":"completed","agent":"%s","id":"%s"}`, agentName, delegationID), nil
 }
 
 // runDelegation executes one delegated sub-agent run under a minted delegation
@@ -252,7 +562,7 @@ func (t *DelegateTool) runDelegation(subAgent *agentic.Agent, role, task, delega
 	}
 
 	ctx := delegationContext(t.Orchestrator)
-	err := subAgent.Run(ctx, task)
+	err := runFreshRoleTurn(ctx, subAgent, task)
 	if err != nil {
 		emitDelegationState(t.Orchestrator, role, delegationID, DelegationFailed, err.Error())
 		return fmt.Errorf("%s execution failed: %w", role, err)
@@ -267,6 +577,17 @@ func (t *DelegateTool) runDelegation(subAgent *agentic.Agent, role, task, delega
 		_ = sendToMain(t.Pool, role, output)
 	}
 	return nil
+}
+
+// runFreshRoleTurn resets runaway-loop repeat counters for a fresh external
+// instruction on a pooled role agent (same contract as AgentManager's human
+// turns and goal_driver's turns), so independent tasks never accumulate repeat
+// strikes against unrelated earlier answers and latch the shared role stopped.
+// Runaway loops within the task's own multi-round turn still latch normally.
+// Caller must hold Pool.LockRoleRun(role) for the duration of this call.
+func runFreshRoleTurn(ctx context.Context, a *agentic.Agent, input string) error {
+	a.ResetLoopStop()
+	return a.Run(ctx, input)
 }
 
 func collectAgentOutput(pool *AgentPool, role string) string {
@@ -325,7 +646,7 @@ func sendToMain(pool *AgentPool, role, content string) error {
 // instead of panicking, so they can be registered early and wired later.
 func AgentDrivenTools(orch *ForegroundOrchestrator, pool *AgentPool) []agentic.Tool {
 	return []agentic.Tool{
-		&RequestReviewTool{Pool: pool},
+		&RequestReviewTool{Pool: pool, Orchestrator: orch},
 		&DelegateTool{Orchestrator: orch, Pool: pool},
 	}
 }

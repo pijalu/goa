@@ -143,42 +143,60 @@ func (a *App) handleGoalUpdate(update *event.GoalUpdate) {
 		return
 	}
 
-	if update.Change != nil {
-		switch update.Change.Kind {
-		case goal.GoalChangeLifecycle:
-			marker := goaltui.NewMarker((*goal.GoalChange)(update.Change))
-			a.subs.chat.AddComponent(marker)
-		case goal.GoalChangeCompletion:
-			if update.Snapshot != nil {
-				a.subs.chat.AddComponent(goaltui.NewCompletion(update.Snapshot))
-				// Stash the completion evidence so the next auto-promoted
-				// queued goal inherits it as its Handoff note.
-				a.goalCompletionHandoff = update.Snapshot.TerminalReason
-				// Stash the /goal:pause:next one-shot: the completion clear
-				// (next event) then promotes the successor PAUSED instead of
-				// auto-starting it.
-				a.goalPauseOnComplete = update.Snapshot.PauseAfterComplete
-			}
-		}
-	}
-
+	a.recordGoalEventComponent(update)
 	if update.Snapshot == nil {
-		// Consume the pause-on-complete stash with the clear event it belongs
-		// to: markCompleteLocked emits the completion and its clear together,
-		// so a cancel or runtime clear never observes a stale flag.
-		pauseOnComplete := a.goalPauseOnComplete
-		a.goalPauseOnComplete = false
-		if a.subs.goalManager != nil {
-			switch {
-			case cancelClearPausesPromotion(update.Change):
-				a.promoteQueuedGoalPaused(promotePauseCancel)
-			case pauseOnComplete:
-				a.promoteQueuedGoalPaused(promotePauseComplete)
-			default:
-				a.promoteNextQueuedGoal()
-			}
+		a.handleGoalClearEvent(update.Change)
+	}
+}
+
+func (a *App) recordGoalEventComponent(update *event.GoalUpdate) {
+	if update.Change == nil {
+		return
+	}
+	switch update.Change.Kind {
+	case goal.GoalChangeLifecycle:
+		marker := goaltui.NewMarker((*goal.GoalChange)(update.Change))
+		a.subs.chat.AddComponent(marker)
+	case goal.GoalChangeCompletion:
+		if update.Snapshot != nil {
+			a.subs.chat.AddComponent(goaltui.NewCompletion(update.Snapshot))
+			// Stash the completion evidence so the next auto-promoted
+			// queued goal inherits it as its Handoff note.
+			a.goalCompletionHandoff = update.Snapshot.TerminalReason
+			// Stash the /goal:pause:next one-shot: the completion clear
+			// (next event) then promotes the successor PAUSED instead of
+			// auto-starting it.
+			a.goalPauseOnComplete = update.Snapshot.PauseAfterComplete
 		}
 	}
+}
+
+func (a *App) handleGoalClearEvent(change *goal.GoalChange) {
+	// Consume the pause-on-complete stash with the clear event it belongs
+	// to: markCompleteLocked emits the completion and its clear together,
+	// so a cancel or runtime clear never observes a stale flag.
+	pauseOnComplete := a.goalPauseOnComplete
+	a.goalPauseOnComplete = false
+	if parkQueueClear(change) {
+		a.goalCompletionHandoff = nil
+		return
+	}
+	if a.subs.goalManager != nil {
+		switch {
+		case cancelClearPausesPromotion(change):
+			a.promoteQueuedGoalPaused(promotePauseCancel)
+		case pauseOnComplete:
+			a.promoteQueuedGoalPaused(promotePauseComplete)
+		default:
+			a.promoteNextQueuedGoal()
+		}
+	}
+}
+
+// parkQueueClear reports a clear emitted by postpone parking its goal into an
+// empty queue — the queue head is the parked goal itself and must stay queued.
+func parkQueueClear(change *goal.GoalChange) bool {
+	return change != nil && change.ParkQueue
 }
 
 // seedGoalUI restores the goal bubble and footer from the goal manager's

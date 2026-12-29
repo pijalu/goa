@@ -33,6 +33,7 @@ func (tc *ToolExecutionComponent) markArgsComplete() {
 // json.Unmarshal (partial JSON would fail). The renderer handles
 // incomplete JSON via the ArgsComplete field in RenderContext.
 func (tc *ToolExecutionComponent) SetArgsPartial(args string) {
+	tc.lastArgsJSON = ""
 	tc.toolArgs = args
 	tc.updatePartialArgs(args)
 	// Update byte/line progress from the content arg so the duration line
@@ -41,7 +42,7 @@ func (tc *ToolExecutionComponent) SetArgsPartial(args string) {
 	// for bash/terminal progress events.
 	tc.updateContentProgress()
 	tc.invalidateBody()
-	tc.updateBox()
+	tc.markBoxDirty()
 	tc.Invalidate()
 	if tc.onInvalidate != nil {
 		tc.onInvalidate()
@@ -300,25 +301,37 @@ func nextUnescapedQuote(raw string, pos int) int {
 
 // SetArgs parses and stores the structured arguments for renderer use.
 func (tc *ToolExecutionComponent) SetArgs(args map[string]any) {
+	tc.lastArgsJSON = ""
 	tc.args = args
 	tc.invalidateBody()
-	tc.updateBox()
+	tc.markBoxDirty()
 	tc.Invalidate()
 }
 
 // SetArgsJSON parses JSON arguments and stores them for the renderer.
 // When the JSON is successfully parsed, args are marked as complete.
 func (tc *ToolExecutionComponent) SetArgsJSON(argsJSON string) {
+	if tc.argsComplete && tc.lastArgsJSON == argsJSON {
+		return
+	}
 	tc.partialRaw, tc.partialPos, tc.partialKey, tc.partialVFrom = "", 0, "", 0
 	var args map[string]any
-	if err := json.Unmarshal([]byte(argsJSON), &args); err == nil {
+	err := json.Unmarshal([]byte(argsJSON), &args)
+	formatMap := args
+	if err == nil {
 		tc.args = args
+		tc.lastArgsJSON = argsJSON
 		tc.markArgsComplete()
 		tc.updateContentProgress()
+	} else {
+		// Malformed JSON leaves a partial decode map behind; header formatting
+		// must not read it (FormatToolArgs on invalid JSON returns "").
+		formatMap = nil
+		tc.lastArgsJSON = ""
 	}
-	tc.toolArgs = FormatToolArgs(tc.toolName, argsJSON)
+	tc.toolArgs = formatToolArgsFromMap(tc.toolName, formatMap)
 	tc.invalidateBody()
-	tc.updateBox()
+	tc.markBoxDirty()
 	tc.Invalidate()
 }
 

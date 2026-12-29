@@ -57,7 +57,19 @@ func (s *subsystems) imageGenEnvironment() imagegen.Environment {
 		ProjectDir:  func() string { return s.projectDir },
 		SessionID:   s.currentSessionID,
 		BashJail:    s.imageGenJail,
+		Exhaustion:  s.imageGenExhaustionTracker(),
 	}
+}
+
+// imageGenExhaustionTracker returns the lazily allocated shared exhaustion
+// tracker for this application instance (guarded for concurrent tool builds).
+func (s *subsystems) imageGenExhaustionTracker() *imagegen.ExhaustionTracker {
+	s.imageGenExhaustionMu.Lock()
+	defer s.imageGenExhaustionMu.Unlock()
+	if s.imageGenExhaustion == nil {
+		s.imageGenExhaustion = imagegen.NewExhaustionTracker()
+	}
+	return s.imageGenExhaustion
 }
 
 // imageGenCredentials resolves a provider's credential through the provider manager,

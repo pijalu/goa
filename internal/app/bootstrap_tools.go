@@ -396,13 +396,17 @@ func makeWebFetchTool(sessionStore *core.SessionStore, cfg *config.Config, proje
 		MaxBodyBytes: int64(wc.MaxTotalBytes),
 	}
 
+	var sidProvider tools.SessionIDProvider
+	if sessionStore != nil {
+		sidProvider = sessionStore
+	}
 	cache := tools.NewWebFetchCache(
 		cacheDir,
 		time.Duration(wc.Cache.TTLHours)*time.Hour,
 		wc.Cache.MaxEntries,
 		wc.Cache.MaxBytes,
 		time.Duration(wc.Cache.CleanupIntervalHours)*time.Hour,
-		sessionStore,
+		sidProvider,
 	)
 
 	tool := &tools.WebFetchTool{

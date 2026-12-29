@@ -10,6 +10,7 @@ import (
 
 	"github.com/pijalu/goa/internal/webui"
 	"github.com/pijalu/goa/skills"
+	"github.com/pijalu/goa/tui"
 )
 
 // b3Sink records what a browser receives: the transcript rows each frame
@@ -83,11 +84,13 @@ func b3Render(sc *uiScenario) {
 func b3Rows(vt *webui.VirtualTerminal) []string { return strings.Split(vt.Grid().Text(), "\n") }
 
 // b3HeaderComplete reports whether the grid shows the mascot from its first
-// row — i.e. the startup screen has not been scrolled. A scrolled screen starts
-// mid-art, so its first row is one of the narrower art rows.
+// row — i.e. the startup screen has not been scrolled. The expected prefix
+// comes from tui.MascotFirstRow, so the check follows the art instead of
+// hardcoding it (the art's leading indent changed with the terminator
+// gopher-head redraw).
 func b3HeaderComplete(vt *webui.VirtualTerminal) bool {
 	rows := b3Rows(vt)
-	return len(rows) > 0 && strings.HasPrefix(strings.TrimRight(rows[0], " "), "          ▄▄▄▄▄")
+	return len(rows) > 0 && strings.HasPrefix(strings.TrimRight(rows[0], " "), tui.MascotFirstRow())
 }
 
 // b3RequireWholeStartup fails unless the grid holds the whole startup screen,

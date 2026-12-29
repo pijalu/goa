@@ -23,8 +23,9 @@ import (
 	"github.com/pijalu/goa/internal/acp"
 	"github.com/pijalu/goa/internal/agentic/provider/models"
 	"github.com/pijalu/goa/internal/event"
-	"github.com/pijalu/goa/internal/sandbox"
 	"github.com/pijalu/goa/internal/usage"
+	"github.com/pijalu/goa/internal/webui/chat"
+	"github.com/pijalu/goa/plugins"
 	"github.com/pijalu/goa/skills"
 	"github.com/pijalu/goa/tui"
 )
@@ -35,6 +36,11 @@ import (
 // package-level variables in main.go.
 type App struct {
 	subs *subsystems
+
+	// selectorCallbackTarget is the originating selector whose emit callback
+	// is currently executing on commandLoop (set/restored around the call).
+	// UpdateSelectorItems targets it instead of whatever picker is on top.
+	selectorCallbackTarget *tui.Selector
 
 	// streamCapture, when enabled via --capture-stream, records the exact
 	// agent stream flow as JSONL (nil when disabled or open failed).
@@ -180,6 +186,9 @@ type App struct {
 	// (also on the loop) — so no mutex is required.
 	commandBusy bool
 
+	// replayBatch is true while commandLoop applies a batch transcript restore. Command-loop only.
+	replayBatch bool
+
 	// commandCancel cancels the active async command's invocation context.
 	// Like commandBusy, it is accessed only on the TUI commandLoop.
 	commandCancel context.CancelFunc
@@ -203,20 +212,32 @@ type App struct {
 	goalPauseOnComplete bool
 
 	approvalStateFields
+
+	// prompter, when non-nil, routes host prompts (select/confirm/input/clarify)
+	// through the interactive Prompter seam (chat broker + optional TUI twin).
+	prompter           Prompter
+	chatTap            *chatTap
+	chatActions        *chatActions
+	originClientID     string // commandLoop-only origin of the running command
+	renderActiveFlag   atomic.Bool
+	lastSelectorHandle SelectorHandle
 }
 
 // inputRequest tracks a command-requested value from the main input line.
 // onCancel (optional) runs when the request is cancelled (Ctrl+C), letting the
 // caller restore prior state (e.g. re-show the review overlay).
 type inputRequest struct {
-	prompt   string
-	onSubmit func(string)
-	onCancel func()
+	prompt    string
+	onSubmit  func(string)
+	onCancel  func()
+	prevDraft string
+	prevTitle string
 }
 
 // New creates an App from initialized subsystems.
 func New(subs *subsystems) *App {
 	a := &App{subs: subs}
+	wireGoaToolContext(subs, a)
 	subs.sessionUsageFn = a.sessionUsageSnapshot
 	wireSwarmTool(a)
 	if path := subs.cfg.Logging.CaptureStream; path != "" {
@@ -234,15 +255,20 @@ func New(subs *subsystems) *App {
 // sessionUsageSnapshot returns cumulative session token stats for the plugin
 // goa.sessionUsage bridge. Values are read under statsMu.
 func (a *App) sessionUsageSnapshot() map[string]any {
+	providerID, modelID := sessionModelSelection(a.subs)
+	display := activeModelDisplay(a.subs)
 	a.statsMu.Lock()
 	defer a.statsMu.Unlock()
 	return map[string]any{
-		"input":      a.tokenPromptTotal,
-		"output":     a.tokenPredictedTotal,
-		"cacheRead":  a.tokenCacheReadTotal,
-		"cacheWrite": a.tokenCacheWriteTotal,
-		"turns":      a.turnCount,
-		"toolCalls":  a.toolCallsTotal,
+		"input":        a.tokenPromptTotal,
+		"output":       a.tokenPredictedTotal,
+		"cacheRead":    a.tokenCacheReadTotal,
+		"cacheWrite":   a.tokenCacheWriteTotal,
+		"turns":        a.turnCount,
+		"toolCalls":    a.toolCallsTotal,
+		"provider":     providerID,
+		"model":        modelID,
+		"modelDisplay": display,
 	}
 }
 
@@ -275,43 +301,18 @@ func (a *App) RunContext(ctx context.Context) bool {
 	go internal.PruneImages()
 
 	// Before building the TUI (terminal is in normal mode), prompt the user
-	// about project-level skills if this is the first run.
-	a.promptProjectTrustIfNeeded(projectDir)
+	// about project-level skills if this is the first run. `goa server` never
+	// reads stdin: trust is prompted through the broker after markWebReady.
+	if !subs.opts.Server {
+		a.promptProjectTrustIfNeeded(projectDir)
+	}
 
 	engine, chat, inp := a.buildTUI()
-	a.activatePluginUI(engine)
-	// Attach the interactive clarify host callback now that the App exists.
-	// subs.clarifyFn retains the SAME hook so a tool instance built later by the
-	// runtime factory (/config → Tools, /tools:ask_user_question:on) can reach
-	// the user too.
-	subs.clarifyFn = func(title, summary, question string, options []string, step, total int) (string, bool) {
-		card := tui.NewClarifyCard(title, summary, question, options)
-		card.SetProgress(step, total)
-		return a.clarify(card)
+	if subs.opts.Server {
+		engine.RunCommandLoop()
+		a.attachChatRuntimeToApp(true)
 	}
-	attachClarifyTool(subs.toolRegistry, subs.clarifyFn)
-	// Attach the sandbox escalation approval path (bash sandbox surface). The
-	// approver routes through the same perms-driven decision as tool
-	// confirmation; headless builds stay fail-closed (no approver wired).
-	attachEscalationApprover(subs.toolRegistry, func(ctx context.Context, req sandbox.EscalationRequest) (bool, error) {
-		return a.approveSandboxEscalation(ctx, engine, req)
-	})
-	a.wireToolConfirmation(engine)
-	// Attach the goal-mutation confirmation boundary: dangerous goal changes
-	// (cancel, replace, verify disable/re-scope) must be authorized by the user
-	// immediately before they are applied. Retained on subs so a runtime-rebuilt
-	// goal tool receives the same hook.
-	subs.goalConfirmFn = a.goalMutationConfirmer(engine)
-	attachGoalMutator(subs.toolRegistry, subs.goalConfirmFn)
-	a.loadPersistedPathApprovals()
-	showStartupBanner(subs, chat)
-
-	showStartupDiagnostics(subs.cfgReport, chat)
-	if subs.perfLoad {
-		a.startPerfLoad()
-	} else {
-		startAgentSession(subs, chat)
-	}
+	a.initSessionCommon(engine, chat)
 	engine.RenderNow()
 
 	// Plugins (goja VM + fetcher requires + quota prime) are the startup
@@ -336,38 +337,31 @@ func (a *App) RunContext(ctx context.Context) bool {
 	// applies on the next request; stopped on shutdown (no goroutine leaks).
 	a.subs.startConfigWatcher()
 	engine.RunLoops() // launch the commandLoop (sole state owner) + renderLoop
+	a.renderActiveFlag.Store(true)
 	// Self-healing disclosure (bugs.md 2026-09-26): announce what the loader
 	// healed/dropped and, when a layer could not be used, offer the confirmed
 	// repair now — after the loops are live (the clarify card needs the
 	// commandLoop) and before the title hook. Blocks until the user answers;
 	// the session keeps running on the default/healed configuration either way.
-	a.announceConfigIssues()
-	a.offerConfigRepair()
+	if subs.opts.Server && a.prompter != nil {
+		go a.postStartPrompts(ctx, engine)
+	} else {
+		a.announceConfigIssues()
+		a.offerConfigRepair()
+	}
 	// Startup-done hook: fires the title transition when the async loads
 	// (plugins + history) complete, or at the 5s fallback — whichever first.
 	a.startTitleStartupHook()
 	<-done
-	if a.titleCtl != nil {
-		a.titleCtl.stop()
-	}
-	if subs.dreamScheduler != nil {
-		subs.dreamScheduler.writeSchedulerState()
-		subs.dreamScheduler.Stop()
-	}
-	if a.usageStore != nil {
-		_ = a.usageStore.Close()
-		a.usageStore = nil
-	}
-	// T3: stop the scrollback ReplayRunner before the engine's loops so its
-	// goroutine cannot emit into a torn-down terminal.
-	if a.subs.replayRunner != nil {
-		a.subs.replayRunner.Close()
-		a.subs.replayRunner = nil
-	}
+	a.teardownSessionLoops()
+	a.shutdownChatRuntime("session ended")
 	engine.Stop()
 	a.subs.stopConfigWatcher()
 
 	if subs.runWizard {
+		if subs.opts.Server {
+			return false
+		}
 		fmt.Println("\n⟡  Launching setup wizard...")
 		result, err := config.RunSetupWizard(projectDir, subs.loader)
 		if err != nil {
@@ -490,33 +484,76 @@ func (a *App) pushPluginSegments(engine *tui.TUI) {
 	if rt == nil || a.subs.footer == nil {
 		return
 	}
-	defs := rt.ui.Segments()
-	// Previous texts, keyed by segment ID, for skipped renders.
-	prevText := make(map[string]string, len(defs))
-	for _, p := range a.subs.footer.Data().PluginSegments {
-		prevText[p.ID] = p.Text
-	}
-	segs := make([]tui.PluginSegment, 0, len(defs))
-	for _, d := range defs {
-		text, ok := "", false
-		if d.Render != nil {
-			text, ok = d.Render() // acquires the VM lock inside the bridge
-		}
-		if !ok {
-			text = prevText[d.ID] // skipped: keep the last good render
-		}
-		segs = append(segs, tui.PluginSegment{ID: d.ID, Priority: d.Priority, Text: text})
-	}
+	segs := renderPluginSegments(rt.ui.Segments(), a.subs.footer.Data().PluginSegments)
 	// Preserve all other footer fields; only swap the segment slice.
 	data := a.subs.footer.Data()
 	data.PluginSegments = segs
 	a.subs.footer.SetData(data)
+	a.emitPluginSegmentsChanged(segs)
 	// Plugin refresh ticks also refresh orchestration row quota segments so
 	// quota changes appear even when no orchestration model event arrives.
-	if a.subs.footer.OrchestrationActive() || (a.subs.agentView != nil && a.subs.agentView.Active()) {
+	if a.shouldRefreshOrchQuotaAfterSegments() {
 		a.updateOrchFooterStatsWithQuota(true)
 	}
 	engine.RequestRender()
+}
+
+// renderPluginSegments evaluates each registered segment definition and builds
+// the footer segment list, keyed in definition order.
+func renderPluginSegments(defs []plugins.UISegmentDef, prev []tui.PluginSegment) []tui.PluginSegment {
+	// Previous texts, keyed by segment ID, for skipped renders.
+	prevText := pluginSegmentTextByID(prev)
+	segs := make([]tui.PluginSegment, 0, len(defs))
+	for _, d := range defs {
+		segs = append(segs, renderPluginSegment(d, prevText[d.ID]))
+	}
+	return segs
+}
+
+// pluginSegmentTextByID indexes previously rendered footer texts by segment ID.
+func pluginSegmentTextByID(prev []tui.PluginSegment) map[string]string {
+	texts := make(map[string]string, len(prev))
+	for _, p := range prev {
+		texts[p.ID] = p.Text
+	}
+	return texts
+}
+
+// renderPluginSegment renders one segment definition, falling back to
+// fallbackText when the render is skipped (nil Render or ok == false) so a
+// transient VM-busy skip keeps the last good render.
+func renderPluginSegment(d plugins.UISegmentDef, fallbackText string) tui.PluginSegment {
+	text := fallbackText
+	if d.Render != nil {
+		if rendered, ok := d.Render(); ok { // acquires the VM lock inside the bridge
+			text = rendered
+		}
+	}
+	return tui.PluginSegment{ID: d.ID, Priority: d.Priority, Text: text}
+}
+
+// emitPluginSegmentsChanged mirrors the pushed segments into the WebUI chat
+// projector when a chat runtime with a projector is active.
+func (a *App) emitPluginSegmentsChanged(segs []tui.PluginSegment) {
+	if rtChat := a.subs.chatRT; rtChat != nil && rtChat.proj != nil {
+		views := pluginSegmentViews(segs)
+		rtChat.proj.Emit([]chat.Op{{Op: chat.OpPluginSegmentsChanged, Data: mustRawJSON(map[string]any{"segments": views})}})
+	}
+}
+
+// pluginSegmentViews maps footer segments to their chat projector views.
+func pluginSegmentViews(segs []tui.PluginSegment) []chat.PluginSegmentView {
+	views := make([]chat.PluginSegmentView, 0, len(segs))
+	for _, segment := range segs {
+		views = append(views, chat.PluginSegmentView{ID: segment.ID, Text: segment.Text, Priority: segment.Priority})
+	}
+	return views
+}
+
+// shouldRefreshOrchQuotaAfterSegments reports whether an orchestration footer
+// or active agent view wants quota stats refreshed with segment ticks.
+func (a *App) shouldRefreshOrchQuotaAfterSegments() bool {
+	return a.subs.footer.OrchestrationActive() || (a.subs.agentView != nil && a.subs.agentView.Active())
 }
 
 // drainSegmentRefreshes re-renders segments whenever a plugin signals a
@@ -790,12 +827,51 @@ func (a *App) requestMainInput(prompt string, onSubmit func(string)) {
 // alone is a sufficient, persistent cue. `silent` is retained for callers but
 // no longer adds a chat message.
 func (a *App) requestMainInputWithCancel(prompt string, onSubmit func(string), onCancel func()) {
-	a.pendingInput = &inputRequest{prompt: prompt, onSubmit: onSubmit, onCancel: onCancel}
-	// Single source of truth for the prompt: the input editor's bordered title.
-	if inp := a.subs.getInput(); inp != nil {
-		inp.SetTitle(prompt)
+	a.runOnLoopSync(func() {
+		a.requestMainInputOnLoop(prompt, onSubmit, onCancel)
+	})
+}
+
+// runOnLoopSync runs fn synchronously on the TUI commandLoop (inline when loops
+// are not running, already on the loop, or no engine is attached).
+func (a *App) runOnLoopSync(fn func()) {
+	if a.subs == nil || a.subs.tuiEngine == nil {
+		fn()
+		return
 	}
-	if a.subs.tuiEngine != nil {
+	a.subs.tuiEngine.ApplySync(fn)
+}
+
+// requestMainInputOnLoop opens a main-input prompt exclusively on the editor:
+// cancels any prior prompt once, hides capturing overlays (preserving a
+// released non-capturing review pager), saves the pre-prompt draft and title
+// for restoration, and focuses the editor. Must run on commandLoop.
+func (a *App) requestMainInputOnLoop(prompt string, onSubmit func(string), onCancel func()) {
+	if a.pendingInput != nil {
+		a.cancelPendingMainInputOnLoop()
+	}
+	var inp *tui.Editor
+	if a.subs != nil {
+		inp = a.subs.getInput()
+		if a.subs.tuiEngine != nil {
+			a.subs.tuiEngine.HideCapturingOverlaysSync()
+		}
+	}
+	req := &inputRequest{prompt: prompt, onSubmit: onSubmit, onCancel: onCancel}
+	if inp != nil {
+		req.prevDraft = inp.Text()
+		req.prevTitle = inp.Title()
+	}
+	a.pendingInput = req
+	// Single source of truth for the prompt: the input editor's bordered title.
+	if inp != nil {
+		inp.SetTitle(prompt)
+		inp.SetPromptInputMode(true)
+	}
+	if a.subs != nil && a.subs.tuiEngine != nil {
+		if inp != nil {
+			a.subs.tuiEngine.SetFocus(inp)
+		}
 		a.subs.tuiEngine.RequestRender()
 	}
 }
@@ -822,6 +898,16 @@ type clarifyResult struct {
 // room for an answer the option list did not offer (bugs.md BUG-6). The card
 // bubble stays in the conversation as context either way.
 func (a *App) clarify(card *tui.ClarifyCard) (string, bool) {
+	if a.prompter != nil {
+		return a.prompter.Clarify(context.Background(), card)
+	}
+	return a.clarifyTUI(card)
+}
+
+func (a *App) clarifyTUI(card *tui.ClarifyCard) (string, bool) {
+	if a.subs == nil || a.subs.tuiEngine == nil || card == nil {
+		return "", false
+	}
 	resCh := make(chan clarifyResult, 1)
 
 	a.apply(func() {
@@ -963,31 +1049,60 @@ const (
 	clarifyCustomLabel  = "✎ Type your own answer"
 )
 
-// clearMainInputRequest clears any pending main-input request and restores the
-// input editor title. Called after the value is consumed or the request is
-// cancelled.
-func (a *App) clearMainInputRequest() {
+// clearMainInputRequestOnLoop consumes the pending main-input request (if any),
+// restoring prompt flag, pre-prompt draft, title and editor focus BEFORE the
+// caller invokes the request's callback. Returns the consumed request (nil
+// when none was pending). Callers run it inside runOnLoopSync.
+func (a *App) clearMainInputRequestOnLoop() *inputRequest {
+	req := a.pendingInput
 	a.pendingInput = nil
-	if a.subs != nil {
-		// Restore the input title for the active context (steer prompt during
-		// orchestration, empty otherwise). pendingInput is already nil so
-		// updateOrchInputPrompt will not early-return.
-		a.updateOrchInputPrompt()
+	if req == nil {
+		return nil
 	}
+	if a.subs != nil {
+		inp := a.subs.getInput()
+		if inp != nil {
+			inp.SetPromptInputMode(false)
+			// Clear() before SetText: SetText deliberately keeps the editor's
+			// reserved height, so restoring the draft over a multiline prompt
+			// (a long review comment) left the box at the grown height — the
+			// stale chrome band kept the review overlay clamped above rows the
+			// multiline input no longer occupied. Clear resets the reserved
+			// height; SetText then re-grows it if the draft itself is multiline.
+			inp.Clear()
+			inp.SetText(req.prevDraft)
+			inp.SetTitle(req.prevTitle)
+		}
+		if a.subs.tuiEngine != nil {
+			if inp != nil {
+				a.subs.tuiEngine.SetFocus(inp)
+			}
+			a.subs.tuiEngine.RequestRender()
+		}
+	}
+	return req
 }
 
 // cancelPendingMainInput cancels an active main-input request (e.g. a /goal
-// objective prompt). Returns true when a request was cancelled so the caller
-// (Ctrl+C handler) can suppress the quit. The request's own onCancel (if any)
-// runs, so callers own their restore behavior.
+// objective prompt or /config field prompt). Returns true when a request was
+// cancelled so the caller (Esc/Ctrl+C handler) suppresses hard-stop/quit.
+// All prompt/editor state is restored BEFORE onCancel runs; nothing is mutated
+// afterwards so a re-entrant callback (m.back(), new prompt, selector) wins.
 func (a *App) cancelPendingMainInput() bool {
+	cancelled := false
+	a.runOnLoopSync(func() {
+		cancelled = a.cancelPendingMainInputOnLoop()
+	})
+	return cancelled
+}
+
+func (a *App) cancelPendingMainInputOnLoop() bool {
 	if a.pendingInput == nil {
 		return false
 	}
-	onCancel := a.pendingInput.onCancel
-	a.clearMainInputRequest()
-	if onCancel != nil {
-		onCancel()
+	req := a.clearMainInputRequestOnLoop()
+	if req.onCancel != nil {
+		req.onCancel()
 		return true
 	}
 	if a.subs != nil && a.subs.chat != nil {
@@ -1005,34 +1120,11 @@ func (a *App) cancelPendingMainInput() bool {
 // This is called before the TUI starts, while the terminal is still in
 // normal (cooked) mode, so fmt.Print / bufio.Scanner work directly.
 func (a *App) promptProjectTrustIfNeeded(projectDir string) {
+	skillCount, _, ok := a.needsProjectTrustPrompt(projectDir)
+	if !ok {
+		return
+	}
 	mgr := a.subs.trustMgr
-	if mgr == nil {
-		return
-	}
-	if !mgr.NeedProjectTrustPrompt() {
-		return
-	}
-
-	// Check whether project skills actually exist.
-	projectSkillsDir := filepath.Join(projectDir, ".agents", "skills")
-	entries, err := os.ReadDir(projectSkillsDir)
-	if err != nil || len(entries) == 0 {
-		return // no project skills to trust
-	}
-
-	// Count skill directories (subdirs that contain SKILL.md).
-	skillCount := 0
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(projectSkillsDir, e.Name(), "SKILL.md")); err == nil {
-			skillCount++
-		}
-	}
-	if skillCount == 0 {
-		return
-	}
 
 	fmt.Printf("\n⟡  This project has %d skill(s) in .agents/skills/.\n", skillCount)
 	fmt.Print("   Trust them? [y/N] ")

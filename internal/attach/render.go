@@ -17,8 +17,11 @@
 package attach
 
 import (
+	"encoding/binary"
+	"hash/fnv"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/pijalu/goa/internal/ansi"
 	"github.com/pijalu/goa/internal/webui"
@@ -32,7 +35,7 @@ import (
 const (
 	sgrReset    = "\x1b[0m"
 	eraseBelow  = "\x1b[K"
-	clearScreen = "\x1b[2J\x1b[H"
+	clearScreen = "\x1b[2J\x1b[H" // Start() only: never emitted on a frame repaint
 	cursorHome  = "\x1b[H"
 	hideCursor  = "\x1b[?25l"
 	showCursor  = "\x1b[?25h"
@@ -40,6 +43,15 @@ const (
 	autoWrapOn  = "\x1b[?7h"
 	regionReset = "\x1b[r"
 	eraseScrol  = "\x1b[3J" // CSI 3 J — wipe scrollback, the terminal twin of TranscriptBatch.Replace
+)
+
+// Transcript handling modes chosen once per frame before model mutation.
+const (
+	txNone = iota
+	txScrollFast
+	txStamp
+	txReplaceStamp
+	txReplaceSkip
 )
 
 // oscTitle wraps a window title in OSC 0.
@@ -150,29 +162,59 @@ func parseHex2(s string) int {
 	return v
 }
 
+// physRow is what is known to sit on one physical terminal row. runs holds
+// canonical normalized runs (nil for a default-blank row); known is false when
+// something outside a normal row overwrite (stamp scrolling, geometry change,
+// local SIGWINCH) may have moved or altered that physical row.
+type physRow struct {
+	runs  []webui.Run
+	known bool
+}
+
 // Screen renders a session's frames onto a real terminal. It keeps the model
 // of the session screen the frames describe — patches are applied into the
-// model, and the model is what gets painted — so a transcript replacement or
-// a geometry change can always fall back to "repaint everything I hold"
-// instead of trusting a delta that no longer has a base.
+// model, and the model is what gets painted — together with the physical row
+// contents already on the terminal so unchanged rows are never repainted and
+// every frame reaches the terminal in one contiguous WriteString.
 //
-// All methods must be called from one goroutine (the connection's read loop):
-// the terminal byte stream is sequential by nature.
+// All methods except InvalidatePhysical must be called from one goroutine
+// (the connection's read loop): the terminal byte stream is sequential by
+// nature. InvalidatePhysical uses an atomic flag so local SIGWINCH callbacks
+// on other goroutines can mark cached rows stale safely.
 type Screen struct {
 	out        writer
 	cols, rows int
 
-	// model is the screen the frames describe, as row runs.
+	// model is the screen the frames describe, as row runs (absolute rows).
 	model [][]webui.Run
+	// physModel mirrors the physical rows currently on the terminal.
+	physModel []physRow
+	// normScratch reuses backing storage for per-row canonical comparison.
+	normScratch []webui.Run
+
 	// cursor is the caret state last drawn.
 	cursor    webui.Cursor
 	cursorSet bool
+	// visSet records that DECTCEM visibility was explicitly emitted since
+	// Start, independent of position tracking (cursorSet/physAtCursor).
+	visSet bool
+	// physAtCursor records that the terminal's physical caret is known to
+	// sit exactly at s.cursor. Painting rows or scrolling moves the physical
+	// caret, invalidating physAtCursor so drawCursor re-emits CUP.
+	physAtCursor bool
+	// physDirty is set from local SIGWINCH goroutines when the local terminal
+	// may have reflowed rows independently of server geometry.
+	physDirty atomic.Bool
 	// title is the window title last sent.
 	title string
-	// lastPatches are the row patches of the most recent frame: a late
-	// transcript batch (the wire ships it as the NEXT message) scrolls the
-	// physical screen and these rows are exactly what must be repainted.
-	lastPatches []webui.RowPatch
+
+	// lastReplaceSig hashes the rows of the last Replace batch written into
+	// native scrollback; transcriptAppended reports whether non-replace rows
+	// have since been appended after that baseline (or local geometry moved).
+	// Only when an identical Replace arrives with !transcriptAppended can it be
+	// skipped without risking missing native scrollback lines.
+	lastReplaceSig     string
+	transcriptAppended bool
 }
 
 // writer is the byte sink (usually the TTY). An interface rather than
@@ -183,208 +225,485 @@ type writer interface {
 
 // NewScreen creates a screen for a cols×rows terminal.
 func NewScreen(out writer, cols, rows int) *Screen {
-	return &Screen{out: out, cols: cols, rows: rows}
+	if cols < 0 {
+		cols = 0
+	}
+	if rows < 0 {
+		rows = 0
+	}
+	return &Screen{
+		out:       out,
+		cols:      cols,
+		rows:      rows,
+		model:     make([][]webui.Run, rows),
+		physModel: make([]physRow, rows),
+	}
 }
 
 // Size reports the terminal geometry the screen is painting for.
 func (s *Screen) Size() (int, int) { return s.cols, s.rows }
 
+// InvalidatePhysical marks cached physical row state untrustworthy on the
+// next paint (e.g. local terminal SIGWINCH before any server frame lands).
+// Safe to call from any goroutine.
+func (s *Screen) InvalidatePhysical() { s.physDirty.Store(true) }
+
 // Start puts the terminal into the state the renderer assumes: no autowrap
 // (the compositor positions every row absolutely, and a filled last column
-// must not wrap), cleared, caret hidden until the first frame says where it
-// is.
+// must not wrap), cleared once, caret hidden until the first frame says where
+// it is. This is the ONE place clearScreen (\x1b[2J) is ever emitted.
 func (s *Screen) Start() {
-	s.out.WriteString(autoWrapOff)
-	s.out.WriteString(clearScreen)
-	s.out.WriteString(hideCursor)
+	var b strings.Builder
+	s.appendStart(&b)
+	s.flush(&b)
+}
+
+// appendStart appends Start's setup bytes and resets cached physical state to
+// the known post-clear blank screen without touching native scrollback.
+func (s *Screen) appendStart(b *strings.Builder) {
+	b.WriteString(autoWrapOff)
+	b.WriteString(clearScreen)
+	b.WriteString(hideCursor)
+	s.model = make([][]webui.Run, s.rows)
+	s.physModel = make([]physRow, s.rows)
+	for r := range s.physModel {
+		s.physModel[r] = physRow{known: true} // clearScreen left default-blank rows
+	}
 	s.cursor = webui.Cursor{}
 	s.cursorSet = false
+	s.visSet = false
+	s.physAtCursor = false
+	s.physDirty.Store(false)
 }
 
 // Stop restores the terminal for the shell: attributes off, caret on,
 // autowrap back on, scroll region reset. Bracketed paste / keyboard-protocol
 // teardown is the local terminal adapter's job (it owns those modes).
 func (s *Screen) Stop() {
-	s.out.WriteString(regionReset)
-	s.out.WriteString(sgrReset)
-	s.out.WriteString(showCursor)
-	s.out.WriteString(autoWrapOn)
+	var b strings.Builder
+	b.WriteString(regionReset)
+	b.WriteString(sgrReset)
+	b.WriteString(showCursor)
+	b.WriteString(autoWrapOn)
+	s.physAtCursor = false
+	s.visSet = false
+	s.flush(&b)
 }
 
-// Attach renders the authoritative snapshot a new connection receives: the
-// transcript the server kept for us, then the live screen.
+// Attach renders the authoritative snapshot a new connection receives as ONE
+// contiguous terminal write: initial setup/clear, then transcript + live screen.
 func (s *Screen) Attach(f *webui.Frame, batch *webui.TranscriptBatch) {
-	s.Start()
-	if batch != nil {
-		s.writeTranscript(*batch)
-	}
-	s.applyFrame(f, nil)
+	var b strings.Builder
+	s.appendStart(&b)
+	s.applyFrame(&b, f, batch)
+	s.flush(&b)
 }
 
-// Frame renders one delta (or full) frame. batch, when present, is the
-// transcript batch that rode the same publish: rows that scrolled off the
-// live screen and must be pushed into the terminal's native scrollback
-// BEFORE the patches repaint what replaced them.
+// Frame renders one delta (or full) frame together with its paired transcript
+// batch in one atomic update: batch rows are pushed into native scrollback
+// (by physical scroll when the shifted-off top rows match, else stamped), then
+// only model rows differing from the post-scroll physical picture are painted,
+// then cursor and title. Everything flushes in a single WriteString.
 func (s *Screen) Frame(f *webui.Frame, batch *webui.TranscriptBatch) {
-	s.applyFrame(f, batch)
+	var b strings.Builder
+	s.applyFrame(&b, f, batch)
+	s.flush(&b)
 }
 
-// applyFrame updates the model from the frame and paints the result.
-func (s *Screen) applyFrame(f *webui.Frame, batch *webui.TranscriptBatch) {
-	geomChanged := f.Cols != s.cols || f.Rows != s.rows
-	// Transcript first: its rows describe the screen BEFORE the patches
-	// (they are what the patches replaced), and pushing them scrolls the
-	// physical terminal so the patches land on the scrolled picture. A batch
-	// that rebuilds the transcript stamps over the visible screen, so the
-	// model is repainted in full afterwards.
-	transcripted := s.applyBatch(batch)
+// flush writes the buffered update in one WriteString call, or not at all
+// when the logical update changed nothing physical.
+func (s *Screen) flush(b *strings.Builder) {
+	if b.Len() > 0 {
+		s.out.WriteString(b.String())
+	}
+}
+
+// applyFrame builds one frame's terminal bytes into b and updates Screen state.
+func (s *Screen) applyFrame(b *strings.Builder, f *webui.Frame, batch *webui.TranscriptBatch) {
+	if f == nil {
+		return
+	}
+	if s.physDirty.Swap(false) {
+		s.invalidatePhys()
+	}
+	geomChanged := f.Cols > 0 && f.Rows > 0 && (f.Cols != s.cols || f.Rows != s.rows)
+	k, mode := s.transcriptMode(batch, geomChanged)
 	s.ensureModel(f.Cols, f.Rows)
-	for _, p := range f.Patches {
+	if geomChanged {
+		s.invalidatePhys()
+		s.transcriptAppended = true
+	}
+	s.applyTranscript(b, batch, k, mode)
+	s.applyPatches(f.Patches)
+	s.repaintAll(b)
+	s.appendTitle(b, f.Title)
+	s.drawCursor(b, f.Cursor)
+}
+
+// transcriptMode picks the transcript handling mode using PRE-patch s.model.
+func (s *Screen) transcriptMode(batch *webui.TranscriptBatch, geomChanged bool) (int, int) {
+	if batch == nil {
+		return 0, txNone
+	}
+	if batch.Replace {
+		if s.canSkipReplace(batch, geomChanged) {
+			return 0, txReplaceSkip
+		}
+		return len(batch.Rows), txReplaceStamp
+	}
+	k := len(batch.Rows)
+	if k == 0 {
+		return 0, txNone
+	}
+	if s.canFastScroll(k, geomChanged, batch.Rows) {
+		return k, txScrollFast
+	}
+	return k, txStamp
+}
+
+// canFastScroll reports whether a non-replace scroll of k rows can push the
+// physical top k rows into native scrollback directly: geometry unchanged,
+// 0 < k < screen rows, and the pre-frame model's top k rows equal batch rows.
+func (s *Screen) canFastScroll(k int, geomChanged bool, rows []webui.RowPatch) bool {
+	if geomChanged || k <= 0 || k >= s.rows || len(rows) != k {
+		return false
+	}
+	return topRowsMatch(s.model, rows, k)
+}
+
+// topRowsMatch compares the model's first k rows with batch.Rows runs.
+func topRowsMatch(model [][]webui.Run, rows []webui.RowPatch, k int) bool {
+	if k < 0 || k > len(model) || k > len(rows) {
+		return false
+	}
+	for i := 0; i < k; i++ {
+		if !runsEqual(model[i], rows[i].Runs) {
+			return false
+		}
+	}
+	return true
+}
+
+// canSkipReplace reports whether native scrollback already holds exactly this
+// Replace batch's rows (identical content stamped, nothing appended since, no
+// geometry change), so re-wiping and re-stamping would be pure redundant work.
+func (s *Screen) canSkipReplace(batch *webui.TranscriptBatch, geomChanged bool) bool {
+	if geomChanged || s.transcriptAppended || s.lastReplaceSig == "" {
+		return false
+	}
+	return transcriptSig(batch.Rows) == s.lastReplaceSig
+}
+
+// transcriptSig returns a stable content hash of transcript batch rows.
+func transcriptSig(rows []webui.RowPatch) string {
+	h := fnv.New64a()
+	var num [8]byte
+	binary.LittleEndian.PutUint64(num[:], uint64(len(rows)))
+	_, _ = h.Write(num[:])
+	for _, rp := range rows {
+		binary.LittleEndian.PutUint64(num[:], uint64(rp.Row))
+		_, _ = h.Write(num[:])
+		hashRuns(h, rp.Runs)
+	}
+	return strconv.FormatUint(h.Sum64(), 16)
+}
+
+// hashRuns mixes run content and styles into h without per-run allocations.
+func hashRuns(h interface{ Write([]byte) (int, error) }, runs []webui.Run) {
+	var num [8]byte
+	for _, r := range runs {
+		_, _ = h.Write([]byte(r.Text))
+		_, _ = h.Write([]byte{0})
+		binary.LittleEndian.PutUint64(num[:], uint64(r.Flags))
+		_, _ = h.Write(num[:])
+		_, _ = h.Write([]byte(r.FG))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(r.BG))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(r.Link))
+		_, _ = h.Write([]byte{0xff})
+	}
+}
+
+// applyTranscript emits the selected transcript work into b and keeps
+// physModel and scrollback bookkeeping in step with what will be on screen.
+func (s *Screen) applyTranscript(b *strings.Builder, batch *webui.TranscriptBatch, k, mode int) {
+	switch mode {
+	case txScrollFast:
+		s.scrollUp(b, k)
+		s.shiftPhysModel(k)
+		s.transcriptAppended = true
+	case txReplaceStamp:
+		// writeTranscript emits CSI 3J (eraseScrol), which tui's TermEmulator
+		// models as clearing visible screen cells along with scrollback, and
+		// stamping rows also scrolls them: every physical row must be rewritten.
+		s.writeTranscript(b, *batch)
+		s.invalidatePhys()
+		s.lastReplaceSig = transcriptSig(batch.Rows)
+		s.transcriptAppended = false
+	case txStamp:
+		s.writeTranscript(b, *batch)
+		s.invalidatePhys()
+		s.transcriptAppended = true
+	}
+}
+
+// normalizeRunsInto appends the canonical form of runs to dst[:0]:
+// adjacent runs with identical style merged, empty runs dropped, link flag
+// consistent with Link, colours case-folded, and trailing default-blank spaces
+// trimmed (paintRow's SGR reset + EL blanks every column after the last
+// non-default cell to the exact same default-blank state).
+func normalizeRunsInto(dst []webui.Run, runs []webui.Run) []webui.Run {
+	dst = dst[:0]
+	for _, r := range runs {
+		cr := canonicalRunStyle(r)
+		if cr.Text == "" {
+			continue
+		}
+		if len(dst) > 0 && sameRunStyle(dst[len(dst)-1], cr) {
+			dst[len(dst)-1].Text += cr.Text
+			continue
+		}
+		dst = append(dst, cr)
+	}
+	return trimTrailingDefaultRuns(dst)
+}
+
+// trimTrailingDefaultRuns trims trailing space-only runs at the END of the
+// merged row only: interior spaces between same-style runs are real cells and
+// must never be trimmed away before merging.
+func trimTrailingDefaultRuns(dst []webui.Run) []webui.Run {
+	for len(dst) > 0 {
+		last := &dst[len(dst)-1]
+		if !isDefaultStyle(*last) {
+			return dst
+		}
+		last.Text = strings.TrimRight(last.Text, " ")
+		if last.Text != "" {
+			return dst
+		}
+		dst = dst[:len(dst)-1]
+	}
+	return dst
+}
+
+func isDefaultStyle(r webui.Run) bool {
+	return r.Flags == 0 && r.FG == "" && r.BG == "" && r.Link == ""
+}
+
+// canonicalRunStyle normalizes one run's style fields and link bit, preserving
+// Text verbatim so interior spaces survive merging with adjacent runs.
+func canonicalRunStyle(r webui.Run) webui.Run {
+	flags := r.Flags &^ tui.AttrLink
+	if r.Link != "" {
+		flags |= tui.AttrLink
+	}
+	return webui.Run{Text: r.Text, Flags: flags, FG: strings.ToLower(r.FG), BG: strings.ToLower(r.BG), Link: r.Link}
+}
+
+// sameRunStyle compares canonical run styles (everything but Text).
+func sameRunStyle(a, b webui.Run) bool {
+	return a.Flags == b.Flags && a.FG == b.FG && a.BG == b.BG && a.Link == b.Link
+}
+
+// runsEqual reports whether two run slices render to identical physical row
+// cells under paintRow (runs + SGR reset + EL tail blanking).
+func runsEqual(a, b []webui.Run) bool {
+	na := normalizeRunsInto(nil, a)
+	nb := normalizeRunsInto(nil, b)
+	return equalNormalizedRuns(na, nb)
+}
+
+// equalNormalizedRuns compares already-normalized run slices.
+func equalNormalizedRuns(a, b []webui.Run) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// rowMatchesPhys reports whether desired normalized runs match a known
+// physical row. Unknown physical rows never match.
+func rowMatchesPhys(norm []webui.Run, pr physRow) bool {
+	return pr.known && equalNormalizedRuns(norm, pr.runs)
+}
+
+// applyPatches merges row patches into the logical model. Applying every
+// patch in order naturally collapses duplicate row patches to the latest one
+// before any painting happens, so a row is painted at most once per frame.
+func (s *Screen) applyPatches(patches []webui.RowPatch) {
+	for _, p := range patches {
 		if p.Row < 0 || p.Row >= len(s.model) {
 			continue
 		}
 		s.model[p.Row] = p.Runs
 	}
-	s.lastPatches = f.Patches
-	switch {
-	case geomChanged || transcripted || f.Full:
-		s.repaintAll(f.Title, f.Cursor)
-	default:
-		for _, p := range f.Patches {
-			s.paintRow(p.Row)
-		}
-		s.drawCursor(f.Cursor)
-		s.setTitle(f.Title)
-	}
 }
 
-// applyBatch handles the transcript batch that rode a frame: nothing, a
-// physical scroll, or (when the batch REPLACES the transcript) a stamp-and-
-// wipe whose caller must repaint the whole screen. It reports that repaint.
-func (s *Screen) applyBatch(batch *webui.TranscriptBatch) bool {
-	if batch == nil {
-		return false
-	}
-	if batch.Replace || len(batch.Rows) > s.rows {
-		s.writeTranscript(*batch)
-		return true
-	}
-	if len(batch.Rows) > 0 {
-		s.scrollUp(len(batch.Rows))
-	}
-	return false
+// hasTranscriptWork reports whether batch carries rows to push into scrollback
+// or a scrollback wipe to perform. An empty non-Replace batch does nothing.
+func hasTranscriptWork(batch *webui.TranscriptBatch) bool {
+	return batch != nil && (batch.Replace || len(batch.Rows) > 0)
 }
 
-// ensureModel resizes the model to the frame's geometry.
+// ensureModel resizes the logical and physical row slices to frame geometry.
 func (s *Screen) ensureModel(cols, rows int) {
 	if cols <= 0 || rows <= 0 {
 		return
 	}
 	s.cols, s.rows = cols, rows
-	if len(s.model) == rows {
-		return
+	if len(s.model) != rows {
+		m := make([][]webui.Run, rows)
+		copy(m, s.model)
+		s.model = m
 	}
-	m := make([][]webui.Run, rows)
-	copy(m, s.model)
-	s.model = m
+	if len(s.physModel) != rows {
+		p := make([]physRow, rows)
+		copy(p, s.physModel)
+		s.physModel = p
+	}
 }
 
-// Scrollback applies a transcript batch that arrived as its own wire
-// message, AFTER the frame it belongs to. The screen already painted that
-// frame, so the rows cannot be "pushed before the patches" — instead the
-// physical screen is scrolled here and the moved rows are repainted from
-// the frame's patches, which the server ships complete for exactly this
-// reason (every row a scroll moved is marked dirty and patched).
+// Scrollback applies a standalone transcript batch (direct callers only; the
+// live wire path pairs batches with their frame in Frame) by pushing its
+// authoritative rows into native scrollback and repainting model rows that
+// differ from the resulting physical picture. Flushed in one WriteString.
 func (s *Screen) Scrollback(batch webui.TranscriptBatch) {
-	if len(batch.Rows) == 0 && !batch.Replace {
+	if !hasTranscriptWork(&batch) {
 		return
 	}
-	if batch.Replace || len(batch.Rows) > s.rows {
-		// The transcript the terminal holds is void (wiped or rebuilt):
-		// stamp the new rows in, then repaint the screen from the model.
-		s.writeTranscript(batch)
-		s.repaintAll(s.title, s.cursor)
-		return
+	if s.physDirty.Swap(false) {
+		s.invalidatePhys()
 	}
-	s.scrollUp(len(batch.Rows))
-	for _, p := range s.lastPatches {
-		if p.Row >= 0 && p.Row < s.rows {
-			s.paintRow(p.Row)
-		}
+	var b strings.Builder
+	if batch.Replace {
+		s.applyTranscript(&b, &batch, len(batch.Rows), txReplaceStamp)
+	} else {
+		s.applyTranscript(&b, &batch, len(batch.Rows), txStamp)
 	}
-	s.drawCursor(s.cursor)
+	s.repaintAll(&b)
+	s.drawCursor(&b, s.cursor)
+	s.flush(&b)
 }
 
-// writeTranscript pushes batch rows into the terminal's native scrollback.
-// Each row is stamped on the (disposable) top screen line and scrolled off
-// with a line feed at the bottom of the screen — the one portable way to
-// write a chosen line into scrollback. The visible screen is destroyed in
-// the process; the caller must repaint afterwards.
-func (s *Screen) writeTranscript(batch webui.TranscriptBatch) {
+// writeTranscript appends the batched stamp sequence to b: an optional CSI 3J
+// scrollback wipe for Replace batches, then each batch row written once on the
+// top line and pushed off with one line feed at the bottom row. Callers must
+// repaint/invalidate physical rows because stamping scrolls the live screen.
+func (s *Screen) writeTranscript(b *strings.Builder, batch webui.TranscriptBatch) {
 	if batch.Replace {
-		s.out.WriteString(eraseScrol)
+		b.WriteString(eraseScrol)
 	}
 	for _, rp := range batch.Rows {
-		s.out.WriteString(cup(1, 1))
-		s.writeRuns(rp.Runs, false)
-		s.out.WriteString(cup(s.rows, 1))
-		s.out.WriteString("\n")
+		b.WriteString(cup(1, 1))
+		s.writeRuns(b, rp.Runs, true)
+		b.WriteString(cup(s.rows, 1))
+		b.WriteString("\n")
 	}
-	s.out.WriteString(sgrReset)
+	if len(batch.Rows) > 0 {
+		b.WriteString(sgrReset)
+		s.physAtCursor = false
+	}
 }
 
-// scrollUp pushes the top k physical lines into the terminal's native
-// scrollback by line-feeding at the bottom of the screen. This is the live
-// path: the k rows the server reports scrolled off ARE the top k physical
-// lines, so scrolling alone reproduces the server's picture (the patches
-// that ride the same frame repaint the rows that changed).
-func (s *Screen) scrollUp(k int) {
-	s.out.WriteString(regionReset)
-	s.out.WriteString(cup(s.rows, 1))
+// scrollUp appends ONE physical scroll of k rows to b: full scroll region,
+// CUP to bottom row, then k line feeds. This pushes the terminal's existing
+// top k physical rows into native scrollback once each and leaves k blank rows
+// at the bottom — no stamping, no row text re-emitted.
+func (s *Screen) scrollUp(b *strings.Builder, k int) {
+	if k <= 0 {
+		return
+	}
+	b.WriteString(regionReset)
+	b.WriteString(cup(s.rows, 1))
 	for i := 0; i < k; i++ {
-		s.out.WriteString("\n")
+		b.WriteString("\n")
+	}
+	s.physAtCursor = false
+}
+
+// shiftPhysModel updates physModel after scrollUp(k): rows k..n-1 move to
+// 0..n-k-1 with their known flags, and the bottom k rows become known-blank.
+func (s *Screen) shiftPhysModel(k int) {
+	n := len(s.physModel)
+	if k <= 0 || k >= n {
+		return
+	}
+	copy(s.physModel, s.physModel[k:])
+	for r := n - k; r < n; r++ {
+		s.physModel[r] = physRow{known: true}
 	}
 }
 
-// repaintAll repaints every model row (geometry change, transcript
-// replacement, full frame).
-func (s *Screen) repaintAll(title string, cur webui.Cursor) {
-	s.out.WriteString(clearScreen)
+// invalidatePhys marks every physical row unknown so the next diff pass
+// overwrites every model row once (never with a screen clear).
+func (s *Screen) invalidatePhys() {
+	for r := range s.physModel {
+		s.physModel[r] = physRow{known: false}
+	}
+}
+
+// repaintAll brings every physical screen row into agreement with s.model by
+// overwriting only rows that differ from physModel at cup(r+1,1) with runs +
+// SGR reset + EL. It NEVER emits clearScreen: overwriting every row with EL
+// already blanks tails, and after a stamp path invalidatePhys() forces every
+// row through here once while ordinary Full frames skip unchanged rows.
+func (s *Screen) repaintAll(b *strings.Builder) {
 	for r := range s.model {
-		s.paintRow(r)
+		s.paintRowIfChanged(b, r)
 	}
-	s.drawCursor(cur)
-	s.setTitle(title)
 }
 
-// paintRow writes one model row at its absolute position: runs with SGR
-// diffing, then reset + erase-to-end-of-line so a row that underfills the
-// width still blanks its tail and every row starts with a clean pen.
-func (s *Screen) paintRow(row int) {
-	s.out.WriteString(cup(row+1, 1))
-	s.writeRuns(s.model[row], true)
+// paintRowIfChanged paints model row r only when it differs from what is
+// physically on that terminal row, then records the new physical runs.
+func (s *Screen) paintRowIfChanged(b *strings.Builder, row int) {
+	norm := normalizeRunsInto(s.normScratch, s.model[row])
+	if rowMatchesPhys(norm, s.physModel[row]) {
+		return
+	}
+	s.normScratch = norm
+	s.physModel[row] = physRow{runs: append([]webui.Run(nil), norm...), known: true}
+	s.paintRow(b, row)
 }
 
-// writeRuns emits runs through the pen-diffing SGR writer. tail blanks the
+// paintRow appends one model row at its absolute position: runs with SGR
+// diffing, then reset + erase-to-end-of-line so an underfilled row blanks its
+// tail and every row starts with a clean pen. Physical caret moves off the
+// model cursor, invalidating physAtCursor.
+func (s *Screen) paintRow(b *strings.Builder, row int) {
+	if row < 0 || row >= len(s.model) {
+		return
+	}
+	b.WriteString(cup(row+1, 1))
+	s.writeRuns(b, s.model[row], true)
+	s.physAtCursor = false
+}
+
+// writeRuns emits runs to b through the pen-diffing SGR writer. tail blanks the
 // remainder of the row — but only when there IS a remainder: a row painted
 // edge to edge leaves the terminal in pending-wrap, and an EL issued there
 // erases the LAST WRITTEN CELL (the cursor still sits on it), shaving one
 // column off the row. Full-width rows therefore get the pen reset only.
-func (s *Screen) writeRuns(runs []webui.Run, tail bool) {
+func (s *Screen) writeRuns(b *strings.Builder, runs []webui.Run, tail bool) {
 	p := pen{}
 	for _, r := range runs {
 		next := pen{flags: r.Flags, fg: r.FG, bg: r.BG, link: r.Link, linkOpen: p.linkOpen}
-		next = s.transitionPen(p, next)
-		s.out.WriteString(r.Text)
+		next = s.transitionPen(b, p, next)
+		b.WriteString(r.Text)
 		p = next
 	}
 	if p.linkOpen {
-		s.out.WriteString(oscLinkClose())
+		b.WriteString(oscLinkClose())
 	}
 	if tail {
-		s.out.WriteString(sgrReset)
+		b.WriteString(sgrReset)
 		if runWidth(runs) < s.cols {
-			s.out.WriteString(eraseBelow)
+			b.WriteString(eraseBelow)
 		}
 	}
 }
@@ -401,16 +720,15 @@ func runWidth(runs []webui.Run) int {
 }
 
 // transitionPen emits whatever separates the run the pen just wrote from the
-// next one: an OSC-8 close/open when the hyperlink target changes, and the
-// new pen's absolute SGR otherwise. It returns the settled pen (the link
-// state is part of it).
-func (s *Screen) transitionPen(p, next pen) pen {
+// next one into b: an OSC-8 close/open when the hyperlink target changes, and
+// the new pen's absolute SGR otherwise. It returns the settled pen.
+func (s *Screen) transitionPen(b *strings.Builder, p, next pen) pen {
 	if next.link != p.link {
 		if p.linkOpen {
-			s.out.WriteString(oscLinkClose())
+			b.WriteString(oscLinkClose())
 		}
 		if next.link != "" {
-			s.out.WriteString(oscLinkOpen(next.link))
+			b.WriteString(oscLinkOpen(next.link))
 			next.linkOpen = true
 		} else {
 			next.linkOpen = false
@@ -421,48 +739,61 @@ func (s *Screen) transitionPen(p, next pen) pen {
 		// terminal keeps the previous run's attributes until told otherwise,
 		// and sgr() renders no sequence for defaults.
 		if seq := next.sgr(); seq != "" {
-			s.out.WriteString(seq)
+			b.WriteString(seq)
 		} else {
-			s.out.WriteString(sgrReset)
+			b.WriteString(sgrReset)
 		}
 	}
 	return next
 }
 
-// drawCursor moves the caret to the frame's position and matches its
-// visibility (DECTCEM). Both are written only on change: the terminal has no
-// use for a caret refresh, and every stray byte is a chance to flicker.
-func (s *Screen) drawCursor(cur webui.Cursor) {
-	if !s.cursorSet || s.cursor.Row != cur.Row || s.cursor.Col != cur.Col {
-		row, col := cur.Row, cur.Col
-		if row >= s.rows {
-			row = s.rows - 1
-		}
-		if row < 0 {
-			row = 0
-		}
-		if col < 0 {
-			col = 0
-		}
-		s.out.WriteString(cup(row+1, col+1))
+// drawCursor appends caret positioning and DECTCEM visibility to b. Position
+// is re-emitted whenever it may have drifted (any paint invalidates
+// physAtCursor); visibility is emitted on first draw after Start (visSet) and
+// whenever cur.Visible changes, tracked by a dedicated visSet flag.
+func (s *Screen) drawCursor(b *strings.Builder, cur webui.Cursor) {
+	row := clampDim(cur.Row, s.rows)
+	col := clampDim(cur.Col, s.cols)
+	if !s.physAtCursor || !s.cursorSet || s.cursor.Row != row || s.cursor.Col != col {
+		b.WriteString(cup(row+1, col+1))
 		s.cursor.Row, s.cursor.Col = row, col
 		s.cursorSet = true
+		s.physAtCursor = true
 	}
-	if !s.cursorSet || s.cursor.Visible != cur.Visible {
+	if !s.visSet || s.cursor.Visible != cur.Visible {
 		if cur.Visible {
-			s.out.WriteString(showCursor)
+			b.WriteString(showCursor)
 		} else {
-			s.out.WriteString(hideCursor)
+			b.WriteString(hideCursor)
 		}
 		s.cursor.Visible = cur.Visible
+		s.visSet = true
 	}
 }
 
-// setTitle sends the window title when it changed.
-func (s *Screen) setTitle(title string) {
+// clampDim clamps a 0-based coordinate into [0, size-1] (0 for empty dims).
+func clampDim(v, size int) int {
+	if v < 0 || size <= 1 {
+		return 0
+	}
+	if v >= size {
+		return size - 1
+	}
+	return v
+}
+
+// SetTitle sends a standalone window title update in one WriteString.
+func (s *Screen) SetTitle(title string) {
+	var b strings.Builder
+	s.appendTitle(&b, title)
+	s.flush(&b)
+}
+
+// appendTitle appends the window title when it changed and is non-empty.
+func (s *Screen) appendTitle(b *strings.Builder, title string) {
 	if title == "" || title == s.title {
 		return
 	}
 	s.title = title
-	s.out.WriteString(oscTitle(title))
+	b.WriteString(oscTitle(title))
 }

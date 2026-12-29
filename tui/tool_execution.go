@@ -87,8 +87,18 @@ type ToolExecutionComponent struct {
 	toolName string
 	toolArgs string
 	args     map[string]any
-	output   string
-	expanded bool
+	// toolCallID identifies the logical provider tool call this widget
+	// renders (set by tooltracker on registration / late-id adoption).
+	toolCallID  string
+	exitCode    int
+	hasExitCode bool
+	// lastArgsJSON records the last successfully parsed complete JSON passed to
+	// SetArgsJSON so duplicate finalizations with identical input are no-ops.
+	// Cleared by SetArgsPartial and SetArgs.
+	lastArgsJSON string
+	output       string
+	fullOutput   string
+	expanded     bool
 	// expandedSet is true once the user has explicitly toggled this block
 	// (Enter/Shift+Left on the focused widget). An explicit choice wins over the
 	// global view policy (Shift+Left-all / config default) in BOTH directions — so
@@ -135,6 +145,13 @@ type ToolExecutionComponent struct {
 	bodyVersion uint64
 	bodyCache   string
 	bodyCacheAt bodyCacheKey
+
+	// boxDirty defers expensive header/body/duration box assembly to the next
+	// reader (Render, CompletionEcho, LiveStatusLine). During batch replay and
+	// tool progress bursts a widget receives many setter calls before being
+	// painted; coalescing them into one updateBox eliminates redundant
+	// RenderResult/RenderCall passes over large tool output.
+	boxDirty bool
 
 	// onInvalidate is called when internal state changes (output, status,
 	// duration) so the owning ChatViewport can invalidate its render cache.
@@ -230,19 +247,33 @@ func NewToolExecution(toolName, toolArgs string) *ToolExecutionComponent {
 		toolArgs:  toolArgs,
 		status:    ToolPending,
 		isPartial: true,
+		boxDirty:  true,
 		renderer:  GetToolRenderer(toolName),
 		box:       &toolBox{},
 		startTime: time.Now(),
 	}
-	tc.updateBox()
 	tc.AddChild(tc.box)
 	return tc
 }
 
+// markBoxDirty schedules a box rebuild for the next reader.
+func (tc *ToolExecutionComponent) markBoxDirty() {
+	tc.boxDirty = true
+}
+
+// ensureBox runs updateBox at most once per dirty interval.
+func (tc *ToolExecutionComponent) ensureBox() {
+	if tc.boxDirty {
+		tc.updateBox()
+	}
+}
+
 // updateBox rebuilds the box header and body from current state.
 func (tc *ToolExecutionComponent) updateBox() {
+	tc.boxDirty = false
 	defer func() {
 		if r := recover(); r != nil {
+			tc.boxDirty = false
 			log.Printf("goa: ToolExecutionComponent.updateBox panic (tool=%s): %v\n%s", tc.toolName, r, debug.Stack())
 			// Leave a minimal visible header so the widget does not vanish.
 			tc.box.header = ansi.Fg(TheTheme.ColorHex("tool_running")) + "·" + " " + ansiBoldToolTitle(tc.toolName)
@@ -431,6 +462,7 @@ func (tc *ToolExecutionComponent) progressSuffix() string {
 // as rendering corruption (the reported "offscreen tool results rendered on
 // screen" bug).
 func (tc *ToolExecutionComponent) CompletionEcho() string {
+	tc.ensureBox()
 	parts := []string{ansi.Strip(tc.box.header)}
 	if s := tc.resultSummaryLine(); s != "" {
 		parts = append(parts, s)
@@ -492,7 +524,7 @@ func formatLineCount(n int) string {
 func (tc *ToolExecutionComponent) SetExpanded(expanded bool) {
 	tc.expanded = expanded
 	tc.invalidateBody()
-	tc.updateBox()
+	tc.markBoxDirty()
 	tc.Invalidate()
 }
 
@@ -524,8 +556,11 @@ func (tc *ToolExecutionComponent) ClearExplicitExpand() {
 
 // SetToolArgs sets the formatted arguments string.
 func (tc *ToolExecutionComponent) SetToolArgs(args string) {
+	if tc.toolArgs == args {
+		return
+	}
 	tc.toolArgs = args
-	tc.updateBox()
+	tc.markBoxDirty()
 	tc.Invalidate()
 }
 
@@ -534,9 +569,12 @@ func (tc *ToolExecutionComponent) SetToolArgs(args string) {
 // and starts the "waiting" clock shown while the call queues behind the
 // scheduler (Bug W).
 func (tc *ToolExecutionComponent) SetArgsComplete() {
+	if tc.argsComplete {
+		return
+	}
 	tc.markArgsComplete()
 	tc.invalidateBody()
-	tc.updateBox()
+	tc.markBoxDirty()
 	tc.Invalidate()
 }
 

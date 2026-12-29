@@ -177,10 +177,20 @@ func (a *Agent) appendToolResults(tcs []provider.ContentBlock, realResults []Too
 			a.emitEvent(OutputEvent{
 				Type: EventToolResult, State: StateToolResult,
 				ToolName: tc.ToolName, ToolResult: content, Text: content,
+				FullToolResult: fullToolResultForEvent(result, content),
 				ToolCallID: tc.ToolCallID, Images: images,
 			})
 		}
 	}
+}
+
+// fullToolResultForEvent returns the unbudgeted tool output for chat UI paging,
+// or "" when empty, errored, or already identical to the model-context content.
+func fullToolResultForEvent(result ToolCallResult, budgetedContent string) string {
+	if result.Err == nil && result.Output != "" && result.Output != budgetedContent {
+		return result.Output
+	}
+	return ""
 }
 
 func appendToolImageOmission(content string) string {

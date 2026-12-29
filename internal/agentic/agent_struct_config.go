@@ -496,6 +496,9 @@ func NewAgent(cfg Config) *Agent {
 		turnToolCalls:  make(map[string]int),
 		bashReuse:      newBashReuseTracker(),
 		bashNearDup:    make(map[string]bool),
+		// Dialect facts behind the seam; the healing policy (agent layer)
+		// never touches wire dialects directly.
+		markupIns: newToolCallMarkup(),
 		// Memoize remote-compaction availability: the gate + model are fixed
 		// for the agent's lifetime, so resolve the profile at most once.
 		remoteCompactAvailableFn: sync.OnceValue(func() bool {

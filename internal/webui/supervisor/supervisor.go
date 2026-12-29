@@ -283,8 +283,23 @@ func (s *Supervisor) Handler() http.Handler {
 	mux.HandleFunc("POST /connect", s.handleConnect)
 	mux.HandleFunc("GET /sessions", s.handleSessions)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	// Shared static assets (app.css, app.js, and later chat assets) are served
+	// directly by the supervisor: browsers request /assets/app.js without a
+	// session id, so routing them to handleProxy 404'd every stylesheet and
+	// script on proxied session pages.
+	mux.Handle("GET /assets/{name}", webui.SharedAssetHandler())
+	// Token-auth login form (LoginPath is "" for Basic/none auth, and LoginGet/
+	// LoginPost are nil then — only register non-nil handlers on ServeMux).
+	if lp := s.guard.LoginPath(); lp != "" {
+		if h := s.guard.LoginGet(); h != nil {
+			mux.Handle("GET "+lp, h)
+		}
+		if h := s.guard.LoginPost(); h != nil {
+			mux.Handle("POST "+lp, h)
+		}
+	}
 	// Everything else belongs to a child session: /s/<id>…, /ws?s=<id>,
-	// /events, /input, /key, /resize, /upload, /assets. The proxy resolves
+	// /events, /input, /key, /resize, /upload. The proxy resolves
 	// the session id and 404s when no child claims it.
 	mux.HandleFunc("/", s.handleProxy)
 	return s.guard.Wrap(mux)
@@ -348,22 +363,32 @@ func (s *Supervisor) reapOnce() {
 	}
 	s.mu.Unlock()
 	for _, c := range candidates {
-		idleFor := s.now().Sub(c.LastUse())
-		if idleFor < s.opts.IdleTimeout {
+		if s.now().Sub(c.LastUse()) < s.opts.IdleTimeout {
 			continue
 		}
-		if c.Clients() > 0 {
-			continue
-		}
-		s.log.Printf("supervisor: reaping idle session %s (%s)", c.Session(), c.Path())
-		if err := c.Stop(); err != nil {
-			s.log.Printf("supervisor: reap %s: %v", c.Path(), err)
-			continue
-		}
-		s.mu.Lock()
-		delete(s.children, keyOf(c.Path()))
-		s.mu.Unlock()
+		s.reapIfIdle(c)
 	}
+}
+
+// reapIfIdle stops one candidate whose LastUse is already past IdleTimeout.
+// Clients() reads cached healthz from spawn/last Refresh, and an attached WS or
+// SSE chat/console connection makes no new HTTP requests while idle — refresh
+// healthz (without Touch()ing LastUse) before trusting Clients() == 0.
+func (s *Supervisor) reapIfIdle(c Child) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	c.Refresh(ctx)
+	cancel()
+	if c.Clients() > 0 {
+		return
+	}
+	s.log.Printf("supervisor: reaping idle session %s (%s)", c.Session(), c.Path())
+	if err := c.Stop(); err != nil {
+		s.log.Printf("supervisor: reap %s: %v", c.Path(), err)
+		return
+	}
+	s.mu.Lock()
+	delete(s.children, keyOf(c.Path()))
+	s.mu.Unlock()
 }
 
 // keyOf is the registry key for a project path.

@@ -20,7 +20,6 @@ import (
 	"github.com/pijalu/goa/internal/event"
 	"github.com/pijalu/goa/internal/hooks"
 	"github.com/pijalu/goa/multiagent"
-	"github.com/pijalu/goa/prompts"
 )
 
 // AgentManager manages the lifecycle of the LLM agent session. It is a thin
@@ -79,6 +78,11 @@ type AgentManager struct {
 	projectDir         string
 	confirmTool        func(ctx context.Context, toolName, input string) (bool, error)
 
+	turnReviewHook func(ctx context.Context, ev TurnReviewEvent)
+	reviewCtx      context.Context
+	reviewCancel   context.CancelFunc
+	turnRunCtx     context.Context
+
 	// goalTokenRecorder is called with the latest total token count for
 	// the active agent turn. Used by the goal system to track token budget.
 	goalTokenRecorder func(totalTokens int)
@@ -93,6 +97,7 @@ type AgentManager struct {
 	baseSystemPrompt       string
 	companionReviewEnabled bool
 	companionReviewSet     bool
+	toolAvailabilityFn     func(name string) bool
 	hookEngine             hooks.AgentHookEngine
 
 	// lastToolNames mirrors the tool set pushed to the active agent
@@ -313,6 +318,7 @@ func (am *AgentManager) SendUserInputWithImages(input string, images []string) e
 func (am *AgentManager) StopSession() error {
 	am.mu.Lock()
 	defer am.mu.Unlock()
+	am.cancelReviewLocked()
 
 	if am.activeAgent == nil {
 		return nil
@@ -389,6 +395,7 @@ func (am *AgentManager) CancelTurn(source, reason string) error {
 	_, file, line, _ := runtime.Caller(1)
 	am.mu.Lock()
 	defer am.mu.Unlock()
+	am.cancelReviewLocked()
 	if am.cancel != nil {
 		am.cancelSource = source
 		am.cancelReason = reason
@@ -461,74 +468,46 @@ func (am *AgentManager) SystemPrompt() string {
 // so the resulting prompt always reflects the latest status.
 func (am *AgentManager) augmentSystemPrompt(base string) string {
 	parts := []string{base}
-	if am.companionReviewSet {
-		if am.companionReviewEnabled {
-			if p, err := prompts.LoadCompanionReviewEnabledPrompt(); err == nil && p != "" {
-				parts = append(parts, p)
-			}
-		} else {
-			if p, err := prompts.LoadCompanionReviewDisabledPrompt(); err == nil && p != "" {
-				parts = append(parts, p)
-			}
-		}
-	}
-	if am.modeMgr.AgentDrivenEnabled() {
-		if p := am.modeMgr.AgentDrivenPrompt(); p != "" {
-			parts = append(parts, p)
-		}
-	}
+	parts = augmentAvailabilityParts(parts, am.companionReviewSet, am.companionReviewEnabled, am.modeMgr.AgentDrivenEnabled(), am.toolAvailabilityFn, am.modeMgr.AgentDrivenPrompt())
 	return strings.Join(parts, "\n\n")
 }
 
-// InjectCompanionReview updates the system prompt to reflect whether companion
-// review is enabled. When a session is active, it replaces any previous
-// companion-review system message in the conversation history with a single
-// message containing the latest status.
-func (am *AgentManager) InjectCompanionReview(enabled bool) error {
+// refreshSystemPrompt recomputes the composed system prompt from base + current
+// overlays and pushes it to the active agent without touching conversation
+// history or rotating the conversation cache identity. The agent call runs
+// outside am.mu so agent callbacks can safely re-enter AgentManager.
+func (am *AgentManager) refreshSystemPrompt() {
 	am.mu.Lock()
-	defer am.mu.Unlock()
-
-	am.companionReviewEnabled = enabled
-	am.companionReviewSet = true
 	am.systemPrompt = am.augmentSystemPrompt(am.baseSystemPrompt)
-
-	if am.activeAgent == nil {
-		return nil
+	agent, sp := am.activeAgent, am.systemPrompt
+	am.mu.Unlock()
+	if agent != nil {
+		agent.SetSystemPrompt(sp)
 	}
-
-	var prompt string
-	var err error
-	if enabled {
-		prompt, err = prompts.LoadCompanionReviewEnabledPrompt()
-	} else {
-		prompt, err = prompts.LoadCompanionReviewDisabledPrompt()
-	}
-	if err != nil {
-		return fmt.Errorf("load companion review prompt: %w", err)
-	}
-
-	history := am.activeAgent.GetHistory()
-	history = filterCompanionReviewMessages(history)
-	history = append(history, agentic.Message{
-		Type:    agentic.Content,
-		Role:    agentic.System,
-		Content: prompt,
-	})
-	am.activeAgent.SetHistory(history)
-	return nil
 }
 
-// filterCompanionReviewMessages removes system messages that were injected to
-// communicate companion review status. Only the latest status is kept.
-func filterCompanionReviewMessages(history []agentic.Message) []agentic.Message {
-	out := make([]agentic.Message, 0, len(history))
-	for _, m := range history {
-		if m.Role == agentic.System && strings.HasPrefix(m.Content, "Companion review is") {
-			continue
-		}
-		out = append(out, m)
+// InjectCompanionReview updates the composed system prompt to reflect whether
+// companion review is enabled. History stays strictly append-only and
+// byte-identical (Hard Rule 7): review instructions live ONLY in the system
+// prompt via augmentSystemPrompt (gated by tool availability), never injected
+// or reordered in conversation history, and the cache identity is unchanged.
+// Re-applying the current state is an idempotent no-op.
+func (am *AgentManager) InjectCompanionReview(enabled bool) error {
+	am.mu.Lock()
+	stateUnchanged := am.companionReviewSet && am.companionReviewEnabled == enabled
+	am.companionReviewEnabled = enabled
+	am.companionReviewSet = true
+	next := am.augmentSystemPrompt(am.baseSystemPrompt)
+	if !stateUnchanged || am.systemPrompt != next {
+		am.systemPrompt = next
 	}
-	return out
+	agent, sp := am.activeAgent, am.systemPrompt
+	am.mu.Unlock()
+
+	if agent != nil && agent.SystemPrompt() != sp {
+		agent.SetSystemPrompt(sp)
+	}
+	return nil
 }
 
 // Events returns the event channel for TUI consumption.
@@ -725,6 +704,17 @@ func (am *AgentManager) InjectSystemMessage(content string) error {
 // cfg.ActiveModel before invoking SetModel — the level is resolved from the
 // config's active model.
 func (am *AgentManager) SetModel(mdl agenticprovider.Model) {
+	am.applyModel(mdl, true)
+}
+
+// SetSessionModel switches the active agent's model and stream/compression
+// settings without syncing/persisting the config-derived thinking level into
+// session state (team overlays apply explicit session thinking afterwards).
+func (am *AgentManager) SetSessionModel(mdl agenticprovider.Model) {
+	am.applyModel(mdl, false)
+}
+
+func (am *AgentManager) applyModel(mdl agenticprovider.Model, syncThinking bool) {
 	am.mu.Lock()
 	var marker *agentic.OutputEvent
 	if am.sessionStore != nil {
@@ -747,7 +737,9 @@ func (am *AgentManager) SetModel(mdl agenticprovider.Model) {
 	am.activeAgent.SetContextCompression(am.buildCompressionConfig(am.cfg, mdl.ID, mdl.ContextWindow))
 	am.mu.Unlock()
 	emitSessionModelMarker(am, marker)
-	am.syncThinkingLevelForActiveModel()
+	if syncThinking {
+		am.syncThinkingLevelForActiveModel()
+	}
 }
 
 // switchMarkerLocked builds the model_selected switch marker for the couple
@@ -799,16 +791,32 @@ func (am *AgentManager) cfgActiveModel() string {
 	return am.cfg.ActiveModel
 }
 
+// SetConfig updates the manager's config snapshot (copied so the manager never
+// aliases or mutates a shared live snapshot). Called on live config publishes so
+// config-derived helpers (RefreshAutoHeal, RefreshContextCompression, model
+// thinking sync) read the current snapshot rather than stale boot fields.
+func (am *AgentManager) SetConfig(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	am.cfg = cfg.DeepCopy()
+}
+
 // syncThinkingLevelForActiveModel re-resolves the thinking level for the
 // config's active model and applies it to the session (mode state, queued
 // agent change, persisted snapshot, footer event). Unlike SetThinkingLevel
 // it does not write the model config entry — the value comes FROM the
 // config, so saving it back would be a no-op write.
 func (am *AgentManager) syncThinkingLevelForActiveModel() {
+	am.mu.Lock()
 	if am.cfg == nil {
+		am.mu.Unlock()
 		return
 	}
 	level := string(am.cfg.GetThinkingLevel("main_agent"))
+	am.mu.Unlock()
 	if err := am.applySessionThinkingLevel(level); err != nil && am.logger != nil {
 		am.logger.Log(agentic.Warn, "failed to persist thinking level after model switch: %v", err)
 	}
@@ -854,14 +862,35 @@ func (am *AgentManager) RefreshAutoHeal() {
 // config) is a deliberate override and wins. Rotation stays with
 // ResetConversationID, which writes the agent's options directly.
 func (am *AgentManager) SetStreamOptions(opts agenticprovider.StreamOptions) {
+	am.applyStreamOptions(opts, false)
+}
+
+// SetStreamOptionsPreservingThinking refreshes stream options (timeouts, retry
+// knobs, credentials, headers) on a live config reload WITHOUT resetting the
+// session's thinking level back to the model's config thinking_level. Explicit
+// model switches keep SetStreamOptions + SetModel; reloads that only change
+// timing or provider profiles use this so /thinking and team member levels hold.
+func (am *AgentManager) SetStreamOptionsPreservingThinking(opts agenticprovider.StreamOptions) {
+	am.applyStreamOptions(opts, true)
+}
+
+func (am *AgentManager) applyStreamOptions(opts agenticprovider.StreamOptions, preserveThinking bool) {
+	var sessionLevel string
+	if preserveThinking {
+		sessionLevel = am.modeMgr.GetThinkingLevel()
+	}
 	am.mu.Lock()
 	defer am.mu.Unlock()
-	if am.activeAgent != nil {
-		if opts.SessionID == "" {
-			opts.SessionID = am.activeAgent.StreamOptions().SessionID
-		}
-		am.activeAgent.SetStreamOptions(opts)
+	if am.activeAgent == nil {
+		return
 	}
+	if sessionLevel != "" {
+		opts.Reasoning = agenticprovider.ThinkingLevel(sessionLevel)
+	}
+	if opts.SessionID == "" {
+		opts.SessionID = am.activeAgent.StreamOptions().SessionID
+	}
+	am.activeAgent.SetStreamOptions(opts)
 }
 
 // ResetConversationID mints a fresh conversation/session id and applies it to

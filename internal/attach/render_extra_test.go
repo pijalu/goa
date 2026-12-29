@@ -27,17 +27,23 @@ func TestScreenScrollbackLiveAppend(t *testing.T) {
 	}, nil)
 	w.b.Reset()
 
-	// One row scrolled off: line feeds push it into native scrollback, then
-	// the moved rows are repainted from the frame's patches.
+	// One row scrolled off: the batch carries the authoritative row, which is
+	// stamped on the top line and pushed into native scrollback (a blind LF
+	// scroll would push the row the frame's patches had already moved up —
+	// duplicating it in the transcript), then the moved rows are repainted
+	// from the frame's patches.
 	s.Scrollback(webui.TranscriptBatch{Rows: []webui.RowPatch{
 		{Row: 0, Runs: []webui.Run{{Text: "scrolled"}}},
 	}})
 	out := w.b.String()
-	if !strings.Contains(out, "\x1b[r\x1b[4;1H\n") {
-		t.Errorf("live append did not scroll from the bottom row: %q", out)
+	if !strings.Contains(out, "\x1b[1;1Hscrolled\x1b[0m\x1b[K\x1b[4;1H\n") {
+		t.Errorf("live append did not stamp the batch row and push it from the bottom row: %q", out)
 	}
 	if !strings.Contains(out, "\x1b[4;1Hlast") {
 		t.Errorf("live append did not repaint the last frame's patches: %q", out)
+	}
+	if !strings.HasSuffix(out, "\x1b[4;5H") {
+		t.Errorf("live append did not restore the caret after stamping: %q", out)
 	}
 }
 
@@ -182,11 +188,13 @@ func TestParseHex2Malformed(t *testing.T) {
 	}
 }
 
-// The geometry-change path repaints every model row, including rows the new
-// frame did not patch (the model carries them from earlier frames).
+// A full frame keeps unmentioned model rows on the physical screen (via the
+// model diff), and does NOT needlessly re-emit bytes for rows already on the
+// terminal.
 func TestScreenGeometryKeepsModel(t *testing.T) {
-	var w bufWriter
-	s := NewScreen(&w, 20, 4)
+	w := &countingWriter{emu: tui.NewTermEmulator(4, 20)}
+	w.emu.SetScrollbackStorage(true)
+	s := NewScreen(w, 20, 4)
 	s.Start()
 	s.Frame(&webui.Frame{
 		Seq: 1, Cols: 20, Rows: 4, Full: true,
@@ -196,7 +204,7 @@ func TestScreenGeometryKeepsModel(t *testing.T) {
 		},
 	}, nil)
 
-	w.b.Reset()
+	w.reset()
 	s.Frame(&webui.Frame{
 		Seq: 2, Cols: 20, Rows: 4, Full: true,
 		Cursor: webui.Cursor{Row: 0, Col: 0, Visible: true},
@@ -204,10 +212,14 @@ func TestScreenGeometryKeepsModel(t *testing.T) {
 			{Row: 0, Runs: []webui.Run{{Text: "fresh"}}},
 		},
 	}, nil)
-	// The full repaint walks the model: "carried" (row 2) must be painted
-	// again even though the new frame did not mention it.
-	if strings.Count(w.b.String(), "carried") < 1 {
-		t.Errorf("full repaint dropped model rows: %q", w.b.String())
+	if strings.Contains(w.b.String(), "carried") {
+		t.Errorf("unchanged physical row 2 was needlessly re-emitted: %q", w.b.String())
+	}
+	if got := emuCellText(w.emu.Cells(2)); got != "carried" {
+		t.Errorf("model row 2 lost on physical screen: got %q, want %q", got, "carried")
+	}
+	if got := emuCellText(w.emu.Cells(0)); got != "fresh" {
+		t.Errorf("model row 0 = %q, want %q", got, "fresh")
 	}
 }
 

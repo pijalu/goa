@@ -274,9 +274,10 @@ func (c *CommandCompleter) buildMostUsed(matchedCmds []string, prefix string) []
 	}
 
 	seen := make(map[string]bool)
+	freqArgCmds := c.frequentArgCommands()
 	var items []Completion
 	for _, cmd := range matchedCmds {
-		items = c.appendMostUsedForCommand(items, seen, cmd)
+		items = c.appendMostUsedForCommand(items, seen, cmd, freqArgCmds)
 	}
 
 	if len(items) == 0 {
@@ -291,15 +292,32 @@ func (c *CommandCompleter) buildMostUsed(matchedCmds []string, prefix string) []
 	return items
 }
 
+// frequentArgCommands returns the set of commands whose argument/modifier
+// completions meet minThreshold in freqOrder. Only those commands can yield
+// Most Used argument items, so argCompleter is never queried for other commands
+// (avoiding expensive provider/catalog argument enumeration on every keystroke).
+func (c *CommandCompleter) frequentArgCommands() map[string]bool {
+	out := make(map[string]bool)
+	for key, score := range c.freqOrder {
+		if score < c.minThreshold {
+			continue
+		}
+		if idx := strings.IndexByte(key, ':'); idx > 0 {
+			out[key[:idx]] = true
+		}
+	}
+	return out
+}
+
 // appendMostUsedForCommand adds qualifying completions for a single command.
-func (c *CommandCompleter) appendMostUsedForCommand(items []Completion, seen map[string]bool, cmd string) []Completion {
+func (c *CommandCompleter) appendMostUsedForCommand(items []Completion, seen map[string]bool, cmd string, freqArgCmds map[string]bool) []Completion {
 	if score := c.freqOrder[cmd]; score >= c.minThreshold {
 		items = appendIfNotSeen(items, seen, Completion{
 			Value: cmd, Display: cmd, Description: c.descriptions[cmd],
 			Category: CatMostUsed, Score: score,
 		})
 	}
-	if c.argCompleter == nil {
+	if c.argCompleter == nil || !freqArgCmds[strings.TrimRight(cmd, ":")] {
 		return items
 	}
 	for _, p := range c.argCompleter(cmd, "") {

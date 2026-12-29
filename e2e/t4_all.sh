@@ -3,9 +3,10 @@
 # Path: ptydrive TUI — /orchestrate:new binds a goal (TUI-only wiring) and
 # companion state is seeded before launch. On orchestration-template builds,
 # interactive /orchestrate:new without an explicit template opens the
-# "Orchestration template:" picker (orchestrate.long.md); we select "Legacy
-# roles / active model" (pre-highlighted when no templates exist) so the run
-# uses orchestrator.roles below. Validates run evidence (roles, models,
+# "Orchestration template:" picker (orchestrate.long.md); built-in "default" is
+# pre-highlighted when default_template is unset, so we filter to and select
+# "Legacy roles / active model" explicitly so the run uses orchestrator.roles
+# below. Validates run evidence (roles, models,
 # conversation), the orchestrator-bound goal lifecycle, and companion
 # coexistence.
 source "$(dirname "$0")/lib.sh"
@@ -28,6 +29,8 @@ log "T4 run: TUI /orchestrate:new -> picker Legacy roles (ptydrive, timeout 25m)
   --expect "$QWEN" \
   --send "/orchestrate:new:topology=hub,objective=$OBJECTIVE" \
   --expect "Orchestration template:" \
+  --type "Legacy roles" \
+  --expect "› Legacy roles / active model" \
   --send-raw $'\r' \
   --wait-file "$PROJ/.goa/orchestrator/*/events.jsonl" --wait-pattern '"run_finished"' \
   --timeout 25m || true

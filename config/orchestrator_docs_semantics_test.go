@@ -124,12 +124,23 @@ func TestOrchestratorMergeRulesMatchDocs(t *testing.T) {
 		},
 		Defaults: OrchestratorDefaultsConfig{Topology: "fanout", RunTimeout: ""},
 		Retention: OrchestratorRetentionConfig{
-			Enabled: false, Days: 30, // currently not merged by mergeOrchestrator (documented)
+			Enabled: false, Days: 30, // programmatic literal: non-zero Days merges; explicit YAML false tested below
 		},
 	}}
 
 	base.DeepMerge(higher)
 	assertMergedOrchestratorFirstPass(t, base.Orchestrator)
+
+	// YAML-decoded explicit retention keys merge per key: enabled=false and days=0
+	// override inherited true / 30.
+	var yamlRet OrchestratorRetentionConfig
+	if err := yaml.Unmarshal([]byte("enabled: false\ndays: 0\n"), &yamlRet); err != nil {
+		t.Fatalf("unmarshal retention overlay: %v", err)
+	}
+	base.DeepMerge(&Config{Orchestrator: OrchestratorConfig{Retention: yamlRet}})
+	if base.Orchestrator.Retention.Enabled || base.Orchestrator.Retention.Days != 0 {
+		t.Errorf("explicit YAML retention enabled=false days=0 not merged: %+v", base.Orchestrator.Retention)
+	}
 
 	// Non-empty default_template in higher layer DOES override.
 	higher.Orchestrator.DefaultTemplate = "proj-default"
@@ -170,8 +181,8 @@ func assertMergedOrchestratorPoolAndDefaults(t *testing.T, o OrchestratorConfig)
 	if o.Defaults.Topology != "fanout" || o.Defaults.RunTimeout != "10m" {
 		t.Errorf("defaults merge mismatch: %+v", o.Defaults)
 	}
-	if !o.Retention.Enabled || o.Retention.Days != 7 {
-		t.Errorf("documented retention non-merge changed (update docs if intentional): %+v", o.Retention)
+	if !o.Retention.Enabled || o.Retention.Days != 30 {
+		t.Errorf("retention merge = %+v, want enabled=true days=30 (non-zero Days merged, inherited Enabled kept)", o.Retention)
 	}
 }
 

@@ -69,52 +69,72 @@ func repairTestApp(t *testing.T, homeYAML string) (*App, *tui.TUI, *clarifyKeyTe
 }
 
 func TestLoadConfigDiagnosticConsoleRouting(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		capture    bool
-		wantOutput bool
-	}{
+	for _, tc := range []diagnosticRouteCase{
 		{name: "TUI mode captures diagnostics", capture: true},
 		{name: "non-TUI mode prints diagnostics", wantOutput: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			internal.SetGoaHome(home)
-			t.Cleanup(func() { internal.SetGoaHome("") })
-			if err := os.MkdirAll(filepath.Join(home, ".goa"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(home, ".goa", "config.yaml"), []byte("execution:\n  activity_timeout: soon\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			loader := config.NewCascadeLoader(t.TempDir(), "", nil)
-			if tc.capture {
-				loader.SetDiagnosticSink(func(config.Diagnostic) {})
-			}
-			r, w, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			stderr := os.Stderr
-			os.Stderr = w
-			_, report := LoadConfig(loader, t.TempDir())
-			os.Stderr = stderr
-			_ = w.Close()
-			output, _ := io.ReadAll(r)
-			_ = r.Close()
-			if !report.UsedDefaults || len(report.Diagnostics) == 0 {
-				t.Fatalf("expected fallback diagnostic, got %+v", report)
-			}
-			if got := len(output) > 0; got != tc.wantOutput {
-				t.Fatalf("console output present = %v, want %v: %q", got, tc.wantOutput, output)
-			}
-			if tc.wantOutput && !strings.Contains(string(output), "Warning: ") {
-				t.Fatalf("non-TUI output missing warning: %q", output)
-			}
-			if tc.capture && report.Diagnostics[len(report.Diagnostics)-1].Severity != config.DiagnosticWarning {
-				t.Fatalf("TUI report missing fallback warning: %+v", report.Diagnostics)
-			}
-		})
+		t.Run(tc.name, tc.run)
+	}
+}
+
+// diagnosticRouteCase is one diagnostic sink mode: TUI capture vs plain console.
+type diagnosticRouteCase struct {
+	name       string
+	capture    bool
+	wantOutput bool
+}
+
+// newDiagnosticRouteLoader prepares a home config with a bad value and returns
+// the cascade loader, optionally capturing diagnostics.
+func newDiagnosticRouteLoader(t *testing.T, capture bool) *config.CascadeLoader {
+	t.Helper()
+	home := t.TempDir()
+	internal.SetGoaHome(home)
+	t.Cleanup(func() { internal.SetGoaHome("") })
+	if err := os.MkdirAll(filepath.Join(home, ".goa"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".goa", "config.yaml"), []byte("execution:\n  activity_timeout: soon\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loader := config.NewCascadeLoader(t.TempDir(), "", nil)
+	if capture {
+		loader.SetDiagnosticSink(func(config.Diagnostic) {})
+	}
+	return loader
+}
+
+// loadConfigCapturingStderr loads the config while capturing os.Stderr.
+func loadConfigCapturingStderr(t *testing.T, loader *config.CascadeLoader) (*config.LoadReport, []byte) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = w
+	_, report := LoadConfig(loader, t.TempDir())
+	os.Stderr = stderr
+	_ = w.Close()
+	output, _ := io.ReadAll(r)
+	_ = r.Close()
+	return report, output
+}
+
+func (c diagnosticRouteCase) run(t *testing.T) {
+	loader := newDiagnosticRouteLoader(t, c.capture)
+	report, output := loadConfigCapturingStderr(t, loader)
+	if !report.UsedDefaults || len(report.Diagnostics) == 0 {
+		t.Fatalf("expected fallback diagnostic, got %+v", report)
+	}
+	if got := len(output) > 0; got != c.wantOutput {
+		t.Fatalf("console output present = %v, want %v: %q", got, c.wantOutput, output)
+	}
+	if c.wantOutput && !strings.Contains(string(output), "Warning: ") {
+		t.Fatalf("non-TUI output missing warning: %q", output)
+	}
+	if c.capture && report.Diagnostics[len(report.Diagnostics)-1].Severity != config.DiagnosticWarning {
+		t.Fatalf("TUI report missing fallback warning: %+v", report.Diagnostics)
 	}
 }
 

@@ -78,6 +78,7 @@ func defaultToolSet() []agentic.Tool {
 		&tools.TerminalsTool{},
 		&tools.PythonTool{},
 		&tools.WebFetchTool{},
+		&tools.AgentMCPTool{},
 		&tools.BGExecTool{},
 		&tools.MementoTool{},
 		&tools.ReadMediaFileTool{},

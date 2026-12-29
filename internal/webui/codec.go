@@ -150,8 +150,14 @@ func (c *FrameCodec) EncodeFrame(f *Frame) ([]byte, error) {
 		Chrome:  f.Chrome,
 		Overlay: f.Overlay,
 	}
+	if len(f.Patches) > 0 {
+		w.Patches = make([]wireRow, 0, len(f.Patches))
+	}
 	for _, p := range f.Patches {
 		w.Patches = append(w.Patches, wireRow{Row: p.Row, Runs: encodeRuns(p.Runs)})
+	}
+	if len(f.Blocks) > 0 {
+		w.Blocks = make([]wireBlock, 0, len(f.Blocks))
 	}
 	for _, b := range f.Blocks {
 		wb := wireBlock{
@@ -161,6 +167,9 @@ func (c *FrameCodec) EncodeFrame(f *Frame) ([]byte, error) {
 			Text: b.Text,
 			From: b.From,
 			Meta: b.Meta,
+		}
+		if len(b.Runs) > 0 {
+			wb.Runs = make([]wireRun, 0, len(b.Runs))
 		}
 		for _, r := range b.Runs {
 			wb.Runs = append(wb.Runs, encodeRun(r))

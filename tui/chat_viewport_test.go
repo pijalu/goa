@@ -502,3 +502,28 @@ func TestChatViewport_HasRunningToolWidgets(t *testing.T) {
 		t.Error("expected false for errored tool")
 	}
 }
+
+func TestChatViewportSetLastMessageMeta(t *testing.T) {
+	cv := NewChatViewport()
+	cv.AddThinkingBlock("plan", true)
+	if !cv.SetLastMessageMeta([]ConsoleItemType{ConsoleThinkingBlock}, "streaming", "true") {
+		t.Fatal("expected matching thinking block")
+	}
+	entries := cv.EntriesSnapshot()
+	if entries[0].Data.Meta["streaming"] != "true" {
+		t.Fatalf("streaming meta not set: %+v", entries[0].Data.Meta)
+	}
+	if cv.SetLastMessageMeta([]ConsoleItemType{ConsoleAssistantMessage}, "streaming", "true") {
+		t.Fatal("must not match another kind")
+	}
+	if !cv.SetLastMessageMeta([]ConsoleItemType{ConsoleThinkingBlock}, "streaming", "") {
+		t.Fatal("expected matching thinking block for clear")
+	}
+	entries = cv.EntriesSnapshot()
+	if _, ok := entries[0].Data.Meta["streaming"]; ok {
+		t.Fatalf("streaming meta not cleared: %+v", entries[0].Data.Meta)
+	}
+	if cv.SetLastMessageMeta(nil, "", "true") {
+		t.Fatal("empty key must be rejected")
+	}
+}

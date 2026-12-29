@@ -117,10 +117,13 @@ func NewGoalManager(dir string, deps ...GoalDependencies) *GoalManager {
 	migrateLegacyGoalFiles(dir, dep.Telemetry)
 
 	goalsDir := filepath.Join(dir, goalsSubdir)
+	handoffStore := goal.NewFileHandoffStore(filepath.Join(goalsDir, "handoffs"))
 	store := goal.NewFileEventStore(filepath.Join(goalsDir, "goal-events.jsonl"))
 	mode := goal.NewGoalMode(store, dep.Publisher, dep.Telemetry, dep.ReminderFn)
+	mode.SetHandoffStore(handoffStore)
 
 	queue := NewGoalQueueStore(filepath.Join(goalsDir, "upcoming-goals.json"))
+	queue.SetHandoffStore(handoffStore)
 
 	m := &GoalManager{
 		Mode:  mode,
@@ -163,6 +166,11 @@ func (m *GoalManager) ReplayError() error {
 func NewGoalManagerWithMode(dir string, mode *goal.GoalMode) *GoalManager {
 	goalsDir := filepath.Join(dir, goalsSubdir)
 	queue := NewGoalQueueStore(filepath.Join(goalsDir, "upcoming-goals.json"))
+	if dir != "" {
+		handoffStore := goal.NewFileHandoffStore(filepath.Join(goalsDir, "handoffs"))
+		mode.SetHandoffStore(handoffStore)
+		queue.SetHandoffStore(handoffStore)
+	}
 	m := &GoalManager{
 		Mode:  mode,
 		Queue: queue,

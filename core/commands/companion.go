@@ -35,7 +35,7 @@ func (c *CompanionToggleCommand) CompleteArgs(ctx core.Context, prefix string) [
 			{"off", "disable companion mode"},
 			{"framework", "enable framework-driven (review every turn)"},
 		}
-	case multiagent.WorkflowCompanionMinor:
+	case multiagent.WorkflowCompanionMinor, multiagent.WorkflowCompanionGated:
 		opts = []struct{ val, desc string }{
 			{"off", "disable companion mode"},
 			{"agent", "enable agent-driven mode"},
@@ -155,6 +155,12 @@ func showCompanionStatus(ctx core.Context) error {
 		writeStr(ctx, "Companion mode: enabled (framework-driven)\n")
 	case multiagent.WorkflowAgentDriven:
 		writeStr(ctx, "Companion mode: enabled (agent-driven)\n")
+	case multiagent.WorkflowCompanionGated:
+		if gate := ctx.ForegroundOrchestrator.ReviewGate(); gate != nil && len(gate.Triggers) > 0 {
+			writeFmt(ctx, "Companion mode: enabled (gated: %s)\n", strings.Join(gate.Triggers, ","))
+		} else {
+			writeStr(ctx, "Companion mode: enabled (gated)\n")
+		}
 	default:
 		writeStr(ctx, "Companion mode: disabled\n")
 	}

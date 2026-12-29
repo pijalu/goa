@@ -205,11 +205,19 @@ See [WEBUI.md](WEBUI.md) for transports, auth and the URL map;
 It dials the same `/ws` endpoint (requesting the `cells` plane), feeds every
 received frame through a renderer that emits truecolor SGR, OSC-8 links and
 the server's cursor as the local caret, and pushes scrolled-off transcript
-rows into the terminal's native scrollback. Input needs no decoding table of
-its own: the client's terminal is in raw mode, and the bytes it produces are
-forwarded verbatim — the engine decodes exactly what a local session would
-read. Reconnects re-announce the last seen frame sequence; keystrokes typed
-while offline are held (bounded) and replayed.
+rows into the terminal's native scrollback. The local terminal runs in attach
+mode (`tui.NewProcessTerminalAttach`: raw mode + bracketed paste, never Kitty
+push or modifyOtherKeys), so keys arrive as standard VT bytes the engine
+decodes exactly as a local TTY's. `Ctrl+C` and `Ctrl+]` are intercepted locally
+as detach chords (`c.finish(nil)` → clean exit 0, `Screen.Stop` then `term.Stop`
+restoring DECSTBM/caret/auto-wrap and terminal modes) and never forwarded to
+the session; `/quit` or `goa server stop` stop session/server explicitly.
+Bracketed pastes route via `SetPasteHandler` as single unwrapped strings so
+literal `0x03` inside pasted text is never a detach chord. Input events keep
+their per-event `MsgInput` boundaries in a writer-drained FIFO (`pendingInput`
+under `pmu` woken by `inputWake`) so bursts never strand while connected.
+Reconnects re-announce the last seen frame sequence; keystrokes typed while
+offline are held (bounded) and replayed on reconnect.
 
 ## The Multi-Project Supervisor (`internal/webui/supervisor/`)
 

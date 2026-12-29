@@ -94,6 +94,7 @@ func initSkillAndCommandLayer(cfg *config.Config, projectDir string, providerMgr
 	goaTool := registerGoaCommandTool(cmdRouter, toolRegistry, cfg)
 
 	return skillCommandBundle{
+		sessionTree:   sessTree,
 		skillRegistry: skillRegistry,
 		docEngine:     docEngine,
 		cmdRouter:     cmdRouter,
@@ -141,7 +142,7 @@ func newSkillRegistry(cfg *config.Config, projectDir string, pluginMgr *plugins.
 
 // registerGoaCommandTool creates the goa_command tool now that the command
 // router exists and registers it unless disabled via tools.enabled.goa
-// (default on). The execution context is wired later in assembleSubsystems
+// (default off). The execution context is wired later in assembleSubsystems
 // once the subsystems are fully assembled.
 func registerGoaCommandTool(cmdRouter *core.CommandRouter, toolRegistry *tools.ToolRegistry, cfg *config.Config) *core.GoaCommandTool {
 	goaTool := core.NewGoaCommandToolWithContextFn(cmdRouter, func() core.Context { return core.Context{} })
@@ -192,6 +193,7 @@ func (s *subsystems) LifecycleRegistry() *plugins.LifecycleRegistry {
 }
 
 type skillCommandBundle struct {
+	sessionTree   *sessiontree.Manager
 	skillRegistry *skills.SkillRegistry
 	docEngine     *core.DocEngine
 	cmdRouter     *core.CommandRouter

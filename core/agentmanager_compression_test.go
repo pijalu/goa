@@ -5,6 +5,7 @@
 package core
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -113,7 +114,11 @@ func TestAgentManager_InjectCompanionReview_UpdatesSystemPrompt(t *testing.T) {
 	}
 }
 
-func TestAgentManager_InjectCompanionReview_ReplacesHistoryMessages(t *testing.T) {
+// Replaces TestAgentManager_InjectCompanionReview_ReplacesHistoryMessages:
+// the old assertion expected a trailing history system message (history
+// rewrite). The stronger invariant is byte-identical append-only history and
+// review state carried once in the composed system prompt.
+func TestAgentManager_InjectCompanionReview_PreservesHistoryAppendOnly(t *testing.T) {
 	cfg := &config.Config{}
 	sessionState := NewSessionState(internal.ModeState{Major: internal.MajorCoder})
 	tuiEvents := event.MakeBus(10, 10, 10, 10)
@@ -125,21 +130,22 @@ func TestAgentManager_InjectCompanionReview_ReplacesHistoryMessages(t *testing.T
 		t.Fatalf("StartSession: %v", err)
 	}
 
+	agent := am.CurrentAgent()
+	before := append([]agentic.Message{}, agent.GetHistory()...)
 	for i := 0; i < 3; i++ {
 		if err := am.InjectCompanionReview(i%2 == 0); err != nil {
 			t.Fatalf("InjectCompanionReview(%v): %v", i%2 == 0, err)
 		}
-	}
-
-	history := am.CurrentAgent().GetHistory()
-	var companionMsgs int
-	for _, m := range history {
-		if m.Role == agentic.System && strings.HasPrefix(m.Content, "Companion review is") {
-			companionMsgs++
+		if got := agent.GetHistory(); !reflect.DeepEqual(got, before) {
+			t.Fatalf("history changed on step %d: got %+v, want %+v", i, got, before)
 		}
 	}
-	if companionMsgs != 1 {
-		t.Errorf("expected exactly 1 companion review system message, got %d", companionMsgs)
+
+	if !strings.Contains(am.SystemPrompt(), "Companion review is enabled") {
+		t.Errorf("final enabled review instruction missing from system prompt: %q", am.SystemPrompt())
+	}
+	if n := strings.Count(am.SystemPrompt(), "Companion review is"); n != 1 {
+		t.Errorf("expected review instruction once in system prompt, got %d", n)
 	}
 }
 

@@ -23,6 +23,9 @@ func formatSummarizeProgress(timings *agentic.TokenTimings) string {
 // summarize telemetry. The event deliberately bypasses handleTokenStats, so
 // auxiliary compaction tokens never enter session totals or the usage store.
 func (a *App) handleSummarizeProgress(ev *agentic.OutputEvent) {
+	if a.replayBatch {
+		return
+	}
 	if a.subs == nil || a.subs.statusMsg == nil {
 		return
 	}

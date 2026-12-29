@@ -168,6 +168,16 @@ func (g *CellGrid) Process(s string) bool {
 	return !unchanged
 }
 
+// SetScrollbackStorage enables or disables retaining scrolled-off rows in the
+// emulator's scrollback buffers. Screen rows, cursor and dirty tracking always
+// run; VirtualTerminal disables retention while only blocks-plane clients are
+// attached because the blocks plane never reads cell scrollback.
+func (g *CellGrid) SetScrollbackStorage(enabled bool) {
+	g.mu.Lock()
+	g.emu.SetScrollbackStorage(enabled)
+	g.mu.Unlock()
+}
+
 // MarkState forces the next Patches call to ship a state-only frame — no row
 // patches, the current cursor — used after a title or cursor-visibility change.
 //
@@ -251,8 +261,14 @@ func (g *CellGrid) Resize(cols, rows int) {
 	// what keeps each line in exactly one place across the geometry change
 	// (bugs.md B2; B3 dropped these rows and left the browser's copy in place,
 	// which duplicated the seam).
+	// replacePending MUST be set HERE, not only when a later re-emit runs its
+	// own CSI 3J: the retained rows are gone NOW, so the very next batch the
+	// grid ships describes the new screen — without the replacement stamp the
+	// client would APPEND those rows to the stale transcript it still holds,
+	// duplicating every line across the resize.
 	g.emu.EraseScrollback()
 	g.sentScrollback = 0
+	g.replacePending = true
 	g.mu.Unlock()
 }
 
@@ -381,6 +397,38 @@ func (g *CellGrid) TakeScrollback() TranscriptBatch {
 	return batch
 }
 
+// SnapshotScrollback returns every retained transcript row (with its absolute
+// transcript Row index) as a replacement baseline WITHOUT consuming any of
+// them: sentScrollback and replacePending are left untouched so subsequent
+// incremental batches for already-connected clients still ship those rows.
+func (g *CellGrid) SnapshotScrollback() TranscriptBatch {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	base := g.emu.ScrollbackBase()
+	end := base + g.emu.ScrollbackLen()
+	return TranscriptBatch{Rows: g.rowsFromLocked(base, end), Replace: true}
+}
+
+// hasUnshippedChanges reports whether rows, transcript rows or non-row state
+// changed since the last cells publish (i.e. a delta publish still owes them
+// to attached cells clients).
+func (g *CellGrid) hasUnshippedChanges() bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.stateDirty || g.replacePending {
+		return true
+	}
+	if g.sentScrollback != g.emu.ScrollbackBase()+g.emu.ScrollbackLen() {
+		return true
+	}
+	for _, dirty := range g.pending {
+		if dirty {
+			return true
+		}
+	}
+	return false
+}
+
 // rowsFromLocked reads the transcript rows in [first, end) as patches. Callers
 // hold the grid lock and have clamped the range to what the emulator retains.
 func (g *CellGrid) rowsFromLocked(first, end int) []RowPatch {
@@ -429,6 +477,21 @@ func (g *CellGrid) FullPatches() []RowPatch {
 	return out
 }
 
+// SnapshotPatches returns EVERY current screen row as a patch without touching
+// the shared diff baseline (g.prev), the pending dirty set, stateDirty or the
+// emulator's dirty marks. A snapshot built from it is non-destructive: existing
+// clients still receive every pending delta from the next Patches call.
+func (g *CellGrid) SnapshotPatches() []RowPatch {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	out := make([]RowPatch, 0, g.rows)
+	for r := 0; r < g.rows; r++ {
+		cells := g.rowCellsLocked(r)
+		out = append(out, RowPatch{Row: r, Runs: RowRuns(cells)})
+	}
+	return out
+}
+
 // Patches returns the patches for the rows that changed since the previous
 // Patches call, then re-baselines those rows. Unchanged rows are omitted
 // entirely, which is what keeps a streaming frame to a few kilobytes.
@@ -450,6 +513,51 @@ func (g *CellGrid) Patches() []RowPatch {
 	}
 	var out []RowPatch
 	for _, r := range changed {
+		cells := g.rowCellsLocked(r)
+		if !rowDiffers(g.prev[r], cells) {
+			continue
+		}
+		out = append(out, RowPatch{Row: r, Runs: RowRuns(cells)})
+		g.prev[r] = cells
+	}
+	return out
+}
+
+// BandPatches returns row patches only for rows at or below top (the chrome
+// band), or every row from top down when full is set, re-baselining only those
+// rows. Used by the blocks plane when no cells-plane client is attached: the
+// blocks plane never paints transcript rows, so diffing and materialising
+// CellAttrs/Run slices for them would be discarded work. A later cells-plane
+// attach always receives FullFrame (FullPatches re-baselines every row), so
+// skipped baselines never leak into a cells delta.
+func (g *CellGrid) BandPatches(top int, full bool) []RowPatch {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if top < 0 {
+		top = 0
+	}
+	if top > g.rows {
+		top = g.rows
+	}
+	if full {
+		g.stateDirty = false
+		out := make([]RowPatch, 0, g.rows-top)
+		for r := top; r < g.rows; r++ {
+			cells := g.rowCellsLocked(r)
+			g.prev[r] = cells
+			out = append(out, RowPatch{Row: r, Runs: RowRuns(cells)})
+		}
+		return out
+	}
+	changed, stateOnly := g.takeDirtyRowsLocked()
+	if stateOnly {
+		return nil
+	}
+	var out []RowPatch
+	for _, r := range changed {
+		if r < top || r >= g.rows {
+			continue
+		}
 		cells := g.rowCellsLocked(r)
 		if !rowDiffers(g.prev[r], cells) {
 			continue

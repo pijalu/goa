@@ -58,6 +58,26 @@ func LoadAgentDrivenPrompt() (string, error) {
 	return stripLicense(data), nil
 }
 
+// LoadAgentDrivenReviewOnlyPrompt returns the agent-driven prompt variant for
+// sessions where request_review is available but delegate_to is not.
+func LoadAgentDrivenReviewOnlyPrompt() (string, error) {
+	data, err := embeddedFS.ReadFile("agent_driven_review_only.md")
+	if err != nil {
+		return "", fmt.Errorf("agent driven review-only prompt not found: %w", err)
+	}
+	return stripLicense(data), nil
+}
+
+// LoadAgentDrivenDelegateOnlyPrompt returns the agent-driven prompt variant for
+// sessions where delegate_to is available but request_review is not.
+func LoadAgentDrivenDelegateOnlyPrompt() (string, error) {
+	data, err := embeddedFS.ReadFile("agent_driven_delegate_only.md")
+	if err != nil {
+		return "", fmt.Errorf("agent driven delegate-only prompt not found: %w", err)
+	}
+	return stripLicense(data), nil
+}
+
 // LoadOrchestratePrompt returns an orchestrator prompt template by name. If
 // userPromptDir is non-empty and contains orchestrate/<name>.md, that file is
 // used instead of the embedded prompt.
@@ -106,6 +126,16 @@ func LoadOrchestrateRolePrompt(role, userPromptDir string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(userPromptDir, filepath.FromSlash(key)))
 	if err != nil {
 		return "", fmt.Errorf("orchestrate role prompt %s not found: %w", role, err)
+	}
+	return stripLicense(data), nil
+}
+
+// LoadTeamReviewQuorumPrompt returns the review instruction appended to team
+// review rounds so every reviewer emits a parseable last-line verdict marker.
+func LoadTeamReviewQuorumPrompt() (string, error) {
+	data, err := embeddedFS.ReadFile("team_review_quorum.md")
+	if err != nil {
+		return "", fmt.Errorf("team review quorum prompt not found: %w", err)
 	}
 	return stripLicense(data), nil
 }

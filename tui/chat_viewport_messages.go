@@ -87,7 +87,24 @@ func (cv *ChatViewport) AddMessage(msg *ChatMessage) {
 
 // AddUserMessage adds a user message (blue background, bright text).
 func (cv *ChatViewport) AddUserMessage(text string) {
-	cv.Append(MessageEntry{Data: MessageData{Type: ConsoleUserMessage, Text: text}, View: newUserMessage(text)})
+	cv.AddUserMessageMeta(text, nil)
+}
+
+// AddUserMessageMeta appends a user bubble with defensive-copied metadata
+// and returns its assigned entry ID. Appends even when text is empty so
+// attachment-only prompts get one user card.
+func (cv *ChatViewport) AddUserMessageMeta(text string, meta map[string]string) int {
+	var metaCopy map[string]string
+	if len(meta) > 0 {
+		metaCopy = make(map[string]string, len(meta))
+		for k, v := range meta {
+			metaCopy[k] = v
+		}
+	}
+	return cv.Append(MessageEntry{
+		Data: MessageData{Type: ConsoleUserMessage, Text: text, Meta: metaCopy},
+		View: newUserMessage(text),
+	})
 }
 
 // AddAssistantMessage adds an assistant message (markdown).
@@ -151,29 +168,45 @@ func (cv *ChatViewport) FlashNotice(text string) {
 // a system flash of the same kind, it is updated in place instead of stacking.
 func (cv *ChatViewport) AddFlashMessage(text string) {
 	kind := flashKind(text)
-	if kind != "" {
-		if updated := cv.UpdateLast([]ConsoleItemType{ConsoleSystemMessage}, func(e *MessageEntry) {
-			if sm, ok := e.View.(*systemMessage); ok && flashKind(e.Data.Text) == kind {
-				sm.SetText(text)
-				e.Data.Text = text
-				return
-			}
-			// Mismatched kind: signal non-update by leaving Data untouched.
-		}); updated {
-			// Verify the kind actually matched; otherwise fall through to append.
-			if last, ok := cv.Conversation.LastWhere(func(e MessageEntry) bool {
-				return e.Data.Type == ConsoleSystemMessage && flashKind(e.Data.Text) == kind
-			}); ok && last.Data.Text == text {
-				return
-			}
-		}
+	if kind != "" && cv.updateLastFlash(kind, text) {
+		return
 	}
 	cv.AddSystemMessage(text)
 }
 
+// updateLastFlash updates the most recent system message in place when it is
+// a flash of the same kind. Read-first: a mismatched kind or an identical
+// duplicate never dirties an unrelated entry or bumps the viewport generation.
+func (cv *ChatViewport) updateLastFlash(kind, text string) bool {
+	idx := -1
+	for i := len(cv.entries) - 1; i >= 0; i-- {
+		if cv.entries[i].Data.Type == ConsoleSystemMessage {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	e := &cv.entries[idx]
+	sm, ok := e.View.(*systemMessage)
+	if !ok || flashKind(e.Data.Text) != kind {
+		return false
+	}
+	if e.Data.Text == text {
+		return true
+	}
+	sm.SetText(text)
+	e.Data.Text = text
+	e.dirty = true
+	cv.sceneSnap = nil
+	cv.generation++
+	return true
+}
+
 // flashKind returns the dedup key for a flash message.
 func flashKind(text string) string {
-	if text == "" || []rune(text)[0] != '⚡' {
+	if !strings.HasPrefix(text, "⚡") {
 		return ""
 	}
 	idx := strings.Index(text, ":")
@@ -202,28 +235,22 @@ func (cv *ChatViewport) AddClarifyCard(card *ClarifyCard) {
 // If argsJSON contains incomplete/partial JSON (during streaming), args
 // parsing is skipped but the tool name/header are still set.
 func (cv *ChatViewport) AddToolExecution(name, argsJSON string) *ToolExecutionComponent {
-	tc := NewToolExecution(name, FormatToolArgs(name, argsJSON))
-	// Attempt to parse args; partial JSON during streaming will fail silently.
-	if err := json.Unmarshal([]byte(argsJSON), &tc.args); err != nil {
-		// Partial/incomplete args during streaming: keep args nil,
-		// the renderer will handle ArgsComplete=false via RenderContext.
-		tc.argsComplete = false
+	tc := NewToolExecution(name, "")
+	// Decode args once and share the map with header formatting; partial JSON
+	// during streaming fails silently and leaves argsComplete false.
+	err := json.Unmarshal([]byte(argsJSON), &tc.args)
+	formatMap := tc.args
+	if err != nil {
+		formatMap = nil
 	} else {
 		// Centralized transition: stamps the "waiting" clock (Bug W).
 		tc.markArgsComplete()
+		tc.lastArgsJSON = argsJSON
 	}
+	tc.toolArgs = formatToolArgsFromMap(name, formatMap)
+	idx := len(cv.entries)
 	tc.SetOnInvalidate(func() {
-		for i := range cv.entries {
-			if cv.entries[i].View == tc {
-				cv.entries[i].dirty = true
-				cv.generation++
-				// Off-screen boundary: a live widget whose rows are committed to
-				// scrollback just changed (progress/status) — its update can never
-				// be painted there, so request the one-time scrollback resync.
-				cv.maybeResyncOffscreenTool(tc)
-				return
-			}
-		}
+		cv.markToolEntryDirty(tc, &idx)
 	})
 	// Track running-tool count for the render loop's live ticker (B002), and
 	// re-arm the off-screen resync at the completion boundary: the terminal
@@ -247,6 +274,33 @@ func (cv *ChatViewport) AddToolExecution(name, argsJSON string) *ToolExecutionCo
 	tc.SetToolViewPolicy(cv)
 	cv.Append(MessageEntry{Data: MessageData{Type: ConsoleToolCall, Text: name}, View: tc})
 	return tc
+}
+
+// markToolEntryDirty marks a tool widget's entry dirty in O(1) via its last
+// known index (falling back to a scan only if entries were removed in front of
+// it). Called from widget mutation hooks on the command loop, potentially on
+// every streamed tool token, so a linear scan per token made long sessions O(n²).
+func (cv *ChatViewport) markToolEntryDirty(tc *ToolExecutionComponent, idx *int) {
+	i := *idx
+	if i < 0 || i >= len(cv.entries) || cv.entries[i].View != tc {
+		i = -1
+		for j := range cv.entries {
+			if cv.entries[j].View == tc {
+				i = j
+				break
+			}
+		}
+		if i < 0 {
+			return
+		}
+		*idx = i
+	}
+	cv.entries[i].dirty = true
+	cv.generation++
+	// Off-screen boundary: a live widget whose rows are committed to scrollback
+	// just changed (progress/status) — its update can never be painted there,
+	// so request the one-time scrollback resync.
+	cv.maybeResyncOffscreenTool(tc)
 }
 
 // AddAgentThinkingBlock appends a thinking block labeled with the agent's
@@ -430,7 +484,8 @@ func (cv *ChatViewport) patchRunningToolWidgets(width int) {
 		if !ok || !isLiveToolWidget(tc) {
 			continue
 		}
-		tc.updateBox()
+		tc.markBoxDirty()
+		tc.ensureBox()
 		tc.Invalidate()
 		cv.updateEntryInCache(i, width)
 	}
@@ -443,14 +498,15 @@ func isLiveToolWidget(tc *ToolExecutionComponent) bool {
 		(tc.Status() == ToolPending && tc.ArgsComplete())
 }
 
-// updateEntryInCache re-renders a single entry and patches its lines into the
-// full frame cache at the stored lineOffset. If the entry's line count
-// changed or its offset is stale, the caches are invalidated so the next
-// Render performs a full rebuild.
+// updateEntryInCache re-renders a single entry and splices its lines into the
+// full frame cache at its lineOffset, shifting subsequent lineOffsets by the
+// line-count delta. Only stale offsets or an active agent filter fall back to a
+// full rebuild — a live tool widget growing or shrinking no longer discards
+// the whole transcript's render cache.
 func (cv *ChatViewport) updateEntryInCache(i, width int) {
 	e := &cv.entries[i]
 	oldLen := len(e.renderedLines)
-	newLines := e.View.Render(width)
+	newLines := sanitizeCursorMarkerLines(e.View.Render(width))
 	e.renderedLines = newLines
 	e.renderedWidth = width
 	e.dirty = false
@@ -458,16 +514,46 @@ func (cv *ChatViewport) updateEntryInCache(i, width int) {
 	if cv.renderCache.lines == nil {
 		return
 	}
-	if len(newLines) != oldLen {
-		cv.renderCache.lines = nil
-		return
-	}
 	start := e.lineOffset
-	if start < 0 || start+oldLen > len(cv.renderCache.lines) {
-		cv.renderCache.lines = nil
+	if cv.agentFilter != "" || !cv.cacheRangeMatches(i, start, oldLen) {
+		cv.fullRebuild(width)
 		return
 	}
-	copy(cv.renderCache.lines[start:start+oldLen], newLines)
+	cv.spliceFrameCache(start, oldLen, newLines)
+	if delta := len(newLines) - oldLen; delta != 0 {
+		for j := i + 1; j < len(cv.entries); j++ {
+			cv.entries[j].lineOffset += delta
+		}
+	}
+}
+
+func (cv *ChatViewport) cacheRangeMatches(i, start, oldLen int) bool {
+	if start < 0 || start+oldLen > len(cv.renderCache.lines) {
+		return false
+	}
+	if i == 0 {
+		return start == 0
+	}
+	prev := &cv.entries[i-1]
+	return prev.lineOffset+len(prev.renderedLines) == start
+}
+
+// spliceFrameCache replaces renderCache.lines[start:start+oldLen] with newLines
+// using overlap-safe copy moves, growing capacity ahead of time when needed.
+func (cv *ChatViewport) spliceFrameCache(start, oldLen int, newLines []string) {
+	delta := len(newLines) - oldLen
+	oldTotal := len(cv.renderCache.lines)
+	newTotal := oldTotal + delta
+	if newTotal > cap(cv.renderCache.lines) {
+		cv.ensureRenderCapacity(newTotal + cv.estimatedTailLines(0))
+	}
+	lines := cv.renderCache.lines[:newTotal]
+	if delta != 0 {
+		copy(lines[start+len(newLines):], cv.renderCache.lines[start+oldLen:oldTotal])
+	}
+	copy(lines[start:start+len(newLines)], newLines)
+	cv.renderCache.lines = lines
+	cv.sceneSnap = nil
 }
 
 // ── Mutation primitives ──
@@ -500,6 +586,27 @@ func (cv *ChatViewport) SetLastCompanionDone() {
 
 // LastAssistantText returns the most recent assistant message text (/copy).
 func (cv *ChatViewport) LastAssistantText() string { return cv.Conversation.LastAssistantText() }
+
+// SetLastMessageMeta sets or clears (empty value) one metadata flag on the
+// most recent entry matching types. Like UpdateLastMessage it keeps model data
+// and view invalidation in one commandLoop-owned mutation.
+func (cv *ChatViewport) SetLastMessageMeta(types []ConsoleItemType, key, value string) bool {
+	if key == "" {
+		return false
+	}
+	return cv.UpdateLast(types, func(e *MessageEntry) {
+		if value == "" {
+			if e.Data.Meta != nil {
+				delete(e.Data.Meta, key)
+			}
+			return
+		}
+		if e.Data.Meta == nil {
+			e.Data.Meta = make(map[string]string)
+		}
+		e.Data.Meta[key] = value
+	})
+}
 
 // UpdateLastMessage replaces the content of the last message matching msgType.
 // Used for streaming: the single write path updates both Model data and View.

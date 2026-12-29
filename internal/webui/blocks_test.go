@@ -340,11 +340,12 @@ func TestVirtualTerminal_CellsPlaneUnchanged(t *testing.T) {
 	for i := 0; i < 25; i++ {
 		vt.WriteString("line\r\n")
 	}
-	if len(rec.frames) == 0 {
+	frames, _ := rec.snapshot()
+	if len(frames) == 0 {
 		t.Fatal("no frames")
 	}
 	var scrolled bool
-	for _, f := range rec.frames {
+	for _, f := range frames {
 		if f.Chrome != 0 || f.Overlay || f.Blocks != nil {
 			t.Fatalf("cells frame = %+v, want no blocks-plane fields", f)
 		}

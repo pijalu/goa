@@ -364,7 +364,7 @@ typ "create an orchestration template"
 sel "+ New template"
 raw "$CR"
 exp "Template ID"
-typ "bad id"; raw "$CR"
+typ "bad:id"; raw "$CR"
 exp "Invalid template ID"
 # Escape on ID prompt returns straight to Orchestrator templates (single overlay).
 raw "$ESC"
@@ -374,7 +374,7 @@ exp "Orchestrator settings:"
 raw "$ESC"
 exp "Settings:"
 raw "$ESC"
-# Picker + New template partial draft cancelled without save, then picker cancelled.
+# Picker + New template draft cancelled via Escape on roles-first list, then picker cancelled.
 typ "/orchestrate:new"; raw "$CR"
 exp "Orchestration template:"
 typ "create a template and return"
@@ -382,12 +382,8 @@ sel "+ New template"
 raw "$CR"
 exp "Template ID"
 typ "never-saved-draft"; raw "$CR"
-exp "Template topology:"
-typ "hub"; raw "$CR"
-exp "New template never-saved-draft:"
-typ "discard changes without saving"
-sel "Cancel"
-raw "$CR"
+exp "Template roles \\(never-saved-draft\\):"
+raw "$ESC"
 exp "Orchestration template:"
 raw "$ESC"
 
@@ -438,30 +434,47 @@ typ "create an orchestration template"
 sel "+ New template"
 raw "$CR"
 exp "Template ID"
-typ "bad id"; raw "$CR"
+typ "bad:id"; raw "$CR"
 exp "Invalid template ID"
 typ "gamma-new"; raw "$CR"
-exp "Template topology:"
+exp "Template roles \\(gamma-new\\):"
+
+# Roles-first create list: add built-in orchestrator from known-role preset dropdown.
+typ "choose a known role"; sel "+ Add role"; raw "$CR"
+exp "Add role \\(gamma-new\\):"
 raw "$CR"
-exp "New template gamma-new:"
+exp "Role model \\(orchestrator\\):"
+typ "mock-orch"; sel "mock-orch"; raw "$CR"
+exp "Role thinking level \\(orchestrator\\):"
+typ "xhigh"; sel "xhigh"; raw "$CR"
+exp "Role prompt \\(orchestrator\\):"
+typ "orchestration orchestrator"; sel "orchestration"; raw "$CR"
+exp "Template roles \\(gamma-new\\):"
 
-typ "draft"; sel "+ Add role"; raw "$CR"
-exp "Role name"; typ "orchestrator"; raw "$CR"
-exp "Role model"; typ "mock-orch"; sel "mock-orch"; raw "$CR"
-exp "Role thinking level"; typ "xhigh"; sel "xhigh"; raw "$CR"
-exp "Role: orchestrator"
-
-typ "draft"; sel "+ Add role"; raw "$CR"
+# Add custom worker role via Custom role name… dropdown row.
+typ "choose a known role"; sel "+ Add role"; raw "$CR"
+exp "Add role \\(gamma-new\\):"
+typ "enter a custom role name"; sel "Custom role name"; raw "$CR"
 exp "Role name"; typ "worker"; raw "$CR"
-exp "Role model"; typ "mock-work"; sel "mock-work"; raw "$CR"
-exp "Role thinking level"; typ "medium"; sel "medium"; raw "$CR"
-exp "Role: worker"
+exp "Role model \\(worker\\):"
+typ "mock-work"; sel "mock-work"; raw "$CR"
+exp "Role thinking level \\(worker\\):"
+typ "medium"; sel "medium"; raw "$CR"
+exp "Role prompt \\(worker\\):"
+typ "executor executor"; sel "executor"; raw "$CR"
+exp "Template roles \\(gamma-new\\):"
+
+# Continue on role list opens topology picker, then draft hub.
+typ "finish editing draft"; sel "Continue"; raw "$CR"
+exp "Template topology:"
+typ "hub"; sel "hub"; raw "$CR"
+exp "New template gamma-new:"
 
 typ "keep current default"; sel "Default template"; raw "$CR"
 exp "Default template on save:"
 typ "Set as default"; sel "Set as default template"; raw "$CR"
+exp "New template gamma-new:"
 typ "Save template"; sel "Save template"; raw "$CR"
-exp "gamma-new \\(default\\)"
 exp "Orchestrator templates:"
 
 # 3. Edit alpha-pre worker thinking low -> high (ArrowUp after 'high' filter clamps to [high,xhigh] index 1).
@@ -469,16 +482,20 @@ typ "alpha-pre"; sel "alpha-pre"; raw "$CR"
 exp "Template alpha-pre:"
 typ "edit topology"; sel "Edit template"; raw "$CR"
 exp "Edit template alpha-pre:"
-typ "role worker"; sel "Role: worker"; raw "$CR"
+typ "Roles"; sel "Roles"; raw "$CR"
+exp "Template roles \\(alpha-pre\\):"
+typ "mock/mock-work"; sel "worker"; raw "$CR"
 exp "Role worker:"
 typ "Thinking level"; sel "Thinking level"; raw "$CR"
-exp "Role thinking level"
+exp "Role thinking level \\(worker\\):"
 typ "high"
 raw $'\x1b[A'
 exp "› high"
 raw "$CR"
 exp "Role worker:"
-typ "back"; sel "Back to template draft"; raw "$CR"
+typ "return without removing"; sel "Back to roles list"; raw "$CR"
+exp "Template roles \\(alpha-pre\\):"
+typ "finish editing draft"; sel "Done"; raw "$CR"
 exp "Edit template alpha-pre:"
 typ "Save template"; sel "Save template"; raw "$CR"
 exp "Template alpha-pre:"
@@ -491,8 +508,8 @@ exp "Orchestrator templates:"
 typ "Default template"; sel "Default template"; raw "$CR"
 exp "Default template:"
 typ "alpha-pre"; sel "alpha-pre"; raw "$CR"
-exp "alpha-pre \\(default\\)"
 exp "Orchestrator templates:"
+exp "alpha-pre \\(default\\)"
 
 # 5. Delete zeta-pre through detail confirmation.
 typ "zeta-pre"; sel "zeta-pre"; raw "$CR"
@@ -509,10 +526,8 @@ raw "$ESC"
 exp "Settings:"
 raw "$ESC"
 
-# 6. Picker via bare '/orchestrate' -> 'new': default highlight alpha-pre, Legacy and + New template present.
+# 6. Picker via bare '/orchestrate': opens picker directly; default highlight alpha-pre, Legacy and + New template present.
 typ "/orchestrate"; raw "$CR"
-exp "Orchestrate:"
-typ "start a new orchestration"; sel "new"; raw "$CR"
 exp "Orchestration template:"
 sel "alpha-pre (default)"
 exp "Legacy roles / active model"
@@ -522,7 +537,9 @@ exp "create a template and return here to select it"
 typ "create a template and return"
 sel "+ New template"; raw "$CR"
 exp "Template ID"; typ "cancel-draft"; raw "$CR"
-exp "Template topology:"; typ "hub"; raw "$CR"
+exp "Template roles \\(cancel-draft\\):"
+typ "finish editing draft"; sel "Continue"; raw "$CR"
+exp "Template topology:"; typ "hub"; sel "hub"; raw "$CR"
 exp "New template cancel-draft:"
 typ "discard changes without saving"; sel "Cancel"; raw "$CR"
 exp "Orchestration template:"
@@ -533,14 +550,23 @@ typ "/orchestrate:new"; raw "$CR"
 exp "Orchestration template:"
 typ "create a template and return"; sel "+ New template"; raw "$CR"
 exp "Template ID"; typ "pick-new"; raw "$CR"
-exp "Template topology:"; typ "fanout"; raw "$CR"
-exp "New template pick-new:"
-typ "draft"; sel "+ Add role"; raw "$CR"
+exp "Template roles \\(pick-new\\):"
+typ "choose a known role"; sel "+ Add role"; raw "$CR"
+exp "Add role \\(pick-new\\):"
+typ "enter a custom role name"; sel "Custom role name"; raw "$CR"
 exp "Role name"; typ "worker"; raw "$CR"
+exp "Role model \\(worker\\):"
 typ "mock-work"; sel "mock-work"; raw "$CR"
+exp "Role thinking level \\(worker\\):"
 typ "low"; sel "low"; raw "$CR"
-exp "Role: worker"
+exp "Role prompt \\(worker\\):"
+typ "executor executor"; sel "executor"; raw "$CR"
+exp "Template roles \\(pick-new\\):"
+typ "finish editing draft"; sel "Continue"; raw "$CR"
+exp "Template topology:"; typ "fanout"; sel "fanout"; raw "$CR"
+exp "New template pick-new:"
 typ "Save template"; sel "Save template"; raw "$CR"
+exp "Orchestration template:"
 sel "pick-new"
 raw "$ESC"
 
@@ -570,7 +596,7 @@ o = d.fetch("orchestrator")
 t = o.fetch("templates")
 raise "zeta-pre not deleted" if t.key?("zeta-pre")
 raise "cancel-draft persisted" if t.key?("cancel-draft")
-raise "bad id persisted" if t.key?("bad id")
+raise "invalid ID persisted" if t.key?("bad id") || t.key?("bad:id")
 raise "default_template wrong: #{o["default_template"]}" unless o["default_template"] == "alpha-pre"
 gn = t.fetch("gamma-new")
 raise "gamma-new topology" unless gn["topology"] == "hub"
@@ -580,6 +606,7 @@ raise "gamma-new roles" unless gn["roles"].size == 2 &&
   gn["roles"]["orchestrator"]["provider"] == "mock" &&
   gn["roles"]["worker"]["model"] == "mock-work" &&
   gn["roles"]["worker"]["thinking_level"] == "medium"
+raise "gamma-new role prompts empty" unless gn["roles"]["orchestrator"]["prompt"].to_s.length > 0 && gn["roles"]["worker"]["prompt"].to_s.length > 0
 ap = t.fetch("alpha-pre")
 raise "alpha-pre worker edit not persisted: #{ap["roles"]["worker"]}" unless ap["roles"]["worker"]["thinking_level"] == "high"
 pn = t.fetch("pick-new")
@@ -600,7 +627,7 @@ frames = [m.start() for m in re.finditer(re.escape("Orchestration template:"), s
 assert frames, "no Orchestration template picker rendered"
 first = s[frames[0]:frames[0] + 1500]
 collapsed = re.sub(r"[ ]{2,}", " | ", first)
-order_tokens = ["alpha-pre (default)", "gamma-new", "review", "Legacy roles / active model", "+ New template"]
+order_tokens = ["alpha-pre (default) |", "default (built-in) |", "gamma-new |", "review |", "Legacy roles / active model |", "+ New template |"]
 pos = [collapsed.find(t) for t in order_tokens]
 assert all(p >= 0 for p in pos), f"picker items missing in {collapsed[:900]} positions={pos}"
 assert pos == sorted(pos), f"picker not sorted / wrong layout: {pos} in {collapsed[:900]}"
@@ -609,11 +636,13 @@ assert "✓ pick-new" in s or "› pick-new" in s, "pick-new preselected highlig
 # Rendered role/model/thinking bindings in native TUI role summary rows.
 assert "mock/mock-orch · xhigh" in s, "rendered orchestrator role binding (model + xhigh) missing"
 assert "mock/mock-work · medium" in s, "rendered worker role binding (model + medium) missing"
+assert "mock/mock-work · high" in s, "edited worker thinking binding (model + high) not rendered on role list"
+assert "gamma-new (default)" in s, "gamma-new default marker not rendered after save"
 vt = open(sys.argv[1].replace("pty.stripped.txt", "screen_final.txt")).read()
-assert "orchestrator (mock-orch) started" in vt, "rendered orchestrator start card missing on final screen"
-assert "worker (mock-work) started" in vt, "rendered worker start card missing on final screen"
+assert "orchestrator (mock-orch) started" in s, "rendered orchestrator start card missing in PTY transcript"
+assert "worker (mock-work) started" in s, "rendered worker start card missing in PTY transcript"
 assert "ORCHESTRATOR_SYNTHESIS_OK worker verified" in vt, "rendered synthesis text missing on final screen"
-assert "mock-chat) started" not in vt, "active session model started as a role"
+assert "mock-chat) started" not in s, "active session model started as a role"
 PY
 pass "$CURRENT_SCENARIO" "picker_sorted_default_legacy_and_new_rendered"
 pass "$CURRENT_SCENARIO" "rendered_role_model_thinking_and_start_cards"

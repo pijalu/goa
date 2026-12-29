@@ -34,7 +34,7 @@ func TestClientJS_FollowTailSurvivesLateScrollEventAfterGrowth(t *testing.T) {
 
 	// Frame 1: transcript grows; rAF scrolls to the bottom. The browser queues
 	// a scroll event for frame 2 (the stub leaves dispatch to us).
-	h.deliver(t, scrollbackBatch(t, 40, "line"))
+	h.deliver(t, scrollbackBatch(t, 0, 40, "line"))
 	h.setScrollHeight(t, scroll, 1000)
 	h.fireFrame(t)
 	if got := h.scrollTop(scroll); got != h.bottomOf(scroll) {
@@ -43,7 +43,7 @@ func TestClientJS_FollowTailSurvivesLateScrollEventAfterGrowth(t *testing.T) {
 
 	// Between frame 1 and frame 2's scroll steps: more rows arrive, growing
 	// scrollHeight and queuing a follow-tail rAF, but scrollTop has not moved yet.
-	h.deliver(t, scrollbackBatch(t, 80, "more"))
+	h.deliver(t, scrollbackBatch(t, 40, 80, "more"))
 	h.setScrollHeight(t, scroll, 3000)
 	// Frame 2 scroll steps: deliver the queued scroll event FIRST...
 	fireScrollEvent(t, h, scroll)
@@ -55,7 +55,7 @@ func TestClientJS_FollowTailSurvivesLateScrollEventAfterGrowth(t *testing.T) {
 			got, h.bottomOf(scroll))
 	}
 	// And it must stay attached on subsequent output.
-	h.deliver(t, scrollbackBatch(t, 20, "even more"))
+	h.deliver(t, scrollbackBatch(t, 120, 20, "even more"))
 	h.setScrollHeight(t, scroll, 3600)
 	h.fireFrame(t)
 	if got := h.scrollTop(scroll); got != h.bottomOf(scroll) {
@@ -71,12 +71,12 @@ func TestClientJS_UserScrollUpWhileTailQueuedStillDetaches(t *testing.T) {
 	h := newClientHarness(t)
 	scroll := h.el(t, "screen")
 
-	h.deliver(t, scrollbackBatch(t, 40, "line"))
+	h.deliver(t, scrollbackBatch(t, 0, 40, "line"))
 	h.setScrollHeight(t, scroll, 1000)
 	h.fireFrame(t)
 
 	// New output queues a follow-tail rAF, and the user scrolls up BEFORE it runs.
-	h.deliver(t, scrollbackBatch(t, 80, "more"))
+	h.deliver(t, scrollbackBatch(t, 40, 80, "more"))
 	h.setScrollHeight(t, scroll, 3000)
 	h.userScrollTo(t, scroll, 100)
 	h.fireFrame(t)
@@ -84,7 +84,7 @@ func TestClientJS_UserScrollUpWhileTailQueuedStillDetaches(t *testing.T) {
 	if got := h.scrollTop(scroll); got != 100 {
 		t.Errorf("user scroll up before rAF was overridden: scrollTop = %v, want 100", got)
 	}
-	h.deliver(t, scrollbackBatch(t, 10, "later"))
+	h.deliver(t, scrollbackBatch(t, 120, 10, "later"))
 	h.setScrollHeight(t, scroll, 3400)
 	h.fireFrame(t)
 	if got := h.scrollTop(scroll); got != 100 {

@@ -42,6 +42,7 @@ func (f orchestratorPlanFactory) NewRuntime(oCfg config.OrchestratorConfig, root
 type PlanBinder struct {
 	factory   planRuntimeFactory
 	cfg       *config.Config
+	cfgFn     func() *config.Config
 	rootDir   string
 	promptDir string
 	events    *event.Bus // may be nil (tests); flash degrades to a no-op
@@ -63,10 +64,28 @@ func NewPlanBinder(adapter *OrchestratorAdapter, cfg *config.Config, rootDir, pr
 	}
 }
 
+// SetConfigProvider wires a live config getter so plan execution reads the
+// current orchestrator config snapshot instead of the boot cfg pointer.
+func (b *PlanBinder) SetConfigProvider(fn func() *config.Config) {
+	b.cfgFn = fn
+}
+
+func (b *PlanBinder) config() *config.Config {
+	if b != nil && b.cfgFn != nil {
+		if c := b.cfgFn(); c != nil {
+			return c
+		}
+	}
+	if b == nil {
+		return nil
+	}
+	return b.cfg
+}
+
 // BindPlanCommand configures a PlanCommand with its execution wiring.
 func (b *PlanBinder) BindPlanCommand(cmd *commands.PlanCommand) {
 	cmd.RootDir = b.rootDir
-	cmd.Cfg = b.cfg
+	cmd.Cfg = b.config()
 	cmd.StartExecution = b.startExecution
 	cmd.OnPlanApproved = func(planID string) {
 		if err := b.startExecutionByID(planID); err != nil {
@@ -102,7 +121,7 @@ func (b *PlanBinder) startExecution(store *plan.Store) error {
 	}
 
 	// Build an execution orchestrator.
-	oCfg := defaultOrchestratorConfig(b.cfg)
+	oCfg := defaultOrchestratorConfig(b.config())
 	rt, err := b.factory.NewRuntime(oCfg, b.rootDir)
 	if err != nil {
 		return fmt.Errorf("new runtime: %w", err)

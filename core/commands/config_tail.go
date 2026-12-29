@@ -10,7 +10,10 @@ import (
 	"github.com/pijalu/goa/tui"
 )
 
-func (m *configMenu) applySet(k, v string) { _ = applyConfigSet(m.ctx, k, v) }
+func (m *configMenu) applySet(k, v string) {
+	_ = applyConfigSet(m.ctx, k, v)
+	m.ctx = liveMenuViewContext(m.ctx)
+}
 func (m *configMenu) saveConfig() {
 	if m.ctx.ConfigSaver != nil {
 		if e := m.ctx.ConfigSaver.Save(m.ctx.Config); e != nil {
@@ -49,9 +52,9 @@ func configuredProviderItems(c *config.Config) []tui.SelectorItem {
 	return out
 }
 func modelManagerItems(c *config.Config) []tui.SelectorItem {
-	out := []tui.SelectorItem{{Value: "__add__", Label: "Add model…", Description: "Configure a new model"}, {Value: "__set_active__", Label: "Set active model", Description: c.ActiveModel}}
+	out := []tui.SelectorItem{{Value: "__add__", Label: "Add model…", Description: "Configure a new model", NonDeletable: true}, {Value: "__set_active__", Label: "Set active model", Description: c.ActiveModel, NonDeletable: true}}
 	for _, m := range c.Models {
-		out = append(out, tui.SelectorItem{Value: "__edit__" + m.ID, Label: "Edit " + m.ID, Description: m.Model}, tui.SelectorItem{Value: "__remove__" + m.ID, Label: "Remove " + m.ID})
+		out = append(out, tui.SelectorItem{Value: "__edit__" + m.ID, Label: "Edit " + m.ID, Description: m.Model, NonDeletable: true}, tui.SelectorItem{Value: "__remove__" + m.ID, Label: "Remove " + m.ID, NonDeletable: true})
 	}
 	return out
 }
@@ -59,7 +62,7 @@ func multiAgentLabel(c *config.Config, o *multiagent.ForegroundOrchestrator) str
 	if c.MultiAgent.Enabled {
 		return "on"
 	}
-	if o != nil && (o.Mode() == multiagent.WorkflowAgentDriven || o.Mode() == multiagent.WorkflowCompanionMinor) {
+	if o != nil && (o.Mode() == multiagent.WorkflowAgentDriven || o.Mode() == multiagent.WorkflowCompanionMinor || o.Mode() == multiagent.WorkflowCompanionGated) {
 		return "on"
 	}
 	return "off"

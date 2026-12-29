@@ -243,6 +243,7 @@ func (r *agentManagerRunner) Run(ctx context.Context, input string) error {
 	if agent == nil {
 		return fmt.Errorf("no active agent session")
 	}
+	defer r.agentMgr.TrackTurnRunContext(ctx)()
 	err := agent.Run(ctx, input)
 	// Goal continuation turns bypass runAgentTurn, so its end-of-turn
 	// leftover-steering flush never runs for them: steering typed during this
@@ -283,6 +284,7 @@ func (r *agentManagerRunner) RunFresh(ctx context.Context, input string, begin b
 	if agent == nil {
 		return fmt.Errorf("no active agent session")
 	}
+	defer r.agentMgr.TrackTurnRunContext(ctx)()
 	if begin {
 		agent.SetHistory(nil) // system prompt is re-prepended by SetHistory
 		// Rotate the conversation id so the clean context also gets a fresh

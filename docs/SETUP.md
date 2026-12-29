@@ -163,9 +163,11 @@ scrollback:
 ./goa attach --server 127.0.0.1:7331 --session <id>  # a specific session
 ```
 
-`Ctrl+]` detaches; the session keeps running server-side. Requires the server
-credentials when auth is on (`--server-auth-token` / `--server-auth-user` +
-`GOA_SERVER_AUTH_PASSWORD`).
+`Ctrl+C` or `Ctrl+]` detaches (exits `goa attach` locally with exit code 0; the
+session and server keep running server-side). Stopping the session or server
+is explicit: `/quit` inside the session, `goa server stop`, or Ctrl+C on the
+server's own console. Requires the server credentials when auth is on
+(`--server-auth-token` / `--server-auth-user` + `GOA_SERVER_AUTH_PASSWORD`).
 
 ### One server, many projects (`--server-projects-root`)
 

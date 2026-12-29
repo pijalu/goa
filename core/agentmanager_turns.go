@@ -107,6 +107,7 @@ func (am *AgentManager) runAgentTurnOrigin(ctx context.Context, cancel context.C
 	// agent as still busy with this turn (Issue 7: a drive started
 	// while the agent is mid-turn queue-storms continuation prompts).
 	turnEndedCleanly := false
+	defer am.TrackTurnRunContext(ctx)()
 	defer am.recoverTurnPanic()
 	defer func() {
 		cancel()

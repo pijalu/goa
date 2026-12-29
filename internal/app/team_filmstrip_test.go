@@ -165,8 +165,12 @@ func TestTeamConfigMenuDeleteHotkey_Filmstrip(t *testing.T) {
 		cb func(string, bool)
 	}
 	var queue []selReq
-	ctx.SelectOptionFunc = func(title string, opts []tui.SelectorItem, current string, cb func(string, bool)) {
+	pushSel := func(title string, opts []tui.SelectorItem, current string, cb func(string, bool)) {
 		queue = append(queue, selReq{ch: sc.engine.ShowSelector(title, opts, current), cb: cb})
+	}
+	ctx.SelectOptionFunc = pushSel
+	ctx.SelectOptionKeyedFunc = func(title string, opts []tui.SelectorItem, current string, _ tui.SelectorKeymap, cb func(string, bool)) {
+		pushSel(title, opts, current, cb)
 	}
 	drain := func() {
 		for len(queue) > 0 {

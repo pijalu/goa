@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/pijalu/goa/tui"
 )
@@ -50,6 +51,21 @@ type VirtualTerminal struct {
 	grid *CellGrid
 	sink FrameSink
 
+	// publishMu serializes engine writes + publishes with snapshot creation
+	// and client registration. Holding it across frameNo increment, Patches/
+	// TakeScrollback AND sink.Publish guarantees seq assignment, shared diff
+	// baseline advancement and fan-out happen in one atomic order — a joining
+	// client's snapshot cannot slip between a publish's grid diff and its
+	// fan-out.
+	publishMu sync.Mutex
+	// resizePending marks that grid.Resize ran and owes clients ONE
+	// authoritative full publish at the new geometry (after layout, never a
+	// throwaway pre-layout snapshot). resizeTimer is the coalesced fallback
+	// that publishes it only if neither a synchronous callback nor the
+	// engine's render loop already did. Guarded by publishMu.
+	resizePending bool
+	resizeTimer   *time.Timer
+
 	mu       sync.RWMutex
 	onInput  func(string)
 	onResize func()
@@ -83,20 +99,44 @@ type VirtualTerminal struct {
 	// renders its footer one row off.
 	overlayShown bool
 	bandShipped  int
+	// blocksSeq numbers PlaneBlocks frames contiguously: it advances only when
+	// a blocks frame is actually shipped, so a suppressed no-op publish (or a
+	// cells-only publish) never opens a sequence gap that a blocks client would
+	// mistake for a dropped frame. hasSyncedBlocks records that tracker holds
+	// the exact baseline at blocksSeq; publishedBlocks records that at least
+	// one blocks frame has been broadcast. opLog retains recent frame ops so a
+	// client that fell behind by a few frames is caught up with those deltas
+	// instead of the whole conversation journal.
+	blocksSeq       uint64
+	hasSyncedBlocks bool
+	publishedBlocks bool
+	cursorShipped   Cursor
+	titleShipped    string
+	opLog           blocksOpLog
+	// syncedBlocks records the last Scene.Blocks slice synced into tracker.
+	// Scene.Blocks snapshots from tui are immutable after publication (built
+	// into fresh backing arrays on rebuild), so an unchanged slice header is
+	// an O(1) proof the tracker baseline is already current and skips an
+	// O(history) BlockTracker.Sync pass on every band repaint between scene
+	// observations. Guarded by blocksMu; reset when tracker is replaced.
+	syncedBlocks      []tui.SceneBlock
+	syncedBlocksValid bool
 }
 
 // SceneView is the part of a Scene the block plane consumes, normalised for
 // shipping: the block snapshot, the pinned chrome height, and the band
-// extension the non-input-capturing overlays (the autocomplete popup) add.
+// extension the overlay window above chrome adds.
 type SceneView struct {
 	Blocks []tui.SceneBlock
 	// Chrome is the pinned bottom-chrome row count.
 	Chrome int
 	// BandExtra is how many rows ABOVE the chrome band the page must render
-	// as part of the band (the autocomplete popup riding on top of it).
+	// as part of the band (the input-capturing overlay window, or the
+	// autocomplete popup riding on top of the band).
 	BandExtra int
 	// Overlay is true while an input-capturing overlay (selector, confirm)
-	// owns the screen: the page falls back to full-cell rendering.
+	// owns the bottom live window: the page marks overlay-mode so #grid flows
+	// non-sticky after #blocks while keeping the --chrome band height.
 	Overlay bool
 	// Width is the width the header art was rendered at.
 	Width int
@@ -123,34 +163,10 @@ func (v *VirtualTerminal) ObserveScene(scene *tui.Scene) {
 		Overlay: scene.OverlayCapturesInput,
 		Width:   scene.BlockWidth,
 	}
-	if !view.Overlay {
-		view.BandExtra = bandExtra(scene, view.Chrome)
-	}
+	view.BandExtra = scene.BlocksBandExtra()
 	v.blocksMu.Lock()
 	v.observed = view
 	v.blocksMu.Unlock()
-}
-
-// bandExtra reports how far non-capturing overlays reach above the chrome
-// band. Only overlays seated on the band (the autocomplete popup, whose
-// bottom touches the band's top) extend it; a floating passive overlay is
-// not part of the band.
-func bandExtra(scene *tui.Scene, chrome int) int {
-	bandTop := scene.TerminalH - chrome
-	extra := 0
-	for i := range scene.Layers {
-		l := &scene.Layers[i]
-		if l.Kind != tui.LayerOverlay || l.CapturesInput {
-			continue
-		}
-		if l.Rect.Y+l.Rect.H < bandTop {
-			continue
-		}
-		if reach := bandTop - l.Rect.Y; reach > extra {
-			extra = reach
-		}
-	}
-	return extra
 }
 
 // SetPlane selects the DEFAULT plane for clients that attach without naming
@@ -159,11 +175,56 @@ func (v *VirtualTerminal) SetPlane(p Plane) {
 	v.plane = p
 	if p == PlaneBlocks && v.tracker == nil {
 		v.tracker = NewBlockTracker()
+		v.syncedBlocksValid = false
 	}
 }
 
 // DefaultPlane reports the plane clients that do not negotiate are served.
 func (v *VirtualTerminal) DefaultPlane() Plane { return v.plane }
+
+var _ tui.ScrollbackConsumer = (*VirtualTerminal)(nil)
+
+// ConsumesScrollback implements tui.ScrollbackConsumer. The cells plane reads
+// cell scrollback (TakeScrollback); blocks-plane clients render history from
+// Scene blocks and ignore scrollback messages. While only blocks clients are
+// attached (and cells is not the default plane), pushing tens of thousands of
+// replay rows through ANSI into emulator scrollback has no reader.
+func (v *VirtualTerminal) ConsumesScrollback() bool {
+	if v.plane == PlaneCells {
+		return true
+	}
+	v.mu.RLock()
+	sink := v.sink
+	v.mu.RUnlock()
+	return sink != nil && sink.HasClientsFor(PlaneCells)
+}
+
+var _ tui.BatchPreviewBlocks = (*VirtualTerminal)(nil)
+
+// DeferPreviewBlocks implements tui.BatchPreviewBlocks. While no cells client
+// consumes terminal scrollback, blocks-plane history is rendered from blocks,
+// so preview frames only need band geometry updates — exporting and diffing
+// tens of thousands of partial blocks on every preview would be pure waste.
+func (v *VirtualTerminal) DeferPreviewBlocks() bool {
+	return !v.ConsumesScrollback()
+}
+
+// ObservePreviewScene implements tui.BatchPreviewBlocks. It refreshes chrome,
+// overlay and band geometry (so band cell patches stay aligned during preview)
+// while preserving the last published Blocks and tracker baseline untouched.
+func (v *VirtualTerminal) ObservePreviewScene(scene *tui.Scene) {
+	if scene == nil {
+		return
+	}
+	v.blocksMu.Lock()
+	defer v.blocksMu.Unlock()
+	view := v.observed
+	view.Chrome = scene.ChromeHeight
+	view.Overlay = scene.OverlayCapturesInput
+	view.Width = scene.BlockWidth
+	view.BandExtra = scene.BlocksBandExtra()
+	v.observed = view
+}
 
 var _ tui.Terminal = (*VirtualTerminal)(nil)
 
@@ -182,6 +243,7 @@ func NewVirtualTerminal(cols, rows int) *VirtualTerminal {
 	// first screen it was ever sent" (since=1), which is what makes a resume
 	// answerable.
 	vt.frameNo.Store(1)
+	vt.blocksSeq = 1
 	return vt
 }
 
@@ -233,6 +295,13 @@ func (v *VirtualTerminal) Stop() {
 	v.pendingInput.Reset()
 	v.mu.Unlock()
 	v.SetSink(nil)
+	v.publishMu.Lock()
+	if v.resizeTimer != nil {
+		v.resizeTimer.Stop()
+		v.resizeTimer = nil
+	}
+	v.resizePending = false
+	v.publishMu.Unlock()
 }
 
 // Write feeds compositor output into the grid and publishes a frame when the
@@ -250,10 +319,15 @@ func (v *VirtualTerminal) WriteString(s string) {
 	if s == "" {
 		return
 	}
-	if !v.grid.Process(s) {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
+	if !v.grid.Process(s) && !v.resizePending {
 		return
 	}
-	v.publish(false)
+	// publishLocked upgrades to a full frame and consumes resizePending, so
+	// the engine's first post-layout render publishes the ONE authoritative
+	// resize frame instead of an incremental diff against a blank baseline.
+	v.publishLocked(false)
 }
 
 // Size reports the virtual screen geometry.
@@ -265,51 +339,103 @@ func (v *VirtualTerminal) SetRaw() (func(), error) { return func() {}, nil }
 
 // HideCursor hides the caret carried by subsequent frames.
 func (v *VirtualTerminal) HideCursor() {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
 	if v.grid.Cursor().Visible {
 		v.grid.SetCursorVisible(false)
-		v.publish(true)
+		v.publishLocked(true)
 	}
 }
 
 // ShowCursor shows the caret carried by subsequent frames.
 func (v *VirtualTerminal) ShowCursor() {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
 	if !v.grid.Cursor().Visible {
 		v.grid.SetCursorVisible(true)
-		v.publish(true)
+		v.publishLocked(true)
 	}
 }
 
 // ClearScreen blanks the grid and publishes a full repaint.
 func (v *VirtualTerminal) ClearScreen() {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
 	v.grid.Clear()
-	v.publish(true)
+	v.publishLocked(true)
 }
 
 // SetTitle records the window title; it rides the next frame so the browser
 // can set document.title.
 func (v *VirtualTerminal) SetTitle(title string) {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
 	if v.grid.Title() == title {
 		return
 	}
 	v.grid.SetTitle(title)
-	v.publish(false)
+	v.publishLocked(false)
 }
+
+// resizePublishDelay is the fallback wait before publishing a pending
+// resize snapshot when no render has done so. It sits past one engine frame
+// interval (33ms) so the engine's post-layout render normally ships the one
+// authoritative frame first, while a resize without an engine render still
+// reaches attached clients promptly.
+const resizePublishDelay = 50 * time.Millisecond
 
 // Resize changes the virtual screen geometry and fires the engine's resize
 // callback — the same signal SIGWINCH delivers for a real terminal, so the
 // engine's geometry-reset full-repaint path is reused unchanged.
+//
+// The pre-layout full publish is deliberately gone: layout is applied on the
+// engine's next render (cb only marks renderDirty on TUI), so publishing here
+// before layout sent clients a throwaway snapshot immediately superseded by a
+// second one. Instead resizePending marks that ONE full frame at the new
+// geometry is owed: a synchronous cb render publishes it inside WriteString,
+// the engine's async render publishes it on its next frame, and a coalesced
+// fallback timer covers callbacks/render loops that publish nothing at all.
+// Unchanged geometry is a strict no-op (no replacePending, no callback, no
+// frame).
 func (v *VirtualTerminal) Resize(cols, rows int) {
+	cols, rows = clampSize(cols, rows)
+	v.publishMu.Lock()
 	if !v.resizeChanged(cols, rows) {
+		v.publishMu.Unlock()
 		return
 	}
 	v.grid.Resize(cols, rows)
-	v.publish(true)
+	v.resizePending = true
+	v.publishMu.Unlock()
+
 	v.mu.RLock()
 	cb := v.onResize
 	v.mu.RUnlock()
 	if cb != nil {
 		cb()
 	}
+
+	v.publishMu.Lock()
+	if v.resizePending {
+		if v.resizeTimer != nil {
+			v.resizeTimer.Stop()
+		}
+		v.resizeTimer = time.AfterFunc(resizePublishDelay, v.publishPendingResize)
+	}
+	v.publishMu.Unlock()
+}
+
+// publishPendingResize runs on the coalesced fallback timer and ships the
+// owed resize frame only when nothing has shipped it yet.
+func (v *VirtualTerminal) publishPendingResize() {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
+	if !v.resizePending {
+		return
+	}
+	// resizePending still upgrades the cells frame to a full snapshot inside
+	// publishLocked; blocks follows its normal band/ops delta rules.
+	v.publishLocked(false)
 }
 
 // resizeChanged reports whether the requested geometry differs from the
@@ -373,25 +499,47 @@ func (v *VirtualTerminal) dispatch(cb func(string), s string) {
 // cells plus block deltas. The row patches are taken from the grid EXACTLY
 // once per publish (the dirty set is drained by whoever asks first) and
 // shared by both planes — the blocks plane filters them down to the chrome
-// band. Both documents carry the same seq: a client is current when its seq
-// matches the grid's, whichever plane it watches.
+// band. Each plane numbers its own shipped frames (cells by grid revision,
+// blocks contiguously over shipped blocks frames) so frames skipped on one
+// plane never look like drops on the other.
 //
 // The blocks-plane tracker baseline still advances on every publish — shipped
 // or not — so a later attach's journal and the ops that follow it always
 // agree.
 func (v *VirtualTerminal) publish(full bool) {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
+	v.publishLocked(full)
+}
+
+// publishLocked runs one publish. Callers must hold publishMu.
+func (v *VirtualTerminal) publishLocked(full bool) {
 	v.mu.RLock()
 	sink := v.sink
 	v.mu.RUnlock()
 	if sink == nil {
+		v.resizePending = false
 		return
 	}
 	cells := sink.HasClientsFor(PlaneCells)
 	blocks := sink.HasClientsFor(PlaneBlocks)
+	// Only a cells plane reads cell scrollback; blocks-plane clients get the
+	// transcript from Scene blocks. Skipping scrollback retention while no cells
+	// client watches avoids allocating and filling thousands of CellAttrs rows
+	// that would only be evicted unread.
+	v.grid.SetScrollbackStorage(v.plane == PlaneCells || cells)
 	if !cells && !blocks {
 		v.grid.DiscardChanges()
+		v.resizePending = false
 		return
 	}
+	// A pending geometry resize owes CELLS clients one full-grid frame at the
+	// new size (blank rows omitted by a blank-baseline diff would leave stale
+	// cells on screen). Blocks clients follow their own band/ops diff and
+	// bandMoved checks — forcing Full on a band frame would reset cells a
+	// blocks band frame never repaints.
+	cellsFull := full || v.resizePending
+	v.resizePending = false
 	seq := v.frameNo.Add(1)
 	var patches []RowPatch
 	// taken records that the grid's dirty marks have been drained by a plane
@@ -402,13 +550,13 @@ func (v *VirtualTerminal) publish(full bool) {
 	// comparing the whole screen (bugs.md B20).
 	taken := false
 	if cells {
-		if full {
+		if cellsFull {
 			patches = v.grid.FullPatches()
 		} else {
 			patches = v.grid.Patches()
 		}
 		taken = true
-		frame := NewFrame(seq, v.grid, patches, v.grid.Title(), full)
+		frame := NewFrame(seq, v.grid, patches, v.grid.Title(), cellsFull)
 		// Rows that scrolled off since the last publish ride this frame: the
 		// transport emits them as a separate "scrollback" message so the client
 		// can keep a transcript without disturbing the live grid. A batch that
@@ -422,27 +570,31 @@ func (v *VirtualTerminal) publish(full bool) {
 		sink.Publish(PlaneCells, frame)
 	}
 	if blocks {
-		// The dirty set is drained by whoever asked first, so the blocks plane
-		// reuses the patches the cells plane took (or takes them itself when no
-		// cells client is attached).
-		if !taken {
-			if full {
-				patches = v.grid.FullPatches()
-			} else {
-				patches = v.grid.Patches()
-			}
-		}
-		v.publishBlocksFrame(seq, full, patches)
+		// The dirty set is drained by whoever asked first: when a cells frame
+		// already took the grid's patches the blocks plane reuses that set and
+		// filters it; otherwise it asks for chrome-band rows only.
+		v.publishBlocksFrame(full, patches, !taken)
 	}
 }
 
 // publishBlocksFrame ships one blocks-plane frame: chrome band cells + block
 // deltas. patches are this publish's row patches (already taken from the grid
 // exactly once — see publish).
-func (v *VirtualTerminal) publishBlocksFrame(seq uint64, full bool, patches []RowPatch) {
+//
+// A publish that changes nothing a blocks client renders (no block ops, no
+// chrome-band patches, cursor, title, band or overlay unchanged) is not sent at
+// all and does not advance blocksSeq. During a batch drain most engine frames
+// move transcript cells only, which the blocks plane never paints; shipping
+// them anyway filled the small socket queues with empty frames whose drops
+// forced full-journal resyncs.
+func (v *VirtualTerminal) publishBlocksFrame(full bool, patches []RowPatch, bandOnly bool) {
+	cur := v.grid.Cursor()
+	title := v.grid.Title()
+
 	v.blocksMu.Lock()
 	view := v.observed
 	ops := v.syncTrackerLocked(view.Blocks)
+	v.hasSyncedBlocks = true
 	overlay := view.Overlay
 	band := view.Chrome + view.BandExtra
 	entering, leaving := overlay && !v.overlayShown, !overlay && v.overlayShown
@@ -452,24 +604,51 @@ func (v *VirtualTerminal) publishBlocksFrame(seq uint64, full bool, patches []Ro
 	// frame's scene view; the corrected one arrives on the next engine frame,
 	// which may be a no-op).
 	bandMoved := band != v.bandShipped
+	full = full || entering || leaving || bandMoved
+
+	_, rows := v.grid.Size()
+	if bandOnly {
+		patchTop := 0
+		if !overlay {
+			patchTop = rows - band
+		}
+		patches = v.grid.BandPatches(patchTop, full)
+	} else if !overlay {
+		patches = filterRows(patches, rows-band)
+	}
+	if v.blocksFrameIsNoOpLocked(full, ops, patches, cur, title) {
+		v.blocksMu.Unlock()
+		return
+	}
+
 	v.overlayShown = overlay
 	v.bandShipped = band
+	v.cursorShipped = cur
+	v.titleShipped = title
+	v.publishedBlocks = true
+	v.blocksSeq++
+	seq := v.blocksSeq
+	v.opLog.add(seq, ops)
 	v.blocksMu.Unlock()
 
-	full = full || entering || leaving || bandMoved
-	chrome := band
-	_, rows := v.grid.Size()
-	if !overlay {
-		patches = filterRows(patches, rows-chrome)
-	}
-	frame := NewFrame(seq, v.grid, patches, v.grid.Title(), full)
-	frame.Chrome = chrome
+	frame := NewFrame(seq, v.grid, patches, title, full)
+	frame.Cursor = cur
+	frame.Chrome = band
 	frame.Overlay = overlay
 	frame.Blocks = ops
 	v.mu.RLock()
 	sink := v.sink
 	v.mu.RUnlock()
-	sink.Publish(PlaneBlocks, frame)
+	if sink != nil {
+		sink.Publish(PlaneBlocks, frame)
+	}
+}
+
+// blocksFrameIsNoOpLocked reports whether a publish carries nothing a blocks
+// client has not already received. Callers hold blocksMu.
+func (v *VirtualTerminal) blocksFrameIsNoOpLocked(full bool, ops []BlockOp, patches []RowPatch, cur Cursor, title string) bool {
+	return v.publishedBlocks && !full && len(ops) == 0 && len(patches) == 0 &&
+		cur == v.cursorShipped && title == v.titleShipped
 }
 
 // filterRows keeps only the patches at or below top (the chrome band). The
@@ -478,7 +657,7 @@ func filterRows(patches []RowPatch, top int) []RowPatch {
 	if top <= 0 {
 		return patches
 	}
-	out := make([]RowPatch, 0, len(patches))
+	var out []RowPatch
 	for _, p := range patches {
 		if p.Row >= top {
 			out = append(out, p)
@@ -492,8 +671,28 @@ func filterRows(patches []RowPatch, top int) []RowPatch {
 func (v *VirtualTerminal) syncTrackerLocked(blocks []tui.SceneBlock) []BlockOp {
 	if v.tracker == nil {
 		v.tracker = NewBlockTracker()
+		v.syncedBlocksValid = false
 	}
-	return v.tracker.Sync(blocks)
+	if v.syncedBlocksValid && sameObservedBlockSlice(v.syncedBlocks, blocks) {
+		return nil
+	}
+	ops := v.tracker.Sync(blocks)
+	v.syncedBlocks = blocks
+	v.syncedBlocksValid = true
+	return ops
+}
+
+// sameObservedBlockSlice reports whether a and b are the same immutable
+// snapshot slice backing. Holding syncedBlocks (and &a[0]) in v keeps the
+// backing array alive so the address cannot be recycled by the GC.
+func sameObservedBlockSlice(a, b []tui.SceneBlock) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+	return &a[0] == &b[0]
 }
 
 // PublishFull ships a full-snapshot frame — what a newly attached client gets
@@ -502,21 +701,98 @@ func (v *VirtualTerminal) PublishFull() {
 	v.publish(true)
 }
 
-// FullFrame builds (without publishing) a frame carrying the whole current
-// screen — what a joining, reconnecting or resyncing cells-plane client
-// receives.
+// PublishBandScene publishes observed Scene block deltas and chrome band
+// patches, suppressing no-op frames via the normal blocks diff checks.
+// Band-only frames call it after painting so block or band-geometry updates
+// ship even when no band cell needed rewriting. Implements
+// tui.BandScenePublisher.
+func (v *VirtualTerminal) PublishBandScene() {
+	v.publish(false)
+}
+
+// FullFrame builds (without publishing or consuming anything) a frame
+// carrying the whole current screen and retained scrollback — what a joining,
+// reconnecting or resyncing cells-plane client receives.
 //
-// It reports the grid's *current* revision rather than consuming a new one: a
-// snapshot describes the state a client already holding Seq() has, so bumping
-// the counter here would make "you are up to date" unanswerable and force every
-// attach to look like a catch-up. Only an actual publish advances the revision.
+// It is strictly non-mutating: g.prev, stateDirty, sentScrollback,
+// replacePending and emulator dirty marks are all left untouched, so building
+// a snapshot for one client never steals pending deltas or transcript rows
+// from clients that are already attached.
+//
+// It reports the grid's *current* published revision (v.Seq()) rather than
+// consuming a new one: only an actual publish advances the revision.
 func (v *VirtualTerminal) FullFrame() *Frame {
-	f := NewFrame(v.Seq(), v.grid, v.grid.FullPatches(), v.grid.Title(), true)
-	// A joining client gets the transcript it missed in the same message set.
-	batch := v.grid.TakeScrollback()
+	v.grid.SetScrollbackStorage(true)
+	f := NewFrame(v.Seq(), v.grid, v.grid.SnapshotPatches(), v.grid.Title(), true)
+	// A joining client gets the retained transcript as its replacement
+	// baseline. ScrollbackReplace stays true even when 0 rows are retained so
+	// the wire still carries sbr:true and clears stale client transcript rows.
+	batch := v.grid.SnapshotScrollback()
 	f.Scrollback = batch.Rows
-	f.ScrollbackReplace = batch.Replace
+	f.ScrollbackReplace = true
 	return f
+}
+
+// attachClientSnapshot flushes any unpublished cells deltas to existing cells
+// clients (so the shared diff baseline and scrollback mark match what this
+// snapshot shows), then builds, enqueues and registers the joining client's
+// snapshot atomically w.r.t. both concurrent publishes and hub fan-out. The
+// client's first payload is therefore always its snapshot, and every hub
+// delta after it is ordered and contiguous.
+func (v *VirtualTerminal) attachClientSnapshot(client Client, hub *Hub, plane Plane) (detach func(), mode AttachMode, snap *Frame) {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
+	if plane != PlaneBlocks {
+		v.prepareCellsSnapshotLocked()
+	}
+	return hub.AttachWithSnapshot(client, plane, func() *Frame {
+		return v.AttachFrame(plane)
+	})
+}
+
+// prepareCellsSnapshotLocked aligns g.prev, sentScrollback and stateDirty with
+// the current grid without losing anything any existing cells client is owed.
+// Callers must hold publishMu (which also excludes concurrent WriteString
+// grid mutations).
+func (v *VirtualTerminal) prepareCellsSnapshotLocked() {
+	if v.sink != nil && v.sink.HasClientsFor(PlaneCells) {
+		if v.grid.hasUnshippedChanges() {
+			v.publishLocked(false)
+		}
+		return
+	}
+	// Nobody on the cells plane is connected to hold g.prev: advance the
+	// baseline and shipped scrollback mark directly so future deltas diff
+	// against exactly what this snapshot carries.
+	v.grid.FullPatches()
+	v.grid.TakeScrollback()
+	if v.sink == nil || !v.sink.HasClientsFor(PlaneBlocks) {
+		// No attached client needs a resize fan-out at all: the joining client
+		// receives its authoritative FullFrame snapshot right after this.
+		v.resizePending = false
+	}
+}
+
+// sendResyncTo answers a hello under the publish lock so a resync frame cannot
+// interleave between a publish's grid diff and its fan-out. It returns the
+// frame sent (if due) and whether one was due.
+func (v *VirtualTerminal) sendResyncTo(client Client, plane Plane, since uint64) (*Frame, bool) {
+	v.publishMu.Lock()
+	defer v.publishMu.Unlock()
+	if plane != PlaneBlocks {
+		if since != 0 && since == v.Seq() {
+			return nil, false
+		}
+		v.prepareCellsSnapshotLocked()
+		f := v.FullFrame()
+		sendFrame(client, f)
+		return f, true
+	}
+	f, due := v.Resync(plane, since)
+	if due {
+		sendFrame(client, f)
+	}
+	return f, due
 }
 
 // AttachFrame is the authoritative snapshot a NEW client receives, in the
@@ -527,36 +803,85 @@ func (v *VirtualTerminal) AttachFrame(plane Plane) *Frame {
 	if plane != PlaneBlocks {
 		return v.FullFrame()
 	}
-	v.blocksMu.Lock()
-	view := v.observed
-	v.syncTrackerLocked(view.Blocks) // baseline current; the ops are superseded by the journal
-	ops := v.tracker.Journal()
-	v.blocksMu.Unlock()
+	return v.blocksJournalFrame()
+}
 
-	chrome := view.Chrome + view.BandExtra
-	patches := v.grid.FullPatches()
-	if !view.Overlay {
-		_, rows := v.grid.Size()
+// blocksJournalFrame returns the full blocks journal at the current blocksSeq.
+// It does not advance the tracker baseline past blocksSeq: doing so would hand
+// this one client block changes that existing clients — still holding
+// blocksSeq — would never receive on their next delta.
+func (v *VirtualTerminal) blocksJournalFrame() *Frame {
+	v.blocksMu.Lock()
+	v.ensureBlocksBaselineLocked()
+	seq := v.blocksSeq
+	ops := v.tracker.Journal()
+	chrome := v.observed.Chrome + v.observed.BandExtra
+	overlay := v.observed.Overlay
+	v.blocksMu.Unlock()
+	return v.newBlocksSnapshotFrame(seq, ops, chrome, overlay)
+}
+
+// ensureBlocksBaselineLocked aligns the tracker baseline with blocksSeq once,
+// before any publish has synced it (an attach can arrive before the first
+// publish). Callers hold blocksMu.
+func (v *VirtualTerminal) ensureBlocksBaselineLocked() {
+	if !v.hasSyncedBlocks {
+		v.syncTrackerLocked(v.observed.Blocks)
+		v.hasSyncedBlocks = true
+	}
+}
+
+// newBlocksSnapshotFrame builds a self-contained blocks frame from ops plus
+// the current chrome band patches and cursor (Full=true: applying it brings
+// the client's lastSeq to seq and its view to this snapshot without another
+// gap-driven resync).
+func (v *VirtualTerminal) newBlocksSnapshotFrame(seq uint64, ops []BlockOp, chrome int, overlay bool) *Frame {
+	// Non-mutating snapshot: a blocks attach or resync must not overwrite the
+	// shared cells diff baseline g.prev and hide pending deltas from cells clients.
+	patches := v.grid.SnapshotPatches()
+	_, rows := v.grid.Size()
+	if !overlay {
 		patches = filterRows(patches, rows-chrome)
 	}
-	f := NewFrame(v.Seq(), v.grid, patches, v.grid.Title(), true)
+	f := NewFrame(seq, v.grid, patches, v.grid.Title(), true)
 	f.Chrome = chrome
-	f.Overlay = view.Overlay
+	f.Overlay = overlay
 	f.Blocks = ops
 	return f
 }
 
 // Resync decides what a client that announced the revision it holds must be
-// sent, in the plane it watches. A client whose seq matches the grid is
-// already showing the truth and is sent nothing; anything else — behind, or
-// ahead of a grid that was reset under it — is sent the authoritative screen
-// for its plane. The bool reports whether a frame is due, so a transport can
-// answer "you are current" by staying quiet.
+// sent, in the plane it watches. A client whose seq matches the plane's latest
+// shipped revision is already showing the truth and is sent nothing. A blocks
+// client only a few frames behind is sent just the ops it missed (plus current
+// band patches); only a client too far behind for the recent-op log, holding
+// nothing, or ahead of a reset grid receives the whole journal.
 func (v *VirtualTerminal) Resync(plane Plane, since uint64) (*Frame, bool) {
+	if plane == PlaneBlocks {
+		return v.resyncBlocks(since)
+	}
 	if since != 0 && since == v.Seq() {
 		return nil, false
 	}
 	return v.AttachFrame(plane), true
+}
+
+func (v *VirtualTerminal) resyncBlocks(since uint64) (*Frame, bool) {
+	v.blocksMu.Lock()
+	cur := v.blocksSeq
+	if since != 0 && since == cur {
+		v.blocksMu.Unlock()
+		return nil, false
+	}
+	chrome := v.observed.Chrome + v.observed.BandExtra
+	overlay := v.observed.Overlay
+	ops, catchUp := v.opLog.opsSince(since, cur)
+	if !catchUp {
+		v.ensureBlocksBaselineLocked()
+		ops = v.tracker.Journal()
+	}
+	v.blocksMu.Unlock()
+	return v.newBlocksSnapshotFrame(cur, ops, chrome, overlay), true
 }
 
 // Seq reports the last frame number published.

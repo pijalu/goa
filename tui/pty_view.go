@@ -7,7 +7,9 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/ansi"
@@ -15,12 +17,13 @@ import (
 
 // PTYView displays a PTY session's output in a scrollable overlay.
 //
-// Concurrency: the commandLoop is the sole owner of PTYView state. The polling
-// goroutine forwards each tick back to the loop via TUI.Apply (Refresh runs on
-// the loop); Render/HandleInput also run on the loop. No mutex is required
+// Concurrency: the commandLoop is the sole owner of PTYView viewport state.
+// pv.output is additionally guarded by pv.mu so read-only SnapshotText readers
+// on native chat surfaces never race loop-side Refresh/Render updates.
 type PTYView struct {
 	Container
 
+	mu         sync.Mutex
 	sessionID  string
 	mgr        *internal.PTYManager
 	tui        *TUI
@@ -90,7 +93,55 @@ func (pv *PTYView) Refresh() {
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
+	pv.mu.Lock()
 	pv.output = lines
+	pv.mu.Unlock()
+}
+
+// SnapshotText returns a plain-text (ANSI-stripped) tail of the PTY output for
+// read-only native surfaces. It reads fresh output from the PTY manager's
+// mutex-guarded ring buffer when available so it never depends on renderLoop
+// ticks, and never mutates pv.output. Capped to maxLines (default 200) and
+// 64 KiB of UTF-8 text.
+func (pv *PTYView) SnapshotText(maxLines int) string {
+	if pv == nil {
+		return ""
+	}
+	if maxLines <= 0 {
+		maxLines = 200
+	}
+	if pv.mgr != nil {
+		if output, err := pv.mgr.Read(pv.sessionID, 0); err == nil {
+			return formatPTYPlainText(output, maxLines)
+		}
+	}
+	pv.mu.Lock()
+	cached := strings.Join(pv.output, "\n")
+	pv.mu.Unlock()
+	return formatPTYPlainText(cached, maxLines)
+}
+
+func formatPTYPlainText(raw string, maxLines int) string {
+	if maxLines <= 0 {
+		maxLines = 200
+	}
+	clean := ansi.Strip(raw)
+	lines := strings.Split(clean, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	out := strings.Join(lines, "\n")
+	const maxBytes = 64 << 10
+	if len(out) > maxBytes {
+		out = out[len(out)-maxBytes:]
+		for len(out) > 0 && !utf8.RuneStart(out[0]) {
+			out = out[1:]
+		}
+	}
+	return out
 }
 
 // Render displays the PTY output as a scrollable overlay.
@@ -100,7 +151,9 @@ func (pv *PTYView) Render(width int) []string {
 	}
 	pv.width = width
 	height := pv.height
-	output := pv.output
+	pv.mu.Lock()
+	output := append([]string(nil), pv.output...)
+	pv.mu.Unlock()
 
 	sessionID := pv.sessionID
 	dim := ansi.Fg(TheTheme.ColorHex("system_msg"))

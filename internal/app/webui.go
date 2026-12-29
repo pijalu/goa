@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,20 +24,27 @@ const webServerUsage = `goa server — serve the Goa UI as a web page
 Usage:
     goa server [--server-addr 127.0.0.1:8080] [--server-read-only]
                [--server-auth basic|token] [--insecure-no-auth]
-               [--server-cells] [--server-projects-root DIR]
+               [--server-cells] [--server-ui chat|blocks|cells]
+               [--server-projects-root DIR]
 
-The browser renders the conversation as HTML blocks (native scrolling and
-resize) and keeps the input line/status band as live terminal cells, so
-typing behaves exactly like the TUI. --server-cells serves the legacy
-plane instead: the whole screen as terminal cells (the browser is the
-terminal).
+The browser gets the Native Chat UI (Goa Chat) by default: semantic chat
+surface with a native composer, tool/thinking cards and modal forms.
+--server-ui blocks serves the HTML-blocks console page (native scrolling and
+resize, with the input line/status band as live terminal cells);
+--server-ui cells (or the legacy --server-cells) serves the whole screen as
+terminal cells (the browser is the terminal).
 
 Options:
     --server-addr       listen address (default 127.0.0.1:8080)
     --server-read-only  viewer mode: browsers see the session, keystrokes and
                         image uploads are refused (use for screen sharing)
     --server-max-clients  maximum attached browsers (0 = built-in default)
-    --server-cells      legacy whole-screen-as-cells plane
+    --server-cells      legacy whole-screen-as-cells plane (equivalent to
+                        --server-ui cells; conflicts with --server-ui chat|blocks)
+    --server-ui         default goa server UI: chat (default), blocks (HTML
+                        blocks + cell band), or cells. Config: server.ui /
+                        GOA_SERVER_UI.
+                        Per-tab override: /s/<sessionID>?ui=chat|blocks|cells
 
 Security:
     Without --server-auth the server only listens on loopback: a browser can
@@ -62,11 +70,18 @@ Security:
                           0 = default, negative = keep until shutdown)
 
 Attach:
-    goa attach --server 127.0.0.1:8080 [--path DIR]
+    goa attach [--server 127.0.0.1:8080] [--path DIR]
                           drive the served session from a real terminal: the
                           same screen, colours and keystrokes, with the
                           transcript in the terminal's own scrollback.
-                          Ctrl+] detaches without stopping the session.
+                          Ctrl+C or Ctrl+] detaches locally (exit 0) without
+                          stopping the session or server.
+
+Stop:
+    goa server stop [--server ADDR]
+                          stop the recorded goa server (SIGTERM, waits for
+                          the process to exit). Detaching attach clients
+                          never stops the server — this does.
 
 Repeated wrong credentials lock the client out for a minute. Every response
 carries a strict Content-Security-Policy, and cross-origin writes are refused.
@@ -107,6 +122,9 @@ func maybeRunSupervisor(opts RuntimeOptions) bool {
 // authenticated surface: the session index, the connect-by-path handshake
 // (goa attach --path, the browser's open form), and a reverse proxy.
 func runSupervisorServer(opts RuntimeOptions) {
+	if err := opts.Validate(); err != nil {
+		fatalExitf("Error: %v\n", err)
+	}
 	ctx, releaseSignals := shutdownSignals()
 	defer releaseSignals()
 	authCfg, err := webuiAuthConfig(opts)
@@ -116,6 +134,10 @@ func runSupervisorServer(opts RuntimeOptions) {
 	if err := webui.CheckExposure(serverAddr(opts), authCfg, opts.InsecureNoAuth); err != nil {
 		fatalExitf("Error: %v\n", err)
 	}
+	// Record the supervisor for `goa server stop` (issue 8). The record is
+	// registered before serving and removed when ListenAndServe returns.
+	serverStateRegister(normalizeServerAddr(serverAddr(opts)), true)
+	defer serverStateUnregister()
 	sup, err := supervisor.New(supervisor.Options{
 		Root:           opts.ServerProjectsRoot,
 		Addr:           serverAddr(opts),
@@ -123,6 +145,7 @@ func runSupervisorServer(opts RuntimeOptions) {
 		InsecureNoAuth: opts.InsecureNoAuth,
 		MaxSessions:    opts.ServerMaxSessions,
 		IdleTimeout:    idleTimeoutFor(opts),
+		ServerArgs:     supervisorServerArgs(opts),
 		Log:            log.New(os.Stderr, "", 0),
 	})
 	if err != nil {
@@ -131,6 +154,25 @@ func runSupervisorServer(opts RuntimeOptions) {
 	if err := sup.ListenAndServe(ctx); err != nil {
 		fatalExitf("Error: %v\n", err)
 	}
+}
+
+// supervisorServerArgs builds the extra CLI flags every child `goa server`
+// process receives from the supervisor. Forwards --server-cells (when set
+// without an explicit UI), --server-ui, and --server-read-only so multi-project
+// child sessions run with the UI mode and read-only policy the operator asked
+// the supervisor for.
+func supervisorServerArgs(opts RuntimeOptions) []string {
+	var args []string
+	ui := strings.ToLower(strings.TrimSpace(opts.ServerUI))
+	if ui != "" {
+		args = append(args, "--server-ui", ui)
+	} else if opts.ServerCells {
+		args = append(args, "--server-cells")
+	}
+	if opts.ServerReadOnly {
+		args = append(args, "--server-read-only")
+	}
+	return args
 }
 
 // idleTimeoutFor maps the flag onto the supervisor's policy: 0 keeps the
@@ -173,6 +215,12 @@ func serveWebUI(subs *subsystems, opts RuntimeOptions, session webSession, ctx c
 		return err
 	}
 
+	// Record this server for `goa server stop` (issue 8): pid + bound addr,
+	// dropped again when the server exits. Detaching an attach client does
+	// not reach this path — only the server's own exit does.
+	serverStateRegister(listenAddr(srv), false)
+	defer serverStateUnregister()
+
 	serveCtx, stopServing := context.WithCancel(context.Background())
 	defer stopServing()
 	serveErr := make(chan error, 1)
@@ -181,13 +229,31 @@ func serveWebUI(subs *subsystems, opts RuntimeOptions, session webSession, ctx c
 	fmt.Printf("goa web UI ready: %s\n", srv.URL())
 
 	// The interactive session owns stdout-free rendering: it draws into the
-	// virtual screen while browsers watch. It returns when the session ends.
-	session.RunContext(ctx)
+	// virtual screen while browsers watch (or runs render-less native chat
+	// when the resolved default UI is chat). It returns when the session ends.
+	runWebSession(session, resolveServerDefaultUI(opts, subs), ctx)
+	if subs != nil && subs.chatRT != nil {
+		subs.chatRT.close("session ended")
+	}
 
 	stopServing()
 	_ = srv.Close()
 	<-serveErr
 	return nil
+}
+
+type chatContextSession interface {
+	RunChatContext(ctx context.Context) bool
+}
+
+func runWebSession(session webSession, defaultUI string, ctx context.Context) {
+	if defaultUI == "chat" {
+		if cs, ok := session.(chatContextSession); ok {
+			cs.RunChatContext(ctx)
+			return
+		}
+	}
+	session.RunContext(ctx)
 }
 
 // shutdownSignals returns a context cancelled by the first SIGINT/SIGTERM
@@ -262,7 +328,21 @@ func newWebServer(subs *subsystems, opts RuntimeOptions) (*webui.Server, error) 
 	if opts.ServerCells {
 		plane = webui.PlaneCells
 	}
-	return webui.NewServer(vt, cols, rows, webui.ServerOptions{
+	hub := webui.NewHub(opts.ServerMaxClients)
+	if subs.chatRT == nil {
+		rt, err := buildChatRuntime(subs, opts, addr, authCfg, hub)
+		if err != nil {
+			return nil, err
+		}
+		subs.chatRT = rt
+	} else if subs.chatRT.hub != nil {
+		hub = subs.chatRT.hub
+	}
+	var chatSurface webui.ChatSurface
+	if cs := subs.chatRT.chatServer(); cs != nil {
+		chatSurface = cs
+	}
+	wsrv := webui.NewServer(vt, cols, rows, webui.ServerOptions{
 		Addr:           addr,
 		SessionID:      webSessionID(subs),
 		ReadOnly:       opts.ServerReadOnly,
@@ -271,7 +351,26 @@ func newWebServer(subs *subsystems, opts RuntimeOptions) (*webui.Server, error) 
 		InsecureNoAuth: opts.InsecureNoAuth,
 		Plane:          plane,
 		Ready:          subs.webReady,
-	}), nil
+		DefaultUI:      resolveServerDefaultUI(opts, subs),
+		Chat:           chatSurface,
+		ChatHub:        hub,
+		EnsureRenderLoop: func() {
+			if subs.onRenderActive != nil {
+				subs.onRenderActive()
+				return
+			}
+			if e := subs.tuiEngine; e != nil {
+				e.EnsureRenderLoop()
+			}
+		},
+	})
+	// Share webui.Server's live+retired session gate with chat WS/SSE handshakes so
+	// a pre-rotation tab reconnecting on ?s=<retired> can receive the fresh
+	// snapshot / session.rotated instead of 404ing forever (spec §9.8, §11).
+	if cs := subs.chatRT.chatServer(); cs != nil {
+		cs.SetKnownSession(wsrv.KnownSession)
+	}
+	return wsrv, nil
 }
 
 // markWebReady releases the web server's readiness gate. It is called once the
@@ -296,6 +395,13 @@ func serverAddr(opts RuntimeOptions) string {
 		return webui.DefaultAddr
 	}
 	return opts.ServerAddr
+}
+
+// listenAddr reduces the server's bound URL to the host:port the state file
+// records, so `goa server stop --server HOST:PORT` matches without caring
+// about the scheme.
+func listenAddr(srv *webui.Server) string {
+	return normalizeServerAddr(srv.URL())
 }
 
 // webuiAuthConfig turns the auth flags into a webui.AuthConfig, failing loudly

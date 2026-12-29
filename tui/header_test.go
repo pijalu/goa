@@ -5,11 +5,29 @@
 package tui
 
 import (
+	"bytes"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/pijalu/goa/internal/ansi"
 )
+
+func TestHeader_TUIMascotMatchesCanonicalArt(t *testing.T) {
+	want, err := os.ReadFile("testdata/header_mascot.ansi")
+	if err != nil {
+		t.Fatalf("read canonical mascot fixture: %v", err)
+	}
+	if got := bytes.Count(want, []byte("\n")); got != 9 {
+		t.Fatalf("canonical mascot fixture has %d rows, want 9", got)
+	}
+	if !bytes.Equal([]byte(goaMascot), want) {
+		gotRow := strings.Split(goaMascot, "\n")[0]
+		wantRow := strings.Split(string(want), "\n")[0]
+		t.Fatalf("TUI goaMascot differs from canonical fixture: got %d bytes (%d rows), want %d bytes (%d rows); first row got %q want %q",
+			len(goaMascot), strings.Count(goaMascot, "\n"), len(want), strings.Count(string(want), "\n"), gotRow, wantRow)
+	}
+}
 
 func TestHeader_LogoLinesLoaded(t *testing.T) {
 	h := NewHeader("goa", "0.1")

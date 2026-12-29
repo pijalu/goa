@@ -100,17 +100,56 @@ func NewHub(maxClients int) *Hub {
 // planes: a driver is a driver whether it watches cells or blocks.
 func (h *Hub) Attach(c Client, plane Plane) (detach func(), mode AttachMode) {
 	h.mu.Lock()
-	if h.closed || len(h.clients) >= h.maxTotal {
-		h.mu.Unlock()
+	mode, ok := h.attachLocked(c, plane)
+	h.mu.Unlock()
+	if !ok {
 		return func() { _ = c.Close() }, AttachRefused
+	}
+	return h.detachFor(c), mode
+}
+
+// AttachWithSnapshot registers c, builds its authoritative initial snapshot,
+// and enqueues it to c — ALL while holding the hub fan-out lock (h.mu), so no
+// concurrent Publish can fan a delta out to c before its snapshot or slip a
+// delta between snapshot construction and registration. Callers hold the
+// terminal's publish lock around this call as well so no publish can compute
+// seq/patches mid-handshake either.
+//
+// Returns the idempotent detach func, the granted mode, and the snapshot frame
+// (nil when refused).
+func (h *Hub) AttachWithSnapshot(c Client, plane Plane, snapshot func() *Frame) (detach func(), mode AttachMode, snap *Frame) {
+	h.mu.Lock()
+	mode, ok := h.attachLocked(c, plane)
+	if !ok {
+		h.mu.Unlock()
+		return func() { _ = c.Close() }, AttachRefused, nil
+	}
+	if snapshot != nil {
+		snap = snapshot()
+		if snap != nil {
+			sendFrame(c, snap)
+		}
+	}
+	h.mu.Unlock()
+	return h.detachFor(c), mode, snap
+}
+
+// attachLocked inserts c under capacity rules. Callers hold h.mu. A refused
+// client is NOT inserted into h.clients.
+func (h *Hub) attachLocked(c Client, plane Plane) (mode AttachMode, ok bool) {
+	if h.closed || len(h.clients) >= h.maxTotal {
+		return AttachRefused, false
 	}
 	mode = AttachViewer
 	if h.driversLocked() < h.maxClients {
 		mode = AttachDriver
 	}
 	h.clients[c] = hubSlot{mode: mode, plane: plane}
-	h.mu.Unlock()
+	return mode, true
+}
 
+// detachFor builds the idempotent detach closure for a registered client.
+func (h *Hub) detachFor(c Client) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -119,7 +158,7 @@ func (h *Hub) Attach(c Client, plane Plane) (detach func(), mode AttachMode) {
 			h.mu.Unlock()
 			_ = c.Close()
 		})
-	}, mode
+	}
 }
 
 // driversLocked counts the attachments currently allowed to type. The attached

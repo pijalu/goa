@@ -49,7 +49,7 @@ type SGRCoalescer struct {
 	st       AnsiState // tracked terminal attribute state
 	trusted  bool      // false after an unmodeled parameter: no elisions
 	poisoned bool      // persistent divergence: set by an unmodeled parameter
-	out      strings.Builder
+	outBuf   []byte    // reusable output buffer (retains capacity across frames)
 }
 
 // NewSGRCoalescer returns a coalescer assuming the terminal is at default
@@ -72,48 +72,61 @@ func (sc *SGRCoalescer) Reset() {
 // sequences are expected to be complete within it, which the compositor's
 // row emitters guarantee.
 func (sc *SGRCoalescer) Filter(frame string) string {
-	sc.out.Reset()
-	buf := []byte(frame)
-	copied := 0            // bytes of buf already reflected in out
-	runLo, runHi := -1, -1 // pending maximal SGR run span
-	flushRun := func() {
-		if runLo < 0 {
-			return
-		}
-		sc.out.Write(buf[copied:runLo]) // literal bytes before the run
-		sc.out.WriteString(sc.decide(string(buf[runLo:runHi])))
-		copied = runHi
-		runLo, runHi = -1, -1
-	}
-	for i := 0; i < len(buf); {
-		if buf[i] != escByte {
+	span := [2]int{-1, -1} // pending maximal SGR run span
+	copied := 0            // literal bytes up to here already appended to buf
+	changed := false       // whether any run was elided or rewritten
+	buf := sc.outBuf[:0]
+	for i := 0; i < len(frame); {
+		if frame[i] != escByte {
 			// Any literal byte bounds a pending SGR run: the run's decision
 			// must land before the text it precedes.
-			flushRun()
+			buf, copied, changed = sc.flushSGRRun(buf, frame, span, copied, changed)
+			span[0], span[1] = -1, -1
 			i++
 			continue
 		}
-		j := skipANSISequence(buf, i)
-		if j <= i { // pathological input: pass the byte through singly
+		j := skipANSISequence(frame, i)
+		if j <= i || j > len(frame) { // pathological input: pass the byte through singly
+			buf, copied, changed = sc.flushSGRRun(buf, frame, span, copied, changed)
+			span[0], span[1] = -1, -1
 			i++
 			continue
 		}
-		if isSGRSequence(buf[i:j]) {
-			if runLo < 0 {
-				runLo = i
+		if isSGRSequence(frame[i:j]) {
+			if span[0] < 0 {
+				span[0] = i
 			}
-			runHi = j
+			span[1] = j
 		} else {
 			// Non-SGR sequence (CUP, EL, DECSTBM, OSC, sync markers…): it
 			// never changes SGR state but bounds a run — decide the pending
 			// run before copying it through.
-			flushRun()
+			buf, copied, changed = sc.flushSGRRun(buf, frame, span, copied, changed)
+			span[0], span[1] = -1, -1
 		}
 		i = j
 	}
-	flushRun()
-	sc.out.Write(buf[copied:])
-	return sc.out.String()
+	buf, copied, changed = sc.flushSGRRun(buf, frame, span, copied, changed)
+	if !changed {
+		return frame
+	}
+	buf = append(buf, frame[copied:]...)
+	sc.outBuf = buf
+	return string(buf)
+}
+
+// flushSGRRun appends the literal bytes between copied and the pending run
+// (when present) plus the run's decision onto buf. Tracks copied so the tail
+// after the last run is appended once by the caller.
+func (sc *SGRCoalescer) flushSGRRun(buf []byte, frame string, span [2]int, copied int, changed bool) ([]byte, int, bool) {
+	lo, hi := span[0], span[1]
+	if lo < 0 {
+		return buf, copied, changed
+	}
+	buf = append(buf, frame[copied:lo]...)
+	var runChanged bool
+	buf, runChanged = sc.decideAppend(buf, frame[lo:hi])
+	return buf, hi, changed || runChanged
 }
 
 // decide applies one maximal SGR run (concatenated "\x1b[...m" sequences,
@@ -134,20 +147,27 @@ func (sc *SGRCoalescer) Filter(frame string) string {
 // target lacks (apply(canonical, current) == target). Otherwise it would
 // silently preserve stale attributes and corrupt rendering (streaming color
 // bleed: a dropped faint/dim making following "white" text render gray).
-func (sc *SGRCoalescer) decide(group string) string {
-	st := sc.st
-	sawReset, grpPoison := walkSGRRun(group, &st)
+func (sc *SGRCoalescer) decideAppend(dst []byte, group string) ([]byte, bool) {
+	prev := sc.st
+	sawReset, grpPoison := walkSGRRun(group, &sc.st)
 
-	out := group
+	out, changed := dst, false
 	if sc.trusted && !sc.poisoned && !grpPoison {
 		switch {
-		case st.EqualSGR(&sc.st):
-			out = ""
+		case sc.st.EqualSGR(&prev):
+			changed = true // elided entirely (nothing appended)
 		default:
-			out = shortestEquivalentRun(group, &sc.st, &st)
+			out, changed = appendShortestEquivalentRun(dst, group, &prev, &sc.st)
 		}
 	}
-	sc.st = st
+	if !changed {
+		out = append(dst, group...)
+	}
+	sc.updateTrust(sawReset, grpPoison)
+	return out, changed
+}
+
+func (sc *SGRCoalescer) updateTrust(sawReset, grpPoison bool) {
 	switch {
 	case sawReset && !grpPoison:
 		// A clean hard reset re-establishes full knowledge regardless of
@@ -156,7 +176,6 @@ func (sc *SGRCoalescer) decide(group string) string {
 	case grpPoison:
 		sc.trusted, sc.poisoned = false, true
 	}
-	return out
 }
 
 // shortestEquivalentRun returns the shortest emission for group's state
@@ -169,53 +188,137 @@ func (sc *SGRCoalescer) decide(group string) string {
 //     always a legal fallback when it is shorter than the original bytes.
 //   - group verbatim: always correct, never shorter than itself.
 //
-// Ties prefer canonical (it avoids a hard reset) then the original run.
-func shortestEquivalentRun(group string, current, target *AnsiState) string {
-	best := group
+// Canonical run candidate modes for pickCanonicalMode.
+const (
+	canonModeOriginal = iota
+	canonModePlain
+	canonModeWithReset
+)
 
-	canon := target.sgrSequence()
-	if reachesTarget(canon, current, target) && len(canon) < len(best) {
-		best = canon
+func appendShortestEquivalentRun(dst []byte, group string, current, target *AnsiState) ([]byte, bool) {
+	var scratch [160]byte
+	b := append(scratch[:0], CSI...)
+	b = target.appendSGRParamsBytes(b)
+	nonDefault := len(b) > len(CSI)
+	if nonDefault {
+		b = append(b, 'm')
 	}
-	resetCanon := Reset + canon
-	if canon != Reset && len(resetCanon) < len(best) {
-		best = resetCanon
+	canonLen := len(b)
+	if !nonDefault {
+		canonLen = len(Reset)
 	}
-	return best
+	mode := pickCanonicalMode(len(group), canonLen, nonDefault, canonicalReaches(current, target))
+	switch mode {
+	case canonModePlain:
+		if nonDefault {
+			return append(dst, b...), true
+		}
+		return append(dst, Reset...), true
+	case canonModeWithReset:
+		dst = append(dst, Reset...)
+		return append(dst, b...), true
+	default:
+		return dst, false
+	}
 }
 
-// reachesTarget reports whether emitting seq starting from current leaves the
-// terminal in target's state. seq is a canonical run built by sgrSequence, so
-// it only contains fully-modeled tokens and the walk is exact.
-func reachesTarget(seq string, current, target *AnsiState) bool {
-	sim := *current
-	walkSGRRun(seq, &sim)
-	return sim.EqualSGR(target)
+func pickCanonicalMode(groupLen, canonLen int, nonDefault, reaches bool) int {
+	bestLen := groupLen
+	mode := canonModeOriginal
+	if reaches && canonLen < bestLen {
+		bestLen = canonLen
+		mode = canonModePlain
+	}
+	if nonDefault && len(Reset)+canonLen < bestLen {
+		mode = canonModeWithReset
+	}
+	return mode
+}
+
+// shortestEquivalentRun returns the shortest provably-equivalent run string
+// among group verbatim, canonical, and Reset+canonical (ties keep earlier).
+func shortestEquivalentRun(group string, current, target *AnsiState) string {
+	out, changed := appendShortestEquivalentRun(nil, group, current, target)
+	if !changed {
+		return group
+	}
+	return string(out)
+}
+
+// canonicalReaches reports whether target's canonical run reaches target from
+// current. A non-default canonical run only sets attributes and colors (never
+// clears anything): every boolean attribute it sets ORs into current, and every
+// color it sets overwrites current's. So it reaches target exactly when current
+// has no set boolean flag that target lacks and no set color target leaves unset.
+// A default target emits Reset, which reaches default from every state.
+func canonicalReaches(current, target *AnsiState) bool {
+	if target.isDefaultSGR() {
+		return true
+	}
+	return sgrStyleFlagsFit(current, target) && sgrEffectFlagsFit(current, target) &&
+		(target.fgColor != "" || current.fgColor == "") &&
+		(target.bgColor != "" || current.bgColor == "") &&
+		(target.ulColor != "" || current.ulColor == "")
+}
+
+func sgrStyleFlagsFit(cur, tgt *AnsiState) bool {
+	return (!cur.bold || tgt.bold) && (!cur.dim || tgt.dim) &&
+		(!cur.italic || tgt.italic) && (!cur.underline || tgt.underline)
+}
+
+func sgrEffectFlagsFit(cur, tgt *AnsiState) bool {
+	return (!cur.blink || tgt.blink) && (!cur.inverse || tgt.inverse) &&
+		(!cur.hidden || tgt.hidden) && (!cur.strikethrough || tgt.strikethrough)
 }
 
 // walkSGRRun applies every SGR parameter of one maximal escape run to st,
 // reporting whether a hard reset occurred and whether any unmodeled
 // parameter was seen after the last hard reset.
 func walkSGRRun(group string, st *AnsiState) (sawReset, poison bool) {
-	gbuf := []byte(group)
-	for i := 0; i < len(gbuf); {
-		j := skipANSISequence(gbuf, i)
-		if j <= i || j > len(gbuf) {
+	for i := 0; i < len(group); {
+		j := skipANSISequence(group, i)
+		if j <= i || j > len(group) {
 			break
 		}
-		toks := strings.Split(string(gbuf[i+2:j-1]), ";")
-		for t := 0; t < len(toks); t++ {
-			hard, unknown := applySGRToken(st, toks, &t)
-			if hard {
-				sawReset, poison = true, false
-			}
-			if unknown {
-				poison = true
-			}
+		if j >= i+3 && group[i] == escByte && group[i+1] == '[' {
+			applySGRParams(group[i+2:j-1], st, &sawReset, &poison)
 		}
 		i = j
 	}
 	return sawReset, poison
+}
+
+// applySGRParams splits one CSI parameter string on ';' using a stack token
+// array so common sequences allocate nothing, falling back to strings.Split
+// for unusually long parameter lists (>64 tokens).
+func applySGRParams(params string, st *AnsiState, sawReset, poison *bool) {
+	if strings.Count(params, ";") >= 64 {
+		applySGRTokens(strings.Split(params, ";"), st, sawReset, poison)
+		return
+	}
+	var buf [65]string
+	n := 0
+	start := 0
+	for idx := 0; idx <= len(params); idx++ {
+		if idx == len(params) || params[idx] == ';' {
+			buf[n] = params[start:idx]
+			n++
+			start = idx + 1
+		}
+	}
+	applySGRTokens(buf[:n], st, sawReset, poison)
+}
+
+func applySGRTokens(toks []string, st *AnsiState, sawReset, poison *bool) {
+	for t := 0; t < len(toks); t++ {
+		hard, unknown := applySGRToken(st, toks, &t)
+		if hard {
+			*sawReset, *poison = true, false
+		}
+		if unknown {
+			*poison = true
+		}
+	}
 }
 
 // applySGRToken applies token toks[*t] to st, consuming color sub-parameter
@@ -228,15 +331,15 @@ func applySGRToken(st *AnsiState, toks []string, t *int) (hardReset, unknown boo
 		*st = AnsiState{}
 		return true, false
 	case "38":
-		st.fgColor = consumeColor(toks, t)
+		st.fgColor = consumeColorTracked(st.fgColor, toks, t)
 		return false, st.fgColor == ""
 	case "48":
-		st.bgColor = consumeColor(toks, t)
+		st.bgColor = consumeColorTracked(st.bgColor, toks, t)
 		return false, st.bgColor == ""
 	case "58":
 		// ISO 8613-6 underline color. Modeled like fg/bg so runs carrying it
 		// stay fully tracked (no poison) and can still be elided/normalized.
-		st.ulColor = consumeColor(toks, t)
+		st.ulColor = consumeColorTracked(st.ulColor, toks, t)
 		return false, st.ulColor == ""
 	}
 	if fn, known := sgrHandlers[toks[*t]]; known {
@@ -248,14 +351,56 @@ func applySGRToken(st *AnsiState, toks []string, t *int) (hardReset, unknown boo
 	return false, true
 }
 
+// consumeColorTracked is consumeColor with two hot-path optimizations:
+// unchanged colors reuse cur's existing string header, and the joined token
+// bytes are assembled on a stack buffer (0 allocs when unchanged).
+func consumeColorTracked(cur string, parts []string, idx *int) string {
+	a := *idx
+	last, step := colorTokenSpan(parts, a)
+	if step == 0 {
+		return consumeColor(parts, idx)
+	}
+	var tmp [64]byte
+	b := tmp[:0]
+	for i := a; i <= last; i++ {
+		if i > a {
+			b = append(b, ';')
+		}
+		b = append(b, parts[i]...)
+	}
+	*idx = last
+	if s := string(b); s == cur {
+		return cur
+	}
+	return string(b)
+}
+
+func colorTokenSpan(parts []string, a int) (last, step int) {
+	if a+1 >= len(parts) {
+		return 0, 0
+	}
+	switch parts[a+1] {
+	case "5":
+		if a+2 < len(parts) {
+			return a + 2, 2
+		}
+	case "2":
+		if a+4 < len(parts) {
+			return a + 4, 4
+		}
+	}
+	return 0, 0
+}
+
 // isSGRSequence reports whether seq is an SGR escape ("\x1b[...m") with no
 // private-parameter marker. Sequences like "\x1b[>4m" or "\x1b[?25l" are
 // other CSI families and must never be treated as attribute changes.
-func isSGRSequence(seq []byte) bool {
+func isSGRSequence[S byteSeq](seq S) bool {
 	if len(seq) < 3 || seq[0] != escByte || seq[1] != '[' || seq[len(seq)-1] != 'm' {
 		return false
 	}
-	for _, c := range seq[2 : len(seq)-1] {
+	for k := 2; k < len(seq)-1; k++ {
+		c := seq[k]
 		if c == '<' || c == '=' || c == '>' || c == '?' {
 			return false
 		}

@@ -13,6 +13,9 @@ import (
 // Main is the top-level entry point used by cmd/goa. It parses CLI flags,
 // loads config, initializes subsystems, and runs the application loop.
 func Main() {
+	if handled, code := DispatchEarlyCLI(os.Args[1:], os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
 	log.SetOutput(io.Discard)
 	// Capture runtime fatal errors (which bypass recover()) and log output to
 	// .goa/crash.log. Deferred BEFORE handleShutdown so the shutdown handler
@@ -41,6 +44,13 @@ func Main() {
 		return
 	}
 	if runDoctorCLI(os.Args[1:]) {
+		return
+	}
+
+	// `goa server stop` is a plain CLI subcommand like attach: it never
+	// starts this process's session, it signals the recorded server process
+	// (issue 8 — detach must not be the only way a remote session "ends").
+	if runServerStopCLI(os.Args[1:]) {
 		return
 	}
 

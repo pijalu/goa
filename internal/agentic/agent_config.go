@@ -59,6 +59,23 @@ func (a *Agent) SetModel(mdl provider.Model) {
 	}
 }
 
+// SetSystemPrompt replaces the system prompt sent to the provider on
+// subsequent requests without modifying conversation history (which remains
+// append-only) or rotating the conversation cache identity.
+func (a *Agent) SetSystemPrompt(systemPrompt string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cfg.SystemPrompt = systemPrompt
+}
+
+// SystemPrompt returns the system prompt sent to the provider on the next
+// request.
+func (a *Agent) SystemPrompt() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.SystemPrompt
+}
+
 // SetContextCompression replaces the context compression configuration for
 // subsequent turns. Used when the model changes mid-session so the context
 // ceiling tracks the new model's context window.
@@ -102,6 +119,11 @@ func (a *Agent) SetReasoningEffort(effort ReasoningEffort) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.cfg.ReasoningEffort = effort
+	// Wire builders read StreamOptions.Reasoning (prepareTurn passes StreamOptions
+	// to provider.Stream), never ReasoningEffort directly: keep both in sync so
+	// session thinking changes (/thinking, team main member, shortcuts) reach
+	// the wire on the next turn.
+	a.cfg.StreamOptions.Reasoning = provider.ThinkingLevel(effort)
 }
 
 // ReasoningEffort returns the current reasoning-effort level.
@@ -425,6 +447,13 @@ func (a *Agent) SetContextWindow(nCtx int) {
 func (a *Agent) SetStreamOptions(opts provider.StreamOptions) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if opts.Reasoning != "" {
+		a.cfg.ReasoningEffort = ReasoningEffort(opts.Reasoning)
+	} else if a.cfg.ReasoningEffort != "" {
+		// Partial StreamOptions updates (session ID / timeout changes, or a
+		// model with no explicit thinking_level) must not clear an applied level.
+		opts.Reasoning = provider.ThinkingLevel(a.cfg.ReasoningEffort)
+	}
 	a.cfg.StreamOptions = opts
 	if opts.APIKey != "" {
 		a.cfg.APIKey = opts.APIKey

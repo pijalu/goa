@@ -93,22 +93,29 @@ func newAgentStreamRegistry() *agentStreamRegistry {
 	}
 }
 
-// begin starts or reuses a stream for agentID. The label is disambiguated only
-// when another stream of the same role is currently active; when the previous
-// agent of that role has finished, the base role label is reused so the UI does
-// not create "coder·2", "coder·3" for sequential delegations to the same role.
+// begin starts or reuses a stream for agentID on an explicit agent_started
+// event. The label is disambiguated only when another stream of the same role is
+// currently active; when the previous agent of that role has finished, the base
+// role label is reused so the UI does not create "coder·2", "coder·3" for
+// sequential delegations to the same role. Persistent agents (e.g. the hub
+// orchestrator) emit agent_started per turn on the same agentID, so a new
+// agent_started clears that handle's previous-turn finished marker and opens a
+// fresh turn stream. Stray deltas after end never call begin (and get/noteStatus
+// still see no stream until the next agent_started), and runFinished blocks all
+// starts once the whole run has finished.
 func (r *agentStreamRegistry) begin(role, agentID string) *agentStreamState {
 	if r == nil {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.runFinished || r.finished[agentID] {
+	if r.runFinished {
 		return nil
 	}
 	if s, ok := r.streams[agentID]; ok {
 		return s
 	}
+	delete(r.finished, agentID)
 	label := r.nextLabel(role)
 	s := &agentStreamState{label: label}
 	r.streams[agentID] = s

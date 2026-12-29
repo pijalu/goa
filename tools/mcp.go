@@ -100,17 +100,19 @@ func (t *AgentMCPTool) Schema() agentic.ToolSchema {
 						"read_resource", "list_prompts", "get_prompt", "config_add", "shutdown"},
 					"description": "operation to run",
 				},
-				"server": map[string]any{"type": "string", "description": "MCP server name (required except list_servers/shutdown/config_add)"},
-				"tool":   map[string]any{"type": "string", "description": "tool name (call_tool)"},
-				"args":   map[string]any{"type": "object", "description": "arguments: JSON object for call_tool, string map for get_prompt"},
-				"uri":    map[string]any{"type": "string", "description": "resource URI (read_resource)"},
-				"prompt": map[string]any{"type": "string", "description": "prompt name (get_prompt)"},
-				"cursor": map[string]any{"type": "string", "description": "pagination cursor from a previous list result"},
-				"search": map[string]any{"type": "string", "description": "filter discovery lists by name/description/title/URI"},
-				"limit":  map[string]any{"type": "integer", "description": "cap discovery list entries (0 = all)"},
-				"raw":    map[string]any{"type": "boolean", "description": "return the untouched MCP payload (no totals, no metadata strip)"},
-				"name":   map[string]any{"type": "string", "description": "server name (config_add)"},
-				"argv":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "stdio server executable arguments (config_add)"},
+				"server":  map[string]any{"type": "string", "description": "MCP server name (required except list_servers/shutdown/config_add)"},
+				"tool":    map[string]any{"type": "string", "description": "tool name (call_tool); exact name for full inputSchema on list_tools"},
+				"args":    map[string]any{"description": "call_tool: JSON arguments (object or any JSON value); get_prompt: string map"},
+				"uri":     map[string]any{"type": "string", "description": "resource URI (read_resource)"},
+				"prompt":  map[string]any{"type": "string", "description": "prompt name (get_prompt)"},
+				"cursor":  map[string]any{"type": "string", "description": "list_tools continuation or upstream pagination cursor"},
+				"search":  map[string]any{"type": "string", "description": "filter discovery lists by name/description/title/URI"},
+				"limit":   map[string]any{"type": "integer", "description": "max items (list_tools default 20 when omitted; 0 = all)"},
+				"offset":  map[string]any{"type": "integer", "description": "list_tools: local start offset into filtered items"},
+				"compact": map[string]any{"type": "boolean", "description": "list_tools: omit inputSchema (default true); false includes full schemas"},
+				"raw":     map[string]any{"type": "boolean", "description": "return the untouched MCP payload (no totals, no metadata strip)"},
+				"name":    map[string]any{"type": "string", "description": "server name (config_add)"},
+				"argv":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "stdio server executable arguments (config_add)"},
 				"command": map[string]any{
 					"type":        "string",
 					"description": "stdio server executable (config_add)",
@@ -139,7 +141,9 @@ type agentMCPParams struct {
 	Prompt     string            `json:"prompt"`
 	Cursor     string            `json:"cursor"`
 	Search     string            `json:"search"`
-	Limit      int               `json:"limit"`
+	Limit      *int              `json:"limit"`
+	Offset     int               `json:"offset"`
+	Compact    *bool             `json:"compact"`
 	Raw        bool              `json:"raw"`
 	Name       string            `json:"name"`
 	Command    string            `json:"command"`
@@ -187,12 +191,15 @@ func (t *AgentMCPTool) ExecuteContextWithResult(ctx context.Context, input strin
 	if err != nil {
 		return agentic.ToolResult{}, t.toolError(err)
 	}
+	if p.Action == "list_tools" && !p.Raw {
+		return t.listTools(ctx, be, p)
+	}
 	if op, ok := agentMCPDispatch[p.Action]; ok {
 		return t.run(ctx, be, t.request(p, op))
 	}
 	switch p.Action {
 	case "list_servers":
-		return t.run(ctx, be, client.Request{Op: client.OpListServers, Search: p.Search, Limit: p.Limit, Raw: p.Raw})
+		return t.run(ctx, be, client.Request{Op: client.OpListServers, Search: p.Search, Limit: p.limitOr(0), Raw: p.Raw})
 	case "config_add":
 		out, err := t.configAdd(be, p)
 		return agentic.ToolResult{Output: out}, err
@@ -226,9 +233,21 @@ func (t *AgentMCPTool) request(p agentMCPParams, op client.Op) client.Request {
 		Args:   p.Args,
 		Cursor: p.Cursor,
 		Search: p.Search,
-		Limit:  p.Limit,
+		Limit:  p.limitOr(0),
 		Raw:    p.Raw,
 	}
+}
+
+// limitOr returns the explicit limit when provided (non-negative) or def when
+// omitted, distinguishing an omitted limit from an explicit limit: 0.
+func (p agentMCPParams) limitOr(def int) int {
+	if p.Limit == nil {
+		return def
+	}
+	if *p.Limit < 0 {
+		return 0
+	}
+	return *p.Limit
 }
 
 // run executes one library request and renders the shaped payload as JSON,

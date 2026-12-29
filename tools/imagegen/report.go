@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic/provider/schema"
 )
 
@@ -35,6 +36,7 @@ func render(c call, saved []saveResult, response *schema.ImageResponse, refused 
 	b.WriteString("\n")
 	b.WriteString(pathLines(c.jail.projectDir, saved))
 	b.WriteString(fallbackLine(refused, c.ref))
+	b.WriteString(skippedProvidersLine(c.skippedProviders))
 	if c.plan.note != "" {
 		b.WriteString("Note: " + c.plan.note + "\n")
 	}
@@ -43,6 +45,33 @@ func render(c call, saved []saveResult, response *schema.ImageResponse, refused 
 	}
 	b.WriteString(attachmentLine(len(saved)))
 	return report{text: b.String(), paths: savedPaths(saved)}
+}
+
+// skippedProvidersLine names the providers skipped up front because an earlier
+// call in this session found them quota-exhausted, so a straight-to-fallback
+// success is never a silent substitution (§10.1).
+func skippedProvidersLine(skipped []string) string {
+	if len(skipped) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Note: skipped session quota-exhausted provider(s): %s; used remaining allowed candidates.\n",
+		strings.Join(skipped, ", "))
+}
+
+// withSkippedProviders appends the skipped-provider note to an exhausted walk's
+// error hint without touching single-candidate errors (skipped is empty there).
+func withSkippedProviders(toolErr *internal.ToolError, skipped []string) *internal.ToolError {
+	if toolErr == nil || len(skipped) == 0 {
+		return toolErr
+	}
+	out := *toolErr
+	note := strings.TrimSpace(skippedProvidersLine(skipped))
+	if out.HintText == "" {
+		out.HintText = note
+	} else {
+		out.HintText += "\n" + note
+	}
+	return &out
 }
 
 // headline is the "Generated N images with <ref> …" first line.

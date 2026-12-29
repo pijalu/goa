@@ -74,10 +74,12 @@ func init() {
 
 | Input | Behavior |
 |-------|----------|
-| `/cmd` | Execute the command with arguments |
+| `/cmd` | Execute the command with no arguments |
 | `/cmd?` | Show short help (one-line description) |
 | `/cmd??` | Show long help (full documentation + examples) |
-| `/cmd arg1 arg2` | Pass `["arg1", "arg2"]` to `Run()` |
+| `/cmd:arg1:arg2` | Split on `:` after command name → `Run()` receives `["arg1", "arg2"]` |
+| `/cmd:arg1 arg2` (or `/cmd arg1:arg2`) | Colon after command name routes to command; spaces inside the first colon segment split into leading args (`splitColonHead`) and command handlers may also parse `ctx.CommandLine` raw tail |
+| `/cmd arg1 arg2` (space-only, no colon at all) | Routed **only** for `SpaceArgsCapable` commands (`AcceptsSpaceArgs() == true` — currently `/team` only, `resolveSpaceOnlyHead` in `core/router.go`). For non-`SpaceArgsCapable` commands such as `/config`, a space-only subcommand line like `/config set k v` does **not** resolve — write `/config:set k v` with a colon after `config`. |
 
 ## Command Reference
 
@@ -674,23 +676,79 @@ modified. When applied, the original memories are backed up to
 ### `/config` — View/edit config
 
 ```
-Usage: /config [set|add|remove|reload] [key] [value]
-Aliases: /cfg
-
-Inspect and modify configuration at runtime.
-  /config                    → Interactive settings menu
-  /config set <key> <value>  → Set a config value
-  /config add provider <id> <endpoint> [api-key]  → Add provider
-  /config add model <id> <provider-id> <model-name> → Add model
-  /config remove provider <id>  → Remove a provider
-  /config remove model <id>     → Remove a model
-  /config reload       → Reload config from disk
+Usage:
+  /config                                  Open the interactive settings menu (non-interactive: print summary)
+  /config:get [<key>]                      Print '<key> = <value> (layer: <layer>, file: <file>)', or bare summary
+  /config:set <key> <value>                Set a key atomically (also /config:set:<key>:<value>)
+  /config:schema [<filter>]                List settable key patterns with examples (optional substring filter)
+  /config:remove <key>                     Remove a key or override (also /config:remove:<key>)
+  /config:remove provider <id>             Remove a provider (and its models)
+  /config:remove model <id>                Remove a model
+  /config:add provider <id> <endpoint> [api-key]
+  /config:add model <id> <provider-id> <model-name>
+  /config:reload                           Strictly reload config from all cascade layers
+  /config:temp <setting> <on|off>          Session-only loop-detector override (never persisted)
+Aliases: (none)
 ```
 
-Settings menu entries include:
-  Profile, Active model, Provider, Manage models, Execution mode,
-  Compression, Theme, Spinner, Thinking level, Thinking blocks,
-  Show thinking, Multi-agent, Tools, Image generation, Orchestrator
+**Syntax rule**: `/config` is not `SpaceArgsCapable` — always put a colon right
+after `config` (`/config:set ...`, never `/config set ...`, because space-only
+`/config set k v` does not route). Between `<key>` and `<value>` a space or colon
+works (`/config:set tools.enabled.agent true` and
+`/config:set:tools.enabled.agent:true` are equivalent). Slash `set` consumes
+exactly ONE separator after `<key>` so interior spaces and colons (`http://...`,
+JSON objects) survive verbatim; pass one pair of double quotes around a string
+to unquote it (`""` clears string / `teams.active` override; `""`, `"null"`,
+`"inherit"` clear pointer fields). Whole map entries (`orchestrator.roles.*`,
+`teams.definitions.*`, `tools.*.roles.*`) accept JSON or YAML objects and are
+persisted as complete entries so sibling fields are not lost.
+
+Canonical aliases exist for only two keys: `thinking_level` →
+`thinking_levels.main_agent` and `execution.max_tool_repeat` →
+`execution.max_tool_repeat_total`.
+
+`/config:temp` accepts only `think_loop_detection`, `tool_loop_detection`,
+`stream_loop_detection`, or `thinking_stall_detection` and applies a
+session-only override to the loop detector (never written to YAML; headless
+sessions without a loop detector flash that it is unavailable). `/config:reload`
+strictly reloads home + project + local layers (refusing broken/dropped layers
+and keeping last-good config on failure) and syncs live runtime sections —
+unlike `/reload`, which reloads only skills and `AGENTS.md` context files.
+
+Persistence layers (`goa config set` CLI uses the exact same layer rules):
+  - `teams.active` → local `<project>/.goa/config.local.yaml` (setting `""` or
+    `/config:remove teams.active` removes the local override).
+  - `tools.enabled.*` and canonical toggle flags (`tools.image_generation.enabled`,
+    `tools.smartsearch.enabled`, `tools.enabled.clarify_disabled`) and other
+    `tools.image_generation.*` plus `execution.auto_heal_tool_calls` → project
+    `<project>/.goa/config.yaml` (at each tool's canonical `FlagPath`, with raw
+    inverted storage for `clarify_disabled`: `tools.enabled.ask_user_question
+    false` stores `tools.enabled.clarify_disabled: true`).
+  - Everything else → home `<home>/.goa/config.yaml` (`~/.goa/config.yaml` by
+    default; `<GOA_HOME>/.goa/config.yaml` when `GOA_HOME` is set), **except**
+    `adjustPlanLayer` placement: general leaves and complete map entries write
+    to the highest layer (`local > project > home`) whose YAML file already
+    contains that path, and sequence elements (`providers`/`models` by `id`)
+    write the complete element to the layer containing that `id`, falling back
+    to the default layer above when not yet present in any file. `active_provider`
+    and `active_model` are paired (switching one persists the matching other).
+  - With `--config <path>`: project/local layers are not loaded and **all**
+    persistence goes to `<path>`.
+
+Settings menu entries (`Settings:` selector rows in exact order):
+  Mode, Active model, Provider, Manage models, Execution mode, Retry settings,
+  Compression, Theme, Spinner, Spinner location, Thinking level, Thinking blocks,
+  Show thinking, Multi-agent, Orchestrator, Teams, Tools, Image generation,
+  Bash, MCP servers, Sandbox, Loop detection, Skills, Goals.
+
+Full syntax/layer/atomicity/watcher reference and copy-pasteable model recipes
+for `orchestrator`, `delegate_to`, `agent`, `agent_swarm`, and `teams` are in
+`goa://CONFIGURATION` (sections `Model self-service configuration` and
+`Saving Config Changes`). For non-interactive shell configuration, see the
+`goa config` CLI (`goa://CLI` → `Configuration CLI (goa config)`):
+`goa config get <key>`, `goa config set <key> <value>`, and
+`goa config schema` (no `goa config remove` or `goa config reload` subcommands —
+use `/config:remove` and `/config:reload` inside Goa).
 
 The **Image generation** entry is `generate_image`'s own page: its switch, the
 live model set, and every `tools.image_generation.*` knob. The switch registers
@@ -756,6 +814,48 @@ Role lists, `Model & provider`, and prompt presets behave as described in the
      `cancelToDefaultPicker`, reopening `Default template:` directly without
      changing `m.history`. Neither the wizard nor `Default template:` changes
      `active_model` or `active_provider`.
+
+### `/team` — Manage agent teams
+
+`/team` is the one command that implements `SpaceArgsCapable` (`AcceptsSpaceArgs() == true`), so both space (`/team run ...`) and colon (`/team:run:...`, `/team run:...`) forms route.
+
+```
+Usage:  (colon "/team:sub:arg" and space "/team sub arg" forms both work)
+  /team                       Interactive team picker → action menu (non-interactive: usage + summary)
+  /team activate <name>       Activate for this session; persists teams.active to <project>/.goa/config.local.yaml
+                              (also /team activate:<name>, /team:activate:<name>, /team:use:<name>, /team:<name>)
+  /team off                   Deactivate team and restore prior model/mode/thinking/agent-driven state; clear local teams.active
+                              (aliases: deactivate, none; /team:off)
+  /team status [name]         Session vs configured teams.active, members (provider, model, thinking, mode, pool),
+                              review policy/gates, delegation, defaults, workflow stages, drift, active run (/team:status)
+  /team run <name> <task>     Run team workflow on <task> (/team run:<name> <task>, /team:run:<name>[:<task>], /team run <name>:<task>)
+  /team list                  List defined teams (/team:list)
+  /team show <name>           Show a team definition (/team:show:<name>)
+  /team sync                  Re-apply active team definition and clear drift (/team:sync)
+  /team add                   Open add-team wizard; offers workflow stage configuration after save (/team:add)
+  /team remove <name>         Remove a team after confirmation (/team:remove:<name>)
+  /team help                  Show long help (/team:help)
+```
+
+- **Activation starts no turn and sends no model message**: activating a team
+  switches session model/mode/thinking/review and pool members in memory (session
+  overrides are never persisted over your saved `active_model`, mode, or
+  agent-driven preferences; prior state is restored on switch/deactivate).
+- **`/team:run` session-only activation vs `/team:activate` persistence**:
+  `/team run` activates the team for the session **without** writing
+  `teams.active` to `.goa/config.local.yaml` (`Session active team` in
+  `/team:status` differs from `Configured teams.active`), refuses concurrent
+  workflow runs (`workflow for team <name> is already running (Esc to stop)`),
+  prompts for `<task>` interactively when omitted (Esc cancels without running;
+  empty submit does not start), and preserves colons/URLs in inline `<task>`.
+  Press `Esc` (with no input prompt/overlay open) to cancel the running workflow —
+  cancels the active stage and remaining stages and posts a cancellation chat
+  message without reverting session team activation (`/team off` restores).
+- **Via `goa` tool**: only non-interactive `/team:status`, `/team:off`,
+  `/team:deactivate`, and `/team:activate <name>` are allowed; bare `/team`,
+  `/team:run`, pickers, and input prompts are refused.
+- Full policies (`review`, `review_gates`, `delegation`, `defaults`), loader
+  heals, and `/config → Teams` UI are documented in `goa://TEAMS`.
 
 ### `/skill` — Manage skills
 

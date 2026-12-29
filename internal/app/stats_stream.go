@@ -22,6 +22,9 @@ func (a *App) resetCacheBustBaseline() {
 }
 
 func (a *App) handleProgressEvent(ev *agentic.OutputEvent) {
+	if a.replayBatch {
+		return
+	}
 	// Show reconnection and other generic progress messages. Prompt processing
 	// deliberately leaves existing status and footer activity untouched.
 	if ev.PromptProgress != nil {
@@ -147,12 +150,15 @@ func (a *App) handleThinkingContent(ev *agentic.OutputEvent) {
 	if opened {
 		expanded := a.subs.cfg == nil || !a.subs.cfg.TUI.Transparency.ThinkingCollapsed
 		a.subs.chat.AddThinkingBlock("", expanded)
+		if !a.replayBatch {
+			a.subs.chat.SetLastMessageMeta([]tui.ConsoleItemType{tui.ConsoleThinkingBlock}, "streaming", "true")
+		}
 	}
 	a.subs.chat.UpdateLastMessage(text, tui.ConsoleThinkingBlock)
 	// The status stays on the answer once it has started: a provider that
 	// interleaves the two channels must not make the spinner flap between
 	// "Thinking..." and "Answering..." on every delta.
-	if !a.stream.opened(tui.ConsoleAssistantMessage) {
+	if !a.stream.opened(tui.ConsoleAssistantMessage) && !a.replayBatch {
 		a.subs.statusMsg.Show("Thinking...")
 	}
 }
@@ -161,10 +167,15 @@ func (a *App) handleAssistantContent(ev *agentic.OutputEvent) {
 	// Ensure the activity spinner is visible — the model may emit EventContent
 	// without a preceding EventStateChange (e.g., subsequent turns after the first).
 	// Show() is idempotent: if already spinning with same text, it returns early.
-	a.setStreamingStatus()
+	if !a.replayBatch {
+		a.setStreamingStatus()
+	}
 	text, opened := a.stream.append(tui.ConsoleAssistantMessage, ev.Text)
 	if opened {
 		a.subs.chat.AddAssistantMessage("")
+		if !a.replayBatch {
+			a.subs.chat.SetLastMessageMeta([]tui.ConsoleItemType{tui.ConsoleAssistantMessage}, "streaming", "true")
+		}
 	}
 	a.subs.chat.UpdateLastMessage(text, tui.ConsoleAssistantMessage)
 }
@@ -172,6 +183,11 @@ func (a *App) handleAssistantContent(ev *agentic.OutputEvent) {
 // endCurrentStream ends the streaming segment so the next content event of any
 // kind starts a new block.
 func (a *App) endCurrentStream() {
+	if a.subs != nil && a.subs.chat != nil {
+		for _, kind := range a.stream.kinds() {
+			a.subs.chat.SetLastMessageMeta([]tui.ConsoleItemType{kind}, "streaming", "")
+		}
+	}
 	a.stream.resetSegment()
 }
 
@@ -218,6 +234,11 @@ func (a *App) handleToolResult(ev *agentic.OutputEvent) {
 		}
 	}
 	a.statsMu.Unlock()
+
+	if a.replayBatch {
+		a.handleToolResultBatch(ev)
+		return
+	}
 
 	// Restore terminal title when a bash command completes
 	if a.subs.tuiEngine != nil {
@@ -335,6 +356,10 @@ func (a *App) failPendingTools() {
 }
 
 func (a *App) handleSessionEnd(ev *agentic.OutputEvent) {
+	if a.replayBatch {
+		a.handleSessionEndBatch(ev)
+		return
+	}
 	// Every block the segment opened may be half-streamed; the cancel path
 	// retracts all of them, not just the last kind that happened to arrive.
 	inflight := a.stream.kinds()
@@ -357,26 +382,7 @@ func (a *App) handleSessionEnd(ev *agentic.OutputEvent) {
 	subs := a.subs
 	subs.toolTracker = nil // fresh tracker for the next turn
 
-	// Cancellation events retain structured provenance in chat history; other
-	// EventEnd errors are rendered with a connection/error hint.
-	if ev != nil && ev.Metadata["cancelled"] == "true" {
-		// Retract the segment's half-streamed blocks. RemoveLast only inspects
-		// the tail, so this pops while the tail is still an in-flight kind: a
-		// segment may hold a half-streamed reasoning block AND a half-streamed
-		// answer, and a single removal would leave one of them behind (and a
-		// finished message is never touched, because it is not in inflight).
-		//
-		// The length check is load-bearing: an empty type list means "any
-		// message" to RemoveLast, which would eat the user's own question.
-		if len(inflight) > 0 {
-			for subs.chat.RemoveLastMessageOfType(inflight...) {
-			}
-		}
-		message := cancellationHistoryMessage(ev.Metadata)
-		subs.chat.AddSystemMessage(message)
-	} else if ev != nil && ev.Text != "" {
-		subs.chat.AddSystemMessage(friendlyConnectionHint(ev.Text))
-	}
+	appendTurnEndNotice(subs, ev, inflight)
 	subs.footer.SetData(tui.FooterData{
 		Workdir:                subs.projectDir,
 		Model:                  activeModelDisplay(subs),
@@ -399,6 +405,31 @@ func (a *App) handleSessionEnd(ev *agentic.OutputEvent) {
 
 	// Log turn stats
 	a.logTurnStats(ev)
+}
+
+// appendTurnEndNotice appends the terminal turn-end system notice for cancelled
+// or failed segments without touching footer, spinner, or stats logging.
+func appendTurnEndNotice(subs *subsystems, ev *agentic.OutputEvent, inflight []tui.ConsoleItemType) {
+	// Cancellation events retain structured provenance in chat history; other
+	// EventEnd errors are rendered with a connection/error hint.
+	if ev != nil && ev.Metadata["cancelled"] == "true" {
+		// Retract the segment's half-streamed blocks. RemoveLast only inspects
+		// the tail, so this pops while the tail is still an in-flight kind: a
+		// segment may hold a half-streamed reasoning block AND a half-streamed
+		// answer, and a single removal would leave one of them behind (and a
+		// finished message is never touched, because it is not in inflight).
+		//
+		// The length check is load-bearing: an empty type list means "any
+		// message" to RemoveLast, which would eat the user's own question.
+		if len(inflight) > 0 {
+			for subs.chat.RemoveLastMessageOfType(inflight...) {
+			}
+		}
+		message := cancellationHistoryMessage(ev.Metadata)
+		subs.chat.AddSystemMessage(message)
+	} else if ev != nil && ev.Text != "" {
+		subs.chat.AddSystemMessage(friendlyConnectionHint(ev.Text))
+	}
 }
 
 // logTurnStats writes a structured stats line to the agent log on each EventEnd.
@@ -458,6 +489,10 @@ func (a *App) logTurnStats(ev *agentic.OutputEvent) {
 }
 
 func (a *App) handleStateChange(ev *agentic.OutputEvent) {
+	if a.replayBatch {
+		a.endStreamIfDifferent(ev.State)
+		return
+	}
 	// A spurious mid-turn EventEnd arms the status spinner's session-ended
 	// guard, which would silently drop every subsequent Show() and leave the
 	// spinner dark for the rest of the turn. A transition to an active state
@@ -556,6 +591,10 @@ func (a *App) handleToolCall(ev *agentic.OutputEvent) {
 		a.statsMu.Lock()
 		a.toolCallsTotal++
 		a.statsMu.Unlock()
+	}
+
+	if a.replayBatch {
+		return
 	}
 
 	label := a.toolCallProgressLabel()

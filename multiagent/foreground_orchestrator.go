@@ -49,6 +49,7 @@ const (
 	WorkflowCompanionMinor              // companion after each main turn
 	WorkflowAgentDriven                 // agent calls request_review/delegate_to
 	WorkflowRunning                     // workflow execution — suspends companion mode
+	WorkflowCompanionGated              // team gated review — fires on configured team review triggers via ReviewGate
 )
 
 // OutputHandler is called when a sub-agent produces output text.
@@ -85,8 +86,12 @@ type ForegroundOrchestrator struct {
 	mainAgent *agentic.Agent
 	subAgents map[string]*agentic.Agent // role name → agent
 	pool      *AgentPool
-	mode      WorkflowMode
-	promptReg *prompts.Registry
+	// mode is guarded by mu.
+	mode WorkflowMode
+	// reviewGate is the team gated review coordinator active when mode ==
+	// WorkflowCompanionGated (nil otherwise). Guarded by mu.
+	reviewGate *ReviewGate
+	promptReg  *prompts.Registry
 
 	// Steering
 	steerQueue SteeringQueue
@@ -97,6 +102,9 @@ type ForegroundOrchestrator struct {
 	// Sub-agent output tracking (S4)
 	lastOutputs map[string]string // agent name → last text output
 	outputMu    sync.Mutex
+	// agentStates maps a pool agent instance to its observer's output buffer
+	// state so run boundaries can reset partial buffers left by aborted runs.
+	agentStates map[*agentic.Agent]*agentOutputState
 	outputHndlr OutputHandler // called when sub-agents produce text output
 
 	// Gate approval
@@ -231,6 +239,7 @@ func NewForegroundOrchestrator(pool *AgentPool) *ForegroundOrchestrator {
 		gateCh:      make(chan GateDecision, 1),
 		events:      make(chan OrchestratorMessage, 1000),
 		lastOutputs: make(map[string]string),
+		agentStates: make(map[*agentic.Agent]*agentOutputState),
 	}
 
 	// Wire OnAgentCreated so every newly created sub-agent automatically
@@ -297,6 +306,12 @@ func (o *ForegroundOrchestrator) Running() bool {
 func (o *ForegroundOrchestrator) makeAgentCreatedHook() func(string, *agentic.Agent) {
 	return func(role string, agent *agentic.Agent) {
 		state := &agentOutputState{}
+		o.mu.Lock()
+		if o.agentStates == nil {
+			o.agentStates = make(map[*agentic.Agent]*agentOutputState)
+		}
+		o.agentStates[agent] = state
+		o.mu.Unlock()
 		agent.AddObserver(agentic.OutputObserverFunc(func(ev agentic.OutputEvent) {
 			handleAgentOutputEvent(o, role, state, ev)
 			o.forwardCacheStats(role, ev)
@@ -395,17 +410,17 @@ func (o *ForegroundOrchestrator) AfterMainTurn(ctx context.Context, mainOutput s
 	}
 
 	prompt := o.renderCompanionPrompt(mainOutput)
+	o.resetAgentOutput(gorole.Companion, companion)
 	if err := companion.Run(ctx, prompt); err != nil {
 		// The companion stream set the UI busy (stream_start/thinking_start)
 		// but a failure — e.g. a slow-LLM context deadline — aborts before
 		// EventEnd, so no stream_end ever fires. Without this cleanup the
 		// footer stays stuck on "reviewing"/busy and the transcript section
 		// never collapses (bugs.md: team slow-LLM stuck screen + incorrect
-		// statusbar). Emit the companion stream_end so the UI always returns
-		// to idle; the error is still surfaced to the caller for the flash.
-		// From=companion + To=stream_end + Kind=content routes through the same
-		// cleanup path as a normal completion (clear busy, close the section).
-		o.emitKind(gorole.Companion, "stream_end", "", "content")
+		// statusbar), and partial agentBuf bytes leak into the next review.
+		// resetAgentOutput closes the stream blocks and drops partial buffers;
+		// the error is still surfaced to the caller for the flash.
+		o.resetAgentOutput(gorole.Companion, companion)
 		return fmt.Errorf("companion run: %w", err)
 	}
 
@@ -536,6 +551,12 @@ func (o *ForegroundOrchestrator) RunWorkflow(ctx context.Context, reg *WorkflowR
 // cursor advances forward normally; a completed stage with a Loop back-edge
 // repositions the cursor to the target while iterations remain.
 func (o *ForegroundOrchestrator) RunPipeline(ctx context.Context, p *Pipeline, userInput string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if p == nil || len(p.Stages) == 0 {
 		return fmt.Errorf("pipeline has no stages")
 	}
@@ -563,14 +584,21 @@ func (o *ForegroundOrchestrator) RunPipeline(ctx context.Context, p *Pipeline, u
 
 	total := len(p.Stages)
 	o.setProgress(WorkflowProgress{StageIndex: 0, TotalStages: total, StageName: "starting", Status: "running"})
+	if err := o.runPipelineStages(ctx, p, run, userInput); err != nil {
+		return err
+	}
+	o.setProgress(WorkflowProgress{Status: "complete"})
+	o.emit("system", "user", fmt.Sprintf("Workflow %q complete.", p.ID))
+	return nil
+}
 
+func (o *ForegroundOrchestrator) runPipelineStages(ctx context.Context, p *Pipeline, run *PipelineRun, userInput string) error {
+	total := len(p.Stages)
 	// iterations[i] counts how many times stage i's loop back-edge has fired.
 	iterations := make(map[int]int)
-	idx := 0
-	for idx >= 0 && idx < total {
-		if o.Stopped() {
-			o.setProgress(WorkflowProgress{Status: "failed"})
-			return fmt.Errorf("orchestrator stopped")
+	for idx := 0; idx >= 0 && idx < total; {
+		if err := o.pipelineAbortErr(ctx); err != nil {
+			return err
 		}
 		stage := p.Stages[idx]
 		// RunStageAt (not NextStage): loop-backs revisit earlier stages, which
@@ -588,9 +616,18 @@ func (o *ForegroundOrchestrator) RunPipeline(ctx context.Context, p *Pipeline, u
 		}
 		idx = nextStageIndex(p, idx, iterations)
 	}
+	return nil
+}
 
-	o.setProgress(WorkflowProgress{Status: "complete"})
-	o.emit("system", "user", fmt.Sprintf("Workflow %q complete.", p.ID))
+func (o *ForegroundOrchestrator) pipelineAbortErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		o.setProgress(WorkflowProgress{Status: "failed"})
+		return err
+	}
+	if o.Stopped() {
+		o.setProgress(WorkflowProgress{Status: "failed"})
+		return fmt.Errorf("orchestrator stopped")
+	}
 	return nil
 }
 
@@ -629,6 +666,9 @@ func stageIndexByID(p *Pipeline, id string) int {
 }
 
 func (o *ForegroundOrchestrator) runStage(ctx context.Context, run *PipelineRun, stage PipelineStage, userInput string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	o.emit("system", stage.Agent, fmt.Sprintf("Running %s...", stage.Name))
 	// Fresh stage: clear leftover transient state so counts or a stale advance
 	// sentinel from a previous stage cannot leak into this one (BUG-12).
@@ -661,7 +701,9 @@ func (o *ForegroundOrchestrator) runStage(ctx context.Context, run *PipelineRun,
 	// is also stored on the orchestrator, so go vet -lostcancel cannot see it).
 	defer stageCancel()
 
+	o.resetAgentOutput(stage.Agent, agent)
 	if err := agent.Run(stageCtx, prompt); err != nil {
+		o.resetAgentOutput(stage.Agent, agent)
 		return o.handleStageRunError(ctx, run, stage, err)
 	}
 
@@ -704,9 +746,14 @@ func (o *ForegroundOrchestrator) handleStageRunError(ctx context.Context, run *P
 	}
 	o.emit("system", stage.Agent, fmt.Sprintf("%s error: %v", stage.Name, err))
 	o.resetStageState()
+	// Parent cancellation wins over a non-context error surfaced by the
+	// transport when its socket/HTTP request is torn down on cancel.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if errors.Is(err, context.Canceled) {
-		// User/parent cancellation — hard abort, do not advance.
-		return ctx.Err()
+		// Stage cancelled without parent ctx cancellation — still a cancel.
+		return context.Canceled
 	}
 	return err
 }
@@ -788,7 +835,9 @@ func (o *ForegroundOrchestrator) RunPair(ctx context.Context, userInput string) 
 	}
 
 	o.emit("system", gorole.Planner, "Running planner...")
+	o.resetAgentOutput(gorole.Planner, planner)
 	if err := planner.Run(ctx, planPrompt); err != nil {
+		o.resetAgentOutput(gorole.Planner, planner)
 		o.emit("system", gorole.Planner, fmt.Sprintf("Planner error: %v", err))
 		return err
 	}
@@ -808,7 +857,9 @@ func (o *ForegroundOrchestrator) RunPair(ctx context.Context, userInput string) 
 	}
 
 	o.emit("system", gorole.Coder, "Running coder...")
+	o.resetAgentOutput(gorole.Coder, coder)
 	if err := coder.Run(ctx, codePrompt); err != nil {
+		o.resetAgentOutput(gorole.Coder, coder)
 		o.emit("system", gorole.Coder, fmt.Sprintf("Coder error: %v", err))
 		return err
 	}
@@ -837,7 +888,9 @@ func (o *ForegroundOrchestrator) RunReview(ctx context.Context, content string) 
 		}
 	}
 
+	o.resetAgentOutput(gorole.Companion, companion)
 	if err := companion.Run(ctx, prompt); err != nil {
+		o.resetAgentOutput(gorole.Companion, companion)
 		o.emit("system", gorole.Companion, fmt.Sprintf("Companion error: %v", err))
 		return err
 	}

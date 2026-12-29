@@ -80,6 +80,12 @@ var cliUnits = []cliUnit{
 		Summary: "Find and confirm removal of stale model-specific configuration",
 		Body:    func() string { return doctorCLIUsage },
 	},
+	{
+		Name:    "config",
+		Title:   "Configuration CLI (goa config)",
+		Summary: "Get, validate and set cascade config keys without entering the TUI",
+		Body:    func() string { return configCLIUsage },
+	},
 }
 
 // cliUnitByName resolves a verb (case-insensitively) to its unit.
@@ -117,7 +123,7 @@ var flagGroups = []flagGroup{
 		"prompt", "prompt-file", "goal", "orchestrate", "yes", "plain", "color",
 	}},
 	{"Web UI (goa server)", []string{
-		"server-addr", "server-read-only", "server-max-clients", "server-cells",
+		"server-addr", "server-read-only", "server-max-clients", "server-cells", "server-ui",
 		"server-auth", "server-auth-user", "server-auth-password",
 		"server-auth-token", "insecure-no-auth", "server-projects-root",
 		"server-session-idle", "server-max-sessions",
@@ -144,9 +150,11 @@ const cliShortUsage = `Usage:
   goa [options]                        Interactive TUI (default mode)
   goa --prompt "<text>" [options]      Headless: run one prompt and exit
   goa server [options]                 Serve the TUI as a web page
-  goa attach --server HOST:PORT        Drive a goa server session from here
+  goa server stop [--server ADDR]      Stop a running goa server
+  goa attach [--server HOST:PORT]      Drive a goa server session from here (Ctrl+C/Ctrl+] detaches)
   goa mcp <subcommand>                 Manage MCP servers from the shell
   goa cleanup                          Clean up project configuration (no TUI)
+  goa config <subcommand>              Get, validate and set config (no TUI)
   goa help [topic]                     Full manual, or one topic
 
 Run "goa --help" for the complete manual: all modes, every option, and the

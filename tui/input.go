@@ -6,6 +6,7 @@ package tui
 
 import (
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,7 +26,7 @@ type Input struct {
 	prompt  string
 
 	onSubmit func(string)
-	focused  bool
+	focused  atomic.Bool
 	keybind  *KeybindingsManager
 
 	// Completion debounce (currently unused, kept for API compatibility)
@@ -76,7 +77,7 @@ func (in *Input) Clear() {
 // HandleInput processes keyboard input. Runs on the commandLoop; the onSubmit
 // callback runs inline after the state mutation in the same step.
 func (in *Input) HandleInput(data string) {
-	if !in.focused {
+	if !in.focused.Load() {
 		return
 	}
 	submitText, hasSubmit := in.dispatchInput(data)
@@ -173,10 +174,10 @@ func (in *Input) Render(width int) []string {
 }
 
 // Focused returns whether this component has keyboard focus.
-func (in *Input) Focused() bool { return in.focused }
+func (in *Input) Focused() bool { return in.focused.Load() }
 
 // SetFocused sets the focus state.
-func (in *Input) SetFocused(focused bool) { in.focused = focused }
+func (in *Input) SetFocused(focused bool) { in.focused.Store(focused) }
 
 // Invalidate is a no-op.
 func (in *Input) Invalidate() {}

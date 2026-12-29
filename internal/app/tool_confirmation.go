@@ -233,17 +233,50 @@ func (a *App) loadPersistedPathApprovals() {
 }
 
 func (a *App) showToolApprovalDialog(ctx context.Context, engine *tui.TUI, toolName, input string) (string, error) {
-	if engine == nil {
-		return "", fmt.Errorf("no TUI available for tool confirmation")
-	}
-	title := fmt.Sprintf("Approve %s?", toolName)
 	items := []tui.SelectorItem{
 		{Value: "authorize-once", Label: "Authorize once", Description: formatApprovalMessage(toolName, input)},
 		{Value: "authorize-always", Label: "Authorize always", Description: "Save approval for this path"},
 		{Value: "reject-once", Label: "Reject", Description: "Deny this call only"},
 		{Value: "reject-always", Label: "Reject always", Description: "Save rejection for this path"},
 	}
+	title := fmt.Sprintf("Approve %s?", toolName)
+	if a != nil && a.prompter != nil {
+		opts := ConfirmOptions{
+			Title:       title,
+			Body:        prettyJSONOrStripped(input),
+			BodyFormat:  "pre",
+			Items:       items,
+			AllowCancel: true,
+			Variant:     "tool_approval",
+		}
+		return askPrompterChoice(ctx, a.prompterForOrigin(a.originClientID), opts)
+	}
+	if engine == nil {
+		return "", fmt.Errorf("no TUI available for tool confirmation")
+	}
 	ch := engine.ShowSelector(title, items, "")
+	select {
+	case choice := <-ch:
+		return choice, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func askPrompterChoice(ctx context.Context, p Prompter, opts ConfirmOptions) (string, error) {
+	if p == nil {
+		return "", fmt.Errorf("no interactive prompter available")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ch := make(chan string, 1)
+	confirmWithContext(ctx, p, opts, func(val string) {
+		select {
+		case ch <- val:
+		default:
+		}
+	})
 	select {
 	case choice := <-ch:
 		return choice, nil
@@ -347,13 +380,32 @@ func escalationCommandInput(req sandbox.EscalationRequest) string {
 // showEscalationApprovalDialog asks the user to approve or reject a sandbox
 // escalation, showing the command and the model's justification.
 func (a *App) showEscalationApprovalDialog(ctx context.Context, engine *tui.TUI, req sandbox.EscalationRequest) (bool, error) {
-	if engine == nil {
-		return false, fmt.Errorf("no TUI available for sandbox escalation approval")
-	}
 	title := fmt.Sprintf("Approve bash sandbox escalation to %s?", req.RequestedMode)
 	items := []tui.SelectorItem{
 		{Value: "approve-once", Label: "Approve once", Description: formatEscalationMessage(req)},
 		{Value: "reject", Label: "Reject", Description: "Deny this escalation; the command stays blocked"},
+	}
+	if a != nil && a.prompter != nil {
+		body := escalationCommandInput(req)
+		if req.Justification != "" {
+			body += "\n\n" + req.Justification
+		}
+		opts := ConfirmOptions{
+			Title:       title,
+			Body:        body,
+			BodyFormat:  "pre",
+			Items:       items,
+			AllowCancel: true,
+			Variant:     "sandbox_escalation",
+		}
+		choice, err := askPrompterChoice(ctx, a.prompterForOrigin(a.originClientID), opts)
+		if err != nil {
+			return false, err
+		}
+		return choice == "approve-once", nil
+	}
+	if engine == nil {
+		return false, fmt.Errorf("no TUI available for sandbox escalation approval")
 	}
 	ch := engine.ShowSelector(title, items, "")
 	select {

@@ -6,6 +6,7 @@ package webui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -101,6 +102,22 @@ type ServerOptions struct {
 	Ready <-chan struct{}
 	// Logger receives lifecycle messages; nil uses the standard logger.
 	Logger *log.Logger
+	// DefaultUI selects the page surface served at start ("blocks" | "chat" |
+	// "cells"). It is a start-time parameter: no request may switch it
+	// afterwards. Empty derives from Plane. `?mode=plain`, /page and /text
+	// always win over the surface.
+	DefaultUI string
+	// Chat is the native chat backend (nil = chat disabled: chat routes answer
+	// JSON 404 and chat page requests fall back to the console shell).
+	Chat ChatSurface
+	// ChatHub, when non-nil, is the pre-created Hub shared with a
+	// ChatHubBridge constructed before NewServer (so chat and console planes
+	// share driver/viewer caps). Nil allocates a fresh Hub.
+	ChatHub *Hub
+	// EnsureRenderLoop, when non-nil, lazily starts the legacy terminal render
+	// loop before serving PlaneCells/PlaneBlocks console traffic (chat-default
+	// servers never start it for chat clients). Nil is a no-op.
+	EnsureRenderLoop func()
 }
 
 // Server wires the virtual terminal, the hub and the HTTP routes together.
@@ -113,7 +130,13 @@ type Server struct {
 	term *VirtualTerminal
 	hub  *Hub
 	page *HTMLPage
-	mux  *http.ServeMux
+	// ui is the page surface resolved once at start (see ResolveUI). It is a
+	// start-time parameter: ?ui= in a request URL is ignored, and the UI never
+	// offers surface navigation.
+	ui string
+	// chatPage is the native chat shell renderer.
+	chatPage *ChatHTMLPage
+	mux      *http.ServeMux
 	// guard is the shared hardening chain (security headers, body limit,
 	// origin guard, auth gate) — the identical implementation every goa HTTP
 	// surface composes.
@@ -167,16 +190,22 @@ func NewServer(term *VirtualTerminal, cols, rows int, opts ServerOptions) *Serve
 	if logger == nil {
 		logger = log.Default()
 	}
+	hub := opts.ChatHub
+	if hub == nil {
+		hub = NewHub(opts.MaxClients)
+	}
 	s := &Server{
 		opts:        opts,
 		term:        term,
-		hub:         NewHub(opts.MaxClients),
+		hub:         hub,
 		page:        NewHTMLPage(),
+		chatPage:    NewChatHTMLPage(),
 		guard:       guard,
 		log:         logger,
 		keepalive:   opts.Keepalive,
 		retired:     map[string]struct{}{},
 		lastSession: opts.SessionID(),
+		ui:          ResolveUI(opts.DefaultUI, opts.Plane),
 	}
 	term.Resize(cols, rows)
 	term.SetSink(s.hub)
@@ -254,6 +283,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /upload", s.handleUpload)
 	mux.HandleFunc("GET /assets/{name}", s.handleAsset)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.Handle("/chat/", http.HandlerFunc(s.handleChatHTTP))
 	// The login form exists only when there is a token to exchange; Basic auth
 	// is negotiated by the browser itself, so it has no page.
 	if s.guard.LoginPath() != "" {
@@ -333,7 +363,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	if err := s.http.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
-	s.hub.Close()
+	s.closeChatAndHub()
 	return nil
 }
 
@@ -352,10 +382,20 @@ func (s *Server) Addr() string { return s.boundAddr() }
 
 // Close stops the server and detaches every client.
 func (s *Server) Close() error {
-	s.hub.Close()
+	s.closeChatAndHub()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	return s.http.Shutdown(ctx)
+}
+
+// closeChatAndHub closes a chat backend (if it exposes Close(string)) before
+// Hub.Close() so chat clients receive chat.bye rather than generic Hub controls.
+// chat.Server.Close is CAS-idempotent, so repeated calls are harmless.
+func (s *Server) closeChatAndHub() {
+	if closer, ok := s.opts.Chat.(interface{ Close(string) }); ok {
+		closer.Close("session ended")
+	}
+	s.hub.Close()
 }
 
 // handleRoot is the required 302: the bare host always lands on the current
@@ -392,10 +432,56 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		s.handlePlainPage(w, r, id)
 		return
 	}
+	// The surface is fixed at start: a `?ui=` query cannot switch it.
+	s.renderSessionUI(w, r, id, s.ui)
+}
+
+func (s *Server) renderSessionUI(w http.ResponseWriter, r *http.Request, id, ui string) {
+	if ui == "chat" && s.opts.Chat != nil {
+		if s.chatPage == nil {
+			s.chatPage = NewChatHTMLPage()
+		}
+		if err := s.chatPage.Render(w, s.chatPageData(id, r)); err != nil {
+			s.log.Printf("webui: render chat page: %v", err)
+		}
+		return
+	}
+	data := s.pageData(id, r)
+	if ui == "blocks" || ui == "cells" {
+		data.Plane = ui
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := s.page.Render(w, s.pageData(id, r)); err != nil {
+	if err := s.page.Render(w, data); err != nil {
 		s.log.Printf("webui: render page: %v", err)
+	}
+}
+
+// chatPageData builds the native chat shell payload with server theme tokens.
+func (s *Server) chatPageData(id string, r *http.Request) ChatPageData {
+	th := tui.TheTheme
+	defaultUI := s.opts.DefaultUI
+	if defaultUI == "" {
+		defaultUI = s.opts.Plane.String()
+	}
+	assetV := ""
+	if s.chatPage != nil {
+		assetV = s.chatPage.AssetV()
+	}
+	return ChatPageData{
+		SessionID:      id,
+		Theme:          ThemeName(th),
+		ThemeCSS:       ChatThemeCSS(th),
+		DefaultUI:      defaultUI,
+		ServerReadOnly: s.opts.ReadOnly,
+		ChatAssetV:     assetV,
+		Nonce:          nonceOf(r),
+	}
+}
+
+func (s *Server) ensureLegacyRender(plane Plane) {
+	if plane != PlaneChat && s.opts.EnsureRenderLoop != nil {
+		s.opts.EnsureRenderLoop()
 	}
 }
 
@@ -442,26 +528,48 @@ func splitSessionPath(path string) (id, sub string) {
 func (s *Server) handleText(w http.ResponseWriter, r *http.Request, id string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprint(w, s.term.Grid().Text())
+	fmt.Fprint(w, s.term.TextMirror())
 }
 
 // handleHealth answers /healthz with a tiny JSON status document.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	fmt.Fprintf(w, `{"ok":true,"session":%q,"clients":%d}`+"\n",
-		s.opts.SessionID(), s.hub.Clients())
+	if s.opts.Chat == nil {
+		fmt.Fprintf(w, `{"ok":true,"session":%q,"clients":%d}`+"\n",
+			s.opts.SessionID(), s.hub.Clients())
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":           true,
+		"session":      s.opts.SessionID(),
+		"clients":      s.hub.Clients(),
+		"chat_clients": s.opts.Chat.Clients(),
+	})
 }
 
 // handleAsset serves the embedded client assets (immutable).
 func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
-	data, ctype, ok := s.page.Asset(r.PathValue("name"))
+	name := r.PathValue("name")
+	data, ctype, ok := s.page.Asset(name)
+	if !ok && s.chatPage != nil {
+		data, ctype, ok = s.chatPage.Asset(name)
+	}
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(data)
+}
+
+func (s *Server) handleChatHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Chat == nil {
+		writeChatJSONNotFound(w, "chat not enabled")
+		return
+	}
+	s.opts.Chat.ServeHTTP(w, r)
 }
 
 // handleWS upgrades the connection and attaches it as a viewer. The first
@@ -480,15 +588,32 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plane := ParsePlane(r.URL.Query().Get("plane"), s.opts.Plane)
+	if plane == PlaneChat {
+		if s.opts.Chat == nil {
+			writeChatJSONNotFound(w, "chat plane not enabled")
+			return
+		}
+		s.opts.Chat.ServeWS(w, r)
+		return
+	}
+	s.ensureLegacyRender(plane)
 	conn, err := s.upgr.Upgrade(w, r, nil)
 	if err != nil {
 		return // Upgrade already wrote the error
 	}
-	// --read-only, or a hub that already has its drivers, makes this a viewer:
-	// it still receives every frame (the cap is on typing, not on watching) but
-	// its keystrokes never reach the engine, and it is told so.
 	client := NewWSClient(conn, s.opts.ReadOnly, s.keepalive)
-	detach, mode := s.hub.Attach(client, plane)
+	// The client's geometry rode the handshake URL: apply it BEFORE the
+	// attach snapshot is composed AND before hub registration, so the first
+	// frame on the socket is already at the client's true size and the
+	// resize's own full publish only fans out to already-attached clients.
+	if cols, rows := sizeFromQuery(r); cols > 0 && rows > 0 {
+		s.term.Resize(cols, rows)
+	}
+	// Enqueue the authoritative snapshot BEFORE hub deltas can reach this
+	// client, atomically w.r.t. hub fan-out and publishes: registering first
+	// used to let a concurrent publish enqueue a delta ahead of the snapshot,
+	// and building the snapshot after registration let deltas interleave.
+	detach, mode, attach := s.term.attachClientSnapshot(client, s.hub, plane)
 	defer detach()
 	if mode == AttachRefused {
 		// No capacity at all: say so and close, rather than leave the browser
@@ -496,6 +621,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = client.SendControl(Control{Kind: CtrlBye, Text: "viewer limit reached"})
 		return
 	}
+	// --read-only, or a hub that already has its drivers, makes this a viewer:
+	// it still receives every frame (the cap is on typing, not on watching) but
+	// its keystrokes never reach the engine, and it is told so.
 	if mode.ReadOnly() || s.opts.ReadOnly {
 		client.SetReadOnly(true)
 		_ = client.SendControl(Control{Kind: CtrlReadOnly, Text: s.readOnlyReason()})
@@ -505,19 +633,15 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	// told where it now lives, so it reconnects to the canonical URL instead of
 	// retrying a 404 forever.
 	s.announceRotation(client, id)
-	// A joining client gets the authoritative snapshot in its own plane: in
-	// the cells plane that is the whole grid plus the transcript it missed; in
-	// the blocks plane it is the chrome band plus the conversation journal (the
-	// grid is the truth, so there is nothing to replay either way). The frame
-	// carries the grid's current revision, which is what lets the client's own
-	// hello be answered with "you are current" when nothing changed while it
-	// was away.
-	sendFrame(client, s.term.AttachFrame(plane))
+	var attachSeq uint64
+	if attach != nil {
+		attachSeq = attach.Seq
+	}
 	client.ReadLoop(ClientHandlers{
 		Input:  func(in string) { s.term.Input(in) },
 		Key:    func(ev KeyEvent) { s.term.Input(string(EncodeKey(ev))) },
 		Resize: func(cols, rows int) { s.term.Resize(cols, rows) },
-		Hello:  s.resyncer(client, plane),
+		Hello:  s.resyncer(client, plane, attachSeq),
 	})
 }
 
@@ -530,18 +654,100 @@ func sendFrame(client Client, f *Frame) {
 	}
 }
 
-// resyncer answers a client's hello with the revision it announced: nothing when
-// the client's view already is the grid's, one authoritative full frame — in the
-// plane the client watches — when it is not. A client that missed frames — both
-// transports drop the oldest queued frame for a client that cannot keep up —
-// uses this to stop drifting instead of patching deltas onto a grid that no
-// longer matches the server's.
-func (s *Server) resyncer(client Client, plane Plane) func(uint64) {
-	return func(since uint64) {
-		if f, due := s.term.Resync(plane, since); due {
-			sendFrame(client, f)
-		}
+// sizeFromQuery reads the cols/rows geometry a client announces in the
+// handshake URL. Values outside the sane terminal range are ignored (the
+// session keeps its current size) rather than trusted.
+func sizeFromQuery(r *http.Request) (cols, rows int) {
+	c, errC := strconv.Atoi(r.URL.Query().Get("cols"))
+	rw, errR := strconv.Atoi(r.URL.Query().Get("rows"))
+	if errC != nil || errR != nil {
+		return 0, 0
 	}
+	if c < 2 || c > 1024 || rw < 2 || rw > 1024 {
+		return 0, 0
+	}
+	return c, rw
+}
+
+const (
+	// helloReplyInterval bounds how often one client gets a direct answer to
+	// its resync hellos. Until the client applies our answer its lastSeq has
+	// not moved, so every extra hello it sends during that window repeats the
+	// same stale `since` and its answer is already in flight.
+	helloReplyInterval = 60 * time.Millisecond
+	// helloAttachGrace is how long after attach a hello announcing a revision
+	// older than the attach snapshot itself is left unanswered: the snapshot
+	// we just sent already covers it and is in the client's socket queue.
+	// Browsers send `hello` on socket open with their pre-attach lastSeq (0 on
+	// first load), which otherwise forced a second full journal per connect.
+	helloAttachGrace = 300 * time.Millisecond
+	// fullJournalInterval bounds how often one client is sent a full block
+	// journal. A journal for a long session is multi-megabyte JSON and
+	// thousands of DOM rebuilds in the browser; sending another while the
+	// first is still being read evicts it from the small socket queue and
+	// turns one missed frame into a self-sustaining resync storm.
+	fullJournalInterval = time.Second
+)
+
+// resyncer answers a client's hello with the revision it announced: nothing when
+// the client's view already is current (or an answer covering it is already in
+// flight), otherwise one frame — in the plane the client watches — that brings
+// it up to date. For blocks clients Resync prefers replaying just the missed
+// deltas over the whole journal.
+func (s *Server) resyncer(client Client, plane Plane, attachSeq uint64) func(uint64) {
+	throttle := helloThrottle{attachAt: time.Now(), attachSeq: attachSeq}
+	return func(since uint64) {
+		now := time.Now()
+		if !throttle.allow(since, now) {
+			return
+		}
+		f, due := s.term.sendResyncTo(client, plane, since)
+		if !due {
+			return
+		}
+		// Cells replies are screen snapshots, not multi-megabyte block
+		// journals: helloAttachGrace and helloReplyInterval bound them, and a
+		// genuine gap (since != attachSeq, after grace/reply interval) is
+		// answered with a full snapshot so the client heals immediately.
+		throttle.record(plane == PlaneBlocks && rebuildsAllBlocks(f), f.Seq, now)
+	}
+}
+
+// helloThrottle coalesces redundant resync requests from one client.
+// It is driven by the connection's read goroutine and tests pass explicit times.
+type helloThrottle struct {
+	attachAt       time.Time
+	attachSeq      uint64
+	lastReplyAt    time.Time
+	lastJournalAt  time.Time
+	lastJournalSeq uint64
+}
+
+func (h *helloThrottle) allow(since uint64, now time.Time) bool {
+	if since < h.attachSeq && now.Sub(h.attachAt) < helloAttachGrace {
+		return false
+	}
+	if !h.lastReplyAt.IsZero() && now.Sub(h.lastReplyAt) < helloReplyInterval {
+		return false
+	}
+	if !h.lastJournalAt.IsZero() && since < h.lastJournalSeq && now.Sub(h.lastJournalAt) < fullJournalInterval {
+		return false
+	}
+	return true
+}
+
+func (h *helloThrottle) record(rebuild bool, seq uint64, now time.Time) {
+	h.lastReplyAt = now
+	if rebuild {
+		h.lastJournalAt = now
+		h.lastJournalSeq = seq
+	}
+}
+
+// rebuildsAllBlocks reports whether a frame resets and rebuilds every block in
+// the page — both a full journal and a catch-up containing a history reset.
+func rebuildsAllBlocks(f *Frame) bool {
+	return f != nil && len(f.Blocks) > 0 && f.Blocks[0].Op == "reset"
 }
 
 // knownSession reports whether id addresses the live session. An empty id is
@@ -549,14 +755,26 @@ func (s *Server) resyncer(client Client, plane Plane) func(uint64) {
 // session has since rotated away from: that page is not lost — it is attached
 // and immediately told where the session moved (announceRotation).
 func (s *Server) knownSession(id string) bool {
+	return s.KnownSession(id)
+}
+
+// KnownSession reports whether id addresses the live session or a recently
+// retired session ID. A pending rotation is recorded into s.retired immediately
+// (without advancing s.lastSession, so the watcher still emits its rotation
+// control) so a reconnecting tab never 404s between rotation and watcher tick.
+func (s *Server) KnownSession(id string) bool {
 	if id == "" {
 		return true
 	}
-	if id == s.opts.SessionID() {
-		return true
-	}
+	current := s.opts.SessionID()
 	s.sessionMu.Lock()
 	defer s.sessionMu.Unlock()
+	if current != "" && current != s.lastSession {
+		s.rememberRetiredLocked(s.lastSession)
+	}
+	if id == current {
+		return true
+	}
 	_, ok := s.retired[id]
 	return ok
 }
@@ -574,6 +792,20 @@ func (s *Server) observeSession() (previous, current string, changed bool) {
 	s.sessionMu.Lock()
 	defer s.sessionMu.Unlock()
 	if current == s.lastSession {
+		return "", current, false
+	}
+	// Initial session materialization: in `goa server` NewServer runs before
+	// RunChatContext starts sessionStore, so lastSession begins "". No browser
+	// tab holds an empty session id, so adopting the first non-empty session is
+	// initial startup, not a rotation (broadcasting here would cancel live
+	// interactions and bump every chat epoch spuriously).
+	if s.lastSession == "" && current != "" {
+		s.lastSession = current
+		return "", current, false
+	}
+	// Transient empty store IDs (e.g. mid-save before StartSession) are never
+	// a canonical URL to redirect attached tabs to.
+	if current == "" {
 		return "", current, false
 	}
 	previous, s.lastSession = s.lastSession, current
@@ -609,7 +841,7 @@ func sessionRotationControl(id string) Control {
 // since left where it now lives.
 func (s *Server) announceRotation(client Client, presented string) {
 	current := s.opts.SessionID()
-	if presented == "" || presented == current {
+	if current == "" || presented == "" || presented == current {
 		return
 	}
 	_ = client.SendControl(sessionRotationControl(current))
@@ -657,6 +889,12 @@ func (s *Server) readOnlyReason() string {
 	return "viewer limit reached"
 }
 
+// ChildProxyHost is the Host header value a multi-project supervisor's
+// reverse proxy sets on requests forwarded to a child session server over its
+// Unix socket. Requests arriving with this Host are trusted to come from that
+// supervisor's proxy (which rewrites Origin checks against X-Forwarded-Host).
+const ChildProxyHost = "goa-child"
+
 // sameOrigin accepts only requests whose Origin host matches the Host header
 // (absent Origin — a native client or curl — is allowed).
 //
@@ -664,13 +902,34 @@ func (s *Server) readOnlyReason() string {
 // and Origin as "http://goa.local:8080", so comparing the origin host against
 // the raw Host header would refuse the page's own requests — the exact request
 // the check exists to allow.
+//
+// When proxied through a supervisor, Host is ChildProxyHost (the child socket's
+// logical host); in that case Origin is compared against X-Forwarded-Host,
+// which the supervisor's proxy sets to the browser-facing supervisor host.
 func sameOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return true
 	}
 	uHost := hostOf(origin)
-	return uHost != "" && strings.EqualFold(uHost, hostOnly(r.Host))
+	if uHost == "" {
+		return false
+	}
+	return strings.EqualFold(uHost, hostOnly(effectiveOriginHost(r)))
+}
+
+func effectiveOriginHost(r *http.Request) string {
+	if !strings.EqualFold(hostOnly(r.Host), ChildProxyHost) {
+		return r.Host
+	}
+	fwd := r.Header.Get("X-Forwarded-Host")
+	if i := strings.IndexByte(fwd, ','); i >= 0 {
+		fwd = fwd[:i]
+	}
+	if fwd = strings.TrimSpace(fwd); fwd != "" {
+		return fwd
+	}
+	return r.Host
 }
 
 // hostOnly strips a trailing :port from a Host header value. It works on the

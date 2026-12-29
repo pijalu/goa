@@ -138,6 +138,17 @@ type Context struct {
 	// Nil means context.Background(); use GoContext rather than reading it directly.
 	Context context.Context
 
+	// CommandLine is the raw slash-command line that routed to this command
+	// (e.g. "/team run qa-pair fix http://x/y"), set by CommandRouter.Execute
+	// from RouteResult.RawInput so commands taking free-text arguments can
+	// recover colons/spaces the router split on. Empty for direct Run calls.
+	CommandLine string
+
+	// NonInteractive marks a context where interactive selectors/prompts
+	// cannot be shown to a human (e.g. the goa LLM command tool). Commands
+	// should print text summaries or return usage errors instead of prompting.
+	NonInteractive bool
+
 	// Config is the current active configuration.
 	Config *config.Config
 
@@ -158,6 +169,11 @@ type Context struct {
 
 	// EventBus is the typed event bus used by commands to emit TUI events.
 	EventBus *event.Bus
+
+	// ReplayTranscriptFunc, when wired by a TUI host, replays a full transcript
+	// as one coalesced batch on the command loop and invokes onDone after the
+	// transcript is rendered and status is idle. Optional.
+	ReplayTranscriptFunc func(events []agentic.OutputEvent, onDone func())
 
 	// SelectOptionFunc is an optional callback for interactive selection.
 	// Commands that need the user to pick from options call this.
@@ -252,6 +268,15 @@ type Context struct {
 
 	// AgentPool creates and caches sub-agents for the Agent tool and workflows.
 	AgentPool *multiagent.AgentPool
+
+	// ReconcileAgentDrivenToolsFunc reconciles request_review/delegate_to singleton
+	// gate + registry presence for an explicit user toggle. Nil-safe hook; nil
+	// callers fall back to family toggle in ApplyToolToggleLive.
+	ReconcileAgentDrivenToolsFunc func(name string, enabled bool)
+
+	// ReconfigurePoolRolesFunc re-applies live multi_agent and thinking_levels role
+	// settings to pool managed roles. Nil-safe; may be nil in unit tests.
+	ReconfigurePoolRolesFunc func(cfg *config.Config)
 
 	// TeamManager applies named agent teams (main/companion pairings with a
 	// review policy) to the session; nil when teams are unavailable.
@@ -361,6 +386,25 @@ type Context struct {
 	// ReloadHandler provides ability to reload skills, context files, and plugins.
 	ReloadHandler ReloadHandler
 
+	// Config get/set/reload hooks (MG6). All optional; callers fall back to
+	// core/commands helpers on ctx.Config / ctx.ConfigSaver when nil. Host wiring
+	// routes SetConfigKeyFunc / ApplyConfigSetFunc through strict atomic
+	// ApplyConfigSetStrict under the subsystem apply mutex (acquired on the
+	// command loop: lock order s.configApplyMu -> strictConfigApplyMu, never
+	// reversed — ReloadConfigFunc never holds strictConfigApplyMu), and
+	// LiveConfigSnapshotFunc reads the published immutable snapshot store
+	// (nil before the first publish), and PublishLiveConfigFunc stores a new
+	// immutable snapshot so readers never race on a mutated Config.
+	SetConfigKeyFunc       func(key, rawValue string) error
+	ApplyConfigSetFunc     func(key, rawValue string) error
+	GetConfigKeyFunc       func(key string) (string, error)
+	ListConfigKeysFunc     func() string
+	ReloadConfigFunc       func() error
+	ApplyHostConfigFunc    func(oldCfg, newCfg *config.Config) error
+	RunOnCommandLoopFunc   func(fn func() error) error
+	LiveConfigSnapshotFunc func() *config.Config
+	PublishLiveConfigFunc  func(*config.Config)
+
 	// OutputBuffer is set by Router.Execute before calling Command.Run.
 	// Commands should write their response text here using Writef
 	// instead of fmt.Printf/Println (which go to stdout and are invisible
@@ -461,6 +505,14 @@ type AgentEventReplayer interface {
 	ReplayAgentEvent(ev agentic.OutputEvent)
 }
 
+// SessionTranscriptReplayer renders a stored transcript in one coalesced
+// command-loop batch (clearing previous chat atomically inside the batch)
+// instead of per-event bus round-trips. Returns false when the host declines
+// batch replay so the caller falls back to legacy per-event replay.
+type SessionTranscriptReplayer interface {
+	ReplaySessionTranscript(events []agentic.OutputEvent, onDone func()) bool
+}
+
 // EventSink sends UI events to the application event bus.
 // Commands use this to flash messages, refresh the footer, request control
 // actions, or update the chat viewport.
@@ -525,6 +577,15 @@ func (c Context) Writef(format string, args ...interface{}) {
 	} else {
 		fmt.Printf(format, args...)
 	}
+}
+
+// RunOnCommandLoop runs fn on the command loop when the host wired a loop
+// runner, otherwise runs fn inline. Errors from fn propagate to the caller.
+func (c Context) RunOnCommandLoop(fn func() error) error {
+	if c.RunOnCommandLoopFunc != nil {
+		return c.RunOnCommandLoopFunc(fn)
+	}
+	return fn()
 }
 
 // SelectOption shows an interactive picker and invokes onSelected with the result.
@@ -689,6 +750,16 @@ func (c Context) ReplayAgentEvent(ev agentic.OutputEvent) {
 	}
 	ev.Metadata["replay"] = "true"
 	c.EventBus.Agent <- event.AgentEvent{Event: ev}
+}
+
+// ReplaySessionTranscript delegates to ReplayTranscriptFunc when wired by the
+// host. Reports false when no batch replayer is configured.
+func (c Context) ReplaySessionTranscript(events []agentic.OutputEvent, onDone func()) bool {
+	if c.ReplayTranscriptFunc == nil {
+		return false
+	}
+	c.ReplayTranscriptFunc(events, onDone)
+	return true
 }
 
 // FooterRefresh requests a full footer rebuild from the current config.

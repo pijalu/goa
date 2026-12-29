@@ -408,14 +408,17 @@ func clampRow(row, height int) int {
 	return row
 }
 
-// applyLineResets appends a reset sequence to every non-image line in the
-// given canvas subrange so SGR state cannot bleed across rows.
+// applyLineResets closes SGR pen state on every line in the given canvas
+// subrange so SGR state cannot bleed across rows. Rows that contain no escape
+// sequences (pen never opened) or already end with ansi.Reset are left as-is
+// instead of concatenating a new string on every frame.
 func applyLineResets(canvas []string, start, end int) []string {
 	for i := start; i < end && i < len(canvas); i++ {
-		if canvas[i] == "" {
+		s := canvas[i]
+		if s == "" || !strings.ContainsRune(s, 0x1b) || strings.HasSuffix(s, ansi.Reset) {
 			continue
 		}
-		canvas[i] = canvas[i] + "\x1b[0m"
+		canvas[i] = s + ansi.Reset
 	}
 	return canvas
 }

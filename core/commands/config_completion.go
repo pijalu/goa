@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/internal/agentic/provider/images"
 	"github.com/pijalu/goa/tools"
@@ -14,9 +15,11 @@ import (
 func configSubcommandCompletions(prefix string) []core.ArgCompletion {
 	var comps []core.ArgCompletion
 	for _, v := range []struct{ val, desc string }{
+		{"get", "get a config value or list sections"},
 		{"set", "set a config key"},
+		{"schema", "list settable config keys and examples"},
 		{"add", "add a provider or model"},
-		{"remove", "remove a provider or model"},
+		{"remove", "remove a config key, provider or model"},
 		{"reload", "reload config"},
 		{"temp", "session-level temp overrides (loop detection)"},
 	} {
@@ -86,6 +89,64 @@ func configTempArgCompletions(ctx core.Context, prefix string) []core.ArgComplet
 
 	valuePrefix := parts[2]
 	return configTempCompletions(ctx, setting, valuePrefix)
+}
+
+func configGeneralArgCompletions(ctx core.Context, prefix string) []core.ArgCompletion {
+	// The router keeps the raw text after the command name in prefix.
+	// We return the full argument string after "/config" so the completer can
+	// reconstruct "/config:set:key:value" correctly.
+	trimmed := strings.TrimSpace(prefix)
+	if trimmed == "" {
+		return configSubcommandCompletions("")
+	}
+	// Prefer colon separator; fall back to space for the legacy syntax.
+	sep := ":"
+	if strings.Contains(trimmed, " ") && !strings.Contains(trimmed, ":") {
+		sep = " "
+	}
+	parts := strings.SplitN(trimmed, sep, 3)
+	if len(parts) == 1 {
+		return configRootArgCompletions(parts[0])
+	}
+	return configSubKeyArgCompletions(ctx, parts[0], parts)
+}
+
+func configRootArgCompletions(sub string) []core.ArgCompletion {
+	comps := configSubcommandCompletions(sub)
+	keyPrefix := rootKeyCompletionPrefix(sub)
+	if keyPrefix == "" {
+		return comps
+	}
+	for _, k := range configKeyCompletions("") {
+		comps = append(comps, core.ArgCompletion{Value: keyPrefix + k.Value, Description: k.Description})
+	}
+	return comps
+}
+
+func rootKeyCompletionPrefix(sub string) string {
+	if sub == "set" || strings.HasPrefix("set", sub) {
+		return "set:"
+	}
+	if sub == "get" {
+		return "get:"
+	}
+	return ""
+}
+
+func configSubKeyArgCompletions(ctx core.Context, sub string, parts []string) []core.ArgCompletion {
+	if sub == "get" {
+		if len(parts) == 2 {
+			return prefixKeys("get:", parts[1])
+		}
+		return nil
+	}
+	if sub != "set" {
+		return nil
+	}
+	if len(parts) == 2 {
+		return prefixKeys("set:", parts[1])
+	}
+	return prefixValues("set:", parts[1], parts[2], ctx)
 }
 
 func prefixKeys(subPrefix, key string) []core.ArgCompletion {
@@ -180,14 +241,35 @@ func configKeyCompletions(prefix string) []core.ArgCompletion {
 		{"teams.definitions.*.delegation", "agent | off"},
 	}
 	var comps []core.ArgCompletion
+	seen := make(map[string]bool)
 	for _, k := range keys {
 		if prefix == "" || strings.HasPrefix(k.value, prefix) {
 			comps = append(comps, core.ArgCompletion{Value: k.value, Description: k.description})
+			seen[k.value] = true
 		}
 	}
 	// Tool toggle keys are DERIVED from the configurable-tool list (B51): one
 	// entry per tool, always in sync with what /tools and the factory accept.
-	comps = append(comps, toolEnabledKeyCompletions(prefix)...)
+	// Dynamic descriptions (including shipped defaults) win over catalog rows.
+	for _, c := range toolEnabledKeyCompletions(prefix) {
+		if !seen[c.Value] {
+			comps = append(comps, c)
+			seen[c.Value] = true
+		}
+	}
+	return appendCatalogKeyCompletions(comps, seen, prefix)
+}
+
+func appendCatalogKeyCompletions(comps []core.ArgCompletion, seen map[string]bool, prefix string) []core.ArgCompletion {
+	for _, sp := range config.SettableKeySpecs() {
+		if seen[sp.Pattern] {
+			continue
+		}
+		if prefix == "" || strings.HasPrefix(sp.Pattern, prefix) {
+			comps = append(comps, core.ArgCompletion{Value: sp.Pattern, Description: sp.Summary})
+			seen[sp.Pattern] = true
+		}
+	}
 	return comps
 }
 

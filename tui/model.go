@@ -53,6 +53,18 @@ type Conversation struct {
 // NewConversation creates an empty Conversation.
 func NewConversation() *Conversation { return &Conversation{} }
 
+// ReserveEntries preallocates backing capacity for at least n entries without
+// changing length, entry IDs, or an already-larger backing array, so bulk replay
+// appends avoid repeated growslice doublings and large array copies.
+func (c *Conversation) ReserveEntries(n int) {
+	if c == nil || n <= cap(c.entries) {
+		return
+	}
+	grown := make([]MessageEntry, len(c.entries), n)
+	copy(grown, c.entries)
+	c.entries = grown
+}
+
 // Append adds an entry, assigning it a stable ID. Returns the ID.
 func (c *Conversation) Append(e MessageEntry) int {
 	c.nextID++
@@ -86,6 +98,26 @@ func (c *Conversation) RemoveLast(types []ConsoleItemType) (MessageEntry, bool) 
 	}
 	c.entries = c.entries[:len(c.entries)-1]
 	return last, true
+}
+
+// RemoveByID removes the entry with Data.ID == id and reports whether one
+// was removed. nextID is never decremented, so a removed ID is never reused
+// within this Conversation's lifetime.
+func (c *Conversation) RemoveByID(id int) bool {
+	if c == nil {
+		return false
+	}
+	for i := range c.entries {
+		if c.entries[i].Data.ID != id {
+			continue
+		}
+		copy(c.entries[i:], c.entries[i+1:])
+		last := len(c.entries) - 1
+		c.entries[last] = MessageEntry{}
+		c.entries = c.entries[:last]
+		return true
+	}
+	return false
 }
 
 // LastView returns the View of the most recent entry matching types

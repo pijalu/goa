@@ -6,10 +6,12 @@ package app
 
 import (
 	"path/filepath"
+	"sync"
 
 	"github.com/pijalu/goa/core/plan"
 	"github.com/pijalu/goa/internal/event"
 	"github.com/pijalu/goa/internal/review"
+	"github.com/pijalu/goa/internal/webui/chat"
 	"github.com/pijalu/goa/tui"
 )
 
@@ -23,11 +25,28 @@ const fileReviewHelpTitle = "q:close ↑↓:scroll c:comment e:edit d:delete s:s
 // the overlay chrome (close hides the overlay, comment/confirm modals,
 // approve also closes the overlay since execution then starts).
 func (a *App) showPlanPager(m *event.ShowPlanPager) {
-	if a.subs.tuiEngine == nil || m == nil || m.Pager == nil {
+	if m == nil || m.Pager == nil {
 		return
 	}
 	pager, ok := m.Pager.(*tui.PlanPager)
 	if !ok {
+		return
+	}
+	if a.subs.chatRT != nil && a.subs.chatRT.shouldRouteViewToChat() {
+		plain := pager.PlainTextSnapshot(100000)
+		var once sync.Once
+		closeStore := func() {
+			once.Do(func() {
+				if pager.OnClose != nil {
+					pager.OnClose()
+				}
+			})
+		}
+		if a.subs.chatRT.openPagerView("Plan review", reviewPagerChatBanner, plain, closeStore) {
+			return
+		}
+	}
+	if a.subs.tuiEngine == nil {
 		return
 	}
 	pager.RequestRender = func() {
@@ -106,11 +125,25 @@ func (a *App) wirePlanPagerApprove(pager *tui.PlanPager) {
 // opened by the /plan status command and is closed here when the overlay is
 // dismissed. Returns the overlay component for tests; may be nil.
 func (a *App) showPlanStatus(m *event.ShowPlanStatus) *tui.PlanStatusOverlay {
-	if a.subs.tuiEngine == nil || m == nil || m.Store == nil {
+	if m == nil || m.Store == nil {
 		return nil
 	}
 	store, ok := m.Store.(*plan.Store)
 	if !ok {
+		return nil
+	}
+	if a.subs.chatRT != nil && a.subs.chatRT.shouldRouteViewToChat() {
+		overlay := tui.NewPlanStatusOverlay(store)
+		plain := overlay.PlainTextSnapshot(100000)
+		a.emitPlanStatusCard(plain)
+		if a.subs.chatRT.openPagerView("Plan status", "", plain, func() { _ = store.Close() }) {
+			return overlay
+		}
+		_ = store.Close()
+		return nil
+	}
+	if a.subs.tuiEngine == nil {
+		_ = store.Close()
 		return nil
 	}
 	overlay := tui.NewPlanStatusOverlay(store)
@@ -343,12 +376,42 @@ func (a *App) makeReviewSelectBaseHandler(pager *tui.ReviewPager) func(commits [
 // entry routed through the main input line via the shared comment/confirm
 // handlers under the file-review help title, export through
 // makeFileReviewExportHandler; close hides the overlay and resets the title.
+// emitPlanStatusCard upserts the structured plan card in the chat message stream.
+func (a *App) emitPlanStatusCard(markdown string) {
+	if a.subs == nil || a.subs.chatRT == nil || a.subs.chatRT.proj == nil {
+		return
+	}
+	item := chat.ChatItem{
+		ID:          "plan-status-card",
+		Kind:        "system",
+		Markdown:    markdown,
+		CreatedAtMS: a.clockNowMS(),
+		Meta:        map[string]string{"variant": "plan"},
+	}
+	a.subs.chatRT.proj.Emit([]chat.Op{{
+		Op: chat.OpMessageUpsert,
+		Data: mustRawJSON(map[string]any{
+			"item":       item,
+			"index_hint": -1,
+		}),
+	}})
+}
+
 func (a *App) showFileReviewPager(m *event.ShowFileReviewPager) {
-	if a.subs.tuiEngine == nil || m == nil || m.Pager == nil {
+	if m == nil || m.Pager == nil {
 		return
 	}
 	pager, ok := m.Pager.(*tui.FileReviewPager)
 	if !ok {
+		return
+	}
+	if a.subs.chatRT != nil && a.subs.chatRT.shouldRouteViewToChat() {
+		plain := pager.PlainTextSnapshot(100000)
+		if a.subs.chatRT.openPagerView("File review", reviewPagerChatBanner, plain, nil) {
+			return
+		}
+	}
+	if a.subs.tuiEngine == nil {
 		return
 	}
 	pager.RequestRender = func() {

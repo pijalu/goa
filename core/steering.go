@@ -72,6 +72,56 @@ func (sq *SteeringQueue) FlushEntries() []agentic.SteeringEntry {
 	return pending
 }
 
+// Snapshot returns a copy of the pending steering entries in queue order
+// without draining them. Entry metadata maps are defensively copied.
+func (sq *SteeringQueue) Snapshot() []agentic.SteeringEntry {
+	sq.mu.Lock()
+	defer sq.mu.Unlock()
+	out := make([]agentic.SteeringEntry, len(sq.pending))
+	for i, e := range sq.pending {
+		out[i] = agentic.SteeringEntry{Text: e.Text, Metadata: copySteeringMeta(e.Metadata)}
+	}
+	return out
+}
+
+// RemoveAt atomically removes and returns the entry at index i. Returns
+// false (and leaves the queue unchanged) when i is out of range.
+func (sq *SteeringQueue) RemoveAt(i int) (agentic.SteeringEntry, bool) {
+	sq.mu.Lock()
+	defer sq.mu.Unlock()
+	if i < 0 || i >= len(sq.pending) {
+		return agentic.SteeringEntry{}, false
+	}
+	entry := sq.pending[i]
+	last := len(sq.pending) - 1
+	copy(sq.pending[i:], sq.pending[i+1:])
+	sq.pending[last] = agentic.SteeringEntry{}
+	sq.pending = sq.pending[:last]
+	return entry, true
+}
+
+// PrependTagged inserts an entry at index 0 (front of queue), copying meta
+// defensively exactly like AppendTagged.
+func (sq *SteeringQueue) PrependTagged(input string, meta map[string]string) {
+	entry := agentic.SteeringEntry{Text: input, Metadata: copySteeringMeta(meta)}
+	sq.mu.Lock()
+	defer sq.mu.Unlock()
+	sq.pending = append(sq.pending, agentic.SteeringEntry{})
+	copy(sq.pending[1:], sq.pending[:len(sq.pending)-1])
+	sq.pending[0] = entry
+}
+
+func copySteeringMeta(meta map[string]string) map[string]string {
+	if len(meta) == 0 {
+		return nil
+	}
+	cp := make(map[string]string, len(meta))
+	for k, v := range meta {
+		cp[k] = v
+	}
+	return cp
+}
+
 // Len returns the number of pending steering messages.
 func (sq *SteeringQueue) Len() int {
 	sq.mu.Lock()

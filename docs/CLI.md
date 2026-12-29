@@ -19,6 +19,7 @@ full, without starting the TUI.
 ```
 goa [options]                      Interactive TUI (default mode)
 goa server [options]               Serve the TUI as a web page (Web UI)
+goa config <subcommand> [options]  Read or change config keys offline from the shell
 goa mcp <subcommand> [args]        Manage MCP servers from the shell
 goa cleanup                        Reconcile project configuration (console only)
 goa help [topic]                   This manual, or one topic in isolation
@@ -36,6 +37,7 @@ as an unknown command rather than silently ignored.
 | **Headless** | `--prompt "<text>"`, `--prompt-file <path>` | Runs one prompt to completion, prints the result, exits (see *Headless mode*) |
 | **Autonomous goal** | `--prompt "<objective>" --goal` | Runs the prompt as a goal objective (headless) |
 | **Web UI** | `goa server` | Serves the *same* session over HTTP/WebSocket to a browser (see *Web UI*) |
+| **Configuration CLI** | `goa config <subcommand>` | `get`, `set`, `schema` config keys offline and persist to the same layers as `/config:set` (see *Configuration CLI*) |
 | **MCP servers** | `goa mcp <subcommand>` | Install, list, enable/disable, remove MCP servers — no TUI, no agent |
 | **Project cleanup** | `goa cleanup` | Compare home/project configuration and confirm each removal — no TUI, no agent |
 | **ACP server** | `--acp` | Speaks the Agent Client Protocol over stdin/stdout for editor clients |
@@ -81,10 +83,153 @@ a prompt, and blocking on one would hang the run.
 ## Web UI (`goa server`)
 
 `goa server` runs the ordinary interactive session against a virtual terminal
-and streams the resulting screen to browsers — same engine, same agent, same
-commands, same overlays. Nothing about the session changes; only the terminal it
-draws into does. The complete server reference is the *Web UI (goa server)*
-section below.
+and streams the resulting session to browsers — same engine, same agent, same
+commands. By default browsers get the `chat` page (Native Chat / Goa Chat).
+Nothing about the session changes; only how the page presents it.
+
+Surface selection flags and precedence (full reference in
+[WEBUI.md](WEBUI.md)):
+
+| Flag / input | Values | Effect |
+|---|---|---|
+| `--server-ui` | `chat` (default), `blocks`, `cells` | Default UI served by this `goa server`. `chat` selects Native Chat (Goa Chat); `blocks` the HTML blocks console plus live cell band; `cells` the legacy cell-terminal plane. |
+| `--server-cells` | bool | Legacy shorthand for default `cells`. Beats `GOA_SERVER_UI` and YAML `server.ui`. **Conflicts** with `--server-ui chat` or `--server-ui blocks` — the process exits with an error before binding a socket (`--server-ui cells` agrees). |
+| `GOA_SERVER_UI` (env) | `blocks`, `chat`, `cells` | Overrides YAML `server.ui`; overridden by `--server-ui` and `--server-cells`. |
+| `server.ui` (YAML) | `blocks`, `chat`, `cells` | Config default for `server.ui` (`~/.goa/config.yaml` or `.goa/config.yaml`). |
+
+Precedence for the server default: `--server-ui` > `--server-cells` (when
+`--server-ui` unset) > `GOA_SERVER_UI` / YAML `server.ui` > `chat`. Setting
+`server.ui` via `/config:set server.ui blocks` affects **future** server starts.
+
+Per-tab overrides work on every running `goa server` regardless of its default:
+open `/s/<sessionID>?ui=chat`, `?ui=blocks`, or `?ui=cells`. `?mode=plain`,
+`/s/<id>/page`, and `/s/<id>/text` always win over `?ui=chat`. `goa attach`
+always requests the `cells` plane and works with any `--server-ui` setting
+(`renderLoop` is lazy and starts on first terminal client). In multi-project
+mode (`--server-projects-root DIR`), `--server-ui` and `--server-read-only` are
+forwarded to child session servers.
+
+Key `goa server` flags:
+
+- `--server-addr <host:port>` — bind address (default `127.0.0.1:8080`; loopback
+  only without auth; non-loopback binds require `--server-auth` or explicit
+  `--insecure-no-auth`).
+- `--server-ui chat|blocks|cells` — default browser UI (see table above).
+- `--server-cells` — legacy `cells` default (equivalent to `--server-ui cells`).
+- `--server-read-only` — viewers only: browsers see the session but prompts,
+  steering and uploads are refused (`read_only`).
+- `--server-max-clients N` — maximum browser driver attachments (0 = built-in
+  default 8; total Hub attachments cap is 2× drivers, extra slots become
+  read-only viewers).
+- `--server-auth none|token|basic`, `--server-auth-token`, `--server-auth-user`,
+  `--server-auth-password`, `--insecure-no-auth` — authentication
+  (`GOA_SERVER_AUTH_TOKEN` / `GOA_SERVER_AUTH_PASSWORD` preferred over passing
+  secrets on argv).
+- `--server-projects-root DIR`, `--server-max-sessions N`,
+  `--server-session-idle DURATION` — multi-project supervisor mode.
+
+The full server reference is [WEBUI.md](WEBUI.md) (including
+[Native Chat](WEBUI.md#8-native-chat-goa-chat)).
+
+## Configuration CLI (`goa config`)
+
+`goa config` is the non-interactive configuration subcommand for shells, scripts,
+and models running outside the TUI. It runs **before** crash-log creation, normal
+flag parsing, and subsystem startup (`DispatchEarlyCLI` → `runConfigCLI` in
+`internal/app/cli_config.go`): no TUI starts, no provider is initialized, no API
+keys or network calls are needed, and running `goa config` from any directory does
+**not** create `<cwd>/.goa` or `<cwd>/.goa/crash.log` (contrast `goa --help` or
+`goa help config`, which go through normal help startup and do create a crash log
+file under the working directory's `.goa/`).
+
+```
+Usage:
+  goa config get [<key>] [-json]
+  goa config set <key> <value...>
+  goa config schema [-json]
+  goa config help | --help | -h
+```
+
+Only three subcommands exist: `get`, `set`, and `schema` (plus `help` / `--help` /
+`-h`). There are **no** `goa config add`, `goa config remove`, `goa config reload`,
+or `goa config temp` subcommands — inside a session use `/config:add`,
+`/config:remove`, `/config:reload`, or `/config:temp`.
+
+**Flags** (accepted before or after subcommands):
+
+- `json` (`-json` or the double-dash spelling — both one and two leading dashes
+  work like Go's `flag` package): for `get`, prints the pure JSON-encoded value
+  (so strings are double-quoted JSON strings); for `schema`, prints a JSON array
+  of key specs (`pattern`, `example_key`, `example_value`, `summary`). Pass the
+  flag bare without `=...`.
+- `--config <path>` (also `-config <path>` or `-config=<path>`; accepted **before**
+  `config` too, e.g. `goa --config <path> config get active_model`): replaces the
+  two project layers on load (embedded defaults, home config, `GOA_*` variables,
+  and CLI flags still apply) and redirects **all** `set` persistence to `<path>`.
+- `--home <dir>` (also `-home <dir>` or `-home=<dir>`; accepted **before** `config`
+  too): home root `<dir>` that holds `.goa/config.yaml` (`<dir>/.goa/config.yaml`).
+- `--`: end of flags — every later token is treated as positional. Only `json`,
+  `config`, `home`, `help`, and `h` are recognized as flags, and **unrecognized**
+  `-...` tokens are also passed through as positional arguments. So negative
+  numbers work directly as values (`goa config set goals.default_turn_budget -1`),
+  while `--` is the escape hatch when a literal value equals a recognized flag
+  name (e.g. setting a string to the literal text `-json`: put `--` before that
+  value so the `json` boolean flag is not triggered). In `get <key>`, only the
+  first positional token after `get` is read as `<key>`.
+
+Subcommand behavior and exact output formats:
+
+| Subcommand | Stdout on success | Stderr / exit code |
+|---|---|---|
+| `goa config get <key>` | Effective merged value + `\n`: strings unquoted raw, numbers/bools plain, structs/maps/slices compact JSON with snake_case yaml keys (`config.FormatConfigValue`). With `-json`: `json.Marshal(config.ToJSONCompatible(val)) + "\n"` (strings quoted). | Stderr empty, exit `0`. Unknown `<key>`: stdout empty, stderr `unknown config key: <key>` (no `goa config:` prefix), exit `1`. |
+| `goa config get` (no `<key>`) | Non-secret summary (`ConfigGetBareSummary()`) plus a final hint line pointing to `goa config get <key>` and `goa config schema` — **never** dumps API keys or whole config secrets. | Stderr empty, exit `0`. |
+| `goa config set <key> <value...>` | `set <key> = <rawValue> (<targetFile>)` + `\n` (prints the key spelling and raw value string you passed, and the first target file path written). | Stderr empty, exit `0`. On error: stdout empty, stderr `goa config: <err>` (or `usage: goa config set <key> <value...>` + usage text when `<key>` or `<value>` missing), exit `1`. |
+| `goa config schema` | One line per settable pattern: `<pattern> — <summary> (e.g. <exampleKey> = <exampleValue>)`. With `-json`: JSON array of `ConfigKeySpec` objects. Extra positional args are **ignored** (unlike slash `/config:schema <filter>`, CLI `schema` has no filter argument). Does **not** load the config cascade — works even when YAML files are broken. | Stderr empty, exit `0`. |
+| Bare `goa config` or unknown subcommand | Empty | Bare `goa config` prints usage to stderr; unknown subcommand prints `goa config: unknown subcommand "<sub>"` + usage to stderr. Both exit `1`. |
+| `goa config help` / `goa config --help` / `goa config -h` | Full usage text (also `goa help config` prints the same `goa config` usage unit) | Stderr empty, exit `0`. |
+
+**Value tokens for `set`**: with one value token it is used **verbatim**
+(including spaces inside quotes the shell stripped); with multiple value tokens
+they are joined with a single space. For JSON objects (e.g.
+`orchestrator.roles.coder`), wrap the JSON in shell single quotes so double quotes
+survive: `goa config set orchestrator.roles.coder '{"model":"m","thinking_level":"high"}'`.
+Slash-style syntax and value rules (quoting, YAML/JSON struct values, pointer
+clearing, canonical aliases `thinking_level` and `execution.max_tool_repeat`) are
+shared with `/config:set` because both call `commands.PreviewStrictConfigSet`.
+
+**Persistence layers and atomicity**:
+
+- `goa config set` persists to the **exact same target layers and files** as
+  `/config:set` (unless `--config <path>` redirects all writes to `<path>`):
+  `teams.active` → `<work>/.goa/config.local.yaml`; tool toggles
+  `tools.enabled.*` (written at canonical `FlagPath` polarity, e.g.
+  `ask_user_question` → `tools.enabled.clarify_disabled` inverted) and
+  `tools.image_generation.*` and `execution.auto_heal_tool_calls` →
+  `<work>/.goa/config.yaml`; most other keys → `<home>/.goa/config.yaml`, all
+  subject to `adjustPlanLayer` (updating the highest layer `local > project >
+  home` that already defines that leaf / complete map entry / sequence element
+  `id`, and falling back to the default layer when absent from files). Full
+  placement rules are in `goa://CONFIGURATION` (*Saving Config Changes* →
+  *Persistence layer locations and target selection*).
+- `get` and `set` strictly load the real cascade via `LoadWithReport` and refuse
+  broken states: `LoadWithReport` error, `FallbackErr != nil`,
+  `UsedDefaults == true`, or real dropped/unreadable layer files (a `Source`
+  file that no longer exists is ignored). In-memory heals reported in `rep.Healed`
+  are accepted (disk is not rewritten automatically).
+- Invalid `set` values fail validation (`PreviewStrictConfigSet` + `Config.Validate`)
+  **before** any file is written. Multi-file writes snapshot every target file
+  and roll back in reverse order on failure. Existing layer files stay
+  byte-identical on rejected `set` or refused `get`.
+- A running **interactive TUI** picks up `goa config set` file changes through
+  `ConfigWatcher` (watches `<home>/.goa/config.yaml`, `<project>/.goa/config.yaml`,
+  `<project>/.goa/config.local.yaml`; `100ms` debounce; `2s` directory rescan for
+  a newly created `.goa` directory; skips broken loads and keeps last-good config).
+  Tool toggles apply live via `ApplyToolToggleLive`; new sub-agent/swarm/delegate/
+  orchestrator runs pick up new bindings from the live snapshot. Non-watching
+  sessions (headless runs, or when watcher is not running) pick up external file
+  changes via `/config:reload` inside an active session or on next start. Team
+  definition edits to an active team mark it drifted until `/team:sync` or
+  `/team:activate <name>`.
 
 ## Configuration
 
@@ -132,6 +277,7 @@ file unchanged. The command exits directly and never starts the TUI.
 | `GOA_HOME` | Home directory used for `~/.goa` paths (flag `--home` wins) |
 | `GOA_SERVER_AUTH_TOKEN` | Bearer token for `goa server --server-auth=token` (preferred over the flag) |
 | `GOA_SERVER_AUTH_PASSWORD` | Password for `goa server --server-auth=basic` (preferred over the flag) |
+| `GOA_SERVER_UI` | Default UI for `goa server`: `chat` (default), `blocks` (HTML blocks console), or `cells` (overrides YAML `server.ui`; `--server-ui` and `--server-cells` win) |
 | `GOA_CRASH_LOG` | Explicit crash-log path (defaults to `.goa/crash.log`) |
 
 Config values support `${VAR}` and `${VAR:-default}` interpolation, so API keys

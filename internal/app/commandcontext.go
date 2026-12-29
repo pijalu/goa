@@ -7,14 +7,16 @@ package app
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/pijalu/goa/config"
 	"github.com/pijalu/goa/core"
+	"github.com/pijalu/goa/core/commands"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/ansi"
 	"github.com/pijalu/goa/internal/lsp"
-	"github.com/pijalu/goa/multiagent"
 	"github.com/pijalu/goa/tools"
 	"github.com/pijalu/goa/tools/ask"
 	"github.com/pijalu/goa/tools/imagegen"
@@ -23,189 +25,354 @@ import (
 
 // coreContextForCommand builds the core.Context passed to slash commands.
 func coreContextForCommand(subs *subsystems, app *App) core.Context {
-	ctx := core.Context{
-		Config:                 subs.cfg,
-		ProjectDir:             subs.projectDir,
-		InitialActiveProvider:  subs.cfg.ActiveProvider,
-		InitialActiveModel:     subs.cfg.ActiveModel,
-		AgentManager:           subs.agentMgr,
-		ExecutionController:    subs.execCtrl,
-		ToolRegistry:           toolRegistryFor(subs),
-		ToolFactory:            makeToolFactory(subs),
-		ToolTeardown:           makeToolTeardown(subs),
-		ToolGateReason:         makeToolGateReason(subs),
-		LiveTools:              liveToolSetProvider(subs),
-		SkillRegistry:          skillRegistryFor(subs),
-		ProviderManager:        subs.providerMgr,
-		ModelValidator:         subs.modelValidator,
-		MemoryStore:            subs.memStore,
-		SessionStore:           subs.sessionStore,
-		ConfigSaver:            subs.loader,
-		DocsProvider:           &DocsProvider{},
-		EventBus:               subs.events,
-		ResetSessionTodosFunc:  func() { resetSessionTodos(subs) },
-		WorktreeManager:        subs.worktreeMgr,
-		PipelineRunner:         subs.pipelineRunner,
-		ModeRegistry:           subs.modeRegistry,
-		AssistantText:          lastAssistantText(subs),
-		ForegroundOrchestrator: subs.foregroundOrch,
-		AgentPool:              subs.agentPool,
-		TeamManager:            subs.teamManager,
-		SkillSubAgentRunner:    &skillSubAgentRunner{pool: subs.agentPool},
-		WorkflowRegistry:       subs.workflowReg,
-		GoalManager:            subs.goalManager,
-		GoalDriver:             subs.goalDriver,
-		MCP:                    subs.mcpManager,
-		ReloadHandler:          &ReloadHandler{subs: subs},
-		PTYManager:             subs.ptyMgr,
-		LoopDetector:           loopDetectorFrom(subs),
-		Steering:               steeringQueueFrom(subs),
+	return coreContextForCommandWithMode(subs, app, false)
+}
+
+func coreContextForCommandWithMode(subs *subsystems, app *App, nonInteractive bool) core.Context {
+	liveCfg := subs.liveConfig()
+	if liveCfg == nil {
+		liveCfg = &config.Config{}
 	}
+	ctx := core.Context{
+		Config:                        liveCfg,
+		NonInteractive:                nonInteractive,
+		ProjectDir:                    subs.projectDir,
+		InitialActiveProvider:         liveCfg.ActiveProvider,
+		InitialActiveModel:            liveCfg.ActiveModel,
+		AgentManager:                  subs.agentMgr,
+		ExecutionController:           subs.execCtrl,
+		ToolRegistry:                  toolRegistryFor(subs),
+		ToolFactory:                   makeToolFactory(subs),
+		ToolTeardown:                  makeToolTeardown(subs),
+		ToolGateReason:                makeToolGateReason(subs),
+		LiveTools:                     liveToolSetProvider(subs),
+		SkillRegistry:                 skillRegistryFor(subs),
+		ProviderManager:               providerManagerFor(subs),
+		ModelValidator:                modelValidatorFor(subs),
+		MemoryStore:                   memoryStoreFor(subs),
+		SessionStore:                  sessionStoreAPIFor(subs),
+		ConfigSaver:                   configSaverFor(subs),
+		DocsProvider:                  &DocsProvider{},
+		EventBus:                      subs.events,
+		ResetSessionTodosFunc:         func() { resetSessionTodos(subs) },
+		WorktreeManager:               subs.worktreeMgr,
+		PipelineRunner:                subs.pipelineRunner,
+		ModeRegistry:                  subs.modeRegistry,
+		AssistantText:                 lastAssistantText(subs),
+		ForegroundOrchestrator:        subs.foregroundOrch,
+		AgentPool:                     subs.agentPool,
+		ReconcileAgentDrivenToolsFunc: subs.applyAgentDrivenToolExplicitToggle,
+		ReconfigurePoolRolesFunc:      subs.runReconfigurePoolRoles,
+		TeamManager:                   teamManagerAny(subs),
+		SkillSubAgentRunner:           &skillSubAgentRunner{pool: subs.agentPool},
+		WorkflowRegistry:              subs.workflowReg,
+		GoalManager:                   subs.goalManager,
+		GoalDriver:                    subs.goalDriver,
+		MCP:                           subs.mcpManager,
+		ReloadHandler:                 &ReloadHandler{subs: subs},
+		PTYManager:                    ptyManagerFor(subs),
+		LoopDetector:                  loopDetectorFrom(subs),
+		Steering:                      steeringQueueFrom(subs),
+	}
+	wireLiveConfigCallbacks(&ctx, subs)
 
 	if app != nil {
 		wireInteractiveCallbacks(&ctx, subs, app)
+		if subs.tuiEngine != nil {
+			ctx.ReplayTranscriptFunc = app.replaySessionTranscript
+		}
 	}
 	return ctx
 }
 
+// goaToolCommandContext builds the per-Execute command context for the goa
+// tool. NonInteractive is set BEFORE wireLiveConfigCallbacks so the closures
+// capturing &ctx never emit duplicate Flash/WriteSystem messages to the chat
+// for model-driven tool calls. app is passed through when available (real App
+// post-App construction) and nil for pre-App assembly.
+func goaToolCommandContext(subs *subsystems, app *App) core.Context {
+	return coreContextForCommandWithMode(subs, app, true)
+}
+
+// wireGoaToolContext binds subs.goaTool's context provider. The closure is
+// invoked fresh on every Execute (GoaCommandTool guarantees this), so config
+// snapshots, engine availability, and command-loop callbacks are never cached.
+func wireGoaToolContext(subs *subsystems, app *App) {
+	if subs == nil || subs.goaTool == nil {
+		return
+	}
+	subs.goaTool.SetContextFn(func() core.Context {
+		return goaToolCommandContext(subs, app)
+	})
+}
+
+// wireLiveConfigCallbacks wires strict config get/set/reload callbacks and the
+// immutable live snapshot + command-loop barrier hooks onto ctx. Closures read
+// subs.liveConfig() fresh at call time so stale command contexts never act on a
+// boot-time struct. SetConfigKeyFunc/ApplyConfigSetFunc marshal onto the command
+// loop and take s.configApplyMu INSIDE that closure (lock order stays
+// s.configApplyMu -> strictConfigApplyMu, never inverted).
+func wireLiveConfigCallbacks(ctx *core.Context, subs *subsystems) {
+	setStrict := func(key, rawValue string) error {
+		return subs.runOnCommandLoop(func() error {
+			subs.configApplyMu.Lock()
+			defer subs.configApplyMu.Unlock()
+			runCtx := *ctx
+			runCtx.Config = subs.liveConfig()
+			return commands.ApplyConfigSetStrict(runCtx, key, rawValue)
+		})
+	}
+	ctx.SetConfigKeyFunc = setStrict
+	ctx.ApplyConfigSetFunc = setStrict
+	ctx.GetConfigKeyFunc = func(key string) (string, error) {
+		runCtx := *ctx
+		runCtx.Config = subs.liveConfig()
+		return commands.GetConfigValue(runCtx, key)
+	}
+	ctx.ListConfigKeysFunc = func() string {
+		return commands.FormatConfigSchema(commands.ConfigSchemaList(), "")
+	}
+	ctx.ReloadConfigFunc = subs.reloadConfigFromDisk
+	ctx.ApplyHostConfigFunc = subs.applyHostConfigOnly
+	ctx.RunOnCommandLoopFunc = subs.runOnCommandLoop
+	ctx.LiveConfigSnapshotFunc = subs.cfgStore.Load
+	ctx.PublishLiveConfigFunc = func(c *config.Config) { subs.publishConfigSnapshot(c) }
+}
+
+func (a *App) prompterForOrigin(origin string) Prompter {
+	if a.prompter == nil {
+		return scopedPrompter{inner: newTUIPrompter(a)}
+	}
+	if cp, ok := a.prompter.(coordinatedPrompter); ok {
+		return coordinatedPrompter{coord: cp.coord, originClientID: origin}
+	}
+	return scopedPrompter{inner: a.prompter, originClientID: origin}
+}
+
 func wireInteractiveCallbacks(ctx *core.Context, subs *subsystems, app *App) {
+	// Capture origin by value into these closures so async command goroutines
+	// inherit the originating chat client even after commandLoop moves on.
+	p := app.prompterForOrigin(app.originClientID)
+	wireSelectorCallbacks(ctx, subs, app, p)
+	wirePromptCallbacks(ctx, p)
+	ctx.ClarifyFunc = func(card *tui.ClarifyCard) (string, bool) {
+		return app.clarify(card)
+	}
+	wireViewCallbacks(ctx, subs, app)
+}
+
+func wireSelectorCallbacks(ctx *core.Context, subs *subsystems, app *App, p Prompter) {
 	ctx.SelectOptionFunc = func(title string, options []tui.SelectorItem, current string, onSelected func(string, bool)) {
-		ch := subs.tuiEngine.ShowSelector(title, options, current)
-		deliverSelectorEmits(app, ch, onSelected, false)
+		h := p.Select(SelectOptions{Title: title, Items: options, Current: current, AllowCancel: true}, onSelected)
+		app.rememberSelectorHandle(h)
 	}
 	ctx.SelectOptionKeyedFunc = func(title string, options []tui.SelectorItem, current string, keys tui.SelectorKeymap, onSelected func(string, bool)) {
-		ch := subs.tuiEngine.ShowSelectorKeyed(title, options, current, keys)
-		deliverSelectorEmits(app, ch, onSelected, false)
+		h := p.Select(SelectOptions{Title: title, Items: options, Current: current, Keymap: keys, AllowCancel: true}, onSelected)
+		app.rememberSelectorHandle(h)
 	}
 	// B56: sticky pickers for toggle menus — confirming a row keeps the
 	// overlay open (unless the row opts out via CloseOnSelect) so the handler
 	// can flip the value and UpdateItems in place.
 	ctx.SelectOptionStickyFunc = func(title string, options []tui.SelectorItem, current string, onSelected func(string, bool)) {
-		ch := subs.tuiEngine.ShowSelectorSticky(title, options, current)
-		deliverSelectorEmits(app, ch, onSelected, true)
+		h := p.Select(SelectOptions{Title: title, Items: options, Current: current, Sticky: true, AllowCancel: true}, onSelected)
+		app.rememberSelectorHandle(h)
 	}
-	// B56: toggle menus flip a value without re-opening the picker — the
-	// live selector's items are replaced in place (same overlay, same
-	// highlighted row), running on the command loop like every other
-	// selector mutation.
 	ctx.UpdateSelectorItemsFunc = func(items []tui.SelectorItem) {
-		app.apply(func() {
-			if sel := subs.tuiEngine.ActiveSelector(); sel != nil {
-				sel.UpdateItems(items)
+		app.apply(func() { app.updateSelectorItemsOnLoop(subs, items) })
+	}
+	ctx.SelectOptionAsyncFunc = func(title string, fetch func() []tui.SelectorItem, onSelected func(string, bool)) {
+		placeholder := []tui.SelectorItem{{Value: "__loading__", Label: "Loading…", Description: "please wait", NonDeletable: true}}
+		var answered atomic.Bool
+		h := p.Select(SelectOptions{Title: title, Items: placeholder, Loading: true, AllowCancel: true}, func(val string, ok bool) {
+			answered.Store(true)
+			if onSelected != nil {
+				onSelected(val, ok)
 			}
 		})
-	}
-	wireAsyncSelectCallback(ctx, subs, app)
-	// Multi-select confirm (M6 §7 step 3): same async contract as the
-	// selector — show on the command loop via ShowConfirmMulti's overlay,
-	// deliver on app.apply so callbacks re-enter command-loop state safely.
-	ctx.ConfirmMultiFunc = func(title, body string, options []tui.ConfirmOption, defaultID string, allowCancel bool, onDone func(tui.MultiConfirmResult)) {
-		ch, _ := subs.tuiEngine.ShowConfirmMulti(title, body, options, defaultID, allowCancel)
+		app.rememberSelectorHandle(h)
 		go func() {
-			res := <-ch
-			if onDone != nil {
-				app.apply(func() { onDone(res) })
-			}
+			items := fetch()
+			app.apply(func() { applyAsyncSelectItems(app, h, &answered, items) })
 		}()
 	}
-	wireInputCallbacks(ctx, subs, app)
-	ctx.ClarifyFunc = func(card *tui.ClarifyCard) (string, bool) {
-		return app.clarify(card)
+}
+
+func applyAsyncSelectItems(app *App, h SelectorHandle, answered *atomic.Bool, items []tui.SelectorItem) {
+	if answered.Load() {
+		return
 	}
+	if len(items) == 0 {
+		items = []tui.SelectorItem{{Value: "", Label: "(no items)", Description: "fetch returned nothing", NonDeletable: true}}
+	}
+	h.UpdateItems(items, "set")
+}
+
+func wirePromptCallbacks(ctx *core.Context, p Prompter) {
+	ctx.ConfirmMultiFunc = func(title, body string, options []tui.ConfirmOption, defaultID string, allowCancel bool, onDone func(tui.MultiConfirmResult)) {
+		p.ConfirmMulti(ConfirmMultiOptions{
+			Title: title, Body: body, Options: options, DefaultID: defaultID, AllowCancel: allowCancel,
+		}, onDone)
+	}
+	ctx.ShowInputFunc = func(prompt, current string, onSubmit func(string, bool)) {
+		p.Prompt(PromptOptions{Title: prompt, Prompt: prompt, Current: current, AllowCancel: true}, onSubmit)
+	}
+	ctx.RequestMainInput = func(prompt string, onSubmit func(string)) {
+		p.MainInput(MainInputOptions{Prompt: prompt}, onSubmit, nil)
+	}
+	ctx.SetEditorTextFunc = func(text string) {
+		p.SetEditorText(text)
+	}
+}
+
+func wireViewCallbacks(ctx *core.Context, subs *subsystems, app *App) {
 	ctx.SubmitToAgent = func(text string) {
-		subs.chat.AddUserMessage(text)
-		subs.tuiEngine.RequestRender()
+		if subs.chat != nil {
+			subs.chat.AddUserMessage(text)
+		}
+		if subs.tuiEngine != nil {
+			subs.tuiEngine.RequestRender()
+		}
 		app.sendToAgent(text)
 	}
 	ctx.RenderChat = func(width int) string {
+		if subs.opts.Server || app.prompter != nil || subs.tuiEngine == nil {
+			if subs.chat == nil {
+				return ""
+			}
+			return renderTranscriptMarkdown(subs.chat.EntriesSnapshot())
+		}
 		return dumpChat(subs, width)
 	}
 	ctx.ShowPTYOverlay = func(sessionID string) {
-		pv := tui.NewPTYView(subs.ptyMgr, sessionID)
-		pv.SetTUI(subs.tuiEngine)
-		opts := tui.OverlayOptions{
-			Width:        0,
-			Height:       0,
-			CaptureInput: true,
-		}
-		subs.tuiEngine.ShowOverlay(pv, opts)
+		showPTYOverlayForCommand(subs, sessionID)
 	}
 }
 
-// wireInputCallbacks wires the Context input-editor callbacks: single-line
-// prompts, main-input requests, and editor text prefill (used by /fork to
-// stage the selected message for edit + resend).
-func wireInputCallbacks(ctx *core.Context, subs *subsystems, app *App) {
-	ctx.ShowInputFunc = func(prompt, current string, onSubmit func(string, bool)) {
-		if inp := subs.getInput(); inp != nil {
-			inp.SetText(current)
+func showPTYOverlayForCommand(subs *subsystems, sessionID string) {
+	if subs.chatRT != nil && subs.chatRT.showPTYOverlay(sessionID) {
+		return
+	}
+	if subs.tuiEngine == nil || subs.ptyMgr == nil {
+		return
+	}
+	pv := tui.NewPTYView(subs.ptyMgr, sessionID)
+	pv.SetTUI(subs.tuiEngine)
+	opts := tui.OverlayOptions{
+		Width:        0,
+		Height:       0,
+		CaptureInput: true,
+	}
+	subs.tuiEngine.ShowOverlay(pv, opts)
+}
+
+func (a *App) rememberSelectorHandle(h SelectorHandle) {
+	if h == nil {
+		return
+	}
+	a.apply(func() { a.lastSelectorHandle = h })
+}
+
+func (a *App) updateSelectorItemsOnLoop(subs *subsystems, items []tui.SelectorItem) {
+	if dh, ok := a.lastSelectorHandle.(*dualSelectorHandle); ok {
+		dh.UpdateItems(items, "update")
+		return
+	}
+	if subs != nil && subs.tuiEngine != nil {
+		sel := a.selectorCallbackTarget
+		if sel == nil || sel.IsClosed() {
+			sel = subs.tuiEngine.ActiveSelector()
 		}
-		app.requestMainInputWithCancel(prompt, func(text string) {
-			if onSubmit != nil {
-				onSubmit(text, true)
-			}
-		}, func() {
-			if onSubmit != nil {
-				onSubmit("", false)
-			}
-		})
+		if sel != nil && !sel.IsClosed() {
+			sel.UpdateItems(items)
+		}
 	}
-	ctx.RequestMainInput = func(prompt string, onSubmit func(string)) {
-		app.requestMainInput(prompt, onSubmit)
-	}
-	ctx.SetEditorTextFunc = func(text string) {
-		app.apply(func() {
-			if inp := subs.getInput(); inp != nil {
-				inp.SetText(text)
-			}
-		})
+	if a.lastSelectorHandle != nil {
+		a.lastSelectorHandle.UpdateItems(items, "update")
 	}
 }
 
-// deliverSelectorEmits pumps a selector's result channel into the menu
-// callback on the command loop (app.apply). Plain pickers deliver exactly
-// one emit — the value (or "" on cancel) — and stop. Sticky pickers (B56)
-// emit once per confirmation and finally emit "" when the overlay closes
-// (Escape or a CloseOnSelect row); every emit is delivered, the close emit
-// as ("", false) — the cancel contract shared with plain pickers, and the
-// call that runs the menu's back().
+func runShowInputPrompt(subs *subsystems, app *App, prompt, current string, onSubmit func(string, bool)) {
+	if subs.tuiEngine != nil {
+		subs.tuiEngine.HideAllOverlaysSync()
+	}
+	// requestMainInputWithCancel saves the pre-prompt draft/title and cancels
+	// any prior prompt; prefill `current` AFTER it so prefill is never
+	// mistaken for the user's pre-prompt draft.
+	app.requestMainInputWithCancel(prompt,
+		func(text string) { emitShowInputResult(onSubmit, text, true) },
+		func() { emitShowInputResult(onSubmit, "", false) })
+	if subs.tuiEngine != nil {
+		subs.tuiEngine.HideAllOverlaysSync()
+	}
+	if inp := subs.getInput(); inp != nil {
+		inp.SetText(current)
+		inp.SetPromptInputMode(true)
+	}
+	if subs.tuiEngine != nil {
+		subs.tuiEngine.RequestRender()
+	}
+}
+
+func emitShowInputResult(onSubmit func(string, bool), text string, ok bool) {
+	if onSubmit != nil {
+		onSubmit(text, ok)
+	}
+}
+
+// deliverSelectorEmits delivers a selector's emits to onSelected on the
+// commandLoop. For a live TUI selector it installs a synchronous commandLoop
+// emit hook (no pump goroutine to leak, overlay already detached before the
+// callback runs, no trailing ("", false) after a CloseOnSelect row and no
+// spurious cancel callback on programmatic hide). For plain channels without
+// a Selector instance it pumps ch on a goroutine until closed or a plain
+// selector's single emit.
 func deliverSelectorEmits(app *App, ch <-chan string, onSelected func(string, bool), sticky bool) {
-	go func() {
-		for {
-			selected := <-ch
-			if onSelected != nil {
-				app.apply(func() { onSelected(selected, selected != "") })
-			}
-			if !sticky || selected == "" {
-				return
-			}
-		}
-	}()
+	var sel *tui.Selector
+	if app != nil && app.subs != nil && app.subs.tuiEngine != nil {
+		sel = app.subs.tuiEngine.SelectorForChannel(ch)
+	}
+	deliver := makeSelectorDeliverer(app, sel, onSelected)
+	if sel != nil {
+		sel.SetEmitHook(func(value string, _ bool) { deliver(value) })
+		return
+	}
+	go pumpSelectorChannel(ch, deliver, sticky)
 }
 
-// wireAsyncSelectCallback wires Context.SelectOptionAsyncFunc: it shows a
-// loading placeholder immediately, fetches items in a goroutine, and swaps
-// them in on the command loop — keeping the UI responsive while a remote list
-// (e.g. a provider's GET /models) is retrieved.
-func wireAsyncSelectCallback(ctx *core.Context, subs *subsystems, app *App) {
-	ctx.SelectOptionAsyncFunc = func(title string, fetch func() []tui.SelectorItem, onSelected func(string, bool)) {
-		sel, ch := subs.tuiEngine.ShowSelectorLoading(title, "Loading…")
-		go func() {
-			items := fetch()
-			subs.tuiEngine.Apply(func() {
-				if len(items) > 0 {
-					sel.SetItems(items)
-				} else {
-					sel.SetItems([]tui.SelectorItem{{Value: "", Label: "(no items)", Description: "fetch returned nothing"}})
-				}
-			})
-		}()
-		go func() {
-			selected := <-ch
-			if onSelected != nil {
-				app.apply(func() { onSelected(selected, selected != "") })
-			}
-		}()
+func makeSelectorDeliverer(app *App, sel *tui.Selector, onSelected func(string, bool)) func(string) {
+	return func(value string) {
+		if onSelected == nil {
+			return
+		}
+		if app == nil {
+			invokeSelectorCallback(nil, nil, onSelected, value)
+			return
+		}
+		app.apply(func() { invokeSelectorCallback(app, sel, onSelected, value) })
+	}
+}
+
+func invokeSelectorCallback(app *App, sel *tui.Selector, onSelected func(string, bool), value string) {
+	if app == nil {
+		onSelected(value, value != "")
+		return
+	}
+	prev := app.selectorCallbackTarget
+	app.selectorCallbackTarget = sel
+	defer func() { app.selectorCallbackTarget = prev }()
+	onSelected(value, value != "")
+}
+
+func pumpSelectorChannel(ch <-chan string, deliver func(string), sticky bool) {
+	for {
+		selected, ok := <-ch
+		if !ok {
+			return
+		}
+		deliver(selected)
+		if !sticky || selected == "" {
+			return
+		}
 	}
 }
 
@@ -281,7 +448,7 @@ func runtimeToolBuilders(subs *subsystems) map[string]func() (agentic.Tool, bool
 		"verify":            always(func() agentic.Tool { return makeVerifyTool(subs.projectDir) }),
 		"ask_user_question": always(func() agentic.Tool { return newAskUserQuestionTool(subs) }),
 		"run_code": always(func() agentic.Tool {
-			return makeRunCodeTool(subs.toolRegistry, subs.projectDir, subs.cfg)
+			return makeRunCodeTool(subs.toolRegistry, subs.projectDir, liveToolBuildConfig(subs))
 		}),
 		"agent": always(func() agentic.Tool {
 			return newAgentTool(subs.agentPool, subs.modeRegistry, subs.taskBus, subs.agentMgr)
@@ -334,8 +501,15 @@ func runtimeToolBuilders(subs *subsystems) map[string]func() (agentic.Tool, bool
 // makeWebFetchToolWithSummarizer builds webfetch for the runtime factory and
 // wires the sub-agent summarizer pool the startup path attaches separately
 // (the pool may not exist yet when the tool is first registered).
+func liveToolBuildConfig(subs *subsystems) *config.Config {
+	if c := subs.liveConfig(); c != nil {
+		return c
+	}
+	return &config.Config{}
+}
+
 func makeWebFetchToolWithSummarizer(subs *subsystems) (agentic.Tool, bool) {
-	tool, ok := makeWebFetchTool(subs.sessionStore, subs.cfg, subs.projectDir)
+	tool, ok := makeWebFetchTool(subs.sessionStore, liveToolBuildConfig(subs), subs.projectDir)
 	if !ok {
 		return nil, false
 	}
@@ -388,6 +562,59 @@ func skillRegistryFor(subs *subsystems) core.SkillRegistry {
 		return nil
 	}
 	return subs.skillRegistry
+}
+
+// providerManagerFor / modelValidatorFor / memoryStoreFor / sessionStoreAPIFor /
+// configSaverFor / teamManagerAny / ptyManagerFor apply the same typed-nil guard
+// as toolRegistryFor: commands nil-check these interface fields, which a typed
+// nil concrete pointer would defeat and then panic on method calls.
+func providerManagerFor(subs *subsystems) core.ProviderManager {
+	if subs == nil || subs.providerMgr == nil {
+		return nil
+	}
+	return subs.providerMgr
+}
+
+func modelValidatorFor(subs *subsystems) core.ModelValidator {
+	if subs == nil || subs.modelValidator == nil {
+		return nil
+	}
+	return subs.modelValidator
+}
+
+func memoryStoreFor(subs *subsystems) core.MemoryStore {
+	if subs == nil || subs.memStore == nil {
+		return nil
+	}
+	return subs.memStore
+}
+
+func sessionStoreAPIFor(subs *subsystems) core.SessionStoreAPI {
+	if subs == nil || subs.sessionStore == nil {
+		return nil
+	}
+	return subs.sessionStore
+}
+
+func configSaverFor(subs *subsystems) config.ConfigSaver {
+	if subs == nil || subs.loader == nil {
+		return nil
+	}
+	return subs.loader
+}
+
+func teamManagerAny(subs *subsystems) any {
+	if subs == nil || subs.teamManager == nil {
+		return nil
+	}
+	return subs.teamManager
+}
+
+func ptyManagerFor(subs *subsystems) core.PTYManager {
+	if subs == nil || subs.ptyMgr == nil {
+		return nil
+	}
+	return subs.ptyMgr
 }
 
 // makeToolGateReason answers "why can this tool not be offered although its flag
@@ -452,7 +679,7 @@ func makeToolTeardown(subs *subsystems) func(name string) {
 func makeLSPToolRuntime(subs *subsystems) (agentic.Tool, bool) {
 	mgr := subs.lspMgr
 	if mgr == nil {
-		mgr = newLSPManager(subs.projectDir, subs.cfg)
+		mgr = newLSPManager(subs.projectDir, liveToolBuildConfig(subs))
 		if mgr == nil {
 			return nil, false
 		}
@@ -513,8 +740,9 @@ func makeGoalToolRuntime(subs *subsystems) (agentic.Tool, bool) {
 	if subs.goalManager == nil {
 		return nil, false
 	}
-	return newGoalTool(subs.goalManager, goalCreateGate(subs.cfg, subs.opts), subs.cfg.Goals.AutoUnblockEnabled, subs.cfg.Goals.FreshContextEnabled,
-		func() time.Duration { return subs.cfg.Goals.VerifyTimeoutOr(defaultGoalVerifyTimeout) }, subs.goalConfirmFn), true
+	cfg := liveToolBuildConfig(subs)
+	return newGoalTool(subs.goalManager, goalCreateGate(cfg, subs.opts), cfg.Goals.AutoUnblockEnabled, cfg.Goals.FreshContextEnabled,
+		func() time.Duration { return liveToolBuildConfig(subs).Goals.VerifyTimeoutOr(defaultGoalVerifyTimeout) }, subs.goalConfirmFn), true
 }
 
 func makeBGExecTool(subs *subsystems) agentic.Tool {
@@ -525,23 +753,24 @@ func makeBGExecTool(subs *subsystems) agentic.Tool {
 }
 
 func makeMementoTool(subs *subsystems) agentic.Tool {
-	return &tools.MementoTool{ProjectDir: subs.projectDir, GlobalDir: subs.cfg.ConfigDir}
+	return &tools.MementoTool{ProjectDir: subs.projectDir, GlobalDir: liveToolBuildConfig(subs).ConfigDir}
 }
 
 // makeSSHBashTool rebuilds the tool around the app's session manager, so a
 // runtime toggle keeps the live SSH connections instead of dropping them.
 func makeSSHBashTool(subs *subsystems) agentic.Tool {
 	if subs.sshMgr != nil {
-		subs.sshMgr.SetSpecs(sshHostSpecs(subs.cfg))
+		subs.sshMgr.SetSpecs(sshHostSpecs(liveToolBuildConfig(subs)))
 	}
 	return &tools.SSHBashTool{Manager: subs.sshMgr}
 }
 
 func makePythonTool(subs *subsystems) agentic.Tool {
+	cfg := liveToolBuildConfig(subs)
 	return &tools.PythonTool{
-		TimeoutSeconds: subs.cfg.Tools.Python.TimeoutSeconds,
+		TimeoutSeconds: cfg.Tools.Python.TimeoutSeconds,
 		ProjectDir:     subs.projectDir,
-		Jail:           subs.cfg.Tools.Python.Jail || subs.cfg.DefaultModeState().Autonomy == internal.AutonomySolo,
+		Jail:           cfg.Tools.Python.Jail || cfg.DefaultModeState().Autonomy == internal.AutonomySolo,
 	}
 }
 
@@ -549,23 +778,29 @@ func makeTerminalsTool(subs *subsystems) (agentic.Tool, bool) {
 	if subs.ptyMgr == nil {
 		return nil, false
 	}
+	cfg := liveToolBuildConfig(subs)
 	return &tools.TerminalsTool{
 		Mgr:        subs.ptyMgr,
-		Blocked:    subs.cfg.Tools.Terminal.Sandbox.BlockedCommands,
-		Allowed:    subs.cfg.Tools.Terminal.Sandbox.AllowedCommands,
-		Bypass:     !subs.cfg.Tools.Terminal.Sandbox.Enabled,
+		Blocked:    cfg.Tools.Terminal.Sandbox.BlockedCommands,
+		Allowed:    cfg.Tools.Terminal.Sandbox.AllowedCommands,
+		Bypass:     !cfg.Tools.Terminal.Sandbox.Enabled,
 		ProjectDir: subs.projectDir,
 	}, true
 }
 
 func makeAgentDrivenTool(subs *subsystems, name string) (agentic.Tool, bool) {
-	if subs.agentPool == nil {
+	if subs == nil || subs.agentPool == nil {
 		return nil, false
 	}
-	toolsList := multiagent.AgentDrivenTools(subs.foregroundOrch, subs.agentPool)
-	for _, t := range toolsList {
-		if t.Schema().Name == name {
-			return t, true
+	ensureAgentDrivenSingletons(subs)
+	switch name {
+	case "request_review":
+		if subs.requestReviewTool != nil {
+			return subs.requestReviewTool, true
+		}
+	case "delegate_to":
+		if subs.delegateTool != nil {
+			return subs.delegateTool, true
 		}
 	}
 	return nil, false

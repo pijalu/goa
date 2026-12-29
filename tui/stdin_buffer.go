@@ -11,10 +11,19 @@ import (
 
 // StdinBuffer splits raw terminal input into individual sequences.
 type StdinBuffer struct {
-	buf      []byte
-	events   []string
-	inPaste  bool
-	pasteBuf strings.Builder
+	buf        []byte
+	events     []string
+	eventPaste []bool // parallel to events: true for bracketed-paste payloads
+	inPaste    bool
+	pasteBuf   strings.Builder
+}
+
+// StdinEvent is one decoded terminal input event: a key sequence/control byte
+// or, when Paste is true, one assembled bracketed-paste payload with its
+// 200~/201~ wrappers stripped.
+type StdinEvent struct {
+	Data  string
+	Paste bool
 }
 
 // NewStdinBuffer creates a new StdinBuffer.
@@ -22,14 +31,34 @@ func NewStdinBuffer() *StdinBuffer {
 	return &StdinBuffer{}
 }
 
-// Process accepts raw bytes and returns decoded key events.
+// Process accepts raw bytes and returns decoded key/paste event strings.
 func (sb *StdinBuffer) Process(data []byte) []string {
+	marked := sb.ProcessEvents(data)
+	if len(marked) == 0 {
+		return nil
+	}
+	out := make([]string, len(marked))
+	for i, ev := range marked {
+		out[i] = ev.Data
+	}
+	return out
+}
+
+// ProcessEvents accepts raw bytes and returns decoded events tagged with
+// whether each came from a bracketed paste, so callers can route pastes
+// separately from keystrokes without changing Process's signature.
+func (sb *StdinBuffer) ProcessEvents(data []byte) []StdinEvent {
 	sb.buf = append(sb.buf, data...)
 	sb.events = nil
+	sb.eventPaste = nil
 	sb.processBuffer()
-	events := sb.events
+	out := make([]StdinEvent, len(sb.events))
+	for i, s := range sb.events {
+		out[i] = StdinEvent{Data: s, Paste: sb.eventPaste[i]}
+	}
 	sb.events = nil
-	return events
+	sb.eventPaste = nil
+	return out
 }
 
 func (sb *StdinBuffer) processBuffer() {
@@ -118,7 +147,7 @@ func (sb *StdinBuffer) handlePaste(pasteStart, pasteEnd []byte) bool {
 	if sb.inPaste {
 		if idx := bytes.Index(sb.buf, pasteEnd); idx >= 0 {
 			sb.pasteBuf.Write(sb.buf[:idx])
-			sb.appendEvent(sb.pasteBuf.String())
+			sb.appendPasteEvent(sb.pasteBuf.String())
 			sb.inPaste = false
 			sb.pasteBuf.Reset()
 			sb.buf = sb.buf[idx+len(pasteEnd):]
@@ -132,8 +161,17 @@ func (sb *StdinBuffer) handlePaste(pasteStart, pasteEnd []byte) bool {
 }
 
 func (sb *StdinBuffer) appendEvent(s string) {
+	sb.appendEventKind(s, false)
+}
+
+func (sb *StdinBuffer) appendPasteEvent(s string) {
+	sb.appendEventKind(s, true)
+}
+
+func (sb *StdinBuffer) appendEventKind(s string, isPaste bool) {
 	if s != "" {
 		sb.events = append(sb.events, s)
+		sb.eventPaste = append(sb.eventPaste, isPaste)
 	}
 }
 

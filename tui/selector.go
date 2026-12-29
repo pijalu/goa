@@ -7,6 +7,7 @@ package tui
 import (
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -55,6 +56,10 @@ type SelectorItem struct {
 	// the selector, and the row does not count toward the "- delete" hint.
 	// Use for action rows, sentinel rows, and built-in entries.
 	NonDeletable bool
+	// Disabled marks a non-interactive placeholder row (e.g. async loading
+	// placeholder) that programmatic emits must never select. Default false
+	// keeps existing keyboard behavior unchanged.
+	Disabled bool
 }
 
 // SelectorKeymap configures what a Selector instance's hotkeys emit. The
@@ -71,6 +76,11 @@ type SelectorKeymap struct {
 	// emit, so deletion stays available (and confirmed by the caller) in
 	// reorder mode.
 	ReorderMode bool
+	// DisableAdd suppresses the '+' add hotkey and '+ add' hint for selectors
+	// that never handle "__add__" (e.g. config menu action/value pages). Zero
+	// value keeps the default '+' -> "__add__" behavior. Explicit "__add__"
+	// option rows remain selectable via normal row selection.
+	DisableAdd bool
 }
 
 // Selector is a Component that shows a searchable list of options.
@@ -122,6 +132,16 @@ type Selector struct {
 	// (Esc/CtrlC, emit "") always closes. Plain selectors (sticky=false)
 	// close on every emit — unchanged behavior.
 	sticky bool
+
+	// closeCh is closed exactly once when the selector closes (selection that
+	// closes the picker, cancel, or programmatic overlay hide). result is NEVER
+	// closed: callers may share or inspect it after close.
+	closeCh  chan struct{}
+	closed   atomic.Bool
+	doneOnce sync.Once
+	// emitHook, when set by deliverSelectorEmits on commandLoop, receives emits
+	// synchronously on commandLoop instead of relying on a channel pump.
+	emitHook func(value string, closes bool)
 }
 
 // NewSelector creates a Selector. Items are sorted alphabetically by Label
@@ -142,8 +162,17 @@ func NewSelector(title string, items []SelectorItem, currentValue string, result
 		selected:     findItemIndex(sorted, currentValue),
 		currentValue: currentValue,
 		result:       result,
+		closeCh:      make(chan struct{}),
 	}
 	return s
+}
+
+// SortSelectorItems returns items in the exact display order used by
+// Selector (sanitized text fields, original order when every item sets
+// PreserveOrder, otherwise case-insensitive Label sort). Pure helper shared
+// with non-TUI hosts so both surfaces order options identically.
+func SortSelectorItems(items []SelectorItem) []SelectorItem {
+	return sortSelectorItems(items)
 }
 
 // sortSelectorItems returns the items in display order: alphabetical by
@@ -281,6 +310,9 @@ func findItemIndex(items []SelectorItem, value string) int {
 // commandLoop (sole owner); emit runs inline after the state mutation in the
 // same step — there is no lock to release first.
 func (s *Selector) HandleInput(data string) {
+	if s.closed.Load() {
+		return
+	}
 	emitVal := s.dispatchInput(data)
 	if emitVal != nil {
 		s.emit(*emitVal)
@@ -335,7 +367,7 @@ func (s *Selector) deleteTargetValue() (string, bool) {
 		return "", false
 	}
 	item := s.filtered[s.selected]
-	if item.NonDeletable || isSelectorSentinel(item.Value) {
+	if !CanDeleteItem(item, s.keymap) {
 		return "", false
 	}
 	return item.Value, true
@@ -384,6 +416,9 @@ func (s *Selector) handleHotkey(key byte) (emit *string, consumed bool) {
 	case '+':
 		if s.keymap.ReorderMode {
 			return s.moveHotkey("__moveup__"), true
+		}
+		if s.keymap.DisableAdd {
+			return nil, true
 		}
 		v := "__add__"
 		return &v, true
@@ -581,26 +616,206 @@ func (s *Selector) applyFilter() {
 }
 
 func (s *Selector) emit(value string) {
-	if s.done != nil && s.closesOn(value) {
-		s.done()
+	if s.closed.Load() {
+		return
+	}
+	closes := s.closesOn(value)
+	if s.emitHook != nil {
+		if closes {
+			// Latch closed and detach the overlay BEFORE the callback runs so
+			// it opens onto an empty overlay stack and burst keys never reach
+			// this closing selector.
+			s.closeWithDone()
+		}
+		s.emitHook(value, closes)
+		return
+	}
+	if s.closeCh != nil {
+		select {
+		case <-s.closeCh:
+			return
+		default:
+		}
 	}
 	select {
 	case s.result <- value:
 	default:
 	}
+	// Bare NewSelector widgets without a host done() hook (e.g. hotkey-driven
+	// pickers driven directly via HandleInput in tests) emit command strings on
+	// result and stay open until explicitly closed (markClosed/hideOverlay).
+	// Overlay-hosted selectors always have done set via ShowSelector/SetDone.
+	if closes && s.done != nil {
+		s.closeWithDone()
+	}
+}
+
+// SetEmitHook installs a synchronous commandLoop emit listener (host delivery).
+func (s *Selector) SetEmitHook(fn func(value string, closes bool)) { s.emitHook = fn }
+
+// Closed returns a channel closed once this selector can no longer emit.
+func (s *Selector) Closed() <-chan struct{} { return s.closeCh }
+
+// IsClosed reports whether this selector has closed (and ignores input/emit).
+func (s *Selector) IsClosed() bool { return s.closed.Load() }
+
+// markClosed latches the closed state once and reports whether this call won
+// the transition. Never invokes done(), so it is safe from hideOverlay.
+func (s *Selector) markClosed() bool {
+	if !s.closed.CompareAndSwap(false, true) {
+		return false
+	}
+	s.stopAnimation()
+	if s.closeCh != nil {
+		close(s.closeCh)
+	}
+	return true
+}
+
+// closeWithDone closes the selector and runs done() at most once, outside any
+// non-reentrant lock so done() hiding the overlay cannot deadlock.
+func (s *Selector) closeWithDone() {
+	if s.markClosed() {
+		s.doneOnce.Do(func() {
+			if s.done != nil {
+				s.done()
+			}
+		})
+	}
+}
+
+// CloseSilently closes the selector and dismisses its overlay (via done)
+// WITHOUT invoking emitHook and WITHOUT sending on or closing result. Used
+// when another surface (or programmatic supersede) answered first: latching
+// closed before running done guarantees every subsequent emit is a no-op.
+func (s *Selector) CloseSilently() { s.closeWithDone() }
+
+// currentFilteredItemPtr returns a copy of the currently highlighted
+// filtered item, or nil when the selection index is out of range.
+func (s *Selector) currentFilteredItemPtr() *SelectorItem {
+	if len(s.filtered) == 0 || s.selected < 0 || s.selected >= len(s.filtered) {
+		return nil
+	}
+	item := s.filtered[s.selected]
+	return &item
 }
 
 // closesOn reports whether this emit should close the picker: always on
 // cancel (""), always in plain selectors, and in sticky selectors only for
 // rows that opt out via CloseOnSelect.
 func (s *Selector) closesOn(value string) bool {
-	if value == "" || !s.sticky {
+	return ClosesOnSelectorEmit(value, s.currentFilteredItemPtr(), s.sticky)
+}
+
+// ClosesOnSelectorEmit is the pure predicate behind Selector.closesOn:
+// true on cancel (""), in non-sticky pickers, or when opt is nil; otherwise
+// opt.CloseOnSelect.
+func ClosesOnSelectorEmit(emit string, opt *SelectorItem, sticky bool) bool {
+	if emit == "" || !sticky || opt == nil {
 		return true
 	}
-	if len(s.filtered) == 0 || s.selected < 0 || s.selected >= len(s.filtered) {
-		return true
+	return opt.CloseOnSelect
+}
+
+// KeymapHasAdd reports whether '+' is bound to add rather than reorder.
+func KeymapHasAdd(km SelectorKeymap) bool { return !km.ReorderMode && !km.DisableAdd }
+
+// KeymapIsReorder reports whether the keymap is in reorder mode.
+func KeymapIsReorder(km SelectorKeymap) bool { return km.ReorderMode }
+
+// CanDeleteItem reports whether item may emit a delete request: not marked
+// NonDeletable and not one of the exact sentinel action rows. ReorderMode
+// deliberately does not disable deletion (Delete still deletes there).
+func CanDeleteItem(item SelectorItem, km SelectorKeymap) bool {
+	return !item.NonDeletable && !isSelectorSentinel(item.Value)
+}
+
+// findSelectorItem returns a value copy of the first item whose Value equals
+// value (and is non-disabled when allowDisabled is false), or false.
+func findSelectorItem(items []SelectorItem, value string, allowDisabled bool) (SelectorItem, bool) {
+	for _, item := range items {
+		if item.Value != value {
+			continue
+		}
+		if item.Disabled && !allowDisabled {
+			return SelectorItem{}, false
+		}
+		return item, true
 	}
-	return s.filtered[s.selected].CloseOnSelect
+	return SelectorItem{}, false
+}
+
+// ResolveSelectorEmit formats and validates a programmatic selector action
+// into the exact emit string and close decision Selector would produce.
+// Pure function: never mutates items and never returns a pointer into it.
+func ResolveSelectorEmit(action, value string, items []SelectorItem, keys SelectorKeymap, sticky bool) (emit string, closes bool, ok bool) {
+	switch action {
+	case "select", "toggle":
+		opt, found := findSelectorItem(items, value, false)
+		if !found {
+			return "", false, false
+		}
+		return opt.Value, ClosesOnSelectorEmit(opt.Value, &opt, sticky), true
+	case "done":
+		return resolveDoneSelectorEmit(value, items, sticky)
+	case "add":
+		if !KeymapHasAdd(keys) {
+			return "", false, false
+		}
+		return "__add__", !sticky, true
+	case "delete":
+		return resolveDeleteSelectorEmit(value, items, keys, sticky)
+	case "edit":
+		return resolveEditSelectorEmit(value, items, sticky)
+	case "move_up", "move_down":
+		return resolveMoveSelectorEmit(action, value, items, keys, sticky)
+	}
+	return "", false, false
+}
+
+func resolveDoneSelectorEmit(value string, items []SelectorItem, sticky bool) (string, bool, bool) {
+	if value != "" && value != "__done__" {
+		return "", false, false
+	}
+	opt, found := findSelectorItem(items, "__done__", false)
+	if !found {
+		return "", false, false
+	}
+	return "__done__", ClosesOnSelectorEmit("__done__", &opt, sticky), true
+}
+
+func resolveDeleteSelectorEmit(value string, items []SelectorItem, keys SelectorKeymap, sticky bool) (string, bool, bool) {
+	opt, found := findSelectorItem(items, value, false)
+	if !found || !CanDeleteItem(opt, keys) {
+		return "", false, false
+	}
+	emit := "__delete__" + opt.Value
+	return emit, ClosesOnSelectorEmit(emit, &opt, sticky), true
+}
+
+func resolveEditSelectorEmit(value string, items []SelectorItem, sticky bool) (string, bool, bool) {
+	opt, found := findSelectorItem(items, value, false)
+	if !found || !opt.Editable {
+		return "", false, false
+	}
+	emit := "__edit__" + opt.Value
+	return emit, ClosesOnSelectorEmit(emit, &opt, sticky), true
+}
+
+func resolveMoveSelectorEmit(action, value string, items []SelectorItem, keys SelectorKeymap, sticky bool) (string, bool, bool) {
+	if !KeymapIsReorder(keys) {
+		return "", false, false
+	}
+	opt, found := findSelectorItem(items, value, false)
+	if !found || isSelectorSentinel(opt.Value) {
+		return "", false, false
+	}
+	prefix := "__moveup__"
+	if action == "move_down" {
+		prefix = "__movedown__"
+	}
+	emit := prefix + opt.Value
+	return emit, ClosesOnSelectorEmit(emit, &opt, sticky), true
 }
 
 // SetSticky keeps the picker open on value emits (see the sticky field).
@@ -691,6 +906,10 @@ func (s *Selector) renderHint(c selectorColors) string {
 	if s.keymap.ReorderMode {
 		if hasDeletableItems(s.items) {
 			hint += "  /  " + ansi.Fg(c.suc) + "+ up / - down / del delete" + ansi.Reset
+		}
+	} else if s.keymap.DisableAdd {
+		if hasDeletableItems(s.items) {
+			hint += "  /  " + ansi.Fg(c.suc) + "- delete" + ansi.Reset
 		}
 	} else if hasDeletableItems(s.items) {
 		hint += "  /  " + ansi.Fg(c.suc) + "+ add / - delete" + ansi.Reset

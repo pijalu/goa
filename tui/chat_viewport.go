@@ -6,6 +6,7 @@ package tui
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -70,6 +71,12 @@ type ChatViewport struct {
 		width int
 		lines []string
 	}
+	// sceneSnap is the bottom-aligned slice used by buildScene. Once published
+	// it is immutable (never written in place; layer marker handling is
+	// copy-on-write and transcript lines are marker-clean at entry render) and
+	// is invalidated whenever renderCache or allocatedHeight changes, so
+	// building scenes for unchanged frames does not re-copy the transcript.
+	sceneSnap []string
 	// agentFilter, when non-empty, hides every entry whose Meta["agent"]
 	// differs, producing a per-agent view (TabAgent) without duplicating the
 	// streaming widgets. Empty shows the whole conversation (Conversation tab).
@@ -97,13 +104,29 @@ type ChatViewport struct {
 	// rows comparable to scrollWatermark.
 	transcriptOrigin int
 
+	// maxScrollbackLines caps rendered transcript lines (0 = unlimited).
+	maxScrollbackLines int
+	// onTrimCommittedRows notifies the compositor that droppedRows canvas rows
+	// already committed to terminal scrollback were removed from the front of
+	// renderCache so it can re-base its watermark/baseline in lockstep.
+	onTrimCommittedRows func(droppedRows int)
+
 	// generation increments on every mutation (append, update, invalidate).
 	// Render compares it to lastRenderGen: when they match and the cache is
-	// valid, it skips the O(n) dirtyIndices scan entirely. This avoids
+	// valid, it skips the O(n) dirty-entry scan entirely. This avoids
 	// scanning all entries on every frame when only the input editor changes
 	// (the common typing scenario).
 	generation    int
 	lastRenderGen int
+
+	// Block export cache (command loop only): ExportBlocks builds per-entry Meta
+	// maps and is O(conversation). Reusing the immutable slice while generation,
+	// width and live-tick state are unchanged avoids rebuilding thousands of maps
+	// on preview/drain frames that only move editor or chrome cells.
+	blocksSnap      []SceneBlock
+	blocksSnapGen   int
+	blocksSnapWidth int
+	blocksSnapValid bool
 
 	// allocatedHeight is the vertical budget the layout (buildScene) reserves
 	// for this viewport (terminal height minus chrome). Render bottom-anchors
@@ -115,6 +138,23 @@ type ChatViewport struct {
 	// no anchoring — render the content at its natural height.
 	allocatedHeight int
 	lastRenderWidth int
+
+	// Batch preview snapshot windowing (set only around buildScene on the
+	// command loop): before the budgeted warm pass finishes, preview snapshots
+	// expose only a tail window of the warm prefix instead of cold-rebuilding
+	// the whole transcript synchronously on the command loop.
+	batchSceneMode  bool
+	batchSceneTermH int
+	// bandOnlySceneMode is set for preview snapshots on deferred-blocks
+	// terminals whose compositor frame paints only the chrome band; scene
+	// lines then skip cold-rendering tail entries nobody paints.
+	bandOnlySceneMode bool
+	batchWarmDone     bool
+	// tailWarmOnly keeps post-commit deferred warm slices exposing tail-window
+	// scene lines instead of rebuilding the whole partial prefix on each frame.
+	// warmBaseGen pins the generation a multi-slice warm pass started from.
+	tailWarmOnly bool
+	warmBaseGen  int
 
 	// Tool view policy (Summary/Full + preview line count). toolsDefaultExpanded
 	// comes from config (tui.tools.view == "full"); toolsExpandOverride is set
@@ -149,6 +189,10 @@ type ChatViewport struct {
 	// (chat_viewport_offscreen.go). sync.Map because it is written from the
 	// widget hooks on the command loop while remaining lock-free to read.
 	offscreenResynced sync.Map
+	// suppressOffscreenResync pauses off-screen resync requests during bulk
+	// transcript replay batches (commandLoop-only); the episode guard is not
+	// marked while suppressed so a later live change can still resync.
+	suppressOffscreenResync bool
 }
 
 // SetScrollWatermark records the compositor's scrollback watermark (the
@@ -181,9 +225,40 @@ func (cv *ChatViewport) TotalHeight() int {
 	return len(cv.renderCache.lines)
 }
 
+// sceneCanvasHeight reports the canvas height buildBaseLayers reserves for
+// this viewport. During tailWarmOnly (non-scrollback terminals whose history
+// arrives via blocks), sceneLines returns only a bottom tail window; reserving
+// len(renderCache.lines) rows would make each growing warm slice look like tens
+// of thousands of new rows above the window, triggering advanceScrollback and
+// canvas allocations over the full prefix height on every frame.
+func (cv *ChatViewport) sceneCanvasHeight(renderedLen int) int {
+	if cv.tailWarmOnly && !cv.batchWarmDone {
+		return renderedLen
+	}
+	if th := cv.TotalHeight(); th > renderedLen {
+		return th
+	}
+	return renderedLen
+}
+
 // NewChatViewport creates a ChatViewport backed by a fresh Conversation.
 func NewChatViewport() *ChatViewport {
 	return &ChatViewport{Conversation: NewConversation()}
+}
+
+// SetMaxScrollbackLines sets the maximum number of rendered transcript lines
+// retained for on-screen/canvas rendering (0 = unlimited).
+func (cv *ChatViewport) SetMaxScrollbackLines(n int) {
+	if n < 0 {
+		n = 0
+	}
+	cv.maxScrollbackLines = n
+}
+
+// MaxScrollbackLines returns the maximum number of retained transcript lines
+// (0 = unlimited).
+func (cv *ChatViewport) MaxScrollbackLines() int {
+	return cv.maxScrollbackLines
 }
 
 // SetToolsConfig applies the configured tool display policy: the default
@@ -295,15 +370,36 @@ func (cv *ChatViewport) IsSuppressed() bool { return cv.suppressed }
 // settled (no mutation since the last frame).
 func (cv *ChatViewport) Generation() int { return cv.generation }
 
-// SetAllocatedHeight is called by the layout pass (buildScene) with the
-// vertical budget reserved for this viewport. See HeightAllocated.
-func (cv *ChatViewport) SetAllocatedHeight(height int) { cv.allocatedHeight = height }
+// SetAllocatedHeight sets the vertical budget reserved by the layout pass
+// (buildScene) for this viewport. See HeightAllocated.
+func (cv *ChatViewport) SetAllocatedHeight(height int) {
+	if cv.allocatedHeight != height {
+		cv.allocatedHeight = height
+		cv.sceneSnap = nil
+	}
+}
 
 // Render draws the conversation. Per-entry caches avoid re-rendering
 // unchanged entries; the total frame cache is updated incrementally when only
 // the last entry changed. The rendered content is finally bottom-anchored to
 // the allocated height so the input/footer stay pinned.
 func (cv *ChatViewport) Render(width int) []string {
+	lines := cv.sceneLines(width)
+	if lines == nil {
+		return nil
+	}
+	// Public Render contract (TestChatViewport_RenderReturnsOwnedSnapshot):
+	// every returned slice is owned by the caller, never the live scene slice.
+	out := make([]string, len(lines))
+	copy(out, lines)
+	return out
+}
+
+// sceneLines renders the viewport for TUI scene snapshots and returns a
+// bottom-aligned slice shared with other scene snapshots of the same mutation
+// generation. It is never mutated after publication (callers and layer helpers
+// use copy-on-write), avoiding an O(transcript) slice copy on unchanged frames.
+func (cv *ChatViewport) sceneLines(width int) []string {
 	if cv.suppressed {
 		return nil
 	}
@@ -314,45 +410,70 @@ func (cv *ChatViewport) Render(width int) []string {
 		cv.lastRenderWidth = width
 		cv.resetRenderCaches(width)
 	}
+	if (cv.batchSceneMode || cv.tailWarmOnly) && !cv.batchWarmDone {
+		return cv.batchWarmPrefixTailLines()
+	}
 	// Fast path: when no mutations have occurred since the last render, the
 	// frame cache is valid, and no tool animation is pending, return it
 	// immediately without scanning all entries.
 	if cv.generation == cv.lastRenderGen && cv.renderCache.lines != nil && !cv.toolWidgetsDirty.Load() {
-		return cv.frameSnapshot(cv.renderCache.lines)
+		return cv.bottomAlignedLines(cv.renderCache.lines)
 	}
 	cv.lastRenderGen = cv.generation
+	// Invalidate the published snapshot before any rebuild path can touch
+	// renderCache.lines; the old slice stays untouched for prior readers.
+	cv.sceneSnap = nil
 	cv.rebuildFrame(width)
 	// rebuildFrame's tool-widget patch (updateEntryInCache) invalidates the
 	// frame cache (sets renderCache.lines = nil) when a running tool widget's
-	// rendered height changes. Returning frameSnapshot(nil) here would render
-	// the whole transcript as blank lines for this one frame — collapsing
+	// rendered height changes. Returning bottomAlignedLines(nil) here would
+	// render the whole transcript as blank lines for one frame — collapsing
 	// TotalHeight() and pulling the off-screen header back onto the visible
 	// screen (the mascot flash during a running bash tool). Rebuild now so the
 	// returned frame is always consistent.
 	if cv.renderCache.lines == nil {
 		cv.fullRebuild(width)
 	}
-	return cv.frameSnapshot(cv.renderCache.lines)
+	cv.trimScrollbackToCap()
+	return cv.bottomAlignedLines(cv.renderCache.lines)
 }
 
-// frameSnapshot returns an independent, bottom-aligned copy of lines.
-//
-// Every slice handed out of Render must be owned by the caller: scenes are
-// composed asynchronously on the render goroutine while the command loop keeps
-// mutating component state, so returning the live cache slice would let a later
-// fullRebuild/updateLastEntry append overwrite rows a concurrent compose is
-// still reading through Layer.Content (data race caught by -race in filmstrip
-// scenarios). Strings themselves are immutable; only the line slice needs
-// copying.
-func (cv *ChatViewport) frameSnapshot(lines []string) []string {
+// bottomAlignedLines returns the cached bottom-aligned scene slice, building it
+// once per mutation generation.
+func (cv *ChatViewport) bottomAlignedLines(lines []string) []string {
+	if cv.sceneSnap != nil {
+		return cv.sceneSnap
+	}
 	if cv.allocatedHeight > 0 && len(lines) < cv.allocatedHeight {
 		pad := cv.allocatedHeight - len(lines)
 		out := make([]string, pad, cv.allocatedHeight)
-		return append(out, lines...)
+		cv.sceneSnap = append(out, lines...)
+		return cv.sceneSnap
 	}
 	out := make([]string, len(lines))
 	copy(out, lines)
+	cv.sceneSnap = out
 	return out
+}
+
+// sanitizeCursorMarkerLines removes any literal CURSOR_MARKER from entry-render
+// output once per entry render (copy-on-write so cached View slices are never
+// mutated). Keeping renderCache free of CURSOR_MARKER lets scene snapshots skip
+// rescanning the entire transcript for cursor markers on every frame.
+func sanitizeCursorMarkerLines(lines []string) []string {
+	var next []string
+	for i, line := range lines {
+		if strings.Contains(line, CURSOR_MARKER) {
+			if next == nil {
+				next = append([]string(nil), lines...)
+			}
+			next[i] = strings.ReplaceAll(line, CURSOR_MARKER, "")
+		}
+	}
+	if next != nil {
+		return next
+	}
+	return lines
 }
 
 // rebuildFrame chooses between full and incremental rebuilds and applies any
@@ -362,18 +483,86 @@ func (cv *ChatViewport) rebuildFrame(width int) {
 		cv.fullRebuild(width)
 		return
 	}
-	dirty := cv.dirtyIndices()
-	if len(dirty) == 0 && cv.renderCache.lines != nil && !cv.toolWidgetsDirty.Load() {
+	first := cv.firstDirtyIndex(width)
+	if first < 0 && !cv.toolWidgetsDirty.Load() {
 		return
 	}
-	if len(dirty) == 1 && dirty[0] == len(cv.entries)-1 && cv.lastEntryAtBottom() {
-		cv.updateLastEntry(width)
-	} else {
-		cv.fullRebuild(width)
+	if first >= 0 {
+		cv.rebuildTail(width, first)
 	}
 	if cv.toolWidgetsDirty.CompareAndSwap(true, false) {
 		cv.patchRunningToolWidgets(width)
 	}
+}
+
+// firstDirtyIndex returns the index of the earliest entry needing re-render
+// at width, or -1 when every entry's rendered cache is fresh. Allocation-free
+// alternative to building a slice of all dirty indices.
+func (cv *ChatViewport) firstDirtyIndex(width int) int {
+	for i := range cv.entries {
+		e := &cv.entries[i]
+		if e.renderedWidth != width || e.dirty || e.renderedLines == nil {
+			return i
+		}
+	}
+	return -1
+}
+
+// rebuildTail re-appends only entries [first, len) after validating the clean
+// prefix boundary at first. Clean entries keep their renderedLines slices and
+// only have lineOffset recomputed (O(tail lines) string headers instead of
+// re-concatenating the entire transcript on every batch preview frame).
+func (cv *ChatViewport) rebuildTail(width, first int) {
+	if first == len(cv.entries)-1 && cv.lastEntryAtBottom() {
+		cv.updateLastEntry(width)
+		return
+	}
+	start, ok := cv.tailPrefixEnd(first)
+	if !ok {
+		cv.fullRebuild(width)
+		return
+	}
+	cv.renderCache.lines = cv.renderCache.lines[:start]
+	cv.ensureRenderCapacity(start + cv.estimatedTailLines(first))
+	offset := start
+	for i := first; i < len(cv.entries); i++ {
+		offset += cv.appendEntry(&cv.entries[i], width, offset)
+	}
+	cv.renderCache.width = width
+}
+
+// tailPrefixEnd returns the canvas offset at which entry first begins in the
+// current frame cache, verifying the preceding entry's boundary agrees.
+func (cv *ChatViewport) tailPrefixEnd(first int) (int, bool) {
+	if first < 0 || first >= len(cv.entries) || cv.renderCache.lines == nil {
+		return 0, false
+	}
+	if first == 0 {
+		return 0, true
+	}
+	prev := &cv.entries[first-1]
+	start := prev.lineOffset + len(prev.renderedLines)
+	if prev.lineOffset < 0 || start > len(cv.renderCache.lines) {
+		return 0, false
+	}
+	return start, cv.entries[first].lineOffset == start
+}
+
+func (cv *ChatViewport) ensureRenderCapacity(n int) {
+	if n <= cap(cv.renderCache.lines) {
+		return
+	}
+	grown := make([]string, len(cv.renderCache.lines), n)
+	copy(grown, cv.renderCache.lines)
+	cv.renderCache.lines = grown
+}
+
+func (cv *ChatViewport) estimatedTailLines(first int) int {
+	total := 0
+	for i := first; i < len(cv.entries); i++ {
+		total += len(cv.entries[i].renderedLines) + 2
+	}
+	return total
 }
 
 // lastEntryAtBottom reports whether the last entry renders at the bottom of
@@ -387,6 +576,10 @@ func (cv *ChatViewport) lastEntryAtBottom() bool {
 func (cv *ChatViewport) Invalidate() {
 	cv.renderCache.width = 0
 	cv.renderCache.lines = nil
+	cv.sceneSnap = nil
+	cv.batchWarmDone = false
+	cv.tailWarmOnly = false
+	cv.warmBaseGen = 0
 	cv.generation++
 	for i := range cv.entries {
 		cv.entries[i].View.Invalidate()
@@ -406,6 +599,10 @@ func (cv *ChatViewport) Clear() {
 	cv.Conversation.Clear()
 	cv.renderCache.width = 0
 	cv.renderCache.lines = nil
+	cv.sceneSnap = nil
+	cv.batchWarmDone = false
+	cv.tailWarmOnly = false
+	cv.warmBaseGen = 0
 	cv.generation++
 }
 
@@ -421,15 +618,14 @@ func (cv *ChatViewport) Append(e MessageEntry) int {
 	e.dirty = true
 	e.renderedWidth = 0
 	e.renderedLines = nil
-	// Compute lineOffset: total line count of all existing entries.
-	// Use the render cache when available (O(1)), fall back to O(n) scan.
-	if cv.renderCache.lines != nil {
-		e.lineOffset = len(cv.renderCache.lines)
+	// Compute lineOffset in O(1) from the preceding entry. The old fallback
+	// summed every entry's renderedLines when renderCache was nil, which made
+	// session appends O(n²) on long conversations.
+	if n := len(cv.entries); n > 0 {
+		last := &cv.entries[n-1]
+		e.lineOffset = last.lineOffset + len(last.renderedLines)
 	} else {
 		e.lineOffset = 0
-		for _, existing := range cv.entries {
-			e.lineOffset += len(existing.renderedLines)
-		}
 	}
 	cv.generation++
 	return cv.Conversation.Append(e)
@@ -469,16 +665,30 @@ func (cv *ChatViewport) RemoveLast(types []ConsoleItemType) (MessageEntry, bool)
 	if e, ok := cv.Conversation.RemoveLast(types); ok {
 		cv.renderCache.width = 0
 		cv.renderCache.lines = nil
+		cv.sceneSnap = nil
 		cv.generation++
 		return e, true
 	}
 	return MessageEntry{}, false
 }
 
+// RemoveByID removes the entry with the given ID (if present), invalidates
+// the render cache so the next frame rebuilds cleanly, and keeps nextID
+// monotonic so removed IDs are never reused.
+func (cv *ChatViewport) RemoveByID(id int) bool {
+	if !cv.Conversation.RemoveByID(id) {
+		return false
+	}
+	cv.resetRenderCaches(0)
+	return true
+}
+
 // resetRenderCaches invalidates every entry's cache and clears the frame cache.
 func (cv *ChatViewport) resetRenderCaches(width int) {
 	cv.renderCache.width = width
 	cv.renderCache.lines = nil
+	cv.sceneSnap = nil
+	cv.batchWarmDone = false
 	cv.generation++
 	for i := range cv.entries {
 		cv.entries[i].renderedWidth = 0
@@ -486,18 +696,6 @@ func (cv *ChatViewport) resetRenderCaches(width int) {
 		cv.entries[i].lineOffset = 0
 		cv.entries[i].dirty = true
 	}
-}
-
-// dirtyIndices returns the indices of entries that need to be re-rendered.
-func (cv *ChatViewport) dirtyIndices() []int {
-	var idx []int
-	for i := range cv.entries {
-		e := &cv.entries[i]
-		if e.renderedWidth != cv.renderCache.width || e.dirty || e.renderedLines == nil {
-			idx = append(idx, i)
-		}
-	}
-	return idx
 }
 
 // fullRebuild re-renders all dirty entries and concatenates the per-entry
@@ -512,6 +710,7 @@ func (cv *ChatViewport) dirtyIndices() []int {
 func (cv *ChatViewport) fullRebuild(width int) {
 	cv.renderCache.width = width
 	cv.lastRenderFilter = cv.agentFilter
+	cv.ensureRenderCapacity(cv.estimatedTailLines(0))
 	cv.renderCache.lines = cv.renderCache.lines[:0]
 	offset := 0
 	for i := range cv.entries {
@@ -534,7 +733,7 @@ func (cv *ChatViewport) appendEntry(e *MessageEntry, width, offset int) int {
 		}
 	}
 	if e.renderedWidth != width || e.dirty || e.renderedLines == nil {
-		e.renderedLines = e.View.Render(width)
+		e.renderedLines = sanitizeCursorMarkerLines(e.View.Render(width))
 		e.renderedWidth = width
 		e.dirty = false
 	}
@@ -569,7 +768,7 @@ func (cv *ChatViewport) updateLastEntry(width int) {
 		return
 	}
 
-	newLines := e.View.Render(width)
+	newLines := sanitizeCursorMarkerLines(e.View.Render(width))
 	cv.renderCache.lines = cv.renderCache.lines[:start]
 	cv.renderCache.lines = append(cv.renderCache.lines, newLines...)
 

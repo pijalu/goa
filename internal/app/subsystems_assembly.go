@@ -15,6 +15,7 @@ import (
 	"github.com/pijalu/goa/core/orchestrator"
 	"github.com/pijalu/goa/core/swarm"
 	"github.com/pijalu/goa/core/tasks"
+	"github.com/pijalu/goa/core/team"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/event"
 	"github.com/pijalu/goa/internal/telemetry"
@@ -32,6 +33,8 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 	// Per-model thinking-level changes made at runtime (/thinking, level
 	// cycle shortcut, /config) are persisted through the config cascade.
 	ab.agentMgr.SetConfigSaver(loader)
+	var teamMgrRef *team.Manager
+	teamConfigure := appTeamManagerConfigure(goalManager, projectDir, requestReviewTool, func() *team.Manager { return teamMgrRef })
 	s := &subsystems{
 		cfg:               cfg,
 		loader:            loader,
@@ -45,6 +48,7 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 		agentMgr:          ab.agentMgr,
 		execCtrl:          ab.execCtrl,
 		cmdRouter:         sc.cmdRouter,
+		sessionTree:       sc.sessionTree,
 		docEngine:         sc.docEngine,
 		modeRegistry:      sc.modeRegistry,
 		toolRegistry:      base.toolRegistry,
@@ -64,7 +68,7 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 		goalManager:       goalManager,
 		goalDriver:        goalDriver,
 		orchAdapter:       NewOrchestratorAdapter(agentPool, cfg, promptDir),
-		teamManager:       newTeamManager(cfg, base.providerMgr, ab.agentMgr, agentPool, foregroundOrch, sc.modeRegistry, nil),
+		teamManager:       newTeamManager(cfg, base.providerMgr, ab.agentMgr, agentPool, foregroundOrch, sc.modeRegistry, nil, teamConfigure),
 		orchActive:        orchestrator.NewActiveRuntime(),
 		contextFiles:      internal.LoadProjectContextFiles(projectDir, cfg.ConfigDir),
 		requestReviewTool: requestReviewTool,
@@ -92,11 +96,25 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 		lspMgr:            base.lspMgr,
 		mcpManager:        base.mcpManager,
 	}
+	// cfgStore starts empty: liveConfig() falls back to providerMgr.Config()
+	// (the boot cfg pointer) until the first published transaction, so legacy
+	// in-place menu paths and pm.Config() share one pointer at boot. Published
+	// snapshots in cfgStore are immutable and never swap s.cfg.
+	s.wireLiveConfigProviders()
+	teamMgrRef = s.teamManager
+	wireTeamReviewRuntime(s)
+	wireTeamDelegationRuntime(s)
+	wireTeamTurnBudgetRuntime(s)
 	// Wire the goal drive loop's team-overlay manager now that both the goal
 	// driver and the team manager exist (TEAMS.md §5.2: a team-bound goal
 	// applies the team's overlay for its duration). The driver no-ops the
 	// overlay when this is nil.
 	s.goalDriver.TeamOverlay = s.teamManager
+	if s.goalManager != nil && s.goalManager.Mode != nil {
+		// Sync overlay removal synchronously on goal end/clear even before the
+		// first drive loop runs (state observer runs after GoalMode.mu unlock).
+		s.goalManager.Mode.SetStateObserver(s.goalDriver.SyncTeamOverlay)
+	}
 	// Supply shared project/tool context (AGENTS.md, tool usage rules, workdir
 	// scope — never the interactive coder mode prompt) to every orchestration
 	// role's system prompt, static per agent creation.
@@ -116,7 +134,11 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 		case s.events.Footer <- event.FooterEvent{FooterRefresh: true}:
 		default:
 		}
+		// Team delegation policy can hide/show delegate_to in the system prompt
+		// and live toolset; refresh both on every team transition.
+		refreshAgentDrivenToolSurfaces(s)
 	})
+	refreshAgentDrivenToolSurfaces(s)
 	// Startup activation: teams.active from config is APPLIED here so the
 	// configured team is real from the first turn — previously the config
 	// value was inert and the team stayed hidden until manually activated.
@@ -128,9 +150,7 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 	if ab.stickyProvider != nil {
 		ab.stickyProvider.subs = s
 	}
-	if sc.goaTool != nil {
-		sc.goaTool.SetContextFn(func() core.Context { return coreContextForCommand(s, nil) })
-	}
+	wireGoaToolContext(s, nil)
 
 	// Register the orchestrator slash command now that the adapter + active
 	// holder exist. RegisterAll already ran (in initSkillAndCommandLayer) and
@@ -160,6 +180,7 @@ func assembleSubsystems(cfg *config.Config, loader *config.CascadeLoader, projec
 	if cmd, ok := s.registry.Resolve("plan"); ok {
 		if planCmd, ok := cmd.(*commands.PlanCommand); ok {
 			binder := NewPlanBinder(s.orchAdapter, cfg, projectDir, filepath.Join(projectDir, ".goa", "prompts"), s.events)
+			binder.SetConfigProvider(s.liveConfig)
 			binder.BindPlanCommand(planCmd)
 		}
 	}
@@ -231,6 +252,7 @@ func newAgentTool(pool *multiagent.AgentPool, modeRegistry *core.ModeRegistry, t
 		ModeResolver: &modeResolverAdapter{reg: modeRegistry},
 		TaskBus:      taskBus,
 		CurrentMode:  currentModeFunc(agentMgr),
+		ConfigFunc:   poolGoaConfigFunc(pool),
 	}
 }
 
@@ -244,5 +266,18 @@ func newAgentSwarmTool(pool *multiagent.AgentPool, modeRegistry *core.ModeRegist
 		SwarmState:   swarmState,
 		CurrentMode:  currentModeFunc(agentMgr),
 		Emitter:      &swarmEmitter{bus: eventBus},
+		ConfigFunc:   poolGoaConfigFunc(pool),
+	}
+}
+
+// poolGoaConfigFunc reads the pool's live GoaConfig (updated by SetGoaConfig on
+// reload and by syncRuntimeConfig on /config:set) so factory-built and startup
+// tools share one live config source.
+func poolGoaConfigFunc(pool *multiagent.AgentPool) func() *config.Config {
+	return func() *config.Config {
+		if pool == nil {
+			return nil
+		}
+		return pool.GoaConfig()
 	}
 }

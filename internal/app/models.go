@@ -32,8 +32,8 @@ func sessionProviderID(subs *subsystems) string {
 			return pc.ID
 		}
 	}
-	if subs.cfg != nil {
-		return subs.cfg.ActiveProvider
+	if cfg := subs.liveConfig(); cfg != nil {
+		return cfg.ActiveProvider
 	}
 	return ""
 }
@@ -108,13 +108,49 @@ func boundProviderID(subs *subsystems, mdl agenticprovider.Model) string {
 	if name == "" {
 		name = mdl.ID
 	}
-	if id := providerIDForBoundModel(subs.cfg, mdl.BaseURL); id != "" {
+	if id := providerIDForBoundModel(subs.liveConfig(), mdl.BaseURL); id != "" {
 		return id
 	}
 	if sel := sessionProviderID(subs); sel != "" && activeModelName(subs) == name {
 		return sel
 	}
 	return ""
+}
+
+// sessionModelSelection resolves the (providerID, modelID) pair the running
+// session actually uses — the same source-of-truth order as activeModelDisplay
+// (bound session model first, live provider-manager/liveConfig selection second)
+// so plugin surfaces never report the immutable boot config or another
+// instance's persisted default.
+func sessionModelSelection(subs *subsystems) (providerID, modelID string) {
+	if subs == nil {
+		return "", ""
+	}
+	if mdl, ok := boundSessionModel(subs); ok {
+		providerID = providerIDForBoundModel(subs.liveConfig(), mdl.BaseURL)
+		if providerID == "" {
+			providerID = sessionProviderID(subs)
+		}
+		modelID = mdl.ID
+		if modelID == "" {
+			modelID = mdl.Name
+		}
+		return providerID, modelID
+	}
+	return unboundSessionModelSelection(subs)
+}
+
+func unboundSessionModelSelection(subs *subsystems) (string, string) {
+	providerID := sessionProviderID(subs)
+	if subs.providerMgr != nil {
+		if mc := subs.providerMgr.Config(); mc != nil && mc.ActiveProvider == providerID && mc.ActiveModel != "" {
+			return providerID, mc.ActiveModel
+		}
+	}
+	if cfg := subs.liveConfig(); cfg != nil {
+		return providerID, cfg.ActiveModel
+	}
+	return providerID, ""
 }
 
 // providerIDForBoundModel maps a bound session model back to its provider

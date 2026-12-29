@@ -62,11 +62,11 @@ func (e *templateEditor) finish(saved bool) {
 	e.m.back()
 }
 
-// popChild and backToHub are intentionally absent: child pages are rendered
-// directly inside selector/input callbacks (which run after the selector
-// overlay has already closed). Pushing child pages with m.open or returning
-// with m.back()/m.returnTo() renders a parent selector before the child result
-// runs, stacking multiple capturing overlays on the TUI overlay stack.
+// popChild and backToHub are intentionally absent: this editor manages its own
+// baseLen-bounded frame stack and drives child prompts directly, unwinding via
+// m.back() (or onFinish) once on completion/cancel. configMenu transitions
+// (m.open/m.back/m.replace/finishChildSelection) never render a parent before a
+// child callback runs and render at most one page per transition.
 
 func (e *templateEditor) flashErr(prefix string, err error) {
 	e.m.flash(prefix + ": " + err.Error())

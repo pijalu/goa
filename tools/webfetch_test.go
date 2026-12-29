@@ -234,6 +234,17 @@ func TestWebFetchGoaDocNotFound(t *testing.T) {
 	if !strings.Contains(err.Error(), "read") {
 		t.Errorf("expected hint mentioning the read tool, got: %v", err)
 	}
+	// The error text is delivered to models that cannot run slash commands
+	// without the goa tool: it must point to goa:// URLs and never tell the
+	// model to run `/docs`.
+	if strings.Contains(err.Error(), "/docs") {
+		t.Errorf("goa:// not-found error must not instruct the model to run /docs: %v", err)
+	}
+	for _, want := range []string{"goa://", "<goa_documentation>", "goa://CONFIGURATION"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("goa:// not-found error must mention %q, got: %v", want, err)
+		}
+	}
 }
 
 // TestWebFetchGoaDocActions verifies non-fetch actions on goa:// URLs fail

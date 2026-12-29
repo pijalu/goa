@@ -35,9 +35,28 @@ import (
 type OrchestratorAdapter struct {
 	pool              *multiagent.AgentPool
 	cfg               *config.Config
+	cfgFn             func() *config.Config
 	promptDir         string
 	tel               orchestrator.Telemetry
 	basePromptBuilder func(role string) string
+}
+
+// SetConfigProvider wires a live config getter used by role/runtime builders
+// instead of the boot cfg snapshot.
+func (a *OrchestratorAdapter) SetConfigProvider(fn func() *config.Config) {
+	a.cfgFn = fn
+}
+
+func (a *OrchestratorAdapter) liveCfg() *config.Config {
+	if a == nil {
+		return nil
+	}
+	if a.cfgFn != nil {
+		if c := a.cfgFn(); c != nil {
+			return c
+		}
+	}
+	return a.cfg
 }
 
 // NewOrchestratorAdapter constructs an adapter over an existing multiagent pool.
@@ -144,7 +163,7 @@ func (f *runtimeAgentFactory) coordinatorRole() string {
 func (f *runtimeAgentFactory) agentConfig(role, model string) multiagent.AgentConfig {
 	role = config.CanonicalOrchestratorRoleName(role)
 	rcfg := f.oCfg.Roles[role]
-	idle := orchestratorIdleSummarizeConfig(f.oCfg, f.adapter.cfg)
+	idle := orchestratorIdleSummarizeConfig(f.oCfg, f.adapter.liveCfg())
 	isCoordinator := role == f.coordinatorRole()
 	baseCtx := f.adapter.baseContextForRole(role)
 	return multiagent.AgentConfig{
@@ -338,7 +357,7 @@ func (f *runtimeAgentFactory) newHandle(role, model string, agent *agentic.Agent
 	role = config.CanonicalOrchestratorRoleName(role)
 	rcfg := f.oCfg.Roles[role]
 	h := orchestrator.NewAgentHandle("", role, model)
-	h.Provider = resolveRoleProvider(rcfg, f.adapter.cfg)
+	h.Provider = resolveRoleProvider(rcfg, f.adapter.liveCfg())
 	h.Thinking = string(agent.ReasoningEffort())
 	h.Run = func(ctx context.Context, prompt string) error {
 		// Bind the steering source strictly for THIS Run on this handle so a
@@ -738,17 +757,14 @@ func delegationToolDescription(base string, roles []string, summaries map[string
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// resolveRoleProvider returns the provider id for an orchestrator role. It
-// prefers the role's explicit provider binding and falls back to the
-// process-wide active provider so every row of the stats table is non-empty.
+// resolveRoleProvider returns the provider id for an orchestrator role.
+// Precedence: role's explicit provider → provider of role's model in live
+// models[] (by id or wire model name) → live ActiveProvider.
 func resolveRoleProvider(rcfg config.OrchestratorRole, cfg *config.Config) string {
-	if rcfg.Provider != "" {
+	if cfg == nil {
 		return rcfg.Provider
 	}
-	if cfg != nil && cfg.ActiveProvider != "" {
-		return cfg.ActiveProvider
-	}
-	return ""
+	return cfg.ResolveProviderPrecedence(rcfg.Provider, rcfg.Model, "", cfg.ActiveProvider)
 }
 
 // telClientAdapter adapts *telemetry.Client (Record(name, map[string]string))

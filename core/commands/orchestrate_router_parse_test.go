@@ -21,11 +21,19 @@ func TestOrchestrateTemplateFormsThroughCommandRouter(t *testing.T) {
 	}
 	router := core.NewCommandRouter(reg, nil)
 
-	cases := []struct {
-		input string
-		args  []string
-		tmpl  string
-	}{
+	for _, tc := range orchestrateRouterCases() {
+		t.Run(tc.input, tc.run(router))
+	}
+}
+
+type orchestrateRouterCase struct {
+	input string
+	args  []string
+	tmpl  string
+}
+
+func orchestrateRouterCases() []orchestrateRouterCase {
+	return []orchestrateRouterCase{
 		{"/orchestrate :template:xyz", []string{"template", "xyz"}, "xyz"},
 		{"/orchestrate:new:template:xyz", []string{"new", "template", "xyz"}, "xyz"},
 		{"/orchestrate::template:xyz", []string{"", "template", "xyz"}, "xyz"},
@@ -35,23 +43,28 @@ func TestOrchestrateTemplateFormsThroughCommandRouter(t *testing.T) {
 		{"/orchestration :template:xyz", []string{"template", "xyz"}, "xyz"},
 		{"/orch :template:xyz", []string{"template", "xyz"}, "xyz"},
 	}
+}
 
-	for _, tc := range cases {
-		t.Run(tc.input, func(t *testing.T) {
-			res := router.Parse(tc.input)
-			if res == nil || res.Command == nil {
-				t.Fatalf("Parse(%q) did not resolve a command (res=%+v)", tc.input, res)
-			}
-			if !reflect.DeepEqual(res.Args, tc.args) {
-				t.Errorf("Parse(%q).Args = %#v, want %#v", tc.input, res.Args, tc.args)
-			}
-			in, err := parseOrchestrateInput(res.Args)
-			if err != nil {
-				t.Fatalf("parseOrchestrateInput(%#v): %v", res.Args, err)
-			}
-			if in.Subcommand != "new" || in.Template != tc.tmpl {
-				t.Fatalf("parseOrchestrateInput(%#v) = %+v, want Subcommand=new Template=%q", res.Args, in, tc.tmpl)
-			}
-		})
+func (c orchestrateRouterCase) run(router *core.CommandRouter) func(*testing.T) {
+	return func(t *testing.T) {
+		res := router.Parse(c.input)
+		if res == nil || res.Command == nil {
+			t.Fatalf("Parse(%q) did not resolve a command (res=%+v)", c.input, res)
+		}
+		if !reflect.DeepEqual(res.Args, c.args) {
+			t.Errorf("Parse(%q).Args = %#v, want %#v", c.input, res.Args, c.args)
+		}
+		assertOrchestrateRouterTemplate(t, res.Args, c.tmpl)
+	}
+}
+
+func assertOrchestrateRouterTemplate(t *testing.T, args []string, wantTemplate string) {
+	t.Helper()
+	in, err := parseOrchestrateInput(args)
+	if err != nil {
+		t.Fatalf("parseOrchestrateInput(%#v): %v", args, err)
+	}
+	if in.Subcommand != "new" || in.Template != wantTemplate {
+		t.Fatalf("parseOrchestrateInput(%#v) = %+v, want Subcommand=new Template=%q", args, in, wantTemplate)
 	}
 }

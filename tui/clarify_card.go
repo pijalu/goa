@@ -85,6 +85,37 @@ func (c *ClarifyCard) Question() string { return c.question }
 // Options returns the answer options (may be empty for free-text questions).
 func (c *ClarifyCard) Options() []string { return c.options }
 
+// ClarifyCardSnapshot is a value-only snapshot of a ClarifyCard's content
+// for semantic serializers that never call Render.
+type ClarifyCardSnapshot struct {
+	Title    string
+	Summary  string
+	Question string
+	Options  []string
+	Closed   bool
+	Step     int
+	Total    int
+}
+
+// Snapshot returns a defensive value copy of the card's fields without
+// rendering any terminal lines. Safe on a nil card (zero value).
+func (c *ClarifyCard) Snapshot() ClarifyCardSnapshot {
+	if c == nil {
+		return ClarifyCardSnapshot{}
+	}
+	opts := make([]string, len(c.options))
+	copy(opts, c.options)
+	return ClarifyCardSnapshot{
+		Title:    c.title,
+		Summary:  c.summary,
+		Question: c.question,
+		Options:  opts,
+		Closed:   c.closed,
+		Step:     c.step,
+		Total:    c.total,
+	}
+}
+
 // HandleInput is a no-op: the card is display-only; answers are entered on the
 // main input line.
 func (c *ClarifyCard) HandleInput(string) {}

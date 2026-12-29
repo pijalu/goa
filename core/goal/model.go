@@ -209,6 +209,10 @@ type GoalChange struct {
 	Expectation *string
 	Actor       *GoalActor
 	Stats       *GoalChangeStats
+	// ParkQueue marks a GoalChangeClear emitted after `postpone` moved the goal
+	// to the back of an empty queue: the queued entry IS the parked goal, so
+	// consumers must leave the queue parked instead of promoting its head.
+	ParkQueue bool
 }
 
 // GoalChangeStats is a counter snapshot at the moment of change.

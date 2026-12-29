@@ -125,11 +125,17 @@ Selection and precedence rules:
     defaults: max_total_agents 8 (pool treats 0 as unlimited, but layer merge
     ignores 0 so inherited caps are kept), defaults.topology hub, run_timeout 10m
     (1h fallback if empty/invalid), activity_timeout unset (2m fallback), and
-    retention enabled with days 7 (finished runs last updated >7 days ago are
-    cleaned at startup and hourly). Note: mergeOrchestrator does not currently
-    merge retention from YAML layers, so YAML retention: keys are ignored on load
-    and /config:reload; toggling Retention in /config applies to the running
-    session only and reverts to the embedded true/7 defaults on restart.
+    retention enabled with days 7 (finished runs whose UpdatedAt is older than
+    days are cleaned at startup and every 60 minutes when enabled and days > 0).
+    Retention
+    merges from YAML layers per explicitly stated key (enabledSet/daysSet):
+    enabled: false overrides true while omitted days inherits 7, and days: 0
+    overrides 7 while omitted enabled inherits true. Setting enabled: false or
+    days: 0 disables pruning (runs kept forever); days < 0 fails validation. The
+    background cleanup goroutine reads the boot config snapshot (s.cfg), so
+    changed retention values persist to YAML and update the live config snapshot
+    immediately via /config:set or /config:reload and apply to cleanup after a
+    restart.
 
 Actions:
   /orchestrate                      Direct new-run flow (interactive): select template

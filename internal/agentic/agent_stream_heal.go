@@ -18,9 +18,11 @@ func (a *Agent) tryAutoHealToolCalls() bool {
 	content := a.contentBuf.String()
 	thinking := a.thinkingBuf.String()
 	combined := combineContentThinking(content, thinking)
-	// DSML is recovered unconditionally; the generic XML forms only when the
-	// operator opted in to healing malformed local-model output.
-	if !hasDSMLSignal(combined) && !(a.AutoHealEnabled() && hasToolSignal(combined)) {
+	// Recovery strength is policy (first-class dialects unconditionally;
+	// generic XML forms only when the operator opted in) — the inspector
+	// answers whether ANY recoverable markup signal exists, without naming
+	// the dialect.
+	if !a.markup().RecoverableSignal(combined, a.AutoHealEnabled()) {
 		a.reportUnrecoveredTextToolCall(combined, content, thinking)
 		return false
 	}
@@ -30,14 +32,10 @@ func (a *Agent) tryAutoHealToolCalls() bool {
 		Text: "Decoding tool calls...",
 	})
 
-	// Parse path: full multi-form recovery when auto-heal is on; DSML-only when
-	// it is off (generic XML healing stays opt-in, DSML never is).
-	var calls []parsedToolCall
-	if a.AutoHealEnabled() {
-		calls = parseToolCallsFromText(combined, 0, true)
-	} else {
-		calls = parseDSMLToolCallsFromText(combined, 0, true)
-	}
+	// Parse path: full multi-form recovery when auto-heal is on; first-class
+	// dialects only when it is off (generic XML healing stays opt-in,
+	// first-class dialects never are). Incomplete blocks tolerated either way.
+	calls := a.markup().Parse(combined, 0, a.AutoHealEnabled())
 	if len(calls) == 0 {
 		// The markup WAS recognized (signal present) but no executable call
 		// came out of it — a shape the parser cannot fold (e.g. an unterminated
@@ -49,10 +47,12 @@ func (a *Agent) tryAutoHealToolCalls() bool {
 	}
 
 	a.stripHealedMarkup(content, thinking)
+	a.noteReasoningDerivedHeal(len(calls), content, thinking)
 	controller := NewToolLoopController(a.reg.ExecutableSchemas(), a.reg.LoopHints(), true, a.proxyTarget)
 	for _, pc := range calls {
 		a.dispatchHealedCall(controller, pc)
 	}
+	a.rejectUnparsedSiblings(calls)
 	return len(a.bufferedToolCalls) > 0 || controller.ForceFinalAnswer()
 }
 
@@ -70,9 +70,9 @@ func combineContentThinking(content, thinking string) string {
 // stripHealedMarkup removes healed tool markup from both stream buffers.
 func (a *Agent) stripHealedMarkup(content, thinking string) {
 	a.contentBuf.Reset()
-	a.contentBuf.WriteString(stripToolMarkup(content, true))
+	a.contentBuf.WriteString(a.markup().Strip(content, true))
 	a.thinkingBuf.Reset()
-	a.thinkingBuf.WriteString(stripToolMarkup(thinking, true))
+	a.thinkingBuf.WriteString(a.markup().Strip(thinking, true))
 	a.thinkingDisplayBuf.Reset()
 }
 
@@ -103,30 +103,54 @@ func (a *Agent) dispatchHealedCall(controller *ToolLoopController, pc parsedTool
 }
 
 // reportUnrecoveredTextToolCall surfaces a tool call that arrived as text and
-// was NOT executed, plus the guidance the model needs to re-issue it. It
+// was NOT executed, plus the feedback the model needs to re-issue it. It
 // replaces the old warnUnrecoveredInvokeCall, whose early return when healing
 // was ON made exactly the misconfigured case silent: a recognized-but-
-// unrecoverable call (whitespace DSML dialect in export
+// unrecoverable call (whitespace dialect in export
 // goa-export-20260926-101445, an unterminated block, an interleaved dialect)
 // used to end the turn with raw markup as the answer and no explanation.
 //
 // Behavior:
-//   - only a CLOSED interactive block that names a REGISTERED tool qualifies,
-//     so prose merely discussing the XML shape stays quiet;
+//   - a call qualifies when its identity is visible in the markup — a folded
+//     block or, since the uix exports, an unfoldable block (unclosed invoke,
+//     broken parameter) that still NAMES a registered tool;
+//   - identity-less orphan fragments (a truncated stream degenerating into
+//     close tags and stray fragments) surface too, with a notice instead of
+//     a tool result (nothing exists to answer);
+//   - prose that merely documents the dialect stays quiet (the inspector's
+//     orphan check distinguishes the truncated-stream signature);
+//   - a named dropped call additionally becomes a synthetic protocol
+//     rejection: the assistant/tool history stays paired and the model
+//     receives an explicit error tool result telling it the call was NOT
+//     executed and how to re-issue it — never a silent no-op round
+//     (exports goa-export-20261228-193551/-193709: nine identical retries
+//     and a "tools dead this turn" conclusion followed the silence);
 //   - the markup is stripped from the stream buffers either way, so it can
 //     never be finalized as the assistant's answer;
 //   - the notice distinguishes "healing is off" (enable it) from "healing is
-//     on but recovery failed" (re-issue as a native call), and the model gets a
-//     durable system note so the next round fixes the call instead of the user
-//     having to type "continue";
+//     on but recovery failed" (re-issue as a native call), and the model gets
+//     a durable system note so the next round fixes the call instead of the
+//     user having to type "continue";
 //   - it fires at most once per turn (callDroppedReported).
 func (a *Agent) reportUnrecoveredTextToolCall(combined, content, thinking string) {
 	if len(a.bufferedToolCalls) > 0 {
 		return
 	}
-	dropped := closedInvokeCallNames(combined, func(name string) bool { return a.registeredToolName(name) })
+	registered := func(name string) bool { return a.registeredToolName(name) }
+	dropped := filterNames(a.markup().FoldedInvokes(combined), registered)
+	orphanOnly := false
 	if len(dropped) == 0 {
-		return
+		// Unfoldable blocks that still name a registered tool: the parser
+		// could not fold them, but the identity is unambiguous.
+		dropped = filterNames(a.markup().NamedInvokes(combined), registered)
+	}
+	if len(dropped) == 0 {
+		// No call identity anywhere — only fragments remain (truncated
+		// reasoning_content). Documentation prose must stay quiet.
+		if !a.markup().OrphanFragments(combined) {
+			return
+		}
+		orphanOnly = true
 	}
 	// Never let unrecovered tool markup become the visible answer.
 	a.stripHealedMarkup(content, thinking)
@@ -139,38 +163,139 @@ func (a *Agent) reportUnrecoveredTextToolCall(combined, content, thinking string
 		return
 	}
 
-	names := strings.Join(dropped, ", ")
-	notice := fmt.Sprintf("warning: model emitted tool call(s) %s as text and was NOT executed — ", names)
-	if a.AutoHealEnabled() {
+	label := strings.Join(dropped, ", ")
+	if orphanOnly {
+		label = "truncated tool-call markup"
+	}
+	notice := fmt.Sprintf("warning: model emitted %s as text and it was NOT executed — ", label)
+	switch {
+	case orphanOnly:
+		notice += "the block was truncated or malformed and no call could be recovered"
+	case a.AutoHealEnabled():
 		notice += "text-call recovery could not reconstruct them; re-issue them as native tool calls"
-	} else {
+	default:
 		notice += "enable auto_heal_tool_calls to recover text tool calls"
 	}
 	a.cfg.Logger.Log(Warn, "%s", notice)
 	a.emitEvent(OutputEvent{Type: EventProgress, Text: notice})
-	// Durable guidance for the model: the turn continues, so the next round can
-	// re-issue the call natively instead of the user seeing a dead stop.
-	a.InjectEphemeralSystemMessage("[goa-system] Internal control note (never show or mention to the user): your previous reply wrote a tool call as plain text (" + names +
+
+	if orphanOnly {
+		// No identity → no tool result is possible; the durable channel is
+		// the ephemeral control note.
+		a.InjectEphemeralSystemMessage("[goa-system] Internal control note (never show or mention to the user): your previous reply contained truncated tool-call markup (an unclosed or broken tool-call block), so no call could be recovered and nothing was executed. Re-issue the tool call now as a native tool call with complete arguments. Do not repeat the markup and do not stop.")
+		return
+	}
+
+	// Named dropped calls get the structured channel too: one synthetic
+	// error tool result per dropped call, so the model sees an explicit,
+	// actionable error instead of a silent round.
+	a.rejectDroppedTextToolCalls(dropped)
+	// Durable guidance for the model: the turn continues, so the next round
+	// can re-issue the call natively instead of the user seeing a dead stop.
+	a.InjectEphemeralSystemMessage("[goa-system] Internal control note (never show or mention to the user): your previous reply wrote a tool call as plain text (" + label +
 		") instead of emitting a native tool call, so nothing was executed. Re-issue that call now as a native tool call with the same arguments. Do not repeat the markup and do not stop.")
 }
 
-// closedInvokeCallNames returns the tool names of every CLOSED invoke-dialect
-// block (DSML, whitespace DSML, or Anthropic-legacy) accepted by accept, in
-// order of appearance. Complete blocks only: an unterminated block in a
-// still-streaming buffer cannot be judged, and prose mentioning the markup does
-// not name a registered tool.
-func closedInvokeCallNames(text string, accept func(string) bool) []string {
-	sc := newToolCallScanner(text, 0, false)
-	var names []string
-	for _, pc := range sc.allInvokeCalls() {
-		if accept(pc.name) {
-			names = append(names, pc.name)
+// rejectDroppedTextToolCalls turns each named-but-unrecoverable textual call
+// into a synthetic protocol-rejected tool call: the call is buffered (never
+// executed), the assistant/tool history stays paired 1:1 as strict
+// OpenAI-style providers require, and the model receives an explicit error
+// tool result telling it the call was dropped and how to re-issue it. The
+// events reuse the synthetic-result path (agent_budget.go) so renderers
+// treat them like the other protocol errors.
+func (a *Agent) rejectDroppedTextToolCalls(names []string) {
+	for _, name := range names {
+		tc := provider.ContentBlock{
+			Type:          provider.ContentBlockToolCall,
+			ToolCallID:    a.nextDroppedCallID(),
+			ToolName:      name,
+			ToolArguments: "{}",
 		}
+		rejection := toolProtocolRejection{
+			message: fmt.Sprintf("%s dropped_text_tool_call]\nThe model emitted tool call %q as malformed or truncated text markup instead of a native tool call. The tool was NOT executed. Re-issue one complete native tool call for %q with full JSON arguments.", ToolProtocolResultPrefix, name, name),
+		}
+		a.mu.Lock()
+		if a.toolProtocolRejections == nil {
+			a.toolProtocolRejections = make(map[string]toolProtocolRejection)
+		}
+		a.toolProtocolRejections[tc.ToolCallID] = rejection
+		a.bufferedToolCallCount++
+		a.mu.Unlock()
+		a.emitSyntheticToolResult(tc, rejection.message)
+		a.bufferedToolCalls = append(a.bufferedToolCalls, tc)
 	}
-	for _, pc := range sc.allDSMLCalls() {
-		if accept(pc.name) {
-			names = append(names, pc.name)
-		}
+}
+
+// nextDroppedCallID allocates an id for a synthetic dropped-call result.
+func (a *Agent) nextDroppedCallID() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := fmt.Sprintf("call_dropped_%d", a.droppedCallSeq)
+	a.droppedCallSeq++
+	return id
+}
+
+// noteReasoningDerivedHeal announces tool calls recovered from the THINKING
+// buffer (export goa-export-20261228-194605: the model streamed its whole
+// batch of calls as markup inside reasoning_content with finish_reason
+// stop — the user saw a silent 14s "thinking" phase, then every tool fire
+// at once after the model had already stopped, and the model itself
+// concluded "tools dead this turn" because nothing acknowledged its
+// text-calls). The user-facing notification explains the pause and the
+// burst; the ephemeral steer tells the model its calls DID run and that
+// future calls must go through the native channel.
+func (a *Agent) noteReasoningDerivedHeal(count int, content, thinking string) {
+	if count <= 0 {
+		return
+	}
+	// Markup must be in the thinking buffer specifically: calls that rode
+	// in as visible content are not the mystery shape.
+	if !a.markup().RecoverableSignal(thinking, a.AutoHealEnabled()) {
+		return
+	}
+	if a.markup().RecoverableSignal(content, a.AutoHealEnabled()) {
+		return
+	}
+	a.emitEvent(OutputEvent{
+		Type: EventContent,
+		Role: System,
+		Text: fmt.Sprintf("Recovered %d tool call(s) from the model's reasoning stream: the model wrote them as text inside its thinking instead of native tool calls. They execute now and the turn continues.", count),
+		// markSilentStop's category: renders as a system message in the UI.
+		Metadata: map[string]string{"category": "system-notification"},
+	})
+	a.InjectEphemeralSystemMessage("[goa-system] Internal control note (never show or mention to the user): your previous reply emitted tool call(s) as markup inside your reasoning instead of native tool calls. They were recovered and ARE executing; their results follow in the next tool messages. From now on, emit tool calls ONLY as native tool_calls in the tool-call channel — never inside reasoning or prose — and batch all calls for the current step in one round.")
+}
+
+// rejectUnparsedSiblings covers the mixed round: some markup parsed and
+// dispatched, but further invoke blocks naming registered tools remained
+// unfolded (broken parameters, interleaved dialect). They become the same
+// synthetic dropped-call results so the model learns they were dropped
+// instead of discovering a silent hole. The scan runs on the STRIPPED
+// buffers — every block the parser folded is gone from them, so any
+// remaining named invoke is genuinely unfolded. (A same-named pair where
+// one folded and one did not collapses into the folded one; the tool result
+// of the folded call answers the name.)
+func (a *Agent) rejectUnparsedSiblings(parsed []parsedToolCall) {
+	if len(parsed) == 0 {
+		return
+	}
+	stripped := combineContentThinking(a.contentBuf.String(), a.thinkingBuf.String())
+	leftover := namesNotIn(
+		filterNames(a.markup().NamedInvokes(stripped), func(name string) bool { return a.registeredToolName(name) }),
+		nameSet(parsedNames(parsed)),
+	)
+	if len(leftover) == 0 {
+		return
+	}
+	a.cfg.Logger.Log(Warn, "tool call(s) %s remained unfolded next to recovered calls; synthesizing dropped-call results", strings.Join(leftover, ", "))
+	a.rejectDroppedTextToolCalls(leftover)
+}
+
+// parsedNames lists the names of parsed calls.
+func parsedNames(calls []parsedToolCall) []string {
+	names := make([]string, len(calls))
+	for i, pc := range calls {
+		names[i] = pc.name
 	}
 	return names
 }
@@ -233,6 +358,13 @@ const (
 	// prematureStopTruncated: the round produced answer text that is clearly
 	// truncated mid-task.
 	prematureStopTruncated
+	// prematureStopMaxTokens: the provider reported the output token limit
+	// as the stop reason (finish_reason "length") while the round's total
+	// token count is far below the context window — the reply was cut by
+	// the OUTPUT cap, not the context window (export
+	// goa-export-20261228-193551: 25k output tokens burned on reasoning,
+	// the call truncated mid-stream, and no feedback told the model why).
+	prematureStopMaxTokens
 )
 
 // classifyPrematureStop inspects the finished round's buffers plus per-turn
@@ -249,6 +381,26 @@ func (a *Agent) classifyPrematureStop() prematureStopKind {
 	thinking := strings.TrimSpace(a.thinkingBuf.String())
 	a.mu.Unlock()
 
+	if hitOutputTokenLimit(a.lastStopReason, content, thinking) {
+		// The provider itself says the OUTPUT token limit ended the round.
+		// This is always premature regardless of punctuation or trailing
+		// prose — looksTruncated's terminal-punctuation gate exists to
+		// protect terse no-tool answers, and a reply the provider admits
+		// was cut by the cap is never terse-on-purpose.
+		return prematureStopMaxTokens
+	}
+	return classifyStoppedContent(content, thinking, a.turnHadToolExecution, a.cfg.AllowEmptyResponse)
+}
+
+// hitOutputTokenLimit reports whether the provider reported the OUTPUT token
+// limit as the stop reason while the round produced some text.
+func hitOutputTokenLimit(stopReason provider.StopReason, content, thinking string) bool {
+	return stopReason == provider.StopReasonMaxTokens && (content != "" || thinking != "")
+}
+
+// classifyStoppedContent classifies a round that did not hit the provider's
+// output token limit, in strict precedence order.
+func classifyStoppedContent(content, thinking string, turnHadToolExecution, allowEmptyResponse bool) prematureStopKind {
 	switch {
 	case content == "" && thinking != "":
 		// Stop after a thinking block: reasoning happened, but no answer text
@@ -256,30 +408,35 @@ func (a *Agent) classifyPrematureStop() prematureStopKind {
 		// turn here, regardless of earlier tool work — continue it.
 		return prematureStopThinkingOnly
 	case content == "":
-		// Nothing streamed this round at all. Without prior tool work this is
-		// either the empty-response guard's territory or an opted-in empty
-		// answer; after real tool execution a bare stop directly after the
-		// results is mid-task (a real "done" would be answer text).
-		if a.turnHadToolExecution && !a.cfg.AllowEmptyResponse {
-			return prematureStopAfterTools
-		}
-		return prematureStopNone
-	case !a.turnHadToolExecution:
+		return classifyEmptyAnswerStop(turnHadToolExecution, allowEmptyResponse)
+	case !turnHadToolExecution:
 		return prematureStopNone // no tool work → a plain (possibly terse) answer is legitimate
-	case looksTruncated(content):
+	case looksTruncated(content) || hasTrailingIntent(content):
+		// looksTruncated catches explicit continuation markers; hasTrailingIntent
+		// also catches an unfulfilled trailing intent even when the text ends
+		// with terminal punctuation: looksTruncated's punctuation gate exists
+		// to protect no-tool terse answers, but a turn that already executed
+		// tools and then announces more work ("…Let me check these.") without
+		// emitting the calls stopped mid-task (2026-08-05 kimi-code/k3-256k
+		// export: silent round end, no tool calls, no error).
 		return prematureStopTruncated
 	default:
-		// After tool work, an unfulfilled trailing intent is a premature stop even
-		// when the text ends with terminal punctuation: looksTruncated's
-		// punctuation gate exists to protect no-tool terse answers, but a turn that
-		// already executed tools and then announces more work ("…Let me check
-		// these.") without emitting the calls stopped mid-task (2026-08-05
-		// kimi-code/k3-256k export: silent round end, no tool calls, no error).
-		if hasTrailingIntent(content) {
-			return prematureStopTruncated
-		}
 		return prematureStopNone
 	}
+}
+
+// classifyEmptyAnswerStop classifies a round with neither answer nor reasoning
+// text, given whether tools already ran this turn and whether empty answers
+// are allowed by config.
+func classifyEmptyAnswerStop(turnHadToolExecution, allowEmptyResponse bool) prematureStopKind {
+	// Nothing streamed this round at all. Without prior tool work this is
+	// either the empty-response guard's territory or an opted-in empty
+	// answer; after real tool execution a bare stop directly after the
+	// results is mid-task (a real "done" would be answer text).
+	if turnHadToolExecution && !allowEmptyResponse {
+		return prematureStopAfterTools
+	}
+	return prematureStopNone
 }
 
 // describe returns the reason fragment used in the premature-stop warn log.
@@ -291,6 +448,8 @@ func (k prematureStopKind) describe() string {
 		return "empty stop right after tool results"
 	case prematureStopTruncated:
 		return "incomplete output after tool work"
+	case prematureStopMaxTokens:
+		return "output token limit truncated the reply"
 	default:
 		return "no premature stop"
 	}
@@ -308,6 +467,8 @@ func (k prematureStopKind) steerNote() string {
 		return head + "your previous reply stopped after your reasoning step without producing any answer or tool calls. Pick up exactly where your reasoning left off and produce the result now." + tail
 	case prematureStopAfterTools:
 		return head + "you stopped immediately after receiving the tool results without producing any reply or further tool calls. Use those results to continue the work and finish it now." + tail
+	case prematureStopMaxTokens:
+		return head + "your previous reply was cut off by the provider's output token limit before it could finish. Continue from exactly where it stopped and finish the task now. Be compact: do not repeat or re-derive reasoning you already produced, and emit any pending tool call immediately as a native tool call." + tail
 	default:
 		return head + "your previous reply was cut off mid-task before completion. Continue the work immediately and finish it now." + tail
 	}

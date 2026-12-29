@@ -147,6 +147,46 @@ type Compositor struct {
 	// changing what the terminal renders. nil disables coalescing (test
 	// baseline for byte-count comparisons).
 	sgr *ansi.SGRCoalescer
+
+	// batchCanvas and batchBuf are reusable scratch buffers for batch preview
+	// and drain slices so per-slice work never allocates a fresh canvas-sized
+	// slice or strings.Builder. batchCanvas NEVER aliases prevLines.
+	batchCanvas []string
+	batchBuf    strings.Builder
+	// prevPreviewValid marks that the terminal's physical screen still shows
+	// the exact baseline recorded by the last renderBatchPreview (no normal
+	// Render, Clear, or drain push has touched it since).
+	prevPreviewValid bool
+	// bandPrevRows / bandPrevValid / bandPrevW / bandPrevH track the physical
+	// chrome-band baseline last painted by renderBatchBandPreview (preview on
+	// deferred-blocks terminals paints band rows only, never transcript rows).
+	// Like prevPreviewValid, bandPrevValid is only true while no other paint or
+	// clear path (Render, renderBatchPreview, drain slice, window commit, Clear,
+	// RestoreFrame, InitialClear) has touched terminal cells since.
+	bandPrevRows      []string
+	bandPrevW         int
+	bandPrevH         int
+	bandPrevValid     bool
+	bandCursorScreenR int
+	bandCursorCol     int
+	// bandWinRows / bandWinValid / bandWinW / bandWinH track the physical screen
+	// baseline painted by renderBlocksBandWindow (bottom band window + blanked
+	// rows above it on blocks-only terminals). writeFrame and the direct
+	// terminal.Write paths invalidate bandWinValid so no other paint or clear
+	// can leave it describing rows the terminal no longer shows.
+	bandWinRows    []string
+	bandWinW       int
+	bandWinH       int
+	bandWinValid   bool
+	bandWinCursorR int
+	bandWinCursorC int
+	// lastFullBatchPreviewNanos records when renderBatchPreview last painted a
+	// full window on a plain PTY terminal (guarded by mu). Intervening preview
+	// frames paint only the chrome band to keep live echo responsive without
+	// repainting a shifting transcript window 30 times a second.
+	lastFullBatchPreviewNanos int64
+	// lastDrainWriteBytes is the byte count of the last drain slice's write.
+	lastDrainWriteBytes int
 }
 
 // NewCompositor creates a Compositor bound to a Terminal. cursorVisible starts
@@ -166,6 +206,7 @@ func (c *Compositor) writeFrame(buf *strings.Builder) (int, error) {
 	if c.sgr != nil {
 		out = c.sgr.Filter(out)
 	}
+	c.bandWinValid = false
 	return c.terminal.Write([]byte(out))
 }
 
@@ -292,6 +333,8 @@ func (c *Compositor) RestoreFrame(s FrameState) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.prevLines = nil
+	c.prevPreviewValid = false
+	c.bandPrevValid = false
 	c.scrollTop = s.ScrollTop
 	c.vt = s.VT
 	c.scrollbackDirty = false
@@ -312,7 +355,37 @@ func (c *Compositor) RestoreFrame(s FrameState) {
 func (c *Compositor) InitialClear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.bandPrevValid = false
+	c.bandWinValid = false
 	c.terminal.Write([]byte("\x1b[?2026h\x1b[2J\x1b[H\x1b[3J\x1b[?2026l"))
+}
+
+// DropCommittedRows re-bases the compositor's canvas-indexed state after the
+// chat viewport dropped rows already committed to terminal scrollback from the
+// FRONT of its canvas. Unlike Clear it never wipes terminal scrollback and never
+// requests a full repaint: prevLines, scrollTop, vt and cursor rows all shift by
+// the same delta, so every surviving canvas row still maps to the exact physical
+// row the terminal already holds. clearGen advances so any in-flight pre-trim
+// scene snapshot is dropped instead of diffed against the rebased baseline.
+func (c *Compositor) DropCommittedRows(rows int) {
+	if rows <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.scrollTop = max(0, c.scrollTop-rows)
+	c.vt = max(0, c.vt-rows)
+	c.cursorRow = max(0, c.cursorRow-rows)
+	c.hardwareCursorRow = max(0, c.hardwareCursorRow-rows)
+	if rows < len(c.prevLines) {
+		c.prevLines = c.prevLines[rows:]
+	} else {
+		c.prevLines = nil
+	}
+	c.blackoutPending = nil
+	c.blackoutArmed = false
+	c.recoveryPending = false
+	c.clearGen++
 }
 
 // Clear resets the compositor for a deliberate content reset (e.g. /new, a
@@ -337,6 +410,8 @@ func (c *Compositor) Clear() {
 	c.vt = 0
 	c.prevLines = nil
 	c.regionBot = 0
+	c.prevPreviewValid = false
+	c.bandPrevValid = false
 	c.scrollbackDirty = false // the wipe re-syncs scrollback to the new canvas
 	c.prevMutationGen = 0
 	c.blackoutPending = nil
@@ -403,6 +478,7 @@ func (c *Compositor) Restore() {
 		buf.WriteString(fmt.Sprintf("\x1b[%d;1H", bottom))
 	}
 	buf.WriteString("\r\n")
+	c.bandWinValid = false
 	c.terminal.Write([]byte(buf.String()))
 	c.terminal.ShowCursor()
 	if c.tracer != nil {
@@ -443,6 +519,8 @@ func (c *Compositor) Render(scene *Scene) {
 	if scene.ClearGen != c.clearGen {
 		return
 	}
+	c.prevPreviewValid = false
+	c.bandPrevValid = false
 
 	// A pending Clear() must be honored by THIS frame: wipe the screen and
 	// scrollback atomically inside the frame's sync, then repaint the fresh

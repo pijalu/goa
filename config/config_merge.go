@@ -17,6 +17,7 @@ func (c *Config) DeepMerge(other *Config) {
 	c.mergeSkills(other)
 	c.mergeTools(other)
 	c.mergeTUI(other)
+	c.mergeServer(other)
 	c.mergePlugins(other)
 	c.mergeLogging(other)
 	c.mergePrompts(other)
@@ -32,6 +33,14 @@ func (c *Config) DeepMerge(other *Config) {
 	c.mergeSessions(other)
 	c.mergeFeatures(other)
 	c.mergeMCP(other)
+}
+
+// mergeServer merges server defaults field by field; an empty UI leaves the
+// lower layer's value intact.
+func (c *Config) mergeServer(other *Config) {
+	if other.Server.UI != "" {
+		c.Server.UI = other.Server.UI
+	}
 }
 
 // mergeSessions merges the session-log retention field by field. Both of its
@@ -169,6 +178,17 @@ func mergeExecutionLoopSettings(dst, src *ExecutionConfig) {
 	}
 }
 
+// mergeAutoHealToolCallsIfSet copies AutoHealToolCalls only when src states the
+// key (or a direct struct-literal caller set it true). Layers that omit the key
+// keep the lower layer's value and the embedded default true rather than
+// overwriting them with Go's false zero value.
+func mergeAutoHealToolCallsIfSet(dst, src *ExecutionConfig) {
+	if src.autoHealToolCallsSet || src.AutoHealToolCalls {
+		dst.AutoHealToolCalls = src.AutoHealToolCalls
+		dst.autoHealToolCallsSet = true
+	}
+}
+
 // mergeExecution merges fields from src into dst.
 func mergeExecution(dst, src *ExecutionConfig) {
 	if src.Mode != "" {
@@ -208,13 +228,7 @@ func mergeExecution(dst, src *ExecutionConfig) {
 	// silently disabling the per-project model pin (bugs.md).
 	mergeBoolPtrIfSet(&dst.AutoSaveModel, src.AutoSaveModel)
 	dst.DisableToolBudget = src.DisableToolBudget
-	// AutoHealToolCalls is the /config "Tool call fixing" toggle. Copied
-	// unconditionally like its sibling bools: it has no meaningful "unset"
-	// state, and skipping it here silently dropped every persisted change on
-	// the next load (bugs.md /config tool fixes not saved). Because any layer
-	// explicitly carrying the key wins, the /config toggle persists it to the
-	// project layer (.goa/config.yaml) so a project pin cannot shadow it.
-	dst.AutoHealToolCalls = src.AutoHealToolCalls
+	mergeAutoHealToolCallsIfSet(dst, src)
 	// LoopAutoResume is tri-state (*bool): a layer that states the key wins;
 	// a layer that omits it preserves the lower layer's value. An
 	// unconditional copy used to let a higher cascade layer whose file simply
@@ -306,6 +320,7 @@ func (c *Config) mergeMultiAgent(other *Config) {
 		c.MultiAgent.MessageTimeout = other.MultiAgent.MessageTimeout
 	}
 	c.MultiAgent.ShowInterAgentMessages = other.MultiAgent.ShowInterAgentMessages
+	mergeMultiAgentRoleBindings(&c.MultiAgent, &other.MultiAgent)
 }
 
 // mergeModels merges the models array by ID.
@@ -407,6 +422,29 @@ func (c *Config) mergeOrchestrator(other *Config) {
 	if other.Orchestrator.Defaults.IdleSummarizeSeconds != nil {
 		v := *other.Orchestrator.Defaults.IdleSummarizeSeconds
 		c.Orchestrator.Defaults.IdleSummarizeSeconds = &v
+	}
+	mergeOrchestratorRetention(&c.Orchestrator.Retention, other.Orchestrator.Retention)
+}
+
+// mergeOrchestratorRetention merges orchestrator.retention per key: YAML layers
+// track explicit key presence (so `enabled: false` and `days: 0` override an
+// inherited true / 7 while omitted keys inherit). Programmatic struct literals
+// without YAML presence flags merge non-zero values (Enabled=true, Days!=0).
+func mergeOrchestratorRetention(dst *OrchestratorRetentionConfig, src OrchestratorRetentionConfig) {
+	if src.enabledSet || src.daysSet {
+		if src.enabledSet {
+			dst.Enabled = src.Enabled
+		}
+		if src.daysSet {
+			dst.Days = src.Days
+		}
+		return
+	}
+	if src.Enabled {
+		dst.Enabled = true
+	}
+	if src.Days != 0 {
+		dst.Days = src.Days
 	}
 }
 

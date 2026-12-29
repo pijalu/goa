@@ -83,9 +83,46 @@ func (c *ThinkingCommand) Run(ctx core.Context, args []string) error {
 		return nil
 	}
 
-	if err := am.SetThinkingLevel(level); err != nil {
+	if err := ApplyThinkingLevel(ctx, level); err != nil {
 		return fmt.Errorf("set thinking level: %w", err)
 	}
 	writeFmt(ctx, "Thinking level set to %s (%s).\n", level, thinkingLevelDesc(level))
 	return nil
+}
+
+// ApplyThinkingLevel applies a thinking level through the exact /thinking
+// path (session persistence via AgentManager.SetThinkingLevel plus per-model
+// live-config sync), shared by /thinking and chat thinking.set.
+func ApplyThinkingLevel(ctx core.Context, level string) error {
+	am := ctx.AgentManager
+	if am == nil {
+		return fmt.Errorf("no active session")
+	}
+	if err := am.SetThinkingLevel(level); err != nil {
+		return err
+	}
+	syncLiveModelThinkingLevel(ctx, level)
+	return nil
+}
+
+// syncLiveModelThinkingLevel keeps liveConfig(), the provider manager, and
+// AgentManager's config snapshot in sync with the per-model thinking_level just
+// saved by SetThinkingLevel — so a later model switch before the disk watcher
+// fires still restores the level the user picked. Team-governed session thinking
+// (persistence suppressed) is session-only and never stamped onto a model entry.
+func syncLiveModelThinkingLevel(ctx core.Context, level string) {
+	am := ctx.AgentManager
+	if am == nil || ctx.Config == nil || ctx.PublishLiveConfigFunc == nil || am.ModelPersistenceSuppressed() {
+		return
+	}
+	work := ctx.Config.DeepCopy()
+	if m := work.GetModelByID(work.ActiveModel); m != nil {
+		m.ThinkingLevel = level
+	}
+	ctx.PublishLiveConfigFunc(work)
+	if pm, ok := ctx.ProviderManager.(configOnlyProviderManager); ok {
+		pm.SetConfig(work.DeepCopy())
+	}
+	am.SetConfig(work)
+	ctx.Config = work
 }

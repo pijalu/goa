@@ -620,13 +620,30 @@ var policyCodes = map[string]bool{
 	"safety":                    true,
 }
 
+// quotaCodes are the machine-readable codes hosts use for a spent balance or a
+// spent spend cap. They override the HTTP status: a 429 with one of these codes
+// is a hard quota refusal, not a transient RPM throttle. Bare "resource_exhausted"
+// is deliberately absent so throttles never look like an empty wallet.
+var quotaCodes = map[string]bool{
+	"insufficient_quota":         true,
+	"billing_hard_limit_reached": true,
+	"insufficient_credits":       true,
+	"spend_limit_exceeded":       true,
+	"credit_limit_exceeded":      true,
+	"key_limit_exceeded":         true,
+}
+
 // KindForCode maps a status plus the host's own error code onto the taxonomy. The
 // code wins where it is decisive: a 400 is the status of half the failures in this
 // API, and only the code distinguishes a refused prompt (retry once, reworded) from
-// a malformed request (fix the argument).
+// a malformed request (fix the argument) or an exhausted spend cap.
 func KindForCode(status int, code string) ImageErrorKind {
-	if policyCodes[strings.ToLower(strings.TrimSpace(code))] {
+	normalized := strings.ToLower(strings.TrimSpace(code))
+	if policyCodes[normalized] {
 		return ImageErrorContentPolicy
+	}
+	if quotaCodes[normalized] {
+		return ImageErrorInsufficientQuota
 	}
 	return kindForStatus(status)
 }

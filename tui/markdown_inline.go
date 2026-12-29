@@ -159,7 +159,11 @@ func isLetter(b byte) bool {
 //   - \X (non-letter escape) → X (e.g., \% → %)
 //   - All other text is preserved literally.
 func translateLaTeXMathContent(s string) string {
+	if strings.IndexByte(s, '\\') < 0 {
+		return s
+	}
 	var out strings.Builder
+	out.Grow(len(s))
 	for i := 0; i < len(s); i++ {
 		if s[i] != '\\' || i+1 >= len(s) {
 			out.WriteByte(s[i])
@@ -190,10 +194,15 @@ func writeCommand(out *strings.Builder, raw string) {
 }
 
 func translateLatexMath(text string) string {
+	if strings.IndexByte(text, '$') < 0 {
+		return text
+	}
 	var out strings.Builder
+	out.Grow(len(text))
 	pos := 0
+	changed := false
 	for pos < len(text) {
-		idx := strings.Index(text[pos:], "$")
+		idx := strings.IndexByte(text[pos:], '$')
 		if idx < 0 {
 			break
 		}
@@ -206,10 +215,13 @@ func translateLatexMath(text string) string {
 			pos = idx + 1
 			continue
 		}
-
+		changed = true
 		inner := text[idx+1 : closeIdx]
 		out.WriteString(translateLaTeXMathContent(inner))
 		pos = closeIdx + 1
+	}
+	if !changed {
+		return text
 	}
 	out.WriteString(text[pos:])
 	return out.String()
@@ -242,9 +254,15 @@ func nextDollarAfter(text string, pos int) int {
 //  1. Process $\...$ LaTeX math blocks (e.g., $\ge 90\%$ → ≥ 90%)
 //  2. Replace exact $entity$ patterns from entityMap (e.g., $rightarrow$ → →)
 func translateEntities(text string) string {
+	if strings.IndexByte(text, '$') < 0 {
+		return text
+	}
 	// First pass: handle LaTeX math blocks with $\...$
 	text = translateLatexMath(text)
-	// Second pass: handle exact $entity$ matches
+	// Second pass: handle exact $entity$ matches (every entity needs two '$').
+	if strings.Count(text, "$") < 2 {
+		return text
+	}
 	for entity, char := range entityMap {
 		text = strings.ReplaceAll(text, entity, char)
 	}
@@ -287,49 +305,68 @@ func findPair(text, open, close string, start int) (content string, openStart, c
 
 // renderInlineCode replaces `code` spans with ANSI-colored backgrounds.
 func renderInlineCode(text string, theme *Theme) string {
-	bg := ansi.Bg(theme.ColorHex("code_bg"))
-	fg := ansi.Fg(theme.ColorHex("code_fg"))
-	if bg == ansi.Bg("") || bg == ansi.Bg("#888888") {
-		bg = ansi.Bg("#21262d")
+	if strings.IndexByte(text, '`') < 0 {
+		return text
 	}
-	if fg == ansi.Fg("") || fg == ansi.Fg("#888888") {
-		fg = ansi.Fg("#8b949e")
-	}
-
-	var out strings.Builder
+	var buf []byte
+	bg, fg := "", ""
 	pos := 0
 	for {
 		content, start, end, ok := findPair(text, "`", "`", pos)
 		if !ok {
 			break
 		}
-		out.WriteString(text[pos:start])
-		out.WriteString(bg + fg)
-		out.WriteString(content)
-		out.WriteString(ansi.Reset)
+		if buf == nil {
+			buf = make([]byte, 0, len(text)+strings.Count(text, "`")*24+32)
+			bg = ansi.Bg(theme.ColorHex("code_bg"))
+			fg = ansi.Fg(theme.ColorHex("code_fg"))
+			if bg == ansi.Bg("") || bg == ansi.Bg("#888888") {
+				bg = ansi.Bg("#21262d")
+			}
+			if fg == ansi.Fg("") || fg == ansi.Fg("#888888") {
+				fg = ansi.Fg("#8b949e")
+			}
+		}
+		buf = append(buf, text[pos:start]...)
+		buf = append(buf, bg...)
+		buf = append(buf, fg...)
+		buf = append(buf, content...)
+		buf = append(buf, ansi.Reset...)
 		pos = end
 	}
-	out.WriteString(text[pos:])
-	return out.String()
+	if buf == nil {
+		return text
+	}
+	buf = append(buf, text[pos:]...)
+	return string(buf)
 }
 
 // renderInlineBold replaces **text** with bold ANSI (gated by font styles).
 func renderInlineBold(text string) string {
-	var out strings.Builder
+	if !strings.Contains(text, "**") {
+		return text
+	}
+	var buf []byte
 	pos := 0
 	for {
 		content, start, end, ok := findPair(text, "**", "**", pos)
 		if !ok {
 			break
 		}
-		out.WriteString(text[pos:start])
-		out.WriteString(ansi.StyleBold())
-		out.WriteString(content)
-		out.WriteString(ansi.Reset)
+		if buf == nil {
+			buf = make([]byte, 0, len(text)+strings.Count(text, "**")*4+32)
+		}
+		buf = append(buf, text[pos:start]...)
+		buf = append(buf, ansi.StyleBold()...)
+		buf = append(buf, content...)
+		buf = append(buf, ansi.Reset...)
 		pos = end
 	}
-	out.WriteString(text[pos:])
-	return out.String()
+	if buf == nil {
+		return text
+	}
+	buf = append(buf, text[pos:]...)
+	return string(buf)
 }
 
 // renderInlineItalic replaces *text* and _text_ with italic ANSI (gated by
@@ -346,51 +383,64 @@ func renderInlineItalic(text string) string {
 // NOT emphasis, so a '_' immediately preceded and followed by a letter/digit
 // is left literal.
 func renderItalicMarker(text string, marker byte) string {
-	var out strings.Builder
-	pos := 0
-	for pos < len(text) {
-		fragment, next, stop := italicMarkerStep(text, pos, marker)
-		out.WriteString(fragment)
-		if stop {
-			break
+	if strings.IndexByte(text, marker) < 0 {
+		return text
+	}
+	var buf []byte
+	scanPos, emitPos := 0, 0
+	for scanPos < len(text) {
+		open, closeIdx, next := italicSpanBounds(text, scanPos, marker)
+		if open < 0 {
+			if next == scanPos {
+				break
+			}
+			scanPos = next
+			continue
 		}
-		pos = next
+		if buf == nil {
+			buf = make([]byte, 0, len(text)*2+64)
+		}
+		buf = append(buf, text[emitPos:open]...)
+		buf = append(buf, ansi.StyleItalic()...)
+		buf = append(buf, text[open+1:closeIdx]...)
+		buf = append(buf, ansi.Reset...)
+		scanPos = next
+		emitPos = next
 	}
-	if pos < len(text) {
-		out.WriteString(text[pos:])
+	if buf == nil {
+		return text
 	}
-	return out.String()
+	buf = append(buf, text[emitPos:]...)
+	return string(buf)
 }
 
-func italicMarkerStep(text string, pos int, marker byte) (fragment string, next int, stop bool) {
+// italicSpanBounds finds the next italic span starting at or after pos. When
+// open < 0 the step is literal text advancing to next, except when next == pos
+// which signals stopping (unclosed marker or no marker remaining).
+func italicSpanBounds(text string, pos int, marker byte) (open, close, next int) {
 	idx := strings.IndexByte(text[pos:], marker)
 	if idx < 0 {
-		return "", pos, true
+		return -1, -1, pos
 	}
 	idx += pos
 	if idx+1 < len(text) && text[idx+1] == marker {
-		return text[pos : idx+2], idx + 2, false
+		return -1, -1, idx + 2
 	}
 	if idx > 0 && text[idx-1] == marker {
-		return text[pos : idx+1], idx + 1, false
+		return -1, -1, idx + 1
 	}
 	closeIdx := strings.IndexByte(text[idx+1:], marker)
 	if closeIdx < 0 {
-		return "", pos, true
+		return -1, -1, pos
 	}
 	closeIdx += idx + 1
 	if closeIdx+1 < len(text) && text[closeIdx+1] == marker {
-		return text[pos : closeIdx+2], closeIdx + 2, false
+		return -1, -1, closeIdx + 2
 	}
 	if marker == '_' && isIntraWord(text, idx, closeIdx) {
-		return text[pos : idx+1], idx + 1, false
+		return -1, -1, idx + 1
 	}
-	var out strings.Builder
-	out.WriteString(text[pos:idx])
-	out.WriteString(ansi.StyleItalic())
-	out.WriteString(text[idx+1 : closeIdx])
-	out.WriteString(ansi.Reset)
-	return out.String(), closeIdx + 1, false
+	return idx, closeIdx, closeIdx + 1
 }
 
 // isIntraWord reports whether an opening '_' at openIdx (closing at closeIdx)
@@ -411,74 +461,105 @@ func isAlphaNum(b byte) bool {
 // renderInlineStrikethrough replaces ~~text~~ with strikethrough ANSI (gated
 // by font styles).
 func renderInlineStrikethrough(text string) string {
-	var out strings.Builder
+	if !strings.Contains(text, "~~") {
+		return text
+	}
+	var buf []byte
 	pos := 0
 	for {
 		content, start, end, ok := findPair(text, "~~", "~~", pos)
 		if !ok {
 			break
 		}
-		out.WriteString(text[pos:start])
-		out.WriteString(ansi.StyleStrikethrough())
-		out.WriteString(content)
-		out.WriteString(ansi.Reset)
+		if buf == nil {
+			buf = make([]byte, 0, len(text)+strings.Count(text, "~~")*4+32)
+		}
+		buf = append(buf, text[pos:start]...)
+		buf = append(buf, ansi.StyleStrikethrough()...)
+		buf = append(buf, content...)
+		buf = append(buf, ansi.Reset...)
 		pos = end
 	}
-	out.WriteString(text[pos:])
-	return out.String()
+	if buf == nil {
+		return text
+	}
+	buf = append(buf, text[pos:]...)
+	return string(buf)
 }
 
 // renderInlineLinks replaces [text](url) with underlined text.
 func renderInlineLinks(text string, theme *Theme) string {
-	color := ansi.Fg(theme.ColorHex("user_msg"))
-	if color == ansi.Fg("") || color == ansi.Fg("#888888") {
-		color = ansi.Fg("#58a6ff")
+	if strings.IndexByte(text, '[') < 0 {
+		return text
 	}
-
-	var out strings.Builder
-	pos := 0
-	for {
-		// Find [ — use ANSI-aware search to avoid mistaking [ inside
-		// escape sequences (e.g. \x1b[1m from bold rendering) for a link.
-		bracketOpen := ansi.FindNextUnescaped(text, "[", pos)
-		if bracketOpen < 0 {
-			break
-		}
-
-		// Find ] — ANSI-aware to handle edge cases where ] is inside
-		// an escape sequence.
-		bracketClose := ansi.FindNextUnescaped(text, "]", bracketOpen+1)
-		if bracketClose < 0 {
-			break
-		}
-
-		// Find (
-		if bracketClose+1 >= len(text) || text[bracketClose+1] != '(' {
-			out.WriteString(text[pos : bracketOpen+1])
-			pos = bracketOpen + 1
+	var buf []byte
+	color := ""
+	scanPos, emitPos := 0, 0
+	for scanPos < len(text) {
+		open, closeIdx, next := inlineLinkBounds(text, scanPos)
+		if open < 0 {
+			if next == scanPos {
+				break
+			}
+			scanPos = next
 			continue
 		}
-
-		// Find ) — ANSI-aware for the same reason.
-		parenClose := ansi.FindNextUnescaped(text, ")", bracketClose+2)
-		if parenClose < 0 {
-			break
+		if buf == nil {
+			buf = make([]byte, 0, len(text)+strings.Count(text, "](")*32+32)
+			color = inlineLinkColor(theme)
 		}
-
-		linkText := text[bracketOpen+1 : bracketClose]
-		out.WriteString(text[pos:bracketOpen])
-		out.WriteString(ansi.StyleUnderline() + color)
-		out.WriteString(linkText)
-		out.WriteString(ansi.Reset)
-		pos = parenClose + 1
+		buf = append(buf, text[emitPos:open]...)
+		buf = append(buf, ansi.StyleUnderline()...)
+		buf = append(buf, color...)
+		buf = append(buf, text[open+1:closeIdx]...)
+		buf = append(buf, ansi.Reset...)
+		emitPos = next
+		scanPos = next
 	}
-	out.WriteString(text[pos:])
-	return out.String()
+	if buf == nil {
+		return text
+	}
+	buf = append(buf, text[emitPos:]...)
+	return string(buf)
+}
+
+func inlineLinkColor(theme *Theme) string {
+	color := ansi.Fg(theme.ColorHex("user_msg"))
+	if color == ansi.Fg("") || color == ansi.Fg("#888888") {
+		return ansi.Fg("#58a6ff")
+	}
+	return color
+}
+
+// inlineLinkBounds locates the next [label](target) span at or after scanPos,
+// skipping '[' bytes inside ANSI escapes. When open < 0, next advances past
+// the non-link '[' to keep scanning, or equals scanPos to stop.
+func inlineLinkBounds(text string, scanPos int) (open, close, next int) {
+	bracketOpen := ansi.FindNextUnescaped(text, "[", scanPos)
+	if bracketOpen < 0 {
+		return -1, -1, scanPos
+	}
+	bracketClose := ansi.FindNextUnescaped(text, "]", bracketOpen+1)
+	if bracketClose < 0 {
+		return -1, -1, scanPos
+	}
+	if bracketClose+1 >= len(text) || text[bracketClose+1] != '(' {
+		return -1, -1, bracketOpen + 1
+	}
+	parenClose := ansi.FindNextUnescaped(text, ")", bracketClose+2)
+	if parenClose < 0 {
+		return -1, -1, scanPos
+	}
+	return bracketOpen, bracketClose, parenClose + 1
 }
 
 // renderInlineEscapes removes backslash escapes.
 func renderInlineEscapes(text string) string {
+	if strings.IndexByte(text, '\\') < 0 {
+		return text
+	}
 	var out strings.Builder
+	out.Grow(len(text))
 	for i := 0; i < len(text); i++ {
 		if text[i] == '\\' && i+1 < len(text) {
 			out.WriteByte(text[i+1])

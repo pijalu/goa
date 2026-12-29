@@ -299,7 +299,7 @@ func (t *GoalTool) updateBlocked(args goalArgs) (agentic.ToolResult, error) {
 func (t *GoalTool) updateComplete(ctx context.Context, args goalArgs) (agentic.ToolResult, error) {
 	t.announceVerification(ctx)
 	input := goal.GoalReasonInput{Reason: optionalReason(args)}
-	result, err := t.Mode.RequestComplete(context.Background(), input, goal.GoalActorModel)
+	result, err := t.Mode.RequestComplete(ctx, input, goal.GoalActorModel)
 	if err != nil {
 		return agentic.ToolResult{}, err
 	}

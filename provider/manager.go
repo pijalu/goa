@@ -48,7 +48,9 @@ type ProviderManager struct {
 	authStore *auth.Store
 
 	// selMu guards sessionSel, the SESSION-scoped provider/model selection
-	// made at runtime via /model, /provider or team switching.
+	// made at runtime via /model, /provider or team switching, and serializes
+	// Active() against applySelectionLocked's in-place ActiveProvider/ActiveModel
+	// writes on the shared cfg.
 	//
 	// Without it, the active provider/model lived ONLY inside whichever
 	// config object was current — so a hot reload (config watcher) swapped
@@ -144,6 +146,11 @@ func (pm *ProviderManager) Active() (*config.ProviderConfig, string) {
 	if pm == nil {
 		return nil, ""
 	}
+	// SetActive/SetConfig write cfg.ActiveProvider and cfg.ActiveModel in place
+	// under selMu; background readers (e.g. the quota plugin's timer resolving
+	// goa.config().activeProvider) must read them under the same lock.
+	pm.selMu.Lock()
+	defer pm.selMu.Unlock()
 	cfg := pm.cfg.Load()
 	if cfg == nil {
 		return nil, ""
@@ -188,6 +195,18 @@ func (pm *ProviderManager) SetActive(providerID, model string) error {
 	pm.sessionSel.modelID = model
 	applySelectionLocked(cfg, pm.sessionSel)
 	return nil
+}
+
+// SessionSelection returns the explicit session provider/model pick (empty
+// halves mean "no explicit session pick for that half"). Read-only and safe to
+// call from live-config alignment without mutating or publishing config.
+func (pm *ProviderManager) SessionSelection() (providerID, modelID string) {
+	if pm == nil {
+		return "", ""
+	}
+	pm.selMu.Lock()
+	defer pm.selMu.Unlock()
+	return pm.sessionSel.providerID, pm.sessionSel.modelID
 }
 
 // modelsEndpoint derives the /v1/models URL from a provider endpoint.

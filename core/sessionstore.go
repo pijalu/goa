@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
@@ -31,6 +32,10 @@ type SessionInfo struct {
 	// text reply. The /session picker hides sessions without a model turn;
 	// export/dream flows still see them via ListSessions.
 	HasModelTurn bool `json:"has_model_turn"`
+	// Models lists the model IDs the session ran on, in first-use order
+	// (deduplicated), taken from the stream's model_selected markers. Empty
+	// for legacy sessions that carry no marker.
+	Models []string `json:"models,omitempty"`
 }
 
 // ErrEmptySession is returned by SaveCurrent when there is no conversation to
@@ -159,6 +164,9 @@ func (s *SessionStore) SetLogger(logger *agentic.Logger) {
 // SessionID returns the active session ID, or an empty string if no session is
 // currently running.
 func (s *SessionStore) SessionID() string {
+	if s == nil {
+		return ""
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.sessionID
@@ -374,8 +382,8 @@ func (s *SessionStore) ListSessions() ([]SessionInfo, error) {
 		name := strings.TrimSuffix(entry.Name(), ".jsonl")
 
 		// Count events by reading the file
-		count, tokens, firstMsg, hasConversation, hasModelTurn := s.scanSessionFile(filepath.Join(sessionDir, entry.Name()))
-		if !hasConversation {
+		sc := s.scanSessionFile(filepath.Join(sessionDir, entry.Name()))
+		if !sc.hasConversation {
 			// Empty session: no user/assistant conversation content (e.g.
 			// only system or stats events, or a session abandoned before the
 			// first reply). Restoring it would show a blank transcript, so it
@@ -383,14 +391,7 @@ func (s *SessionStore) ListSessions() ([]SessionInfo, error) {
 			continue
 		}
 
-		sessions = append(sessions, SessionInfo{
-			Name:         name,
-			Date:         info.ModTime(),
-			EventCount:   count,
-			TokenTotal:   tokens,
-			FirstMessage: firstMsg,
-			HasModelTurn: hasModelTurn,
-		})
+		sessions = append(sessions, sessionInfoFromScan(name, info.ModTime(), sc))
 	}
 
 	// Sort newest first; break ModTime ties by name (session names embed a
@@ -404,6 +405,59 @@ func (s *SessionStore) ListSessions() ([]SessionInfo, error) {
 	})
 
 	return sessions, nil
+}
+
+// SessionMeta returns the SessionInfo for a single persisted session by its
+// stem name (without .jsonl), matching ListSessions semantics: only regular
+// files whose scan contains conversation content (hasConversation) are
+// returned. Invalid, dot, traversal, slash-containing, or control-character
+// names are rejected with (SessionInfo{}, false).
+func (s *SessionStore) SessionMeta(name string) (SessionInfo, bool) {
+	if s == nil || !validSessionMetaName(name) {
+		return SessionInfo{}, false
+	}
+	path := s.sessionFilePath(name)
+	if path == "" {
+		return SessionInfo{}, false
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return SessionInfo{}, false
+	}
+	sc := s.scanSessionFile(path)
+	if !sc.hasConversation {
+		return SessionInfo{}, false
+	}
+	return sessionInfoFromScan(name, info.ModTime(), sc), true
+}
+
+// sessionInfoFromScan builds the listing record for one session file from its
+// scan result and modification time.
+func sessionInfoFromScan(name string, date time.Time, sc sessionScan) SessionInfo {
+	return SessionInfo{
+		Name:         name,
+		Date:         date,
+		EventCount:   sc.count,
+		TokenTotal:   sc.tokens,
+		FirstMessage: sc.firstMsg,
+		HasModelTurn: sc.hasModelTurn,
+		Models:       sc.models,
+	}
+}
+
+func validSessionMetaName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) || filepath.Base(name) != name {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // PruneSessions deletes session logs whose last write is older than maxAge and
@@ -459,13 +513,59 @@ func (s *SessionStore) DeleteSession(name string) error {
 	return nil
 }
 
+// sessionEventCapacityHint estimates event count from file size (~600 B or
+// smaller typical JSONL event line) so LoadSession avoids O(n) backing-array
+// growths and the dead pointer-rich arrays those growths leave for the GC to
+// scan. Bounded so sessions with huge tool-result lines never cause an
+// outsized preallocation.
+func sessionEventCapacityHint(path string) int {
+	if path == "" {
+		return 64
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return 64
+	}
+	return sessionEventHintBytes(info.Size())
+}
+
+func sessionEventHintBytes(size int64) int {
+	const minHint, maxHint = 64, 200_000
+	if size <= 0 {
+		return minHint
+	}
+	est := int(size / 600)
+	if est < minHint {
+		return minHint
+	}
+	if est > maxHint {
+		return maxHint
+	}
+	return est
+}
+
 func (s *SessionStore) LoadSession(name string) ([]agentic.OutputEvent, error) {
-	// Stream the JSONL file instead of loading and splitting the entire file.
-	// This keeps memory bounded for sessions with large tool results and uses the
-	// same validated path handling as other session readers.
-	var events []agentic.OutputEvent
-	_, err := s.ScanSessionEvents(name, func(_ int, event agentic.OutputEvent) bool {
-		events = append(events, event)
+	path := s.sessionFilePath(name)
+	if path == "" {
+		return nil, os.ErrNotExist
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	// Stream the JSONL file in multi-megabyte reads instead of loading the whole
+	// file into memory, preallocating event capacity from file size and decoding
+	// directly into slice slots so 58k+ events never allocate a heap OutputEvent
+	// struct per line or copy structs twice.
+	events := make([]agentic.OutputEvent, 0, sessionEventCapacityHint(path))
+	decodeLine := newSessionLineDecoder()
+	_, err = scanSessionJSONLLines(f, func(_ int, line []byte) bool {
+		events = append(events, agentic.OutputEvent{})
+		if err := decodeLine(line, &events[len(events)-1]); err != nil {
+			events = events[:len(events)-1]
+		}
 		return true
 	})
 	if err != nil {
@@ -474,8 +574,6 @@ func (s *SessionStore) LoadSession(name string) ([]agentic.OutputEvent, error) {
 	return events, nil
 }
 
-// scanSessionFile reads a JSONL file and counts events/tokens and extracts
-// the first user message text for display in session listings.
 // ImportSession copies a JSONL file from sourcePath into the sessions
 // directory under the given name. Returns an error if a session with
 // that name already exists.
@@ -526,10 +624,12 @@ type sessionScan struct {
 	firstMsg        string
 	hasConversation bool
 	hasModelTurn    bool
+	models          []string
 }
 
 // absorb folds one JSONL line into the scan: event count, token totals, the
-// first user message, and the conversation/model-turn markers.
+// first user message, the conversation/model-turn markers, and the models the
+// session ran on.
 func (sc *sessionScan) absorb(line string) {
 	var event agentic.OutputEvent
 	if err := json.Unmarshal([]byte(line), &event); err != nil {
@@ -537,6 +637,26 @@ func (sc *sessionScan) absorb(line string) {
 	}
 	sc.absorbTokens(&event)
 	sc.absorbRoles(&event)
+	sc.absorbModel(&event)
+}
+
+// absorbModel records the model a model_selected marker binds the session to
+// (core/session_model.go), keeping first-use order and dropping repeats so a
+// long session with many markers still names each model once.
+func (sc *sessionScan) absorbModel(event *agentic.OutputEvent) {
+	if !isModelSelectedMarker(*event) {
+		return
+	}
+	modelID := event.Metadata[modelMetaModel]
+	if modelID == "" {
+		return
+	}
+	for _, m := range sc.models {
+		if m == modelID {
+			return
+		}
+	}
+	sc.models = append(sc.models, modelID)
 }
 
 // absorbTokens folds an event's token accounting into the scan.
@@ -576,13 +696,15 @@ func (sc *sessionScan) absorbRoles(event *agentic.OutputEvent) {
 	}
 }
 
-func (s *SessionStore) scanSessionFile(path string) (count, tokens int, firstMsg string, hasConversation bool, hasModelTurn bool) {
+// scanSessionFile reads a JSONL file and folds every event into a sessionScan:
+// event/token counts, the first user message text, the conversation and
+// model-turn markers, and the models the session ran on.
+func (s *SessionStore) scanSessionFile(path string) sessionScan {
+	var sc sessionScan
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, 0, "", false, false
+		return sc
 	}
-
-	var sc sessionScan
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -591,7 +713,7 @@ func (s *SessionStore) scanSessionFile(path string) (count, tokens int, firstMsg
 		sc.count++
 		sc.absorb(line)
 	}
-	return sc.count, sc.tokens, sc.firstMsg, sc.hasConversation, sc.hasModelTurn
+	return sc
 }
 
 // randomID generates a short cryptographically random string for session IDs.

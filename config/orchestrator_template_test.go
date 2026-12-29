@@ -141,13 +141,17 @@ func TestOrchestratorTemplateCloneAndConfigDeepCopyIsolateNestedState(t *testing
 }
 
 func TestOrchestratorTemplateValidationPaths(t *testing.T) {
+	for _, tc := range templateValidationCases() {
+		t.Run(tc.name, tc.run)
+	}
+	for _, id := range invalidTemplateIDs() {
+		t.Run("invalid id "+id, templateInvalidIDCase{id: id}.run)
+	}
+}
+
+func templateValidationCases() []templateValidationCase {
 	validRole := templateTestRole("m1", AgenticThinkingHigh)
-	cases := []struct {
-		name            string
-		templates       map[string]OrchestratorTemplate
-		defaultTemplate string
-		want            string
-	}{
+	return []templateValidationCase{
 		{name: "valid", templates: map[string]OrchestratorTemplate{
 			"review.one_2": {Topology: OrchestratorTopologyHub, Roles: map[string]OrchestratorRole{"worker": validRole}},
 		}, defaultTemplate: "review.one_2"},
@@ -174,36 +178,48 @@ func TestOrchestratorTemplateValidationPaths(t *testing.T) {
 			}},
 		}, want: "orchestrator.templates.ok.roles.worker.thinking_level"},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := &Config{Models: []ModelConfig{{ID: "m1"}}, Orchestrator: OrchestratorConfig{
-				Templates: tc.templates, DefaultTemplate: tc.defaultTemplate,
-			}}
-			err := cfg.Validate()
-			if tc.want == "" {
-				if err != nil {
-					t.Fatalf("Validate() = %v", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("Validate() = %v, want substring %q", err, tc.want)
-			}
-		})
-	}
+}
 
-	for _, id := range []string{"", ".", "..", ".lead", "_lead", " leading", "trailing ", "has:colon", "has,comma", "has=eq", "has/slash", "has\\back", "bad$id", "has?query", "-leading", strings.Repeat("x", 65)} {
-		t.Run("invalid id "+id, func(t *testing.T) {
-			cfg := &Config{Models: []ModelConfig{{ID: "m1"}}, Orchestrator: OrchestratorConfig{
-				Templates: map[string]OrchestratorTemplate{id: {
-					Topology: OrchestratorTopologyHub,
-					Roles:    map[string]OrchestratorRole{"worker": validRole},
-				}},
-			}}
-			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "orchestrator.templates") {
-				t.Fatalf("Validate() for ID %q = %v", id, err)
-			}
-		})
+type templateValidationCase struct {
+	name            string
+	templates       map[string]OrchestratorTemplate
+	defaultTemplate string
+	want            string
+}
+
+func (c templateValidationCase) run(t *testing.T) {
+	cfg := &Config{Models: []ModelConfig{{ID: "m1"}}, Orchestrator: OrchestratorConfig{
+		Templates: c.templates, DefaultTemplate: c.defaultTemplate,
+	}}
+	err := cfg.Validate()
+	if c.want == "" {
+		if err != nil {
+			t.Fatalf("Validate() = %v", err)
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), c.want) {
+		t.Fatalf("Validate() = %v, want substring %q", err, c.want)
+	}
+}
+
+func invalidTemplateIDs() []string {
+	return []string{"", ".", "..", ".lead", "_lead", " leading", "trailing ", "has:colon", "has,comma", "has=eq", "has/slash", "has\\back", "bad$id", "has?query", "-leading", strings.Repeat("x", 65)}
+}
+
+type templateInvalidIDCase struct {
+	id string
+}
+
+func (c templateInvalidIDCase) run(t *testing.T) {
+	cfg := &Config{Models: []ModelConfig{{ID: "m1"}}, Orchestrator: OrchestratorConfig{
+		Templates: map[string]OrchestratorTemplate{c.id: {
+			Topology: OrchestratorTopologyHub,
+			Roles:    map[string]OrchestratorRole{"worker": templateTestRole("m1", AgenticThinkingHigh)},
+		}},
+	}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "orchestrator.templates") {
+		t.Fatalf("Validate() for ID %q = %v", c.id, err)
 	}
 }
 
@@ -248,17 +264,14 @@ func TestValidateOrchestratorTemplateIDFreeForm(t *testing.T) {
 }
 
 func TestValidateOrchestratorTemplateBindingsForUse(t *testing.T) {
-	baseRole := templateTestRole("m1", AgenticThinkingXHigh)
-	cfg := &Config{
-		Providers: []ProviderConfig{{ID: "p1"}, {ID: "p2"}},
-		Models:    []ModelConfig{{ID: "m1", ProviderID: "p1", Model: "wire"}},
+	for _, tc := range templateBindingCases() {
+		t.Run(tc.name, tc.run)
 	}
-	cases := []struct {
-		name  string
-		role  OrchestratorRole
-		roles map[string]OrchestratorRole
-		want  string
-	}{
+}
+
+func templateBindingCases() []templateBindingCase {
+	baseRole := templateTestRole("m1", AgenticThinkingXHigh)
+	return []templateBindingCase{
 		{name: "valid", role: baseRole},
 		{name: "provider required", role: withTemplateProvider(baseRole, ""), want: "provider"},
 		{name: "unknown provider", role: withTemplateProvider(baseRole, "absent"), want: "provider"},
@@ -266,24 +279,38 @@ func TestValidateOrchestratorTemplateBindingsForUse(t *testing.T) {
 		{name: "unknown model", role: withTemplateModel(baseRole, "absent"), want: "model"},
 		{name: "fanout needs managed role", roles: map[string]OrchestratorRole{"orchestrator": baseRole}, want: "managed role"},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			roles := tc.roles
-			if roles == nil {
-				roles = map[string]OrchestratorRole{"orchestrator": tc.role, "worker": baseRole}
-			}
-			tmpl := OrchestratorTemplate{Topology: OrchestratorTopologyHub, Roles: roles}
-			if tc.name == "fanout needs managed role" {
-				tmpl.Topology = OrchestratorTopologyFanout
-			}
-			err := cfg.ValidateOrchestratorTemplate("t", tmpl)
-			if tc.want == "" && err != nil {
-				t.Fatalf("ValidateOrchestratorTemplate() = %v", err)
-			}
-			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-				t.Fatalf("ValidateOrchestratorTemplate() = %v, want %q", err, tc.want)
-			}
-		})
+}
+
+type templateBindingCase struct {
+	name  string
+	role  OrchestratorRole
+	roles map[string]OrchestratorRole
+	want  string
+}
+
+func (c templateBindingCase) run(t *testing.T) {
+	baseRole := templateTestRole("m1", AgenticThinkingXHigh)
+	cfg := &Config{
+		Providers: []ProviderConfig{{ID: "p1"}, {ID: "p2"}},
+		Models:    []ModelConfig{{ID: "m1", ProviderID: "p1", Model: "wire"}},
+	}
+	roles := c.roles
+	if roles == nil {
+		roles = map[string]OrchestratorRole{"orchestrator": c.role, "worker": baseRole}
+	}
+	tmpl := OrchestratorTemplate{Topology: OrchestratorTopologyHub, Roles: roles}
+	if c.name == "fanout needs managed role" {
+		tmpl.Topology = OrchestratorTopologyFanout
+	}
+	err := cfg.ValidateOrchestratorTemplate("t", tmpl)
+	if c.want == "" {
+		if err != nil {
+			t.Fatalf("ValidateOrchestratorTemplate() = %v", err)
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), c.want) {
+		t.Fatalf("ValidateOrchestratorTemplate() = %v, want %q", err, c.want)
 	}
 }
 

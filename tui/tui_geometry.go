@@ -65,13 +65,27 @@ func findCursorInLayers(layers []Layer, kind LayerKind, yOffset int) (int, int, 
 	return 0, 0, false
 }
 
+// stripAllCursorMarkers strips CURSOR_MARKER from every layer's lines using
+// copy-on-write: layers are read-only unless a marker is actually present, so a
+// cached viewport frame snapshot can safely be shared across Scene values
+// without in-place slice writes racing another goroutine's reader.
 func stripAllCursorMarkers(layers []Layer) {
 	for li := range layers {
+		if layers[li].cursorClean {
+			continue
+		}
 		content := layers[li].Content
+		var next []string
 		for ri, line := range content {
 			if strings.Contains(line, CURSOR_MARKER) {
-				content[ri] = strings.ReplaceAll(line, CURSOR_MARKER, "")
+				if next == nil {
+					next = append([]string(nil), content...)
+				}
+				next[ri] = strings.ReplaceAll(line, CURSOR_MARKER, "")
 			}
+		}
+		if next != nil {
+			layers[li].Content = next
 		}
 	}
 }
@@ -85,7 +99,9 @@ func findCursorInLayer(l *Layer, rowOffset int) (int, int, bool) {
 		}
 		before := line[:idx]
 		col := visibleWidth(before)
-		l.Content[ri] = before + line[idx+len(CURSOR_MARKER):]
+		next := append([]string(nil), l.Content...)
+		next[ri] = before + line[idx+len(CURSOR_MARKER):]
+		l.Content = next
 		return rowOffset + ri, col, true
 	}
 	return 0, 0, false
