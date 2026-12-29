@@ -499,8 +499,9 @@
       try { cb(); } catch (e) { /* user close hook never breaks client */ }
     }
     if (!rec.suppressFocusRestore) restoreFocus(rec);
-    if (ctxRef && typeof ctxRef.requestRender === "function" && !ctxRef.inRender) {
-      ctxRef.requestRender();
+    if (ctxRef && !ctxRef.inRender) {
+      if (typeof ctxRef.requestModalRender === "function") ctxRef.requestModalRender();
+      else if (typeof ctxRef.requestRender === "function") ctxRef.requestRender();
     }
   }
 
@@ -794,6 +795,217 @@
 
   M.filteredOptions = filteredOptions;
 
+  // --- Small DOM primitives for in-place modal reconciliation -------------
+
+  function placeAfter(parent, node, prevNode) {
+    if (!parent || !node) return;
+    var ref = prevNode ? prevNode.nextSibling : parent.firstChild;
+    if (node.parentNode !== parent || node !== ref) parent.insertBefore(node, ref || null);
+  }
+
+  function removeNode(node) {
+    if (node && node.parentNode) node.parentNode.removeChild(node);
+  }
+
+  function setAttrIfChanged(node, name, value) {
+    if (!node) return;
+    var v = String(value);
+    if (node.getAttribute(name) !== v) node.setAttribute(name, v);
+  }
+
+  function setTextIfChanged(node, text) {
+    if (node && node.textContent !== text) node.textContent = text;
+  }
+
+  function setRowHighlighted(row, active) {
+    if (!row) return;
+    if (active) row.classList.add("is-active");
+    else row.classList.remove("is-active");
+    setAttrIfChanged(row, "aria-selected", active ? "true" : "false");
+  }
+
+  function captureFocusIn(container) {
+    var d = doc();
+    var active = d ? d.activeElement : null;
+    var snap = { active: active, inContainer: !!(active && container && container.contains(active)), start: null, end: null };
+    if (snap.inContainer && active && typeof active.selectionStart === "number") {
+      snap.start = active.selectionStart;
+      snap.end = active.selectionEnd;
+    }
+    return snap;
+  }
+
+  function restoreCaretIfNeeded(node, snap) {
+    if (!node || !snap || snap.start === null || typeof node.setSelectionRange !== "function") return;
+    try { node.setSelectionRange(snap.start, snap.end); } catch (e) { /* ignore */ }
+  }
+
+  function isUsableFocusTarget(node) {
+    return !!(node && node.disabled !== true && typeof node.focus === "function");
+  }
+
+  // restoreFocusInList keeps focus on a still-connected in-list node (or restores
+  // it when DOM moves dropped it to body) and never steals focus that moved to a
+  // valid control elsewhere in the dialog (e.g. filter input).
+  function restoreFocusInList(rec, list, snap, fallbackNode) {
+    if (!snap || !snap.inContainer || !list) return;
+    var d = doc();
+    if (!d) return;
+    var cur = d.activeElement;
+    var dlg = rec && rec.dlg ? rec.dlg : list;
+    if (cur && cur !== d.body && dlg.contains(cur)) {
+      if (cur === snap.active) restoreCaretIfNeeded(cur, snap);
+      return;
+    }
+    var target = isUsableFocusTarget(snap.active) && list.contains(snap.active) ? snap.active : null;
+    if (!target && isUsableFocusTarget(fallbackNode)) target = fallbackNode;
+    if (target) {
+      try { target.focus(); } catch (e) { /* ignore */ }
+      if (target === snap.active) restoreCaretIfNeeded(target, snap);
+    }
+  }
+
+  // --- Selector option row pool (keyed by option value) --------------------
+
+  function createOptionRowSlot(rec) {
+    var row = el("div", "gchat-option-row");
+    row.setAttribute("role", "option");
+    var mainBtn = btn("", "gchat-option-main");
+    // Empty button text: the label span below is the single label
+    // (issue 10 — btn(label) + labelSpan used to render the label twice).
+    var labelSpan = el("span", "gchat-option-label", "");
+    mainBtn.appendChild(labelSpan);
+    row.appendChild(mainBtn);
+    var actions = el("div", "gchat-option-actions");
+
+    var slot = {
+      opt: null, row: row, mainBtn: mainBtn, labelSpan: labelSpan, descSpan: null,
+      actionsEl: actions, upB: null, downB: null, editB: null, delB: null
+    };
+    slot.upB = makeOptionActionButton(slot, rec, "chevronUp", "gchat-icon-btn", "move_up");
+    slot.downB = makeOptionActionButton(slot, rec, "chevronDown", "gchat-icon-btn", "move_down");
+    slot.editB = makeOptionActionButton(slot, rec, "pencil", "gchat-icon-btn", "edit");
+    slot.delB = makeOptionActionButton(slot, rec, "trash", "gchat-icon-btn gchat-icon-btn-danger", "delete");
+
+    mainBtn.addEventListener("click", function () {
+      if (slot.opt) selectOptionRow(getCtx(), rec, slot.opt);
+    });
+    return slot;
+  }
+
+  function makeOptionActionButton(slot, rec, iconName, cls, action) {
+    var b = iconBtn(iconName, cls, action);
+    b.addEventListener("click", function (ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      if (!slot.opt) return;
+      var optValue = slot.opt.value;
+      if (action === "delete") {
+        // Disable immediately on click until server update/resolve (§7.2).
+        b.disabled = true;
+        b.setAttribute("aria-disabled", "true");
+        var aid = respondWithLock(getCtx(), rec, { action: action, value: optValue });
+        if (!aid) b.disabled = false;
+        return;
+      }
+      respondWithLock(getCtx(), rec, { action: action, value: optValue });
+    });
+    return b;
+  }
+
+  function syncActionButton(b, label, disabled) {
+    setAttrIfChanged(b, "aria-label", label);
+    setAttrIfChanged(b, "title", label);
+    b.disabled = !!disabled;
+    if (disabled) setAttrIfChanged(b, "aria-disabled", "true");
+    else b.removeAttribute("aria-disabled");
+  }
+
+  function syncOptionActions(slot, rec, opt) {
+    var entry = rec.entry || {};
+    var label = opt.label || opt.value;
+    var actions = slot.actionsEl;
+    var prev = null;
+    if (entry.can_reorder) {
+      syncActionButton(slot.upB, "Move up " + label, opt.disabled);
+      placeAfter(actions, slot.upB, prev);
+      prev = slot.upB;
+      syncActionButton(slot.downB, "Move down " + label, opt.disabled);
+      placeAfter(actions, slot.downB, prev);
+      prev = slot.downB;
+    }
+    if (opt.can_edit) {
+      syncActionButton(slot.editB, "Edit " + label, opt.disabled);
+      placeAfter(actions, slot.editB, prev);
+      prev = slot.editB;
+    }
+    if (opt.can_delete) {
+      syncActionButton(slot.delB, "Delete " + label, opt.disabled);
+      placeAfter(actions, slot.delB, prev);
+      prev = slot.delB;
+    }
+    if (!entry.can_reorder) { removeNode(slot.upB); removeNode(slot.downB); }
+    if (!opt.can_edit) removeNode(slot.editB);
+    if (!opt.can_delete) removeNode(slot.delB);
+    if (actions.childNodes.length) placeAfter(slot.row, actions, slot.mainBtn);
+    else removeNode(actions);
+  }
+
+  function syncOptionDisabled(row, mainBtn, disabled) {
+    if (disabled) {
+      setAttrIfChanged(row, "aria-disabled", "true");
+      setAttrIfChanged(row, "data-opt-disabled", "1");
+      setAttrIfChanged(mainBtn, "data-opt-disabled", "1");
+    } else {
+      row.removeAttribute("aria-disabled");
+      row.removeAttribute("data-opt-disabled");
+      mainBtn.removeAttribute("data-opt-disabled");
+    }
+  }
+
+  function syncOptionRowSlot(slot, rec, opt, idx) {
+    var entry = rec.entry || {};
+    slot.opt = opt;
+    setAttrIfChanged(slot.row, "id", "gchat-mopt-" + idx);
+    setAttrIfChanged(slot.row, "data-option-value", String(opt.value));
+    setAttrIfChanged(slot.mainBtn, "data-option-value", String(opt.value));
+    syncOptionDisabled(slot.row, slot.mainBtn, !!opt.disabled);
+    slot.mainBtn.disabled = !!(opt.disabled || rec.pendingAction);
+    if (opt.checked || opt.value === entry.current) setAttrIfChanged(slot.mainBtn, "data-checked", "true");
+    else slot.mainBtn.removeAttribute("data-checked");
+
+    setTextIfChanged(slot.labelSpan, String(opt.label || opt.value));
+    var descText = opt.description || opt.compact_description || "";
+    if (descText) {
+      if (!slot.descSpan) slot.descSpan = el("span", "gchat-option-desc", "");
+      setTextIfChanged(slot.descSpan, String(descText));
+      placeAfter(slot.mainBtn, slot.descSpan, slot.labelSpan);
+    } else {
+      removeNode(slot.descSpan);
+      slot.descSpan = null;
+    }
+    setRowHighlighted(slot.row, idx === rec.highlight);
+    syncOptionActions(slot, rec, opt);
+  }
+
+  function syncOptionActiveDescendant(rec, optsLen) {
+    var fi = rec.filterInput;
+    if (!fi || !fi.getAttribute) return;
+    if (optsLen > 0) setAttrIfChanged(fi, "aria-activedescendant", "gchat-mopt-" + rec.highlight);
+    else fi.removeAttribute("aria-activedescendant");
+  }
+
+  function indexOptionPoolByValue(pool) {
+    var byVal = new Map();
+    for (var i = 0; i < (pool || []).length; i++) {
+      var slot = pool[i];
+      var key = slot && slot.opt ? String(slot.opt.value) : "";
+      var arr = byVal.get(key);
+      if (!arr) { arr = []; byVal.set(key, arr); }
+      arr.push(slot);
+    }
+    return byVal;
+  }
+
   function renderSelectorOptions(rec, preserveHighlight) {
     var entry = rec.entry || {};
     var opts = filteredOptions(rec);
@@ -810,80 +1022,52 @@
         }
       }
     }
-    clearNode(list);
-    for (var i = 0; i < opts.length; i++) {
-      (function (opt, idx) {
-        var row = el("div", "gchat-option-row" + (idx === rec.highlight ? " is-active" : ""));
-        row.setAttribute("role", "option");
-        row.setAttribute("id", "gchat-mopt-" + idx);
-        row.setAttribute("aria-selected", idx === rec.highlight ? "true" : "false");
-        if (opt.disabled) {
-          row.setAttribute("aria-disabled", "true");
-          row.setAttribute("data-opt-disabled", "1");
-        }
-        // Empty button text: the label span below is the single label
-        // (issue 10 — btn(label) + labelSpan used to render the label twice).
-        var mainBtn = btn("", "gchat-option-main");
-        mainBtn.setAttribute("data-option-value", opt.value);
-        mainBtn.disabled = !!opt.disabled;
-        if (opt.checked || opt.value === entry.current) mainBtn.setAttribute("data-checked", "true");
-        var labelSpan = el("span", "gchat-option-label", opt.label || opt.value);
-        mainBtn.appendChild(labelSpan);
-        var descText = opt.description || opt.compact_description || "";
-        if (descText) {
-          mainBtn.appendChild(el("span", "gchat-option-desc", descText));
-        }
-        mainBtn.addEventListener("click", function () {
-          selectOptionRow(getCtx(), rec, opt);
-        });
-        row.appendChild(mainBtn);
 
-        var actions = el("div", "gchat-option-actions");
-        if (entry.can_reorder) {
-          var upB = iconBtn("chevronUp", "gchat-icon-btn", "Move up " + (opt.label || opt.value));
-          upB.disabled = !!opt.disabled;
-          upB.addEventListener("click", function (ev) {
-            if (ev && ev.stopPropagation) ev.stopPropagation();
-            respondWithLock(getCtx(), rec, { action: "move_up", value: opt.value });
-          });
-          var downB = iconBtn("chevronDown", "gchat-icon-btn", "Move down " + (opt.label || opt.value));
-          downB.disabled = !!opt.disabled;
-          downB.addEventListener("click", function (ev) {
-            if (ev && ev.stopPropagation) ev.stopPropagation();
-            respondWithLock(getCtx(), rec, { action: "move_down", value: opt.value });
-          });
-          actions.appendChild(upB);
-          actions.appendChild(downB);
-        }
-        if (opt.can_edit) {
-          var editB = iconBtn("pencil", "gchat-icon-btn", "Edit " + (opt.label || opt.value));
-          editB.disabled = !!opt.disabled;
-          editB.addEventListener("click", function (ev) {
-            if (ev && ev.stopPropagation) ev.stopPropagation();
-            respondWithLock(getCtx(), rec, { action: "edit", value: opt.value });
-          });
-          actions.appendChild(editB);
-        }
-        if (opt.can_delete) {
-          var delB = iconBtn("trash", "gchat-icon-btn gchat-icon-btn-danger", "Delete " + (opt.label || opt.value));
-          delB.disabled = !!opt.disabled;
-          delB.addEventListener("click", function (ev) {
-            if (ev && ev.stopPropagation) ev.stopPropagation();
-            // Disable immediately on click until server update/resolve (§7.2).
-            delB.disabled = true;
-            delB.setAttribute("aria-disabled", "true");
-            var aid = respondWithLock(getCtx(), rec, { action: "delete", value: opt.value });
-            if (!aid) delB.disabled = false;
-          });
-          actions.appendChild(delB);
-        }
-        if (actions.children.length) row.appendChild(actions);
-        list.appendChild(row);
-      })(opts[i], i);
+    var savedScrollTop = list.scrollTop || 0;
+    var focusSnap = captureFocusIn(list);
+    var poolByValue = indexOptionPoolByValue(rec.optionPool);
+    var nextPool = [];
+    var prevRow = null;
+    for (var i = 0; i < opts.length; i++) {
+      var key = String(opts[i].value);
+      var candidates = poolByValue.get(key);
+      var slot = candidates && candidates.length ? candidates.shift() : createOptionRowSlot(rec);
+      syncOptionRowSlot(slot, rec, opts[i], i);
+      placeAfter(list, slot.row, prevRow);
+      prevRow = slot.row;
+      nextPool.push(slot);
     }
-    if (rec.filterInput && rec.filterInput.getAttribute) {
-      if (opts.length) rec.filterInput.setAttribute("aria-activedescendant", "gchat-mopt-" + rec.highlight);
-      else rec.filterInput.removeAttribute("aria-activedescendant");
+    poolByValue.forEach(function (leftover) {
+      for (var j = 0; j < leftover.length; j++) removeNode(leftover[j].row);
+    });
+    rec.optionPool = nextPool;
+    syncOptionActiveDescendant(rec, opts.length);
+    list.scrollTop = savedScrollTop;
+    var activeSlot = nextPool[rec.highlight];
+    restoreFocusInList(rec, list, focusSnap, activeSlot ? activeSlot.mainBtn : rec.filterInput);
+  }
+
+  // updateSelectorHighlightOnly moves highlight without rebuilding any row or
+  // touching focus, caret or list scroll position (active row scrolled into view
+  // only when outside the viewport via block:"nearest").
+  function updateSelectorHighlightOnly(rec) {
+    var list = rec.optionListEl;
+    if (!list) return;
+    var pool = rec.optionPool || [];
+    var opts = filteredOptions(rec);
+    if (pool.length !== opts.length) {
+      renderSelectorOptions(rec, true);
+      return;
+    }
+    if (rec.highlight >= opts.length) rec.highlight = Math.max(0, opts.length - 1);
+    if (rec.highlight < 0) rec.highlight = 0;
+    for (var i = 0; i < pool.length; i++) {
+      setRowHighlighted(pool[i].row, i === rec.highlight);
+    }
+    syncOptionActiveDescendant(rec, opts.length);
+    var activeRow = pool[rec.highlight] && pool[rec.highlight].row;
+    if (activeRow && typeof activeRow.scrollIntoView === "function") {
+      try { activeRow.scrollIntoView({ block: "nearest" }); } catch (e) { /* ignore */ }
     }
   }
 
@@ -911,11 +1095,73 @@
     return M.respondToInteraction(c, rec.requestId, bodyFields);
   }
 
+  function selectorMetaText(entry) {
+    var opts = entry && Array.isArray(entry.options) ? entry.options : [];
+    return opts.length + " options" + (entry && entry.current ? " · current: " + entry.current : "");
+  }
+
+  function selectorHintText(entry) {
+    if (!entry) return "";
+    var raw = entry.description || entry.hint || entry.body || "";
+    return cleanPlain(raw, 2000);
+  }
+
+  function syncSelectorToolbar(rec) {
+    var tools = rec.selectorToolsEl;
+    if (!tools) return;
+    var entry = rec.entry || {};
+    var hasDone = false;
+    var opts = Array.isArray(entry.options) ? entry.options : [];
+    for (var i = 0; i < opts.length; i++) {
+      if (opts[i] && opts[i].value === "__done__") hasDone = true;
+    }
+    if (entry.can_add) {
+      if (!rec.selectorAddBtn) {
+        rec.selectorAddBtn = iconBtn("plus", "gchat-icon-btn", "Add item");
+        rec.selectorAddBtn.addEventListener("click", function () {
+          respondWithLock(getCtx(), rec, { action: "add" });
+        });
+      }
+      rec.selectorAddBtn.disabled = entryLoading(rec);
+      placeAfter(tools, rec.selectorAddBtn, null);
+    } else {
+      removeNode(rec.selectorAddBtn);
+    }
+    if (hasDone) {
+      if (!rec.selectorDoneBtn) {
+        rec.selectorDoneBtn = btn("Done", "gchat-btn gchat-btn-primary", "Done");
+        rec.selectorDoneBtn.addEventListener("click", function () {
+          respondWithLock(getCtx(), rec, { action: "done" });
+        });
+      }
+      placeAfter(tools, rec.selectorDoneBtn, entry.can_add ? rec.selectorAddBtn : null);
+    } else {
+      removeNode(rec.selectorDoneBtn);
+    }
+  }
+
+  function syncSelectorChrome(rec, iv) {
+    var titleText = cleanPlain((iv && iv.title) || defaultTitleForKind((iv && iv.kind) || "selector"), 300);
+    if (rec.titleEl) setTextIfChanged(rec.titleEl, titleText);
+    if (rec.selectorMetaEl) setTextIfChanged(rec.selectorMetaEl, selectorMetaText(iv));
+    if (rec.selectorHintEl) {
+      var hintText = selectorHintText(iv);
+      setTextIfChanged(rec.selectorHintEl, hintText);
+      rec.selectorHintEl.hidden = !hintText;
+    }
+    syncSelectorToolbar(rec);
+  }
+
   function buildSelectorModal(rec) {
     var entry = rec.entry;
-    var meta = el("p", "gchat-modal-meta",
-      ((entry.options || []).length) + " options" + (entry.current ? " · current: " + entry.current : ""));
+    var meta = el("p", "gchat-modal-meta", selectorMetaText(entry));
+    rec.selectorMetaEl = meta;
     rec.bodyEl.appendChild(meta);
+
+    var hint = el("p", "gchat-modal-hint gchat-selector-hint", selectorHintText(entry));
+    hint.hidden = !hint.textContent;
+    rec.selectorHintEl = hint;
+    rec.bodyEl.appendChild(hint);
 
     var filterInput = el("input", "gchat-field");
     filterInput.setAttribute("type", "search");
@@ -942,27 +1188,9 @@
 
     // Toolbar: Add / Done / Close.
     var tools = el("div", "gchat-modal-tools");
-    if (entry.can_add) {
-      var addB = iconBtn("plus", "gchat-icon-btn", "Add item");
-      addB.disabled = entryLoading(rec);
-      addB.addEventListener("click", function () {
-        respondWithLock(getCtx(), rec, { action: "add" });
-      });
-      tools.appendChild(addB);
-    }
-    var hasDone = false;
-    var opts = entry.options || [];
-    for (var i = 0; i < opts.length; i++) {
-      if (opts[i].value === "__done__") hasDone = true;
-    }
-    if (hasDone) {
-      var doneB = btn("Done", "gchat-btn gchat-btn-primary", "Done");
-      doneB.addEventListener("click", function () {
-        respondWithLock(getCtx(), rec, { action: "done" });
-      });
-      tools.appendChild(doneB);
-    }
+    rec.selectorToolsEl = tools;
     rec.bodyEl.appendChild(tools);
+    syncSelectorChrome(rec, entry);
 
     renderSelectorOptions(rec, false);
 
@@ -1326,11 +1554,11 @@
       if (ev.key === "ArrowDown" && opts.length) {
         ev.preventDefault();
         rec.highlight = (rec.highlight + 1) % opts.length;
-        renderSelectorOptions(rec, true);
+        updateSelectorHighlightOnly(rec);
       } else if (ev.key === "ArrowUp" && opts.length) {
         ev.preventDefault();
         rec.highlight = (rec.highlight - 1 + opts.length) % opts.length;
-        renderSelectorOptions(rec, true);
+        updateSelectorHighlightOnly(rec);
       } else if (ev.key === "Enter" && !ev.shiftKey) {
         // Avoid double-handling clicks on buttons that natively fire click on Enter.
         var tag = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : "";
@@ -1416,6 +1644,7 @@
 
   function updateSelectorInPlace(rec, iv, mode) {
     rec.entry = iv;
+    syncSelectorChrome(rec, iv);
     if (mode === "set") {
       rec.filter = "";
       if (rec.filterInput) rec.filterInput.value = "";
@@ -1604,7 +1833,8 @@
     if (rec.requestId) minimizedRequests[rec.requestId] = true;
     rec.suppressFocusRestore = false;
     M.closeDialogProgrammatic(rec.dlg);
-    if (c && c.requestRender) c.requestRender();
+    if (c && typeof c.requestModalRender === "function") c.requestModalRender();
+    else if (c && typeof c.requestRender === "function") c.requestRender();
   };
 
   M.requestClose = function (c, recOrDlg, cause) {
@@ -2390,77 +2620,163 @@
     return label + " enabled";
   }
 
-  function buildToolRow(rec, c, tool, switches) {
-    var name = cleanPlain(tool.name, 80);
+  function createToolRowSlot(rec, rawName, cleanName) {
     var li = el("li", "gchat-tool-row");
-    li.setAttribute("data-tool-name", name);
-    if (rec.toolBusy[name]) li.setAttribute("aria-busy", "true");
-
+    li.setAttribute("data-tool-name", cleanName);
     var head = el("div", "gchat-tool-head");
-    var labelText = cleanPlain(tool.label || name, 80);
-    head.appendChild(el("span", "gchat-tool-label", labelText));
+    var labelSpan = el("span", "gchat-tool-label", "");
+    head.appendChild(labelSpan);
 
     var sw = el("button", "gchat-switch");
     sw.setAttribute("type", "button");
     sw.setAttribute("role", "switch");
-    sw.setAttribute("data-tool-switch", name);
-    sw.setAttribute("aria-checked", tool.enabled === true ? "true" : "false");
-    sw.setAttribute("aria-label", toolSwitchLabel(tool));
+    sw.setAttribute("data-tool-switch", cleanName);
     sw.appendChild(el("span", "gchat-switch-knob"));
-    var st = getState();
-    if (isReadOnlyState(st)) {
-      sw.disabled = true;
-      sw.setAttribute("aria-disabled", "true");
-      sw.setAttribute("title", readOnlyReason(st));
-    }
-    sw.addEventListener("click", function () { requestToolToggle(rec, c, tool); });
+    sw.addEventListener("click", function () {
+      requestToolToggle(rec, getCtx(), { name: rawName });
+    });
     head.appendChild(sw);
     li.appendChild(head);
-    switches[name] = sw;
-
-    if (name && name !== labelText) li.appendChild(el("code", "gchat-tool-name", name));
-    if (tool.description) li.appendChild(el("p", "gchat-tool-desc", cleanPlain(tool.description, 240)));
 
     var meta = el("div", "gchat-tool-meta");
-    meta.appendChild(el("span", "gchat-tool-avail", tool.available === true ? "Available" : "Not available"));
+    var availEl = el("span", "gchat-tool-avail", "");
+    meta.appendChild(availEl);
+    li.appendChild(meta);
+
+    return {
+      key: rawName, li: li, head: head, labelSpan: labelSpan, sw: sw,
+      codeEl: null, descEl: null, metaEl: meta, availEl: availEl, gateEl: null, restartEl: null
+    };
+  }
+
+  function syncSwitchDisabledState(sw, ro, st) {
+    if (ro) {
+      sw.disabled = true;
+      setAttrIfChanged(sw, "aria-disabled", "true");
+      setAttrIfChanged(sw, "title", readOnlyReason(st));
+    } else {
+      sw.disabled = false;
+      sw.removeAttribute("aria-disabled");
+      sw.removeAttribute("title");
+    }
+  }
+
+  function syncToolMetaSlot(slot, tool) {
+    setTextIfChanged(slot.availEl, tool.available === true ? "Available" : "Not available");
+    placeAfter(slot.metaEl, slot.availEl, null);
+    var prev = slot.availEl;
     if (tool.gate_reason) {
-      meta.appendChild(el("span", "gchat-tool-gate", cleanPlain(tool.gate_reason, 240)));
+      if (!slot.gateEl) slot.gateEl = el("span", "gchat-tool-gate", "");
+      setTextIfChanged(slot.gateEl, cleanPlain(tool.gate_reason, 240));
+      placeAfter(slot.metaEl, slot.gateEl, prev);
+      prev = slot.gateEl;
+    } else {
+      removeNode(slot.gateEl);
+      slot.gateEl = null;
     }
     if (tool.restart_required === true) {
-      meta.appendChild(el("span", "gchat-tool-restart", "Restart required"));
+      if (!slot.restartEl) slot.restartEl = el("span", "gchat-tool-restart", "Restart required");
+      placeAfter(slot.metaEl, slot.restartEl, prev);
+    } else {
+      removeNode(slot.restartEl);
+      slot.restartEl = null;
     }
-    li.appendChild(meta);
-    return li;
+  }
+
+  function syncToolRowSlot(rec, slot, tool) {
+    var name = cleanPlain(tool.name, 80);
+    var labelText = cleanPlain(tool.label || name, 80);
+    var st = getState() || {};
+    var rawKey = slot.key;
+    if (rec.toolBusy[rawKey] || rec.toolBusy[name]) setAttrIfChanged(slot.li, "aria-busy", "true");
+    else slot.li.removeAttribute("aria-busy");
+
+    setTextIfChanged(slot.labelSpan, labelText);
+    setAttrIfChanged(slot.sw, "aria-checked", tool.enabled === true ? "true" : "false");
+    setAttrIfChanged(slot.sw, "aria-label", toolSwitchLabel(tool));
+    syncSwitchDisabledState(slot.sw, isReadOnlyState(st), st);
+    placeAfter(slot.li, slot.head, null);
+
+    var prev = slot.head;
+    if (name && name !== labelText) {
+      if (!slot.codeEl) slot.codeEl = el("code", "gchat-tool-name", "");
+      setTextIfChanged(slot.codeEl, name);
+      placeAfter(slot.li, slot.codeEl, prev);
+      prev = slot.codeEl;
+    } else {
+      removeNode(slot.codeEl);
+      slot.codeEl = null;
+    }
+    if (tool.description) {
+      if (!slot.descEl) slot.descEl = el("p", "gchat-tool-desc", "");
+      setTextIfChanged(slot.descEl, cleanPlain(tool.description, 240));
+      placeAfter(slot.li, slot.descEl, prev);
+      prev = slot.descEl;
+    } else {
+      removeNode(slot.descEl);
+      slot.descEl = null;
+    }
+    placeAfter(slot.li, slot.metaEl, prev);
+    syncToolMetaSlot(slot, tool);
   }
 
   function renderToolRows(rec) {
     if (!rec || !rec.toolsEls) return;
     var list = rec.toolsEls.list;
     var countEl = rec.toolsEls.count;
-    var active = doc().activeElement;
-    var activeTool = active && typeof active.getAttribute === "function" ?
-      (active.getAttribute("data-tool-switch") || "") : "";
-    clearNode(list);
+    var savedScrollTop = list.scrollTop || 0;
+    var focusSnap = captureFocusIn(list);
     var st = getState() || {};
     var tools = Array.isArray(st.tools) ? st.tools : [];
     var q = toolsQuery(rec);
-    var switches = Object.create(null);
+    var pool = rec.toolRowPool || (rec.toolRowPool = Object.create(null));
+    var catalogKeys = Object.create(null);
+    for (var c = 0; c < tools.length; c++) {
+      if (tools[c] && typeof tools[c].name === "string" && tools[c].name) catalogKeys[tools[c].name] = true;
+    }
+    var kept = Object.create(null);
+    var orderedRows = [];
     var shown = 0;
     for (var i = 0; i < tools.length; i++) {
       var tool = tools[i];
       if (!tool || typeof tool.name !== "string" || !tool.name) continue;
-      if (!toolMatchesQuery(tool, q)) continue;
-      list.appendChild(buildToolRow(rec, rec.ctx, tool, switches));
+      if (!toolMatchesQuery(tool, q) || kept[tool.name]) continue;
+      kept[tool.name] = true;
+      var slot = pool[tool.name];
+      if (!slot) {
+        slot = createToolRowSlot(rec, tool.name, cleanPlain(tool.name, 80));
+        pool[tool.name] = slot;
+      }
+      syncToolRowSlot(rec, slot, tool);
+      orderedRows.push(slot.li);
       shown++;
     }
-    if (!shown) list.appendChild(el("li", "gchat-tool-empty", "No tools match"));
-    var total = tools.length;
-    countEl.textContent = q ? (shown + " of " + total + " tools") :
-      (total === 1 ? "1 tool" : total + " tools");
-    // Keep keyboard focus on the switch the user just operated.
-    if (activeTool && switches[activeTool] && typeof switches[activeTool].focus === "function") {
-      try { switches[activeTool].focus(); } catch (e) { /* ignore */ }
+    var prev = null;
+    for (var j = 0; j < orderedRows.length; j++) {
+      placeAfter(list, orderedRows[j], prev);
+      prev = orderedRows[j];
     }
+    for (var key in pool) {
+      if (!catalogKeys[key]) {
+        removeNode(pool[key].li);
+        delete pool[key];
+      } else if (!kept[key]) {
+        // Detach non-matching filter rows from list but retain slot nodes so
+        // clearing the filter reuses the same li and focused switch elements.
+        removeNode(pool[key].li);
+      }
+    }
+    if (!shown) {
+      if (!rec.toolsEmptyEl) rec.toolsEmptyEl = el("li", "gchat-tool-empty", "No tools match");
+      placeAfter(list, rec.toolsEmptyEl, prev);
+    } else {
+      removeNode(rec.toolsEmptyEl);
+    }
+    var total = tools.length;
+    setTextIfChanged(countEl, q ? (shown + " of " + total + " tools") :
+      (total === 1 ? "1 tool" : total + " tools"));
+    list.scrollTop = savedScrollTop;
+    restoreFocusInList(rec, list, focusSnap, rec.toolsEls.filter);
   }
 
   function clearInlineError(rec) {
@@ -2477,7 +2793,13 @@
     if (!ctx2 || typeof ctx2.sendAction !== "function") return;
     clearInlineError(rec);
     rec.toolBusy[name] = true;
-    var id = ctx2.sendAction("tool.set", { name: name, enabled: tool.enabled !== true });
+    var liveTool = null;
+    var tools = st && Array.isArray(st.tools) ? st.tools : [];
+    for (var i = 0; i < tools.length; i++) {
+      if (tools[i] && tools[i].name === name) { liveTool = tools[i]; break; }
+    }
+    var enabledNow = (liveTool || tool).enabled !== true;
+    var id = ctx2.sendAction("tool.set", { name: name, enabled: enabledNow });
     if (!id) {
       delete rec.toolBusy[name];
       setInlineError(rec, "Could not send the change; the session is read-only");
@@ -2505,6 +2827,7 @@
       suppressFocusRestore: false,
       ctx: c,
       toolBusy: Object.create(null),
+      toolRowPool: Object.create(null),
       toolsEls: null
     };
     createDialogShell(rec, "Tools", true);

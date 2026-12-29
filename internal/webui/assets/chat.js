@@ -54,6 +54,54 @@
     "composer.prefill": true
   };
 
+  // Modal-scoped ops touch only modal/prompt-modal state and produce intents
+  // that never require a stream, sidebar or topbar rebuild.
+  var MODAL_SCOPED_OP_NAMES = {
+    "interaction.requested": true,
+    "interaction.updated": true,
+    "interaction.resolved": true,
+    "ui.modal": true,
+    "tools.changed": true
+  };
+  var MODAL_SAFE_INTENT_TYPES = {
+    render: true,
+    interaction_requested: true,
+    interaction_updated: true,
+    interaction_resolved: true,
+    ui_modal: true,
+    tools_changed: true,
+    clear_draft: true,
+    cancel_gap_timer: true
+  };
+
+  function isModalScopedOpList(ops) {
+    if (!Array.isArray(ops) || !ops.length) return false;
+    for (var i = 0; i < ops.length; i++) {
+      var op = ops[i];
+      var name = op && typeof op.op === "string" ? op.op : "";
+      if (!MODAL_SCOPED_OP_NAMES[name]) return false;
+    }
+    return true;
+  }
+
+  function hasOnlyModalSafeIntents(intents) {
+    if (!Array.isArray(intents)) return false;
+    for (var i = 0; i < intents.length; i++) {
+      var it = intents[i];
+      if (!it || !MODAL_SAFE_INTENT_TYPES[it.type]) return false;
+    }
+    return true;
+  }
+
+  function isModalOnlyEventBatch(prevState, nextState, env, res) {
+    if (!env || env.t !== "chat.events" || !prevState || !nextState) return false;
+    if (prevState.gapBuf.size !== 0 || nextState.gapBuf.size !== 0) return false;
+    if (nextState.opErrors !== prevState.opErrors || nextState.unknownOps !== prevState.unknownOps) return false;
+    if (nextState.toastSeq !== prevState.toastSeq) return false;
+    if (!isModalScopedOpList(env.ops)) return false;
+    return hasOnlyModalSafeIntents(res.intents);
+  }
+
   // 55 canonical server error codes (internal/webui/chat/errors.go).
   var SERVER_ERROR_MESSAGES = {
     unsupported_version: "unsupported protocol version",
@@ -1800,6 +1848,19 @@
       }
     }
 
+    var lastAckModalOnly = false;
+
+    function requestModalRender() {
+      if (destroyed || !doc || ctx.inRender) return;
+      ctx.inRender = true;
+      try {
+        if (G.ui && G.ui.renderModals) G.ui.renderModals(ctx);
+        else if (G.ui && G.ui.render) G.ui.render(ctx);
+      } finally {
+        ctx.inRender = false;
+      }
+    }
+
     function addToast(level, text, sticky, actionLabel, actionFn) {
       if (G.ui && G.ui.addLocalToast) return G.ui.addLocalToast(level, text, sticky, actionLabel, actionFn);
       return null;
@@ -2179,7 +2240,10 @@
       setState(next);
       transmitEntry(entry);
       armOutboxTimer(id);
-      requestRender();
+      // Modal responses and tool toggles only touch outbox bookkeeping; never
+      // rebuild stream, session list or topbar just to queue the action.
+      if (kind === "interaction.respond" || kind === "tool.set") requestModalRender();
+      else requestRender();
       return id;
     }
 
@@ -2220,6 +2284,7 @@
     }
 
     function handleAck(entry, data) {
+      lastAckModalOnly = false;
       if (!entry) return;
       clearOutboxTimer(entry.id);
       data = isPlainObj(data) ? data : {};
@@ -2242,7 +2307,8 @@
 
       if (entry.kind === "interaction.respond") {
         if (G.modal && G.modal.onAck) G.modal.onAck(ctx, entry, data);
-        requestRender();
+        lastAckModalOnly = true;
+        requestModalRender();
         return;
       }
 
@@ -2252,7 +2318,9 @@
       if (entry.kind === "tool.set" && G.modal && G.modal.onToolSetAck) {
         var handledToolAck = G.modal.onToolSetAck(ctx, entry, data) === true;
         if (data.ok === true || handledToolAck) {
-          requestRender();
+          lastAckModalOnly = true;
+          if (G.ui && G.ui.syncToolsButton) G.ui.syncToolsButton();
+          requestModalRender();
           return;
         }
       }
@@ -2484,6 +2552,8 @@
       };
       var res = reduceEnvelope(state, env, reducerCtx);
       var prevState = state;
+      var modalOnlyEnvelope = isModalOnlyEventBatch(prevState, res.state, env, res);
+      if (env.t === "chat.ack") lastAckModalOnly = false;
       if (res.state !== state) setState(res.state);
 
       if (env.t === "chat.hello_ack" && res.state !== prevState) {
@@ -2499,6 +2569,7 @@
       }
 
       executeIntents(res.intents);
+      if (env.t === "chat.ack") modalOnlyEnvelope = lastAckModalOnly;
 
       if (hadHistoryReset && anchor && G.ui) {
         var hReason = "";
@@ -2513,7 +2584,8 @@
       }
 
       if (res.state !== state || (res.intents && res.intents.length)) {
-        requestRender();
+        if (modalOnlyEnvelope) requestModalRender();
+        else requestRender();
       }
       return res;
     }
@@ -2864,6 +2936,7 @@
       sendResync: sendResync,
       apiURL: apiURL,
       requestRender: requestRender,
+      requestModalRender: requestModalRender,
       addToast: addToast,
       announcePolite: announcePolite,
       setDismissedModals: setDismissedModals,
@@ -2875,6 +2948,7 @@
       ctx: ctx,
       getState: getState,
       setState: ctx.setState,
+      requestModalRender: requestModalRender,
       sendAction: sendAction,
       sendResync: sendResync,
       apiURL: apiURL,

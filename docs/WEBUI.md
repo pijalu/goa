@@ -728,7 +728,36 @@ and running servers do not switch mid-stream.
   and republishes the complete catalog, so every tab (and the TUI `/tools` path)
   converges. Enabled-but-gated tools report the real gate reason. Read-only
   viewers can open and filter the palette; their switches are `disabled` with
-  the standard read-only reason.
+  the standard read-only reason. Palette rows update in place on `tool.set` acks
+  and `tools.changed` without rebuilding stream, session list or palette rows
+  (see modal-only rendering below).
+* **Modal-only rendering and in-place selector updates.** Modal-scoped updates —
+  envelopes containing only `interaction.requested`, `interaction.updated`,
+  `interaction.resolved`, `ui.modal` or `tools.changed` ops (with no non-modal
+  state/intent effects; mixed batches keep full `requestRender()`), plus
+  `interaction.respond` acks, handled `tool.set` acks, queuing
+  `interaction.respond`/`tool.set` actions, minimizing to dock and closing a
+  dialog — call `G.ui.renderModals(ctx)` via `requestModalRender()` instead of
+  full `G.ui.render` (`reconcileStream`, `stickToBottom`, session/topbar or
+  composer rebuilds). On `interaction.resolved` draft restoration only
+  `#gchat-input` and composer metrics update. Palette `li.gchat-tool-row` rows
+  and selector `.gchat-option-row` rows are reconciled in place: tool rows are
+  keyed by tool name (membership-only insert/remove; switches/labels/disabled/
+  `aria-checked`/`aria-busy` update on existing nodes; filtered-out slot nodes
+  are detached and reused), and selector option rows are reused keyed by
+  `data-option-value` (disambiguating duplicate values by occurrence) with
+  labels, descriptions, `disabled` and `data-checked` updated on existing
+  buttons. Both preserve list `scrollTop` and `document.activeElement`
+  (including filter input focus and text caret); removing a focused row's
+  option moves focus to a sensible in-dialog control rather than `body`.
+  Selector ArrowUp/ArrowDown highlight moves use a highlight-only update that
+  toggles `is-active`, `aria-selected` and `aria-activedescendant` and calls
+  `scrollIntoView({block: "nearest"})` on the active row without rebuilding rows.
+  `updateSelectorInPlace` also syncs `.gchat-modal-title`, option-count meta and
+  the selector hint/description (`description`/`hint`/`body` on the interaction)
+  and Add/Done toolbar buttons on page changes. Non-modal batches (e.g. tool-toggle
+  stream notices carrying `message.upsert`/`status.changed`) still run full
+  `requestRender()`.
 * **Message timestamps.** User and assistant headers carry a semantic
   `<time class="gchat-msg-time">` showing local `HH:MM`, a UTC ISO `datetime`,
   and a full local `title` with seconds. The value is the server's

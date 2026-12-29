@@ -5315,6 +5315,15 @@
     if (G.modal) G.modal.reconcile(ctxRef);
   }
 
+  // renderModals reconciles only broker dialogs, dock, view modals and the
+  // composer prompt banner. It never touches stream, scroll, sidebar, topbar
+  // or composer input DOM.
+  function renderModals(c) {
+    ctxRef = c || ctxRef;
+    if (!getState()) return;
+    if (G.modal && typeof G.modal.reconcile === "function") G.modal.reconcile(ctxRef);
+  }
+
   // ---------------------------------------------------------------------------
   // Global keyboard router (locked priority steps 0 → 1 → 1.5 → 2 → 3 → 4).
   // ---------------------------------------------------------------------------
@@ -5716,6 +5725,7 @@
   var ui = {
     init: init,
     render: render,
+    renderModals: renderModals,
     resetForTest: resetForTest,
     cleanPlain: cleanPlain,
     formatBytes: formatBytes,
@@ -5729,6 +5739,7 @@
 
     // Tools palette summary.
     onToolsChanged: onToolsChanged,
+    syncToolsButton: function () { updateToolsButton(); },
 
     // Announcer & toasts.
     announcePolite: announcePolite,

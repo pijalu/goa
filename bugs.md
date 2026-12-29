@@ -57,83 +57,6 @@ Shared invariants for all WebUI items below:
 
 ---
 
-## Modal content changes refresh the whole screen instead of only the modal
-
-### Observed behavior
-Changing content or state in a modal (navigating `/config` selector pages,
-updating selector options, toggling tools, answering an interaction, or modal
-updates arriving from the server) causes the whole chat screen to render: the
-conversation stream reconciles and scrolls to bottom, sidebar sessions and
-topbar segments rebuild, and the modal's option/tool lists are torn down and
-recreated (losing focus and list scroll position).
-
-### Expected behavior
-A change of content in a modal updates only the modal (in place where
-possible), leaving the underlying conversation DOM, scroll position, sidebar
-and composer untouched, and preserving modal scroll position and keyboard focus.
-
-### Root cause / code explanation
-- `requestRender()` in `chat.js` (~line 1793) always calls full
-  `G.ui.render(ctx)`. `render` in `chat-ui.js` (~line 4745) runs
-  `renderTopbar` (which also calls `G.modal.refreshModelPicker()`),
-  `renderSessionList`, `renderBranches`, `syncComposerMetrics`,
-  `reconcileStream` (which calls `stickToBottom(scroller)` when `stickMode` is
-  set, ~line 4491), and `G.modal.reconcile`.
-- `handleAck` in `chat.js` calls `requestRender()` for `interaction.respond`
-  acks (~line 2245) and `tool.set` acks (~line 2255), and the envelope handler
-  (~line 2515) calls `requestRender()` for all `interaction.requested`,
-  `interaction.updated`, `interaction.resolved` and `ui.modal` batches.
-- `updateOpenRecord` → `updateSelectorInPlace` → `renderSelectorOptions`
-  (`chat-modal.js` ~lines 797-860 and 1417-1426) calls `clearNode(list)` and
-  rebuilds every option `<div>` and `<button>` from scratch on every update and
-  highlight move. Focused buttons are destroyed and `scrollTop` resets. Also
-  `updateSelectorInPlace` never updates the dialog title (`iv.title`) when a
-  stacked menu like `/config` moves to another page with the same request.
-- `renderToolRows` (~lines 2436-2464) also calls `clearNode(list)` on every
-  toggle/ack/refresh; it tries to refocus the switch but list scroll jumps.
-
-### Fix plan
-- Add `ui.renderModals(ctx)` in `chat-ui.js` that only invokes
-  `G.modal.reconcile(ctxRef)` (`M.reconcile` already reconciles broker dialogs
-  and `reconcileComposerPrompt`). Add `requestModalRender()` in `chat.js` that
-  calls `G.ui.renderModals` guarded like `requestRender`.
-- In `chat.js` envelope handling, classify the batch's ops: when every op with
-  state changes is in `{interaction.requested, interaction.updated,
-  interaction.resolved, ui.modal}` (and intents do not require stream/composer
-  rebuilds — check reducer intents for `interaction.resolved` draft restoration;
-  if a draft restore writes `#gchat-input`, update only the composer value or
-  include composer sync, never the stream), use `requestModalRender()`. Mixed
-  batches keep full `requestRender()`. Use `requestModalRender()` for
-  `interaction.respond` acks and for `tool.set` acks already handled inside the
-  Tools palette.
-- In `chat-modal.js`:
-  - Update `renderSelectorOptions` to reconcile rows by option value (reuse
-    existing `.gchat-option-row` nodes when option values/labels match, updating
-    text/disabled/checked in place). Separate highlight updates into a helper
-    that only toggles `is-active` and `aria-selected` on existing rows and
-    scrolls the active row into view without touching other rows — use it for
-    keyboard/highlight moves.
-  - Update `updateSelectorInPlace` to sync dialog `.gchat-modal-title` text and
-    hint/description elements when `iv.title` / description changes, and
-    preserve `list.scrollTop` and focus across updates.
-  - Update `renderToolRows` to update existing `li.gchat-tool-row` nodes in
-    place (keyed by `data-tool-name`), only inserting/removing rows whose
-    membership changed, preserving `scrollTop` and focused switch.
-
-### Test approach and validation steps
-- Add `TestModalUpdateDoesNotRefreshChatScreen`: open a broker selector modal
-  (`interaction.requested`), record DOM node identities of stream `<li>`s,
-  session rows, topbar children and scroller `scrollTop`; dispatch
-  `interaction.updated` and `interaction.respond` ack; assert all outside DOM
-  nodes and `scrollTop` are identical and modal option rows updated.
-- Add `TestSelectorHighlightMoveReusesOptionButtons`: ArrowDown/option update
-  keeps option `<button>` node identity and preserves `document.activeElement`
-  and list `scrollTop`, and title updates on page change.
-- Run `go test -count=1 -timeout 180s ./internal/webui` and verify interactively
-  in headless Chromium by navigating `/config` pages while scrolled up in chat.
-
----
-
 ## Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it
 
 ### Observed behavior
@@ -718,14 +641,13 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
-2. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
-3. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 4 because both touch `presentationItems`).
-4. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
-5. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
-6. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-7. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-8. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+1. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
+2. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 1 because both touch `presentationItems`).
+3. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
+4. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
+5. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+6. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+7. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)
