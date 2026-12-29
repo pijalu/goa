@@ -2729,12 +2729,20 @@
     return "auto";
   }
 
+  // markStoppingLocal records stoppingLocal on the CURRENT live controller
+  // state. Must run AFTER sendAction (which clones state via setState(next));
+  // mutating a reference captured before sendAction writes an orphaned object.
+  function markStoppingLocal() {
+    var cur = getState();
+    if (cur) cur.stoppingLocal = true;
+  }
+
   function requestStopTurn() {
     var st = getState();
-    if (effectiveReadOnly(st) || !ctxRef) return null;
+    if (effectiveReadOnly(st) || !ctxRef || (st && st.stoppingLocal)) return null;
     var aid = ctxRef.sendAction("turn.cancel", { reason: "user_stop" });
     if (aid) {
-      st.stoppingLocal = true;
+      markStoppingLocal();
       syncSendButtonState();
     }
     return aid;
@@ -5107,11 +5115,11 @@
     // Escape → turn.cancel ONLY when busy, not stopping, focused composer, not read-only.
     if (key === "Escape") {
       var status = st.status || {};
-      if (status.busy && !status.stopping && doc().activeElement === input && !effectiveReadOnly(st)) {
+      if (status.busy && !status.stopping && !st.stoppingLocal && doc().activeElement === input && !effectiveReadOnly(st)) {
         ev.preventDefault();
         if (c) {
           var aid = c.sendAction("turn.cancel", { reason: "user_stop" });
-          if (aid) { st.stoppingLocal = true; syncSendButtonState(); }
+          if (aid) { markStoppingLocal(); syncSendButtonState(); }
         }
       }
       return;

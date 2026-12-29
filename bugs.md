@@ -150,56 +150,6 @@ removes via its explicit `Remove …` rows.
 
 ---
 
-## Local stop (`turn.cancel`) writes `stoppingLocal` onto stale pre-send state so Stop feedback and Escape dedup never engage
-
-### Observed behavior
-Clicking the composer Stop button (`requestStopTurn`) or pressing Escape in a
-busy composer sends `turn.cancel`, but `GoaChat.getState().stoppingLocal`
-remains `false` and the Stop button does not switch to its disabled
-`Stopping generation` state until server status arrives. Pressing Escape or
-clicking Stop again before the server marks `status.stopping` dispatches
-additional `turn.cancel` actions.
-
-### Expected behavior
-Immediately after a local `turn.cancel` is dispatched, live
-`getState().stoppingLocal` is `true`, the Stop button reflects
-`Stopping generation` (disabled), `#gchat-spinner-text` shows `Stopping…`,
-and repeated Escape presses while stopping is pending do not send duplicate
-`turn.cancel` requests.
-
-### Root cause / code explanation
-- `sendAction` (`internal/webui/assets/chat.js` ~line 2168) builds
-  `next = cloneState(state)`, calls `setState(next)` (replacing the `state`
-  reference) and `requestRender()`, then returns `id`.
-- `requestStopTurn` (`internal/webui/assets/chat-ui.js` ~line 2648) captures
-  `st = getState()` BEFORE `sendAction`, then executes
-  `if (aid) { st.stoppingLocal = true; syncSendButtonState(); }` — mutating the
-  orphaned pre-clone object rather than the live state.
-- The Escape stop branch in `handleGlobalKeydown` (~line 5021) has the identical
-  stale-reference write (`if (aid) { st.stoppingLocal = true; ... }`) and its
-  guard checks `status.busy && !status.stopping` without `!st.stoppingLocal`,
-  so Escape dedup never triggers either.
-
-### Fix plan
-- Add a small `markStoppingLocal()` helper in `chat-ui.js` that reads the current
-  live `getState()` AFTER `sendAction` returns and sets `stoppingLocal = true`
-  on it, and call it from both `requestStopTurn` and the Escape stop branch
-  before `syncSendButtonState()`.
-- Include `!st.stoppingLocal` in the Escape `turn.cancel` guard so repeated
-  Escape presses during pending local stop are ignored.
-
-### Test approach and validation steps
-- Regression test `TestLocalStopMarksLiveStateAndDedupsEscapeCancel` in
-  `internal/webui/chat_client_local_stop_test.go`: start busy turn, invoke
-  `G.ui.requestStopTurn()` and assert `getState().stoppingLocal === true`, Stop
-  button disabled with `Stopping generation` label, and spinner text
-  `Stopping…`; also exercise Escape on focused busy composer twice and assert
-  exactly one `turn.cancel` action and `stoppingLocal === true`.
-- Verify test fails before the fix and passes after, and run
-  `go test -count=1 -timeout 180s ./internal/webui`.
-
----
-
 ## Modal content changes refresh the whole screen instead of only the modal
 
 ### Observed behavior
@@ -997,17 +947,16 @@ the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
 1. "Config menu action rows render bogus delete (trash) and Add controls that dismiss or ignore the menu" (discovered from Chromium `/config` screenshot during this goal — fixed in this goal in its own commit).
-2. "Local stop (`turn.cancel`) writes `stoppingLocal` onto stale pre-send state so Stop feedback and Escape dedup never engage" (discovered during spinner text `stoppingLocal` verification — fixed in this goal in its own commit).
-3. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
-4. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
-5. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
-6. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
-7. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 6 because both touch `presentationItems`).
-8. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
-9. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
-10. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-11. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-12. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+2. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
+3. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
+4. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
+5. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
+6. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 5 because both touch `presentationItems`).
+7. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
+8. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
+9. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+10. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+11. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)
