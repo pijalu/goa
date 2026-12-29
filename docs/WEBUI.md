@@ -596,7 +596,10 @@ and running servers do not switch mid-stream.
   `::-webkit-progress-bar`/`::-webkit-progress-value`/`::-moz-progress-bar`)
   and sets `data-tone` on the `<progress>` for TUI `formatContextUsage` tones:
   `normal` (≤70%), `warn` (>70%, `--gchat-warning`), `critical` (>90%,
-  `--gchat-error`). No inline `style` attributes are used anywhere.
+  `--gchat-error`). When `context_max_tokens` is unknown (`0`), the bar stays
+  empty (`value=0`) and the text reads `?` (TUI `formatContextUsage` parity)
+  with an unknown-window `aria-label` and token-count tooltip. No inline
+  `style` attributes are used anywhere.
 * **Icon-first header controls.** The title bar controls are inline **SVG
   icons**, never bare text labels: the sidebar toggle
   (`#gchat-sidebar-toggle`, accessible name + tooltip `Toggle sidebar`), the

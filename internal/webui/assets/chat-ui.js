@@ -1222,27 +1222,43 @@
     var busy = !!(status.busy || status.command_busy || status.commandBusy);
     topbarRefs.statusPill.textContent = status.stopping ? "Stopping…" : (busy ? "Busy" : (status.command_busy_label || "Idle"));
 
-    var maxTok = Number(status.context_max_tokens) || 0;
-    var curTok = Number(status.context_tokens) || 0;
-    var pMax = maxTok > 0 ? maxTok : 100;
-    var pVal = Math.max(0, Math.min(pMax, curTok));
-    topbarRefs.ctxProg.max = pMax;
-    topbarRefs.ctxProg.value = pVal;
-    topbarRefs.ctxProg.setAttribute("max", String(pMax));
-    topbarRefs.ctxProg.setAttribute("value", String(pVal));
-    var percent = maxTok > 0 ? Math.round((pVal / pMax) * 100) : 0;
-    var pctExact = maxTok > 0 ? (curTok / maxTok) * 100 : 0;
-    var tone = pctExact > 90 ? "critical" : (pctExact > 70 ? "warn" : "normal");
-    topbarRefs.ctxProg.setAttribute("data-tone", tone);
-    topbarRefs.ctxText.textContent = percent + "%";
-    topbarRefs.ctxText.setAttribute("title", curTok + " / " + (maxTok > 0 ? maxTok : "auto") + " tokens");
-    topbarRefs.ctxText.setAttribute("aria-label", "Context usage " + percent + " percent; " + curTok + " of " + (maxTok > 0 ? maxTok : "automatic") + " tokens");
+    updateContextMeter(status);
 
     topbarRefs.roBadge.hidden = !ro;
     topbarRefs.showReasoning.checked = getShowThinking();
     updateToolsButton();
     renderGoalIndicator();
     if (G.modal && G.modal.refreshModelPicker) G.modal.refreshModelPicker();
+  }
+
+  // updateContextMeter paints the inline context meter. Like TUI
+  // formatContextUsage, an unknown window limit (max <= 0) renders "?" over an
+  // empty bar instead of a full bar mislabelled 0%.
+  function updateContextMeter(status) {
+    if (!topbarRefs.ctxProg || !topbarRefs.ctxText) return;
+    var maxTok = Number(status.context_max_tokens) || 0;
+    var curTok = Math.max(0, Number(status.context_tokens) || 0);
+    var known = maxTok > 0;
+    var pMax = known ? maxTok : 100;
+    var pVal = known ? Math.max(0, Math.min(pMax, curTok)) : 0;
+    topbarRefs.ctxProg.max = pMax;
+    topbarRefs.ctxProg.value = pVal;
+    topbarRefs.ctxProg.setAttribute("max", String(pMax));
+    topbarRefs.ctxProg.setAttribute("value", String(pVal));
+    if (!known) {
+      topbarRefs.ctxProg.setAttribute("data-tone", "normal");
+      topbarRefs.ctxText.textContent = "?";
+      topbarRefs.ctxText.setAttribute("title", curTok + " / auto tokens");
+      topbarRefs.ctxText.setAttribute("aria-label", "Context usage unknown (auto window); " + curTok + " tokens used");
+      return;
+    }
+    var percent = Math.round((pVal / pMax) * 100);
+    var pctExact = (curTok / maxTok) * 100;
+    var tone = pctExact > 90 ? "critical" : (pctExact > 70 ? "warn" : "normal");
+    topbarRefs.ctxProg.setAttribute("data-tone", tone);
+    topbarRefs.ctxText.textContent = percent + "%";
+    topbarRefs.ctxText.setAttribute("title", curTok + " / " + maxTok + " tokens");
+    topbarRefs.ctxText.setAttribute("aria-label", "Context usage " + percent + " percent; " + curTok + " of " + maxTok + " tokens");
   }
 
   // formatTokCount abbreviates a token count the way the TUI footer does:

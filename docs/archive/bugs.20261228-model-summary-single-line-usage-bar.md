@@ -38,8 +38,9 @@ visual defects that DOM-only tests cannot catch:
 2. When `context_max_tokens` is `0` (model with unknown window size), the
    pre-existing `renderTopbar` block clamped `pVal` against fallback `pMax=100`
    while computing `percent` as `0` (`maxTok > 0` false), painting a 100%-full
-   bar next to `0%`. Logged separately in `bugs.md` for its own per-bug commit
-   per Global Contract rules 3–4.
+   bar next to `0%`. Fixed in its own separate commit and archived in
+   `docs/archive/bugs.20261228-context-meter-unknown-max-full-bar.md` per
+   Global Contract rules 3–4.
 
 **Fix plan.**
 - Keep `#gchat-model-summary` as the picker trigger `<button type="button">`

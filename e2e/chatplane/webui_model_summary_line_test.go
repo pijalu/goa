@@ -62,6 +62,7 @@ func assertModelSummarySingleLineLayout(t *testing.T, p *page) {
 	}
 
 	assertProgressToneAccentColors(t, p)
+	assertUnknownWindowMeterInBrowser(t, p)
 
 	for _, theme := range []string{"dark", "light"} {
 		if err := setSelectValue(p, "#gchat-theme-select", theme); err != nil {
@@ -207,6 +208,41 @@ func centerOnLine(b *rectBox, lineCY float64) bool {
 		d = -d
 	}
 	return d < 4
+}
+
+// assertUnknownWindowMeterInBrowser drives client state through a real
+// render with context_max_tokens=0 in Chromium, checks the meter renders '?'
+// over an empty bar, captures it, and restores the live state.
+func assertUnknownWindowMeterInBrowser(t *testing.T, p *page) {
+	t.Helper()
+	ok, err := p.eval(`(function(){
+    var st = GoaChat.getState();
+    var s = st.status || (st.status = {});
+    window.__savedMeter = { cur: s.context_tokens, max: s.context_max_tokens };
+    s.context_tokens = 8000;
+    s.context_max_tokens = 0;
+    GoaChat.ui.render();
+    var prog = document.getElementById('gchat-context-progress');
+    var pct = document.getElementById('gchat-context-text');
+    return prog.value === 0 && pct.textContent === '?' && prog.getAttribute('data-tone') === 'normal';
+  })()`)
+	if err != nil || ok != true {
+		t.Fatalf("unknown-window meter did not render empty bar + '?': ok=%v err=%v", ok, err)
+	}
+	captureShot(t, p, "context-meter-unknown-window")
+	ok2, err2 := p.eval(`(function(){
+    var s = GoaChat.getState().status;
+    s.context_tokens = window.__savedMeter.cur;
+    s.context_max_tokens = window.__savedMeter.max;
+    delete window.__savedMeter;
+    GoaChat.ui.render();
+    var prog = document.getElementById('gchat-context-progress');
+    var pct = document.getElementById('gchat-context-text');
+    return prog.value > 0 && /%$/.test(pct.textContent);
+  })()`)
+	if err2 != nil || ok2 != true {
+		t.Fatalf("restoring known-window meter failed: ok=%v err=%v", ok2, err2)
+	}
 }
 
 // assertProgressToneAccentColors checks that data-tone warn/critical selectors
