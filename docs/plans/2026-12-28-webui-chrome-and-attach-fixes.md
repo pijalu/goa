@@ -288,7 +288,17 @@ regression tests, `bugs.md` item moved to
 `docs/archive/bugs.20261228-tui-mascot-canonical-art.md` format), that `##`
 section and numbered checklist line 1 removed from `bugs.md` (remaining
 numbered lines renumbered), `docs/WEBUI.md` updated if status bar layout is
-documented there, and `git status --porcelain` empty.
+documented there, and `git status --porcelain` empty. Also run separately (not
+chained with `;` or `&&`): `go vet -tags e2e ./e2e/chatplane` and real headless
+Chromium checks with screenshots persisted (`W5_CHATPLANE_ROOT=/tmp/goa-e2e-g1`)
+via `go test -tags e2e -count=1 -timeout 280s ./e2e/chatplane -run
+'TestWebUIModelSelectListsConfiguredModelsAndSwitches|TestWebUIFix6CSPAndConsoleCleanAcrossNewControls'`
+(each bash call timeout 295s; verify `final_ps_leaked_processes=0`; inspect a
+screenshot PNG with `read` `include_image: true` to confirm the single-line
+status row and inline progress bar render on one line in dark and light themes
+and no floating context meter row above `#gchat-scroll` remains). Keep strict
+CSP and all topbar/tools/diagnostics icon invariants from Global Contract
+section 6.
 
 User: "the model detail should be a single element/line and include the usage
 bar - it should match the TUI status bar".
