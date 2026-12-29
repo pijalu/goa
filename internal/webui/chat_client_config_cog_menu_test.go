@@ -31,7 +31,10 @@ func TestConfigCogMenuLivesInTitleBarAndRunsConfig(t *testing.T) {
   var disc = doc.getElementById("gchat-disclosure-toggle");
   if (!tools || group !== tools.parentNode) return T.fail("Tools button must share the topbar icon group with cog");
   if (!diag || group !== diag.parentNode) return T.fail("Diagnostics button must share the topbar icon group with cog");
-  if (!disc || !bar.contains(disc)) return T.fail("#gchat-disclosure-toggle must stay in DOM inside #gchat-topbar");
+  var dispMenu = doc.getElementById("gchat-display-menu");
+  if (!disc || !dispMenu || !dispMenu.contains(disc) || bar.contains(disc)) {
+    return T.fail("#gchat-disclosure-toggle must live inside #gchat-display-menu outside #gchat-topbar");
+  }
   var ro = doc.getElementById("gchat-readonly-badge");
   if (!ro || ro.parentNode !== bar) return T.fail("#gchat-readonly-badge must live directly in #gchat-topbar");
 

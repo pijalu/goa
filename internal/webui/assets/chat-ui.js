@@ -38,6 +38,8 @@
   var prevItemKeys = Object.create(null);
   var disclosureState = Object.create(null);
   var disclosuresExpanded = null;
+  var toolDefaultOpen = null;
+  var thinkingDefaultOpen = null;
 
   var activeMenu = null;
   var activeMenuTrigger = null;
@@ -764,6 +766,7 @@
     toolsBtn.appendChild(toolsCount);
     toolsBtn.addEventListener("click", function () {
       setConfigMenuOpen(false, false);
+      setDisplayMenuOpen(false, false);
       if (G.modal) G.modal.openTools(getCtx());
     });
     group.appendChild(toolsBtn);
@@ -772,14 +775,17 @@
     diagBtn.setAttribute("id", "gchat-diagnostics-btn");
     diagBtn.addEventListener("click", function () {
       setConfigMenuOpen(false, false);
+      setDisplayMenuOpen(false, false);
       if (G.modal) G.modal.openDiagnostics(getCtx());
     });
     group.appendChild(diagBtn);
 
-    var disclosureBtn = iconBtn("expand", "gchat-icon-btn gchat-disclosure-toggle", "Expand all cards and disclosures");
-    disclosureBtn.setAttribute("id", "gchat-disclosure-toggle");
-    disclosureBtn.addEventListener("click", function () { setDisclosuresExpanded(disclosuresExpanded === null || !disclosuresExpanded); });
-    group.appendChild(disclosureBtn);
+    var displayBtn = iconBtn("dots", "gchat-icon-btn gchat-display-btn", "Display options");
+    displayBtn.setAttribute("id", "gchat-display-menu-btn");
+    displayBtn.setAttribute("aria-haspopup", "true");
+    displayBtn.setAttribute("aria-expanded", "false");
+    displayBtn.setAttribute("aria-controls", "gchat-display-menu");
+    group.appendChild(displayBtn);
 
     var configBtn = iconBtn("settings", "gchat-icon-btn gchat-config-btn", "Settings");
     configBtn.setAttribute("id", "gchat-config-btn");
@@ -812,8 +818,12 @@
     });
 
     var configMenu = buildConfigMenu(reasonWrap, themeSel);
+    var disp = buildDisplayMenu();
     configBtn.addEventListener("click", function () {
       setConfigMenuOpen(!isConfigMenuOpen(), false);
+    });
+    displayBtn.addEventListener("click", function () {
+      setDisplayMenuOpen(!isDisplayMenuOpen(), false);
     });
 
     topbarRefs = {
@@ -822,9 +832,12 @@
       mode: null, autonomy: null,
       steer: null, steerSlot: null, pluginSegments: null, ctxWrap: null, ctxProg: null, ctxText: null,
       spinnerFrame: null, spinnerText: null,
-      roBadge: roBadge, theme: themeSel, showReasoning: reasonChk, disclosures: disclosureBtn,
-      tools: toolsBtn, toolsCount: toolsCount, configBtn: configBtn, configMenu: configMenu
+      roBadge: roBadge, theme: themeSel, showReasoning: reasonChk, disclosures: disp.toggle,
+      tools: toolsBtn, toolsCount: toolsCount, configBtn: configBtn, configMenu: configMenu,
+      displayBtn: displayBtn, displayMenu: disp.menu,
+      toolStateSelect: disp.toolSelect, thinkingStateSelect: disp.thinkingSelect
     };
+    syncDisclosureSelects();
   }
 
   // buildConfigMenu mounts the cog dropdown as a sibling of #gchat-topbar under
@@ -879,8 +892,10 @@
     if (!topbarRefs || !topbarRefs.configMenu || !topbarRefs.configBtn) return;
     var menu = topbarRefs.configMenu;
     var btnEl = topbarRefs.configBtn;
+    open = !!open;
     menu.hidden = !open;
     btnEl.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) setDisplayMenuOpen(false, false);
     if (!open && restoreFocus && typeof btnEl.focus === "function") {
       try { btnEl.focus(); } catch (e) { /* ignore */ }
     }
@@ -891,6 +906,100 @@
     var target = ev && ev.target;
     if (containsNode(topbarRefs.configMenu, target) || containsNode(topbarRefs.configBtn, target)) return;
     setConfigMenuOpen(false, false);
+  }
+
+  function scopeOption(value, label) {
+    var opt = el("option", "", label);
+    opt.setAttribute("value", value);
+    return opt;
+  }
+
+  function buildScopeSelectRow(menu, labelText, id, ariaLabel, scope) {
+    var row = el("div", "gchat-config-theme-row gchat-display-scope-row");
+    var lbl = el("label", "gchat-config-field-label", labelText);
+    lbl.setAttribute("for", id);
+    var sel = el("select", "gchat-select");
+    sel.setAttribute("id", id);
+    sel.setAttribute("aria-label", ariaLabel);
+    sel.appendChild(scopeOption("expanded", "Expanded"));
+    sel.appendChild(scopeOption("collapsed", "Collapsed"));
+    sel.addEventListener("change", function () {
+      setDisclosureScopeOpen(scope, sel.value === "expanded");
+    });
+    row.appendChild(lbl);
+    row.appendChild(sel);
+    menu.appendChild(row);
+    return sel;
+  }
+
+  // buildDisplayMenu mounts the collapse/display dropdown under .gchat-main
+  // (outside #gchat-topbar so its <select> elements never enter the title bar).
+  function buildDisplayMenu() {
+    var result = { menu: null, toggle: null, toolSelect: null, thinkingSelect: null };
+    var bar = doc().getElementById("gchat-topbar");
+    var host = doc().querySelector(".gchat-main") || (bar && bar.parentNode);
+    if (!host) return result;
+    var prev = doc().getElementById("gchat-display-menu");
+    if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+
+    var menu = el("div", "gchat-config-menu gchat-display-menu");
+    menu.setAttribute("id", "gchat-display-menu");
+    menu.setAttribute("aria-label", "Display options");
+    menu.hidden = true;
+
+    var disclosureBtn = iconBtn("expand", "gchat-icon-btn gchat-disclosure-toggle", "Expand all cards and disclosures");
+    disclosureBtn.setAttribute("id", "gchat-disclosure-toggle");
+    disclosureBtn.addEventListener("click", function () {
+      setDisclosuresExpanded(disclosuresExpanded === null || !disclosuresExpanded);
+    });
+
+    var allRow = el("div", "gchat-display-all-row");
+    allRow.appendChild(el("span", "gchat-config-field-label", "All cards"));
+    allRow.appendChild(disclosureBtn);
+    menu.appendChild(allRow);
+
+    var actions = el("div", "gchat-display-actions");
+    var expandB = btn("Expand all", "gchat-btn gchat-display-action", "Expand all cards and disclosures");
+    expandB.setAttribute("id", "gchat-expand-all-btn");
+    expandB.addEventListener("click", function () { setDisclosureScopeOpen("all", true); });
+    var collapseB = btn("Collapse all", "gchat-btn gchat-display-action", "Collapse all cards and disclosures");
+    collapseB.setAttribute("id", "gchat-collapse-all-btn");
+    collapseB.addEventListener("click", function () { setDisclosureScopeOpen("all", false); });
+    actions.appendChild(expandB);
+    actions.appendChild(collapseB);
+    menu.appendChild(actions);
+
+    result.toolSelect = buildScopeSelectRow(menu, "Tool calls", "gchat-tool-state-select", "Tool calls collapse state", "tool");
+    result.thinkingSelect = buildScopeSelectRow(menu, "Thinking blocks", "gchat-thinking-state-select", "Thinking blocks collapse state", "thinking");
+    host.appendChild(menu);
+
+    result.menu = menu;
+    result.toggle = disclosureBtn;
+    return result;
+  }
+
+  function isDisplayMenuOpen() {
+    return !!(topbarRefs && topbarRefs.displayMenu && !topbarRefs.displayMenu.hidden);
+  }
+
+  function setDisplayMenuOpen(open, restoreFocus) {
+    if (!topbarRefs || !topbarRefs.displayMenu || !topbarRefs.displayBtn) return;
+    var menu = topbarRefs.displayMenu;
+    var btnEl = topbarRefs.displayBtn;
+    open = !!open;
+    menu.hidden = !open;
+    btnEl.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) setConfigMenuOpen(false, false);
+    if (!open && restoreFocus && typeof btnEl.focus === "function") {
+      try { btnEl.focus(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function handleDisplayMenuOutsidePointer(ev) {
+    if (!isDisplayMenuOpen()) return;
+    var target = ev && ev.target;
+    if (containsNode(topbarRefs.displayMenu, target) || containsNode(topbarRefs.displayBtn, target)) return;
+    setDisplayMenuOpen(false, false);
   }
 
   // buildStatusBar mounts the single chat status line at the top of the
@@ -3940,6 +4049,8 @@
 
   function setDisclosuresExpanded(expanded) {
     disclosuresExpanded = !!expanded;
+    toolDefaultOpen = disclosuresExpanded;
+    thinkingDefaultOpen = disclosuresExpanded;
     var d = doc();
     var root = d && d.getElementById ? d.getElementById("gchat-stream") : null;
     if (root && root.querySelectorAll) {
@@ -3959,14 +4070,121 @@
       if (staleIcon) topbarRefs.disclosures.replaceChild(fresh, staleIcon);
       else topbarRefs.disclosures.appendChild(fresh);
     }
+    syncDisclosureSelects();
     return disclosuresExpanded;
   }
 
-  function disclosureOpenFor(key, streaming, defaultOpen) {
+  function normalizeScopeOpen(v) {
+    if (typeof v === "string") return v === "expanded" || v === "true";
+    return !!v;
+  }
+
+  function scopeDefaultOpenFor(scope) {
+    if (scope === "tool") return toolDefaultOpen;
+    if (scope === "thinking") return thinkingDefaultOpen;
+    return null;
+  }
+
+  function disclosureKeyInScope(key, scope) {
+    if (typeof key !== "string" || !key) return false;
+    if (scope === "tool") return key.slice(-5) === ":tool";
+    if (scope === "thinking") return key.slice(-10) === ":reasoning" || key.slice(-9) === ":activity";
+    return scope === "all";
+  }
+
+  // setDisclosureScopeOpen applies all/tool/thinking state to disclosureState
+  // and existing <details> nodes in place (never rebuilds stream <li> items),
+  // and records the scope default for future items.
+  function setDisclosureScopeOpen(scope, open) {
+    if (scope !== "all" && scope !== "tool" && scope !== "thinking") return false;
+    open = normalizeScopeOpen(open);
+    if (scope === "all") return setDisclosuresExpanded(open);
+    if (scope === "tool") toolDefaultOpen = open;
+    else thinkingDefaultOpen = open;
+    var keys = Object.keys(disclosureState);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (disclosureKeyInScope(k, scope) && disclosureState[k]) disclosureState[k].open = open;
+    }
+    var root = doc().getElementById("gchat-stream");
+    if (root && root.querySelectorAll) {
+      var list = root.querySelectorAll(scope === "tool" ? "details.gchat-tool" : "details.gchat-thinking");
+      for (var j = 0; j < list.length; j++) {
+        var det = list[j];
+        det.open = open;
+        var dk = det.getAttribute("data-disclosure-key");
+        if (dk) {
+          var prev = disclosureState[dk];
+          disclosureState[dk] = { open: open, streaming: prev ? prev.streaming : det.getAttribute("data-streaming") === "1" };
+        }
+      }
+    }
+    syncDisclosureSelects();
+    return open;
+  }
+
+  function scopeSelectValue(scope, list, fallback) {
+    if (list && list.length) {
+      var allOpen = true, allClosed = true;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].open) allClosed = false;
+        else allOpen = false;
+      }
+      if (allOpen) return "expanded";
+      if (allClosed) return "collapsed";
+    }
+    var def = scopeDefaultOpenFor(scope);
+    if (def === null) def = disclosuresExpanded !== null ? disclosuresExpanded : fallback;
+    return def ? "expanded" : "collapsed";
+  }
+
+  function syncDisclosureSelects() {
+    if (!topbarRefs) return;
+    var root = doc().getElementById("gchat-stream");
+    var canQuery = root && root.querySelectorAll;
+    if (topbarRefs.toolStateSelect) {
+      var tlist = canQuery ? root.querySelectorAll("details.gchat-tool") : null;
+      topbarRefs.toolStateSelect.value = scopeSelectValue("tool", tlist, true);
+    }
+    if (topbarRefs.thinkingStateSelect) {
+      var hlist = canQuery ? root.querySelectorAll("details.gchat-thinking") : null;
+      topbarRefs.thinkingStateSelect.value = scopeSelectValue("thinking", hlist, false);
+    }
+  }
+
+  function recordDisclosureToggle(det) {
+    var key = det.getAttribute("data-disclosure-key");
+    if (key) {
+      disclosureState[key] = {
+        open: !!det.open,
+        streaming: det.getAttribute("data-streaming") === "1"
+      };
+    }
+    syncDisclosureSelects();
+  }
+
+  // Summary click is handled explicitly (preventDefault + single open flip)
+  // so real browsers and the test DOM stub toggle identically once.
+  function bindDisclosureDetailsEvents(det, summary) {
+    det.addEventListener("toggle", function () { recordDisclosureToggle(det); });
+    if (summary) {
+      summary.addEventListener("click", function (ev) {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        det.open = !det.open;
+        recordDisclosureToggle(det);
+      });
+    }
+  }
+
+  function disclosureOpenFor(key, streaming, defaultOpen, scope) {
     var st = key ? disclosureState[key] : null;
-    if (!st) return disclosuresExpanded === null ? defaultOpen : disclosuresExpanded;
-    if (st.streaming === true && !streaming && disclosuresExpanded === null) return false;
-    return !!st.open;
+    if (st) {
+      if (st.streaming === true && !streaming && disclosuresExpanded === null && scopeDefaultOpenFor(scope) === null) return false;
+      return !!st.open;
+    }
+    var scopeDef = scopeDefaultOpenFor(scope);
+    if (scopeDef !== null) return scopeDef;
+    return disclosuresExpanded === null ? defaultOpen : disclosuresExpanded;
   }
 
   function renderThinkingRegion(container, item, role) {
@@ -3983,8 +4201,10 @@
       (streaming ? "gchat-reasoning-active" : "gchat-reasoning-settled"));
     if (key) dth.setAttribute("data-disclosure-key", key);
     dth.setAttribute("data-streaming", streaming ? "1" : "0");
-    dth.open = disclosureOpenFor(key, streaming, streaming);
-    dth.appendChild(el("summary", "gchat-thinking-toggle", streaming ? "Think…" : "Think"));
+    dth.open = disclosureOpenFor(key, streaming, streaming, "thinking");
+    var thSummary = el("summary", "gchat-thinking-toggle", streaming ? "Think…" : "Think");
+    dth.appendChild(thSummary);
+    bindDisclosureDetailsEvents(dth, thSummary);
     if (roleName === "activity") {
       var preTh = el("pre", "gchat-pre");
       preTh.textContent = text;
@@ -4127,8 +4347,7 @@
     var toolKey = item && item.id !== undefined && item.id !== null ? String(item.id) + ":tool" : "";
     if (toolKey) details.setAttribute("data-disclosure-key", toolKey);
     details.setAttribute("data-streaming", "0");
-    var toolState = toolKey ? disclosureState[toolKey] : null;
-    details.open = toolState ? !!toolState.open : (disclosuresExpanded === null ? true : disclosuresExpanded);
+    details.open = disclosureOpenFor(toolKey, false, true, "tool");
     if (toolKey) disclosureState[toolKey] = { open: !!details.open, streaming: false };
     var summary = el("summary", "gchat-tool-summary");
     summary.appendChild(el("span", "gchat-tool-name", cleanPlain(tool.name || "tool", 120)));
@@ -4139,6 +4358,7 @@
     var titleDetail = detail || tool.summary;
     if (titleDetail) summary.appendChild(el("span", "gchat-tool-summary-text", " " + cleanPlain(titleDetail, 200)));
     details.appendChild(summary);
+    bindDisclosureDetailsEvents(details, summary);
 
     var body = el("div", "gchat-tool-body");
     if (tool.args) {
@@ -4627,6 +4847,7 @@
 
     prevItemKeys = currentKeys;
     pruneDisclosures(items);
+    syncDisclosureSelects();
     var scroller = doc().getElementById("gchat-scroll");
     var noStick = !!(opts && opts.noStick);
     var jump = doc().getElementById("gchat-jump-latest");
@@ -4989,11 +5210,12 @@
 
     var modalOpen = !!(G.modal && G.modal.topOpenRecord && G.modal.topOpenRecord());
 
-    // Config cog menu Escape closes the dropdown and returns focus to cog.
-    if (ev.key === "Escape" && !modalOpen && isConfigMenuOpen()) {
+    // Config cog / display menu Escape closes the dropdown and returns focus to its button.
+    if (ev.key === "Escape" && !modalOpen && (isConfigMenuOpen() || isDisplayMenuOpen())) {
       ev.preventDefault();
       if (ev.stopPropagation) ev.stopPropagation();
-      setConfigMenuOpen(false, true);
+      if (isConfigMenuOpen()) setConfigMenuOpen(false, true);
+      else setDisplayMenuOpen(false, true);
       return;
     }
 
@@ -5259,6 +5481,7 @@
           closeCompletion();
         }
         handleConfigMenuOutsidePointer(ev);
+        handleDisplayMenuOutsidePointer(ev);
       });
     }
     render(ctxRef);
@@ -5285,6 +5508,10 @@
     stickMode = true;
     unreadCount = 0;
     prevItemKeys = Object.create(null);
+    disclosureState = Object.create(null);
+    disclosuresExpanded = null;
+    toolDefaultOpen = null;
+    thinkingDefaultOpen = null;
     recentAppendPrefills = [];
     clearSteerSlotTimers(lastRemovedSteer);
     lastRemovedSteer = null;
@@ -5361,6 +5588,8 @@
     assistantContentState: assistantContentState,
     getShowThinking: getShowThinking,
     setShowThinking: setShowThinking,
+    setDisclosuresExpanded: setDisclosuresExpanded,
+    setDisclosureScopeOpen: setDisclosureScopeOpen,
     renderThinkingRegion: renderThinkingRegion,
     presentationItems: presentationItems,
     stickToBottom: stickToBottom,

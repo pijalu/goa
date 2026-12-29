@@ -269,68 +269,6 @@ thinking disclosure per assistant message that carries its own reasoning field.
 
 ---
 
-## No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks
-
-### Observed behavior
-WebUI only offers a single expand/collapse-all icon button
-(`#gchat-disclosure-toggle`). There is no top-bar dropdown menu letting the user
-select the collapsed/expanded state of all cards, tool calls only, or thinking
-blocks only.
-
-### Expected behavior
-A menu option on top of the WebUI opens a dropdown where the user can choose the
-state (expanded/collapsed) for all cards, for tool calls, and for thinking
-blocks — applying to both existing cards and future cards without a full stream
-rebuild.
-
-### Root cause / code explanation
-- `disclosureState` (`chat-ui.js`) maps disclosure keys (`<id>:tool`,
-  `<id>:reasoning`, `<id>:activity`) to `{open, streaming}`; `disclosuresExpanded`
-  is a single global boolean-or-null default used by `disclosureOpenFor` and
-  `fillToolItemContent`.
-- `setDisclosuresExpanded` flips that one global flag and re-renders disclosures
-  globally; there is no per-kind default or per-kind bulk setter, and no
-  dropdown UI exposing per-kind state.
-
-### Fix plan
-- Add a top-bar dropdown trigger button (`#gchat-display-menu-btn`) in the
-  right-hand icon group of `#gchat-topbar` with `aria-haspopup="true"`,
-  `aria-expanded`, `aria-controls="gchat-display-menu"`.
-- Mount `#gchat-display-menu` outside `#gchat-topbar` (appended to `.gchat-main`)
-  because it contains `<select>` controls. Close on Escape and outside
-  `pointerdown`. Keep `#gchat-disclosure-toggle` in DOM (inside this menu or
-  adjacent) with its existing icon and `setDisclosuresExpanded` click behavior.
-- Add scoped disclosure defaults/state:
-  - Track optional per-scope overrides (`toolDefaultOpen`, `thinkingDefaultOpen`)
-    or bulk-update `disclosureState` for every matching key and set the matching
-    scope default for future items.
-  - Add `setDisclosureScopeOpen(scope, open)` for `scope` in
-    `"all" | "tool" | "thinking"`: updates all matching `disclosureState` entries
-    and flips existing `<details>` nodes in `#gchat-stream` directly
-    (`det.open = open`) without touching `<li>` identity or rebuilding the
-    stream, then syncs each select's displayed value.
-  - Populate `#gchat-display-menu` with:
-    - `#gchat-disclosure-toggle` (existing all-cards toggle icon + label row) and
-      Expand all / Collapse all controls.
-    - Tool calls state select `#gchat-tool-state-select` (`Expanded`/`Collapsed`).
-    - Thinking state select `#gchat-thinking-state-select`
-      (`Expanded`/`Collapsed`).
-  - Keep `disclosureState` accurate on manual `<details>` toggles via a delegated
-    `toggle` listener on `#gchat-stream` (or reading `details.open` when
-    applying bulk state).
-
-### Test approach and validation steps
-- Add `TestTopMenuSetsToolAndThinkingCollapseIndependently` (goja): render a
-  tool card and a thinking card, record `<li>` identities; open
-  `#gchat-display-menu-btn` and set `#gchat-tool-state-select` to `collapsed` →
-  assert all `details.gchat-tool` have `open === false`, `details.gchat-thinking`
-  open state unchanged, `<li>` node identities unchanged, and newly streamed tool
-  cards also start collapsed. Repeat for thinking-only and all; close menu via
-  Escape and outside click.
-- Run `go test -count=1 -timeout 180s ./internal/webui`.
-
----
-
 ## Collapsed cards lack content previews and a streaming ticker in the title
 
 ### Observed behavior
@@ -853,16 +791,15 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
-2. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
-3. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
-4. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
-5. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 4 because both touch `presentationItems`).
-6. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
-7. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
-8. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-9. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-10. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+1. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
+2. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
+3. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
+4. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 4 because both touch `presentationItems`).
+5. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
+6. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
+7. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+8. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+9. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)

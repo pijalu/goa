@@ -620,10 +620,11 @@ and running servers do not switch mid-stream.
   sessions) and `.gchat-topbar-spacer`; and on the right-aligned
   `.gchat-topbar-group.gchat-topbar-actions` the Tools control
   (`#gchat-tools-btn`, `Configure tools`), Diagnostics
-  (`#gchat-diagnostics-btn`, `Open diagnostics`), the disclosure toggle
-  (`#gchat-disclosure-toggle`) and the settings cog (`#gchat-config-btn`,
-  `Settings`). Each icon button is a native `<button type="button">` with an
-  `aria-label`, a matching `title` tooltip and a decorative `aria-hidden` icon
+  (`#gchat-diagnostics-btn`, `Open diagnostics`), the Display options menu
+  trigger (`#gchat-display-menu-btn`, `Display options`) and the settings cog
+  (`#gchat-config-btn`, `Settings`). Each icon button is a native `<button
+  type="button">` with an `aria-label`, a matching `title` tooltip and a
+  decorative `aria-hidden` icon
   built locally via `createElementNS` — no remote asset, no inline `style` or
   event attribute, so the strict nonce CSP stays unchanged. The enabled tool
   count is a numeric badge (`#gchat-tools-btn .gchat-tool-count`, `aria-hidden`)
@@ -654,6 +655,31 @@ and running servers do not switch mid-stream.
   and no spinner/theme/reasoning/tools/diagnostics controls). Non-quota plugin
   segments (`#gchat-plugin-segments`) render inline inside `#gchat-status-bar`
   (quota segments stay in `#gchat-model-line-quota` inside the model summary).
+* **Display options collapse menu.** `#gchat-display-menu-btn` lives in the
+  right-hand `.gchat-topbar-actions` icon group with `aria-haspopup="true"`,
+  `aria-expanded` and `aria-controls="gchat-display-menu"`. The dropdown
+  `#gchat-display-menu` mounts under `.gchat-main` outside `#gchat-topbar`
+  (because it contains `<select>` controls), toggles on trigger click, and
+  closes on Escape (restoring focus to the trigger, never cancelling a turn),
+  on outside `pointerdown`, or when the settings cog is opened. Contents:
+  an All cards row with the existing `#gchat-disclosure-toggle` icon button
+  (same `expand`/`collapse` SVG icon, `Expand all cards and disclosures` /
+  `Collapse all cards and disclosures` accessible name and
+  `setDisclosuresExpanded` toggle behavior), explicit **Expand all** and
+  **Collapse all** buttons, `#gchat-tool-state-select` and
+  `#gchat-thinking-state-select` (each with options `Expanded` / `Collapsed`,
+  values `expanded` / `collapsed`). Selecting a scope calls
+  `setDisclosureScopeOpen("all" | "tool" | "thinking", open)`: it updates
+  matching `disclosureState` entries (`<id>:tool` vs `<id>:reasoning` and
+  `<id>:activity`) and flips existing `details.gchat-tool` /
+  `details.gchat-thinking` `open` flags in place without rebuilding stream
+  `<li>` nodes, and stores a per-scope default (`toolDefaultOpen` /
+  `thinkingDefaultOpen`) for future items. Explicit per-card overrides win for
+  already-known items; an explicit scope default suppresses streaming-settle
+  auto-collapse for that scope. Manual `<summary>` clicks and `toggle` events
+  update `disclosureState` and sync both select values (`expanded` when all
+  matching cards are open, `collapsed` when all are closed, scope default when
+  mixed).
 * **Sidebar session rows.** A row's label is the session's conversation
   preview (a trimmed, whitespace-collapsed `first_message`, cut at 80 chars),
   falling back to the session file stem only when the session has no preview

@@ -773,6 +773,30 @@ progress.gchat-context-meter[data-tone="critical"] + .gchat-context-text {
   padding: 2px 8px;
 }
 
+.gchat-display-menu[hidden] {
+  display: none;
+}
+
+.gchat-display-all-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 8px;
+}
+
+.gchat-display-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+}
+
+.gchat-display-actions .gchat-display-action {
+  flex: 1 1 0;
+  justify-content: center;
+}
+
 .gchat-config-field-label {
   font-size: 12px;
   color: var(--gchat-fg);
