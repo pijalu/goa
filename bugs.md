@@ -57,99 +57,6 @@ Shared invariants for all WebUI items below:
 
 ---
 
-## Config menu action rows render bogus delete (trash) and Add controls that dismiss or ignore the menu
-
-### Observed behavior
-In real headless Chromium, opening `/config` via the new cog menu (`#gchat-config-open-cmd`)
-shows the `Settings:` selector dialog with a red trash delete icon on every
-row (`Mode`, `Active model`, `Bash`, `Goals`, `Theme`, …). Clicking trash on
-`Mode` sends a `delete` response, passes broker validation, and closes the
-dialog WITHOUT opening any setting or confirmation. The dialog also renders
-an `Add item` button below the options list and handles `+` as add; clicking
-it or pressing `+` in TUI `/config` root closes the selector without doing
-anything. TUI `/config` root also shows `+ add / - delete` in its hint line.
-Other non-deletable `configMenu.selectPage` pages (Members of …, MCP servers …,
-team detail/picker pages) and Model manager also get bogus trash icons whose
-`__delete__` emits hit wrong callbacks (e.g. `openMemberDetail(name, "__delete__alice")`
-or `editMenu("__delete__name")`).
-
-### Expected behavior
-Non-deletable action/value rows in config menus never show delete trash icons
-or delete hints, and `-`/Delete on them is consumed without emitting or closing
-the selector. Pages with no add handler never show an Add button or `+ add`
-hint and never emit `__add__` from `+`. Pages with real delete or add behavior
-keep it: Teams list still deletes real teams (via confirmation) and adds teams;
-Members/MCP lists still add via their explicit `__add__` rows and `+` hotkey;
-Model manager still adds via its explicit `Add model…` row and `+` hotkey and
-removes via its explicit `Remove …` rows.
-
-### Root cause / code explanation
-- `tui.CanDeleteItem` (`tui/selector.go:721`) returns `!item.NonDeletable &&
-  !isSelectorSentinel(item.Value)` and `tui.KeymapHasAdd` (`tui/selector.go:713`)
-  returns `!km.ReorderMode`. Those defaults serve `/model` and `/provider`
-  pickers. `SelectorItem.NonDeletable` doc explicitly says: "Use for action
-  rows, sentinel rows, and built-in entries".
-- `configMenu.selectPage` (`core/commands/config.go:210`) calls
-  `m.ctx.SelectOption` with unmarked action items (`NonDeletable` left `false`)
-  and zero `SelectorKeymap`. `config_orchestrator.go` sets `NonDeletable: true`
-  on its action rows, but `config.go` `showRoot` and ~40 `selectPage` pages do
-  not. `modelManagerItems` (`core/commands/config_tail.go:54`) likewise leaves
-  `Edit …`/`Remove …` action rows `NonDeletable: false` while its callback
-  handles `__remove__`/`__edit__`, not `__delete__`.
-- `optionItemsFromSelectorItems` (`internal/app/chat_serialize.go:100`) then
-  emits `can_delete: true` for every row and `buildSelectorInteractionView`
-  (`internal/app/chat_presenter.go:579`) emits `can_add: true`. `chat-modal.js`
-  renders `Delete …` trash buttons on `opt.can_delete` (line 867) and an `Add
-  item` button on `entry.can_add` (line 945, appended below the option list).
-- On non-sticky selectors `closesOnSelectorValue` returns `true` for every emit
-  (`tui/selector.go:705`), so a delete/add response produces a closing
-  `StatusAnswered` outcome with value `__delete__<key>` or `__add__`. The
-  command callback receives `ok=true` and either `showSubMenu("__delete__mode")`
-  (no handler → silent no-op after dialog closed), generic
-  `openMemberDetail(name, v)`/`editMenu(v)` with a garbage `__delete__` ID, or
-  `m.back()` on Model manager.
-
-### Fix plan
-- Add `DisableAdd bool` to `tui.SelectorKeymap` (zero value unchanged).
-  `KeymapHasAdd` returns `!km.ReorderMode && !km.DisableAdd`.
-  `Selector.handleHotkey` case `'+'` consumes the key without emitting when
-  `DisableAdd` (non-ReorderMode). `Selector.renderHint` omits `+ add` when
-  `DisableAdd` and shows `- delete` only if deletable items exist; keep zero-keymap
-  hint bytes identical.
-- In `core/commands/config.go`, give `selectPage` an internal primitive
-  `selectPageWith(title, items, current, km, nonDeletable, cb)` (preserving the
-  `pageGen`/`navSeq` generation guard and routing through `SelectOptionKeyed`):
-  - Default `selectPage` marks all items `NonDeletable: true` and passes
-    `SelectorKeymap{DisableAdd: true}`.
-  - Teams list (`openTeams`) uses `selectPageWith` with `SelectorKeymap{}` and
-    `nonDeletable=false` for team rows, marking `"active"` and `"__add__"` rows
-    `NonDeletable: true` in its items slice (so only real teams are deletable,
-    `+`/`-` hotkeys still work, and team delete still confirms via
-    `confirmRemoveTeam`).
-  - Members list (`config_teams.go:478`) and MCP server list (`mcp_wizard.go:61`)
-    use `selectPageWith` with `SelectorKeymap{}` and `nonDeletable=true` (rows
-    not deletable via `__delete__`, `+` add still works via their `__add__`
-    handlers).
-- Mark `modelManagerItems` items `NonDeletable: true` (`config_tail.go:54`) and
-  use `SelectOptionKeyed` with `SelectorKeymap{}` in `settingModels` (add stays
-  enabled and explicit `Edit`/`Remove` rows keep working).
-
-### Test approach and validation steps
-- `tui` unit tests: `SelectorKeymap{DisableAdd: true}` makes `+` consume without
-  emitting and omit `+ add` from hint, keeps `-`/`Delete` working on deletable
-  rows; zero keymap hint/`+` behavior unchanged.
-- `core/commands` unit tests: `Settings:` root items all `NonDeletable` and keys
-  have add disabled (`tui.KeymapHasAdd == false`); non-deletable pages emit no
-  `__delete__` on `-`/`Delete`; Teams list still deletes a team row through
-  confirmation; Model manager `modelManagerItems` non-deletable.
-- `internal/app` unit test: `buildSelectorInteractionView` with `DisableAdd`
-  keymap and `NonDeletable` items yields `CanAdd=false` and all `CanDelete=false`.
-- e2e `TestWebUIConfigCogMenuRunsConfigWithoutClearingDraft` extended to assert
-  zero `Delete …` buttons and no `Add item` button in the `/config` Settings
-  dialog, run in real headless Chromium with screenshot inspection.
-
----
-
 ## Modal content changes refresh the whole screen instead of only the modal
 
 ### Observed behavior
@@ -946,17 +853,16 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "Config menu action rows render bogus delete (trash) and Add controls that dismiss or ignore the menu" (discovered from Chromium `/config` screenshot during this goal — fixed in this goal in its own commit).
-2. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
-3. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
-4. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
-5. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
-6. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 5 because both touch `presentationItems`).
-7. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
-8. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
-9. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-10. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-11. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+1. "No WebUI menu shortcut to set collapse state of all cards, tool calls, or thinking blocks" (spec G8, goal 3 commit 1 — before previews so scope state exists).
+2. "Collapsed cards lack content previews and a streaming ticker in the title" (spec G8, goal 3 commit 2).
+3. "Modal content changes refresh the whole screen instead of only the modal" (spec G3, goal 4).
+4. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
+5. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 4 because both touch `presentationItems`).
+6. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
+7. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
+8. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+9. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+10. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)

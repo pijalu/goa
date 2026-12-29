@@ -132,6 +132,16 @@ func assertCogMenuConfigDialogFlow(t *testing.T, p *page, draft string) {
 		 !!document.querySelector('dialog[open] .gchat-option-main[data-option-value="model"]')`); err != nil {
 		t.Fatalf("/config selector dialog did not open: %v\ndiag=%s", err, p.diag())
 	}
+	if msg := p.evalStringOrEmpty(`(function(){
+  var d = document.querySelector('dialog[open]');
+  if (!d) return 'dialog missing';
+  var dels = d.querySelectorAll('button[aria-label^="Delete "]');
+  if (dels.length !== 0) return 'unexpected Delete buttons on /config root: ' + dels.length;
+  if (d.querySelector('button[aria-label="Add item"]')) return 'unexpected Add item button on /config root';
+  return '';
+})()`); msg != "" {
+		t.Fatalf("/config Settings dialog must not show bogus delete/add controls: %s", msg)
+	}
 	shotDlg := captureShot(t, p, "config-cog-command-dialog")
 	t.Logf("/config dialog screenshot: %s", shotDlg)
 }

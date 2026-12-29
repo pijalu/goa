@@ -178,7 +178,7 @@ func (m *configMenu) openTeams() {
 	m.current = m.openTeams
 	cfg := m.ctx.Config
 	items := []tui.SelectorItem{
-		{Value: "__add__", Label: "— add team —", Description: "define a new team (wizard)", PreserveOrder: true},
+		{Value: "__add__", Label: "— add team —", Description: "define a new team (wizard)", PreserveOrder: true, NonDeletable: true},
 	}
 	for _, name := range cfg.TeamNames() {
 		def := cfg.Teams.Definitions[name]
@@ -188,8 +188,8 @@ func (m *configMenu) openTeams() {
 		}
 		items = append(items, tui.SelectorItem{Value: name, Label: name, Description: desc, PreserveOrder: true})
 	}
-	items = append(items, tui.SelectorItem{Value: "active", Label: "Active team", Description: orNone(cfg.Teams.Active), PreserveOrder: true})
-	m.selectPage("Teams:", items, "", func(selected string, ok bool) {
+	items = append(items, tui.SelectorItem{Value: "active", Label: "Active team", Description: orNone(cfg.Teams.Active), PreserveOrder: true, NonDeletable: true})
+	m.selectPageWith("Teams:", items, "", tui.SelectorKeymap{}, false, func(selected string, ok bool) {
 		if !ok || selected == "" {
 			m.back()
 			return
@@ -475,7 +475,7 @@ func (m *configMenu) openTeamMembers(name string) {
 		})
 	}
 	items = append(items, tui.SelectorItem{Value: "__add__", Label: "— add member —", Description: "add a member to this team"})
-	m.selectPage("Members of "+name+":", items, "", func(v string, ok bool) {
+	m.selectPageWith("Members of "+name+":", items, "", tui.SelectorKeymap{}, true, func(v string, ok bool) {
 		if !ok || v == "" {
 			m.back()
 			return

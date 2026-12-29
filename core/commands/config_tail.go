@@ -52,9 +52,9 @@ func configuredProviderItems(c *config.Config) []tui.SelectorItem {
 	return out
 }
 func modelManagerItems(c *config.Config) []tui.SelectorItem {
-	out := []tui.SelectorItem{{Value: "__add__", Label: "Add model…", Description: "Configure a new model"}, {Value: "__set_active__", Label: "Set active model", Description: c.ActiveModel}}
+	out := []tui.SelectorItem{{Value: "__add__", Label: "Add model…", Description: "Configure a new model", NonDeletable: true}, {Value: "__set_active__", Label: "Set active model", Description: c.ActiveModel, NonDeletable: true}}
 	for _, m := range c.Models {
-		out = append(out, tui.SelectorItem{Value: "__edit__" + m.ID, Label: "Edit " + m.ID, Description: m.Model}, tui.SelectorItem{Value: "__remove__" + m.ID, Label: "Remove " + m.ID})
+		out = append(out, tui.SelectorItem{Value: "__edit__" + m.ID, Label: "Edit " + m.ID, Description: m.Model, NonDeletable: true}, tui.SelectorItem{Value: "__remove__" + m.ID, Label: "Remove " + m.ID, NonDeletable: true})
 	}
 	return out
 }

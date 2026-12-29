@@ -205,18 +205,39 @@ func (m *configMenu) finishChildSelection(baseLen int, fn func()) {
 	}
 }
 
-// selectPage shows a selector page tagged with the current generation so late
-// callbacks from a superseded page are ignored. SelectOption is the last call.
+// selectPage shows a non-deletable, non-add config menu page tagged with the
+// current generation so late callbacks from a superseded page are ignored.
+// SelectOption / SelectOptionKeyed is the last call. Pages with hotkey support
+// call selectPageWith with the appropriate keymap and nonDeletable flag.
 func (m *configMenu) selectPage(title string, items []tui.SelectorItem, current string, cb func(string, bool)) {
+	// Default config pages are navigation or value pickers, not deletable/addable
+	// lists: suppress bogus delete/add rows and hotkeys (NonDeletable + DisableAdd).
+	m.selectPageWith(title, items, current, tui.SelectorKeymap{DisableAdd: true}, true, cb)
+}
+
+func (m *configMenu) selectPageWith(title string, items []tui.SelectorItem, current string, km tui.SelectorKeymap, nonDeletable bool, cb func(string, bool)) {
 	m.pageGen++
 	m.navSeq++
 	gen := m.pageGen
-	m.ctx.SelectOption(title, items, current, func(v string, ok bool) {
+	pageItems := items
+	if nonDeletable {
+		pageItems = make([]tui.SelectorItem, len(items))
+		copy(pageItems, items)
+		for i := range pageItems {
+			pageItems[i].NonDeletable = true
+		}
+	}
+	wrapped := func(v string, ok bool) {
 		if gen != m.pageGen {
 			return
 		}
 		cb(v, ok)
-	})
+	}
+	if km.DisableAdd {
+		m.ctx.SelectOptionKeyed(title, pageItems, current, km, wrapped)
+		return
+	}
+	m.ctx.SelectOption(title, pageItems, current, wrapped)
 }
 
 // showPrompt shows an input prompt page tagged with the current generation so

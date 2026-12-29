@@ -58,7 +58,7 @@ func (w *mcpWizard) serverList() {
 	items = append(items,
 		tui.SelectorItem{Value: "__add__", Label: "＋ Add server", Description: "connect a new MCP server"},
 	)
-	w.m.selectPage("MCP servers — select to edit, or add:", items, "", func(v string, ok bool) {
+	w.m.selectPageWith("MCP servers — select to edit, or add:", items, "", tui.SelectorKeymap{}, true, func(v string, ok bool) {
 		if !ok {
 			w.m.back()
 			return

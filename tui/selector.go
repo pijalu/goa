@@ -76,6 +76,11 @@ type SelectorKeymap struct {
 	// emit, so deletion stays available (and confirmed by the caller) in
 	// reorder mode.
 	ReorderMode bool
+	// DisableAdd suppresses the '+' add hotkey and '+ add' hint for selectors
+	// that never handle "__add__" (e.g. config menu action/value pages). Zero
+	// value keeps the default '+' -> "__add__" behavior. Explicit "__add__"
+	// option rows remain selectable via normal row selection.
+	DisableAdd bool
 }
 
 // Selector is a Component that shows a searchable list of options.
@@ -412,6 +417,9 @@ func (s *Selector) handleHotkey(key byte) (emit *string, consumed bool) {
 		if s.keymap.ReorderMode {
 			return s.moveHotkey("__moveup__"), true
 		}
+		if s.keymap.DisableAdd {
+			return nil, true
+		}
 		v := "__add__"
 		return &v, true
 	case '-':
@@ -710,7 +718,7 @@ func ClosesOnSelectorEmit(emit string, opt *SelectorItem, sticky bool) bool {
 }
 
 // KeymapHasAdd reports whether '+' is bound to add rather than reorder.
-func KeymapHasAdd(km SelectorKeymap) bool { return !km.ReorderMode }
+func KeymapHasAdd(km SelectorKeymap) bool { return !km.ReorderMode && !km.DisableAdd }
 
 // KeymapIsReorder reports whether the keymap is in reorder mode.
 func KeymapIsReorder(km SelectorKeymap) bool { return km.ReorderMode }
@@ -898,6 +906,10 @@ func (s *Selector) renderHint(c selectorColors) string {
 	if s.keymap.ReorderMode {
 		if hasDeletableItems(s.items) {
 			hint += "  /  " + ansi.Fg(c.suc) + "+ up / - down / del delete" + ansi.Reset
+		}
+	} else if s.keymap.DisableAdd {
+		if hasDeletableItems(s.items) {
+			hint += "  /  " + ansi.Fg(c.suc) + "- delete" + ansi.Reset
 		}
 	} else if hasDeletableItems(s.items) {
 		hint += "  /  " + ansi.Fg(c.suc) + "+ add / - delete" + ansi.Reset
