@@ -476,23 +476,87 @@
     return next;
   }
 
+  function canonicalTimestampMs(it) {
+    var v = it && it.created_at_ms;
+    return typeof v === "number" && isFinite(v) && v > 0 ? v : 0;
+  }
+
+  function canonicalUserTextTrimmed(it) {
+    if (!it) return "";
+    if (typeof it.markdown === "string" && it.markdown.trim() !== "") return it.markdown.trim();
+    return typeof it.text === "string" ? it.text.trim() : "";
+  }
+
+  function canonicalTimeCompatibleWithOpt(it, optMs) {
+    var cMs = canonicalTimestampMs(it);
+    if (!cMs || !optMs) return true;
+    return cMs >= optMs - 15000;
+  }
+
+  function findUnconsumedCanonicalByCrID(sourceItems, consumed, crid) {
+    for (var j = 0; j < sourceItems.length; j++) {
+      var c = sourceItems[j];
+      if (!consumed[j] && c && c.client_request_id === crid) return j;
+    }
+    return -1;
+  }
+
+  function findUnconsumedCanonicalByText(sourceItems, consumed, oText, optMs) {
+    for (var j = 0; j < sourceItems.length; j++) {
+      var c = sourceItems[j];
+      if (consumed[j] || !c || c.kind !== "user") continue;
+      if (canonicalUserTextTrimmed(c) !== oText) continue;
+      if (canonicalTimeCompatibleWithOpt(c, optMs)) return j;
+    }
+    return -1;
+  }
+
+  function consumeOptimisticByRequestID(opts, sourceItems, consumed, pruned) {
+    for (var i = 0; i < opts.length; i++) {
+      var o = opts[i];
+      var ocr = o && o.client_request_id;
+      if (pruned[i] || typeof ocr !== "string" || !ocr) continue;
+      var hit = findUnconsumedCanonicalByCrID(sourceItems, consumed, ocr);
+      if (hit >= 0) {
+        consumed[hit] = true;
+        pruned[i] = true;
+      }
+    }
+  }
+
+  function consumeOptimisticByText(opts, sourceItems, consumed, pruned) {
+    for (var i = 0; i < opts.length; i++) {
+      var o = opts[i];
+      if (pruned[i] || !o || typeof o.text !== "string") continue;
+      var oText = o.text.trim();
+      if (!oText) continue;
+      var hit = findUnconsumedCanonicalByText(sourceItems, consumed, oText, canonicalTimestampMs(o));
+      if (hit >= 0) {
+        consumed[hit] = true;
+        pruned[i] = true;
+      }
+    }
+  }
+
+  // 1-to-1 multiset convergence: consume canonical client_request_id matches
+  // first, then trimmed text matches against unconsumed kind==="user" items.
   function pruneOptimisticAgainstItems(draft, sourceItems, clearAll) {
     var opts = Array.isArray(draft.optimisticItems) ? draft.optimisticItems : [];
     if (clearAll) {
       draft.optimisticItems = [];
       return;
     }
-    var crids = Object.create(null);
-    for (var i = 0; i < sourceItems.length; i++) {
-      var cr = sourceItems[i] && sourceItems[i].client_request_id;
-      if (typeof cr === "string" && cr) crids[cr] = true;
-    }
     var kept = [];
-    for (var j = 0; j < opts.length; j++) {
-      var o = opts[j];
-      var ocr = o && o.client_request_id;
-      if (ocr && crids[ocr]) continue;
-      kept.push(o);
+    if (Array.isArray(sourceItems) && sourceItems.length && opts.length) {
+      var consumed = Object.create(null);
+      var pruned = Object.create(null);
+      consumeOptimisticByRequestID(opts, sourceItems, consumed, pruned);
+      consumeOptimisticByText(opts, sourceItems, consumed, pruned);
+      for (var i = 0; i < opts.length; i++) {
+        if (!pruned[i]) kept.push(opts[i]);
+      }
+    } else {
+      kept = opts.slice();
     }
     draft.optimisticItems = kept;
   }
@@ -2235,6 +2299,7 @@
           action_id: id,
           client_request_id: opts.optimistic.client_request_id || crid
         });
+        if (canonicalTimestampMs(optCopy) <= 0) optCopy.created_at_ms = entry.sentAt;
         next.optimisticItems = next.optimisticItems.concat([optCopy]);
       }
       setState(next);

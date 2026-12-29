@@ -4857,8 +4857,17 @@
     return -1;
   }
 
+  function pushTurnGroupPresentation(items, start, end, out) {
+    var primary = pickPrimaryResponse(items, start, end);
+    if (primary >= 0) out.push({ item: items[primary], activity: false });
+    for (var k = start; k < end; k++) {
+      if (k !== primary && items[k]) out.push({ item: items[k], activity: true });
+    }
+  }
+
   // Returns a new array of { item, activity } view records. Never mutates the
-  // input or reorders canonical state: this is presentation only.
+  // input or reorders canonical state: this is presentation only. Featured
+  // primary response leads its turn group; non-primary items keep canonical order.
   function presentationItems(items) {
     var out = [];
     if (!Array.isArray(items)) return out;
@@ -4872,27 +4881,7 @@
         continue;
       }
       var end = turnGroupEnd(items, i);
-      var primary = pickPrimaryResponse(items, i, end);
-      if (primary >= 0) {
-        out.push({ item: items[primary], activity: false });
-        for (var k = i; k < end; k++) {
-          if (k !== primary && items[k] && items[k].kind === "tool") out.push({ item: items[k], activity: true });
-        }
-        for (var q = i; q < end; q++) {
-          if (q !== primary && items[q] && items[q].kind !== "tool" && items[q].kind !== "assistant") out.push({ item: items[q], activity: true });
-        }
-        for (var r = i; r < end; r++) {
-          if (r !== primary && items[r] && items[r].kind === "assistant") out.push({ item: items[r], activity: true });
-        }
-      } else {
-        // Keep tool cards ahead of thinking disclosures in the activity stack.
-        for (var m = i; m < end; m++) {
-          if (items[m] && items[m].kind === "tool") out.push({ item: items[m], activity: true });
-        }
-        for (var n = i; n < end; n++) {
-          if (items[n] && items[n].kind !== "tool") out.push({ item: items[n], activity: true });
-        }
-      }
+      pushTurnGroupPresentation(items, i, end, out);
       i = end;
     }
     return out;
@@ -4931,29 +4920,74 @@
       (fullToolTextByItemID[id] !== undefined ? fullToolTextByItemID[id] : "");
   }
 
+  function viewTimestampMs(obj) {
+    var v = obj && obj.created_at_ms;
+    return typeof v === "number" && isFinite(v) && v > 0 ? v : null;
+  }
+
+  function optimisticInsertPos(desired, optTs) {
+    if (optTs === null) return desired.length;
+    var pos = 0;
+    for (var i = 0; i < desired.length; i++) {
+      var ts = desired[i].sortTs;
+      if (ts !== null && ts <= optTs) pos = i + 1;
+    }
+    return pos;
+  }
+
+  function sortedOptimisticEntries(optsArr) {
+    var list = [];
+    for (var i = 0; i < optsArr.length; i++) {
+      var o = optsArr[i];
+      if (o) list.push({ obj: o, ts: viewTimestampMs(o), idx: i });
+    }
+    list.sort(function (a, b) {
+      if (a.ts === null && b.ts === null) return a.idx - b.idx;
+      if (a.ts === null) return 1;
+      if (b.ts === null) return -1;
+      if (a.ts !== b.ts) return a.ts - b.ts;
+      return a.idx - b.idx;
+    });
+    return list;
+  }
+
+  function buildStreamDesiredRecords(items, optsArr) {
+    var desired = [];
+    var view = presentationItems(items);
+    var lastTs = null;
+    for (var i = 0; i < view.length; i++) {
+      var vrec = view[i];
+      var it = vrec.item;
+      if (!it || it.id === undefined || it.id === null) continue;
+      var t = viewTimestampMs(it);
+      if (t !== null) lastTs = t;
+      desired.push({
+        key: String(it.id), opt: false, obj: it, activity: !!vrec.activity,
+        sortTs: t !== null ? t : (lastTs !== null ? lastTs : -1)
+      });
+    }
+    var sorted = sortedOptimisticEntries(optsArr);
+    for (var j = 0; j < sorted.length; j++) {
+      var entry = sorted[j];
+      var rec = {
+        key: "opt_" + (entry.obj.client_request_id || ("idx" + entry.idx)),
+        opt: true, obj: entry.obj, activity: false, sortTs: entry.ts
+      };
+      desired.splice(optimisticInsertPos(desired, entry.ts), 0, rec);
+    }
+    return desired;
+  }
+
   function reconcileStream(ctxArg, opts) {
     var st = getState();
     var ol = doc().getElementById("gchat-stream");
     if (!st || !ol) return;
     ol.removeAttribute("aria-live");
 
-    var desired = [];
     var items = Array.isArray(st.items) ? st.items : [];
-    var i;
-    var view = presentationItems(items);
-    for (i = 0; i < view.length; i++) {
-      var vrec = view[i];
-      var it = vrec.item;
-      if (!it || it.id === undefined || it.id === null) continue;
-      desired.push({ key: String(it.id), opt: false, obj: it, activity: !!vrec.activity });
-    }
     var optsArr = Array.isArray(st.optimisticItems) ? st.optimisticItems : [];
-    for (i = 0; i < optsArr.length; i++) {
-      var o = optsArr[i];
-      if (!o) continue;
-      var crid = o.client_request_id || ("idx" + i);
-      desired.push({ key: "opt_" + crid, opt: true, obj: o, activity: false });
-    }
+    var desired = buildStreamDesiredRecords(items, optsArr);
+    var i;
 
     // Map existing <li> children by data-item-id.
     var existingByKey = Object.create(null);

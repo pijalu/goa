@@ -518,7 +518,7 @@ and running servers do not switch mid-stream.
 | Status bar / model line | Footer modeline `(provider) model • level [quota]` + usage stats + context meter | Terminal status bar | Terminal status bar | Single nowrap row `#gchat-status-bar` above the composer: flat `#gchat-model-summary` button whose one child `#gchat-model-line` holds model provider/name/level/quota, `#gchat-usage-line` stats, and inline `#gchat-context-indicator` (`<progress>` meter + `%`) |
 | Streaming & Markdown | TUI stream render | Server-rendered blocks | Terminal screen cells | Semantic `ChatItem` stream: DOM-only Markdown (`textContent` fragments), thinking `<details>`, keyed `<li data-item-id>` reconcile |
 | Message timestamps | TUI transcript time | — | — | Semantic `<time class="gchat-msg-time">` in user/assistant headers: local `HH:MM`, UTC ISO `datetime`, full local `title`; first-seen provenance, no placeholder for invalid values |
-| Reading order | Chronological transcript | Chronological blocks | Terminal cells | Response-first within a turn: the assistant response leads, thinking/tool entries follow as `gchat-turn-activity`; canonical `state.items` untouched |
+| Reading order | Chronological transcript | Chronological blocks | Terminal cells | Response-first within a turn: featured primary assistant response leads, non-primary items follow as `gchat-turn-activity` in canonical relative order; optimistic bubbles prune by 1-to-1 multiset match and otherwise sort by `created_at_ms`; canonical `state.items` untouched |
 | Reasoning visibility | `/reasoning` on/off | Terminal text | Terminal cells | **Show reasoning** local toggle in the title-bar Settings cog menu (`#gchat-show-reasoning`, `goa.chat.showThinking`) + item-keyed disclosures (`Think…` → `Think`); host-side redaction stays authoritative |
 | Code blocks & Copy | TUI rendering | Browser rendering | Terminal text | Language label + Copy + Wrap toggle + collapse on long fences; message Copy button (`navigator.clipboard`) |
 | Tool cards | TUI tool blocks | Blocks | Terminal cells | Collapsible `<details>` cards, inline output preview, paged full output (`/chat/items/<id>/output`), inline approve/deny on pending confirms |
@@ -768,17 +768,34 @@ and running servers do not switch mid-stream.
   `NaN`, or 1970 fallback). Legacy restored messages have no persisted original
   timestamp, so theirs is the first-seen approximation. Tool cards and thinking
   rows carry no timestamp.
-* **Response-first turn presentation.** Within a turn that has an assistant
-  response, the response is the lead card and thinking/tool entries follow
-  beneath it (`gchat-turn-activity`), matching the Open WebUI reading order.
-  The lead is the latest assistant item in the turn with non-whitespace
-  markdown (or the streaming assistant item while it is still empty); earlier
-  assistant segments stay in chronological order in the activity region.
-  Grouping is presentation-only: canonical `state.items`, provider history,
-  pagination and Copy-Markdown content are unchanged, `data-item-id` nodes are
-  reused across deltas, and a late response moves into the lead position at
-  most once per turn. Entries with an empty `turn_id` (legacy data) stay in
-  canonical order, and turns are never merged across user boundaries.
+* **Response-first turn presentation.** Within a turn group that has an
+  assistant response, the featured primary response is the lead card
+  (`activity: false`) and all other group entries (thinking, tools, earlier
+  non-primary assistant bubbles) follow beneath it (`gchat-turn-activity`) in
+  their canonical relative order — earlier assistant bubbles are never
+  relocated below newer tools or thinking cards. The lead is the latest
+  assistant item in the turn with non-whitespace markdown (or the streaming
+  assistant item while it is still empty). Grouping is presentation-only:
+  canonical `state.items`, provider history, pagination and Copy-Markdown
+  content are unchanged, `data-item-id` nodes are reused across deltas, and a
+  late response moves into the lead position at most once per turn. Entries
+  with an empty `turn_id` (legacy data) stay in canonical order, and turns are
+  never merged across user boundaries.
+* **Optimistic prompt convergence and placement.** Optimistic prompt bubbles
+  carry `created_at_ms` from `G._clock.now()` at send time (preserved across
+  retry). Reconciliation on snapshot, `message.upsert`, and `history.reset`
+  prunes 1-to-1 as a multiset: first by `client_request_id`, then remaining
+  optimistic prompts by trimmed text against unconsumed canonical `user`
+  items whose `created_at_ms` is unknown or not older than the optimistic
+  send minus 15s clock skew (>= `created_at_ms - 15000`); each canonical item
+  is consumed at most once per pass so identical prompts never cross-cancel.
+  `delivered_as` values other than `new_turn` (`steer`, `followup_queued`)
+  also prune immediately because the steering/follow-up strips take over.
+  Still-pending or failed optimistic items are placed by `created_at_ms`
+  among the canonical view records (stable tiebreak after canonical items at
+  the same timestamp; records with unknown timestamp inherit the preceding
+  known timestamp), never pinned after newer assistant or tool output. Keyed
+  `opt_<crid>` `<li>` nodes are moved via `insertBefore` rather than recreated.
 * **Reasoning visibility.** The **Show reasoning** checkbox in the title-bar **Settings** cog menu (`#gchat-show-reasoning` in `#gchat-config-menu`) controls only
   the *local* visibility of `thinking` content the host already sent. It is a
   display preference (`localStorage` `goa.chat.showThinking`, `"1"`/`"0"`,

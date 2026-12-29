@@ -90,7 +90,7 @@ func TestPresentationItemsTable(t *testing.T) {
      mk("th1", "thinking", { turn_id: "t1", thinking: "plan" }),
      mk("tl1", "tool", { turn_id: "t1" }),
      mk("a1", "assistant", { turn_id: "t1", markdown: "answer" })],
-    "u1,a1,tl1,th1", "0011"]);
+    "u1,a1,th1,tl1", "0011"]);
   cases.push(["multi-tool-rounds-final-answer",
     [mk("u2", "user", { turn_id: "t2" }),
      mk("th1", "thinking", { turn_id: "t2", thinking: "one" }),
@@ -98,7 +98,7 @@ func TestPresentationItemsTable(t *testing.T) {
      mk("th2", "thinking", { turn_id: "t2", thinking: "two" }),
      mk("tl2", "tool", { turn_id: "t2" }),
      mk("a2", "assistant", { turn_id: "t2", markdown: "final answer" })],
-    "u2,a2,tl1,tl2,th1,th2", "001111"]);
+    "u2,a2,th1,tl1,th2,tl2", "001111"]);
   cases.push(["assistant-before-tools",
     [mk("u3", "user", { turn_id: "t3" }),
      mk("a3", "assistant", { turn_id: "t3", markdown: "early" }),
@@ -122,19 +122,19 @@ func TestPresentationItemsTable(t *testing.T) {
     [mk("u9", "user", { turn_id: "t9" }),
      mk("th9", "thinking", { turn_id: "t9", thinking: "p" }),
      mk("tl9", "tool", { turn_id: "t9" })],
-    "u9,tl9,th9", "011"]);
+    "u9,th9,tl9", "011"]);
   cases.push(["whitespace-only-settled",
     [mk("u10", "user", { turn_id: "t10" }),
      mk("th10", "thinking", { turn_id: "t10", thinking: "p" }),
      mk("a10", "assistant", { turn_id: "t10", markdown: "   \n\t " }),
      mk("tl10", "tool", { turn_id: "t10" })],
-    "u10,tl10,th10,a10", "0111"]);
+    "u10,th10,a10,tl10", "0111"]);
   cases.push(["whitespace-only-streaming",
     [mk("u11", "user", { turn_id: "t11" }),
      mk("th11", "thinking", { turn_id: "t11", thinking: "p" }),
      mk("a11", "assistant", { turn_id: "t11", markdown: " \n ", streaming: true }),
      mk("tl11", "tool", { turn_id: "t11" })],
-    "u11,a11,tl11,th11", "0011"]);
+    "u11,a11,th11,tl11", "0011"]);
   cases.push(["adjacent-different-turns",
     [mk("a12", "assistant", { turn_id: "t12", markdown: "one" }),
      mk("a13", "assistant", { turn_id: "t13", markdown: "two" })],
@@ -143,12 +143,12 @@ func TestPresentationItemsTable(t *testing.T) {
     [mk("a14", "assistant", { turn_id: "t14", markdown: "old" }),
      mk("tl14", "tool", { turn_id: "t14" }),
      mk("a15", "assistant", { turn_id: "t14", markdown: "new" })],
-    "a15,tl14,a14", "011"]);
+    "a15,a14,tl14", "011"]);
   cases.push(["streaming-fallback-picks-streaming-assistant",
     [mk("a16", "assistant", { turn_id: "t16", markdown: "" }),
      mk("th16", "thinking", { turn_id: "t16", thinking: "p" }),
      mk("a17", "assistant", { turn_id: "t16", markdown: "", streaming: true })],
-    "a17,th16,a16", "011"]);
+    "a17,a16,th16", "011"]);
   cases.push(["system-kind-breaks-group",
     [mk("u18", "user", { turn_id: "t18" }),
      mk("th18", "thinking", { turn_id: "t18", thinking: "p" }),
@@ -166,6 +166,57 @@ func TestPresentationItemsTable(t *testing.T) {
 `)
 }
 
+func TestPresentationKeepsNonPrimaryAssistantCanonicalOrder(t *testing.T) {
+	t.Parallel()
+	h := newChatHarness(t)
+	h.bootDriver()
+
+	chatExpectModalJS(t, h, `
+    var G = window.GoaChat, U = G.ui, T = window.__t, doc = window.document;
+`+chatStreamOrderJS()+`
+    function ids(arr) {
+      var out = [];
+      for (var i = 0; i < arr.length; i++) out.push(arr[i].item.id);
+      return out.join(",");
+    }
+    function acts(arr) {
+      var out = [];
+      for (var i = 0; i < arr.length; i++) out.push(arr[i].activity ? "1" : "0");
+      return out.join("");
+    }
+
+    var input = [
+      { id: "u", kind: "user", markdown: "question", turn_id: "tn" },
+      { id: "a-early", kind: "assistant", markdown: "08:24 early bubble", turn_id: "tn", created_at_ms: 1000 },
+      { id: "tl", kind: "tool", turn_id: "tn", tool: { name: "bash", status: "ok", args: "{}", output: "out" } },
+      { id: "th", kind: "thinking", thinking: "next thought", turn_id: "tn" },
+      { id: "a-late", kind: "assistant", markdown: "final answer", turn_id: "tn" }
+    ];
+    var before = JSON.stringify(input);
+    var view = U.presentationItems(input);
+    if (ids(view) !== "u,a-late,a-early,tl,th") {
+      return T.fail("primary featured first then canonical activity order expected, got " + ids(view));
+    }
+    if (acts(view) !== "00111") return T.fail("activity flags wrong: " + acts(view));
+    if (JSON.stringify(input) !== before) return T.fail("presentationItems mutated canonical input");
+
+    // While no assistant content exists yet, non-primary items still stay in canonical order.
+    var noPrimary = U.presentationItems([
+      input[0], input[3], input[2]
+    ]);
+    if (ids(noPrimary) !== "u,th,tl") return T.fail("no-primary canonical order expected u,th,tl, got " + ids(noPrimary));
+    if (acts(noPrimary) !== "011") return T.fail("no-primary activity flags expected 011, got " + acts(noPrimary));
+
+    // Same property end-to-end through message.upsert + keyed DOM reconcile.
+    for (var i = 0; i < input.length; i++) upsert(input[i]);
+    if (order() !== "u,a-late,a-early,tl,th") return T.fail("DOM order must keep earlier assistant above newer tools/thinking: " + order());
+    var stIds = [];
+    for (var j = 0; j < G.getState().items.length; j++) stIds.push(G.getState().items[j].id);
+    if (stIds.join(",") !== "u,a-early,tl,th,a-late") return T.fail("canonical state.items order changed: " + stIds.join(","));
+    return T.ok();
+  `)
+}
+
 func TestPresentationStreamOrderAndNodeReuse(t *testing.T) {
 	t.Parallel()
 	h := newChatHarness(t)
@@ -180,7 +231,7 @@ func TestPresentationStreamOrderAndNodeReuse(t *testing.T) {
   upsert({ id: "tl1", kind: "tool", tool: { name: "bash", status: "running", args: "{}", output: "" }, turn_id: "t1" });
   upsert({ id: "a1", kind: "assistant", markdown: "", streaming: true, turn_id: "t1" });
 
-  if (order() !== "u1,a1,tl1,th1") return T.fail("response-first order wrong: " + order());
+  if (order() !== "u1,a1,th1,tl1") return T.fail("response-first order wrong: " + order());
   if (hasCls("a1", "gchat-turn-activity")) return T.fail("primary assistant must not be activity");
   if (!hasCls("th1", "gchat-turn-activity") || !hasCls("tl1", "gchat-turn-activity")) {
     return T.fail("thinking/tool must be marked activity");
@@ -199,14 +250,14 @@ func TestPresentationStreamOrderAndNodeReuse(t *testing.T) {
   if (JSON.stringify(G.getState().items) !== stateBefore) {
     return T.fail("presentation selection mutated canonical state.items");
   }
-  if (order() !== "u1,a1,tl1,th1") return T.fail("re-render changed presentation order: " + order());
+  if (order() !== "u1,a1,th1,tl1") return T.fail("re-render changed presentation order: " + order());
 
   var refs = { u1: nodeOf("u1"), a1: nodeOf("a1"), th1: nodeOf("th1"), tl1: nodeOf("tl1") };
   var pos = 0;
   for (var d = 0; d < 5; d++) {
     T.batch("message.append", { item_id: "a1", from: pos, text: "tok" + d, field: "markdown" });
     pos += 4;
-    if (order() !== "u1,a1,tl1,th1") return T.fail("delta " + d + " changed order: " + order());
+    if (order() !== "u1,a1,th1,tl1") return T.fail("delta " + d + " changed order: " + order());
     if (nodeOf("u1") !== refs.u1 || nodeOf("a1") !== refs.a1 ||
         nodeOf("th1") !== refs.th1 || nodeOf("tl1") !== refs.tl1) {
       return T.fail("delta " + d + " replaced a keyed stream node");
@@ -232,18 +283,18 @@ func TestPresentationLatePrimaryMovesOnceAndReusesNodes(t *testing.T) {
   upsert({ id: "a2a", kind: "assistant", markdown: "first draft", streaming: true, turn_id: "t2" });
   upsert({ id: "tl2", kind: "tool", tool: { name: "bash", status: "ok", args: "{}", output: "out" }, turn_id: "t2" });
 
-  if (order() !== "u2,a2a,tl2,th2") return T.fail("initial primary order wrong: " + order());
+  if (order() !== "u2,a2a,th2,tl2") return T.fail("initial primary order wrong: " + order());
   var refs = { u2: nodeOf("u2"), th2: nodeOf("th2"), a2a: nodeOf("a2a"), tl2: nodeOf("tl2") };
 
   // A later empty streaming assistant does not displace the content primary yet.
   upsert({ id: "a2b", kind: "assistant", markdown: "", streaming: true, turn_id: "t2" });
-  if (order() !== "u2,a2a,tl2,th2,a2b") return T.fail("empty streaming assistant order wrong: " + order());
+  if (order() !== "u2,a2a,th2,tl2,a2b") return T.fail("empty streaming assistant order wrong: " + order());
   if (!hasCls("a2b", "gchat-turn-activity")) return T.fail("empty secondary assistant must be activity");
   refs.a2b = nodeOf("a2b");
 
   // Once the late response receives content it becomes the single lead.
   T.batch("message.append", { item_id: "a2b", from: 0, text: "late answer", field: "markdown" });
-  if (order() !== "u2,a2b,tl2,th2,a2a") return T.fail("late primary order wrong: " + order());
+  if (order() !== "u2,a2b,th2,a2a,tl2") return T.fail("late primary order wrong: " + order());
   if (hasCls("a2b", "gchat-turn-activity")) return T.fail("late primary must not be activity");
   if (!hasCls("a2a", "gchat-turn-activity")) return T.fail("earlier assistant must become activity");
   if (nodeOf("u2") !== refs.u2 || nodeOf("th2") !== refs.th2 || nodeOf("a2a") !== refs.a2a ||
@@ -254,7 +305,7 @@ func TestPresentationLatePrimaryMovesOnceAndReusesNodes(t *testing.T) {
   // Further streaming deltas keep the lead stable and reuse nodes.
   for (var d = 0; d < 3; d++) {
     T.batch("message.append", { item_id: "a2b", from: 11 + d, text: "!" , field: "markdown" });
-    if (order() !== "u2,a2b,tl2,th2,a2a") return T.fail("post-late delta " + d + " moved lead: " + order());
+    if (order() !== "u2,a2b,th2,a2a,tl2") return T.fail("post-late delta " + d + " moved lead: " + order());
     if (nodeOf("a2b") !== refs.a2b || nodeOf("a2a") !== refs.a2a) return T.fail("post-late delta replaced nodes");
   }
   return T.ok();
@@ -289,7 +340,7 @@ func TestPresentationScrollKeepsOlderReadingPut(t *testing.T) {
   if (scroller.scrollTop !== topBefore) return T.fail("activity insert moved reader scrollTop: " + scroller.scrollTop);
 
   upsert({ id: "a3", kind: "assistant", markdown: "", streaming: true, turn_id: "t3" });
-  if (order().indexOf("u3,a3,tl3,th3") === -1) return T.fail("turn not presented response-first: " + order());
+  if (order().indexOf("u3,a3,th3,tl3") === -1) return T.fail("turn not presented response-first: " + order());
   if (scroller.scrollTop !== topBefore) return T.fail("primary move pulled reader to bottom: " + scroller.scrollTop);
   if (U.isStickToBottom() !== false) return T.fail("reader following should remain disabled while scrolled up");
 
@@ -329,7 +380,7 @@ func TestPresentationScrollStaysAtTailForFollowers(t *testing.T) {
   if (!atBottom()) return T.fail("activity insert left follower off bottom");
 
   upsert({ id: "a4", kind: "assistant", markdown: "", streaming: true, turn_id: "t4" });
-  if (order().indexOf("u4,a4,tl4,th4") === -1) return T.fail("turn not presented response-first: " + order());
+  if (order().indexOf("u4,a4,th4,tl4") === -1) return T.fail("turn not presented response-first: " + order());
   if (!atBottom()) return T.fail("primary move left follower off bottom: " + scroller.scrollTop);
   if (U.isStickToBottom() !== true) return T.fail("follower must stay armed at bottom");
 

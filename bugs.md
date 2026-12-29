@@ -57,83 +57,6 @@ Shared invariants for all WebUI items below:
 
 ---
 
-## Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it
-
-### Observed behavior
-A bubble showing its creation time (for example `08:24`) stays stuck at the
-bottom of the conversation while subsequent assistant/tool content arrives
-before (above) it instead of after it.
-
-### Expected behavior
-Optimistic/local prompt bubbles reconcile with their canonical server `user`
-message (replacing it in canonical position), and transient ordering never
-pushes an earlier bubble below content created after it.
-
-### Root cause / code explanation
-1. Unpruned optimistic prompt bubbles (primary cause):
-   - `reconcileStream` (`chat-ui.js` ~lines 4387-4403) builds `desired` from all
-     canonical `st.items` (via `presentationItems`) and then appends EVERY
-     `st.optimisticItems` at the very end — always after all canonical messages.
-   - `fillOptimisticContent` (~line 4149) renders `appendMessageTime(head, opt)`
-     so the optimistic user bubble displays its timestamp (`08:24`).
-   - `pruneOptimisticAgainstItems` (`chat.js` ~lines 431-450) only removes an
-     optimistic item when a canonical item carries the same `client_request_id`.
-     On the server, `ChatItem.ClientRequestID` is filled only from message meta
-     `goa_client_request_id` (`chat_serialize.go` ~line 848), which
-     `dispatchNewTurnOnLoop` sets only for a brand-new-turn dispatch
-     (`internal/app/chat_actions.go` ~lines 616-620). Steered prompts,
-     follow-ups promoted from the queue, and prompts from paths that do not
-     stamp that meta produce canonical `user` items with no `client_request_id`.
-     Their optimistic bubbles are therefore never pruned and remain pinned at
-     the bottom of `<ol>` with `08:24` while all response items render above them.
-2. Non-primary assistant bubbles pushed below newer activity:
-   - `presentationItems` (`chat-ui.js` ~lines 4309-4346) places the chosen
-     primary response first in a turn group, then tools, then thinking items,
-     then all other non-primary `assistant` items at the end of the group
-     (~lines 4331-4333). When a later assistant message wins `primary`, the
-     earlier timestamped assistant bubble is moved below every newer tool and
-     thinking card.
-
-### Fix plan
-- Make optimistic pruning converge even without `client_request_id` on the
-  canonical item:
-  - Ensure optimistic items created for `prompt.submit` carry `created_at_ms`
-    at send time (`G._clock.now()`).
-  - In `pruneOptimisticAgainstItems`, keep 1-to-1 multiset matching: first match
-    by `client_request_id`, then match remaining optimistic items against
-    canonical `kind === "user"` items by text (`markdown` trimmed equals `o.text`
-    trimmed) provided the canonical item is not older than the optimistic send
-    (allow small clock skew, e.g. `created_at_ms >= o.created_at_ms - 15000`, or
-    accept when timestamp missing), consuming each canonical item at most once
-    per reconciliation pass so repeated identical prompts never cross-cancel.
-  - Also prune an optimistic item once its outbox `prompt.submit` entry received
-    an `ok` ack with `delivered_as` handled or once a newer canonical user item
-    already consumed it (covered by the multiset pass on snapshot,
-    `message.upsert`, and `history.reset`).
-- Order any still-pending (unacknowledged) or failed optimistic items by
-  `created_at_ms` among the desired view records rather than appending all of
-  them after every canonical item, so newer arrivals never pile up above an old
-  stuck bubble.
-- In `presentationItems`, stop relocating non-primary assistant items to the
-  bottom of the turn group: after the featured primary response, emit remaining
-  activity items in canonical relative order (preserving tool/thinking/earlier
-  assistant chronology). Update presentation unit tests that pinned the old
-  non-primary-assistant-at-bottom order.
-
-### Test approach and validation steps
-- Add `TestOptimisticPromptWithoutServerCorrelationIsPruned` (goja): send a
-  prompt optimistically at a fixed clock time (e.g. `08:24`), then upsert a
-  canonical `user` item with identical text and NO `client_request_id`, followed
-  by assistant items; assert the optimistic `<li class="gchat-opt">` is gone and
-  the canonical user bubble sits before the assistant items. Include two
-  identical texts to verify 1-to-1 multiset consumption.
-- Add `TestOptimisticBubbleOrdersByCreatedTimeUntilCanonicalArrival` and a
-  `presentationItems` case proving earlier assistant items are not moved below
-  later tool/thinking items.
-- Run `go test -count=1 -timeout 180s ./internal/webui`.
-
----
-
 ## Multiple Think blocks render for a single turn
 
 ### Observed behavior
@@ -577,6 +500,59 @@ inside the session).
 
 ---
 
+## E2E steering/follow-up queue test references removed `#gchat-busy-mode` select
+
+### Observed behavior
+`TestSteeringFollowupQueueAfterTurnAndCancel` in `e2e/chatplane/session_test.go`
+fails in 0.13s with `TypeError: Cannot set properties of null (setting 'value')`
+in `setBusyMode` (`session_test.go:227`) because
+`document.getElementById('gchat-busy-mode')` is `null`.
+
+### Expected behavior
+The e2e steering/follow-up test drives the current composer/queue controls
+without referencing removed DOM elements, and verifies steering strip
+remove/send-now, follow-up queue-after-turn, drain completion, and cancel flows
+in real headless Chromium. `#gchat-busy-mode` remains absent (intentionally
+removed by commit `f7f8b44d` and pinned by `TestComposerOmitsObsoleteCommandButton`).
+
+### Root cause / code explanation
+- Commit `f7f8b44d` (`fix(webui): remove steering when-busy dropdown, label
+  persona control`) removed `#gchat-busy-mode` from `chat-ui.js` and made
+  `currentModeOrAuto()` return `"auto"` (submitting while busy steers by default).
+- `e2e/chatplane/session_test.go` still calls `setBusyMode(t, p, "steer")` and
+  `setBusyMode(t, p, "queue")` which set `.value` and dispatch `change` on
+  `#gchat-busy-mode`. `f7f8b44d` did not update `e2e/`.
+- Follow-up queueing is still supported on the server for `prompt.submit` with
+  `mode: "queue"` (`queueFollowupOnLoop` -> `delivered_as: "followup_queued"`),
+  and in the current UI via the `"Queue after turn"` retry button rendered on
+  `turn_busy` failed optimistic prompts (e.g. image prompts that cannot steer
+  into a busy turn, `steerBusyPromptOnLoop` returning `turn_busy`).
+
+### Fix plan
+- Delete `setBusyMode` and its calls in `e2e/chatplane/session_test.go`; steer
+  via the default busy composer submit (`mode: "auto"`) and assert
+  `!document.getElementById('gchat-busy-mode')`.
+- For follow-up queue-after-turn, attach a real PNG chip (existing
+  `writeTestPNG` + `#gchat-file-input` upload path, factored without its
+  `IMG-REPLY-OK` submit) and submit `"FOLLOWUP-MARK queued after turn"` via real
+  `#gchat-send` while the slow turn is busy so the image steer returns
+  `turn_busy`; then click the `"Queue after turn"` button on
+  `li.gchat-opt-failed` with real mouse to enqueue `mode: "queue"` and verify
+  the follow-up strip shows the item, the failed optimistic bubble is pruned,
+  and `FOLLOWUP-REPLY-OK` has not run yet while busy.
+- Keep strip Remove, `Send steering now`, drain completion (`STEER-REPLY-OK`
+  and `FOLLOWUP-REPLY-OK` both present, queues empty, idle) and Escape / Stop
+  cancel assertions unchanged.
+
+### Test approach and validation steps
+- Run in real headless Chromium (`-tags e2e`, mock LLM + `agent-browser`):
+  `go test -tags e2e -count=1 -timeout 280s ./e2e/chatplane -run 'TestSteeringFollowupQueueAfterTurnAndCancel'`
+  -> passes with `final_ps_leaked_processes=0`.
+- `go vet -tags e2e ./e2e/chatplane` -> exit 0; gocyclo/gocognit on touched Go
+  test functions within budget.
+
+---
+
 ## Pre-existing cyclomatic complexity above 12 budget in seven functions
 
 ### Observed behavior
@@ -641,8 +617,8 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "Timestamped bubble (e.g. `08:24`) gets stuck at the bottom while new content arrives above it" (spec G4, goal 5 commit 1).
-2. "Multiple Think blocks render for a single turn" (spec G4, goal 5 commit 2 — same goal context as item 1 because both touch `presentationItems`).
+1. "Multiple Think blocks render for a single turn" (spec G4 — second commit of current micro-goal, same goal context as the closed bottom-bubble item because both touch `presentationItems`).
+2. "E2E steering/follow-up queue test references removed `#gchat-busy-mode` select" (discovered during current micro-goal Chromium validation — own separate commit fixing `e2e/chatplane/session_test.go` helper).
 3. "`goa attach` misses typed input (keys and pastes do not reach the editor/session)" (spec G5, goal 6 commit 1 — input mode + queue flush; keep `TestAttachPTYDetachExitsPromptlyAndKeepsServer` gocyclo ≤12 if touched).
 4. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
 5. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
