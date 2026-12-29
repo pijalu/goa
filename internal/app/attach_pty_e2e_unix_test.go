@@ -15,7 +15,6 @@ package app
 
 import (
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -190,55 +189,25 @@ func TestAttachPTYDetachExitsPromptlyAndKeepsServer(t *testing.T) {
 
 	p := startAttachPTY(t, binary, ts.URL, 100, 30)
 	defer p.cleanup(t)
+	assertAttachFirstPaintGeometry(t, p, vt, "ATTACH-E2E-READY", 100, 30)
 
-	p.waitForOutput(t, "ATTACH-E2E-READY", 10*time.Second)
-
-	// Issue 7, first paint: the caret is hidden before the screen is drawn,
-	// so no terminal caret floats over a server-owned screen.
-	if out := p.output(); !strings.Contains(out, "\x1b[?25l") {
-		t.Fatalf("first paint must hide the caret (ESC[?25l); got %.200s", out)
-	}
-	// The handshake geometry: the session grid must be at the pty's size —
-	// announced in the URL, applied before the attach frame was composed.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if cols, rows := vt.Size(); cols == 100 && rows == 30 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if cols, rows := vt.Size(); cols != 100 || rows != 30 {
-		t.Fatalf("session grid = %dx%d after attach, want the pty's 100x30 (issue 7)", cols, rows)
-	}
-
-	// Keystrokes drive the session; the echo repaints both ways. A real
-	// pty is raw mode, so the engine sees one Input per byte — send single
-	// characters and wait for their per-character echo.
+	// Keystrokes drive the session; the echo repaints both ways.
 	p.send(t, "h")
 	p.waitForOutput(t, "echo:h", 5*time.Second)
 
-	// Detach: Ctrl+] must end the client promptly with exit 0 (issue 4).
+	// Detach: Ctrl+] must end the client promptly with exit 0 (issue 4) and
+	// restore the caret, scroll region and auto-wrap for the parent shell.
 	p.send(t, "\x1d")
-	code := p.waitExit(t, 4*time.Second)
-	if code != 0 {
+	if code := p.waitExit(t, 4*time.Second); code != 0 {
 		t.Fatalf("detach exit code = %d, want 0", code)
 	}
-	// The terminal was restored for the shell: caret shown again.
-	if out := p.output(); !strings.Contains(out, "\x1b[?25h") {
-		t.Fatalf("detach must restore the caret (ESC[?25h); tail: %.300s", out[len(out)-min(300, len(out)):])
+	out := p.output()
+	if !strings.Contains(out[max(0, len(out)-2000):], "\x1b[?25h") || !strings.Contains(out[max(0, len(out)-2000):], "\x1b[?7h") {
+		t.Fatalf("detach must restore caret and auto-wrap; tail: %.300s", out[len(out)-min(300, len(out)):])
 	}
 
-	// Issue 8, client-facing half: the session the client was driving is
-	// untouched — health answers, and a fresh attach still sees the same
-	// screen with its echo intact.
-	resp, err := http.Get(ts.URL + "/healthz")
-	if err != nil {
-		t.Fatalf("health after detach: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("health after detach = %d, want 200 — detach must not stop the server", resp.StatusCode)
-	}
+	// The session is untouched: health 200, content intact, fresh attach works.
+	assertAttachHealthOK(t, ts.URL)
 	if !strings.Contains(vt.Grid().Text(), "echo:h") {
 		t.Fatal("session content must survive the client's detach")
 	}
@@ -250,6 +219,20 @@ func TestAttachPTYDetachExitsPromptlyAndKeepsServer(t *testing.T) {
 	if code := p2.waitExit(t, 4*time.Second); code != 0 {
 		t.Fatalf("re-attach detach exit code = %d, want 0", code)
 	}
+}
+
+// assertAttachFirstPaintGeometry checks first-paint caret hide and the URL
+// handshake geometry (session grid resized to the PTY before first frame).
+func assertAttachFirstPaintGeometry(t *testing.T, p *attachPTYProcess, vt *webui.VirtualTerminal, banner string, cols, rows int) {
+	t.Helper()
+	p.waitForOutput(t, banner, 10*time.Second)
+	if out := p.output(); !strings.Contains(out, "\x1b[?25l") {
+		t.Fatalf("first paint must hide the caret (ESC[?25l); got %.200s", out)
+	}
+	attachPTYWaitFor(t, "session grid at PTY geometry", 3*time.Second, func() bool {
+		c, r := vt.Size()
+		return c == cols && r == rows
+	})
 }
 
 // TestAttachPTYTwoSimultaneousClients is issue 6 with real processes: two

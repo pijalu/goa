@@ -53,8 +53,8 @@ GOA_SERVER_AUTH_TOKEN=$(openssl rand -hex 32) ./goa server --server-addr 0.0.0.0
 ./goa server --server-read-only
 ```
 
-**Attach a terminal to the served session** (`Ctrl+]` detaches; the session
-keeps running server-side):
+**Attach a terminal to the served session** (`Ctrl+C` or `Ctrl+]` detaches;
+the session and server keep running server-side):
 
 ```bash
 ./goa attach --server 127.0.0.1:7331
@@ -96,7 +96,7 @@ history, autocomplete, and overlays work consistently across clients. See
 | **🖥 Rich TUI** | Chat, thinking stream, tool ledger, log, token budget, side panel, modals |
 | **🌐 Web UI** | `goa server` serves the same TUI as a web page — HTML blocks + live cell band, loopback-only by default, optional token/basic auth, read-only mode |
 | **🔗 TUI/WEB Interop** | One session, every surface: browsers and attached terminals (`goa attach`) share the same screen — a browser on the HTML blocks plane and a terminal on the cells plane watch and drive the identical conversation |
-| **🕹 Terminal Attach** | `goa attach` renders the served session in a real terminal — truecolor, native scrollback, verbatim keystrokes — and detaches with `Ctrl+]` while the session keeps running |
+| **🕹 Terminal Attach** | `goa attach` renders the served session in a real terminal — truecolor, native scrollback, standard VT keystrokes — and detaches locally with `Ctrl+C` or `Ctrl+]` while the session keeps running |
 | **🗂 Multi-Project Server** | Serve separate sessions for projects under `--server-projects-root`, each with its own config and plugins |
 | **🔌 JS Plugins** | Extend Goa with JavaScript plugins via Goja |
 | **🔄 Execution Modes** | yolo (auto-approve), confirm (pause before each tool), review (queue edits) |

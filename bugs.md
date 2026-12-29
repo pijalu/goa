@@ -270,86 +270,6 @@ Client protocol handling (`internal/attach/client.go`):
 
 ---
 
-## Ctrl+C in `goa attach` stops the session/server instead of exiting attach
-
-### Observed behavior
-Pressing Ctrl+C inside `goa attach` forwards Ctrl+C to the remote session (where
-`TUI.handleCtrlC` cancels generation, clears the editor or triggers session/app
-quit) instead of exiting `goa attach` locally. Stopping the server/session from
-the attached terminal is wrong for a detachable client.
-
-### Expected behavior
-Ctrl+C in `goa attach` exits the local `goa attach` TUI client cleanly (exit
-code 0, terminal restored to normal mode with cursor visible and auto-wrap on)
-without sending Ctrl+C to the server and without stopping the server or its
-session. `Ctrl+]` also keeps working as detach. Server shutdown remains an
-explicit separate action (`goa server stop`, server console Ctrl+C, or `/quit`
-inside the session).
-
-### Root cause / code explanation
-- `internal/attach/client.go` `Run` (~lines 150-155) only checks
-  `if in == DetachKey` (`"\x1d"`) in `term.Start` input callback; every other
-  sequence goes straight to `c.sendInput(in)` → `MsgInput` → server `s.term.Input`
-  → `tui.TUI.handleKey` → `handleCtrlC`.
-- On server, `tui/tui_keys.go` `handleCtrlC` cancels active turns and triggers
-  quit behavior on repeated Ctrl+C, which stops the session (`engine.Stop` /
-  session end) that `goa server` owns. Because `goa server` runs the session in
-  the server process (`RunContext`/`RunChatContext`), quitting that session can
-  terminate the whole server loop (`watchStopContext`/`done` handling in
-  `internal/app/app.go` / `app_chat.go`).
-- When Ctrl+C arrives via Kitty (`\x1b[99;5u`) or modifyOtherKeys
-  (`\x1b[27;5;99~`) or bundled with adjacent bytes in one read chunk,
-  exact-string matching would miss it even if added naively for `"\x03"` only.
-- `internal/app/attach.go` `attachUsage` currently explicitly documents that
-  Ctrl+C "belongs to the session, not to attach" and must be updated to the new
-  contract. Signal detach (`SIGINT` via `signal.NotifyContext`) already exits
-  cleanly with `"goa attach: detached"` and exit 0 — local Ctrl+C interception
-  can use the same clean-detach path (`c.finish(nil)`).
-
-### Fix plan
-- In `attach` (`client.go`), add a pure input-intercept helper
-  `isLocalDetachInput(s string) (detach bool, forward string)` (or equivalent)
-  that detects local detach chords:
-  - Exact detach events: `DetachKey` (`\x1d`), `"\x03"`, Kitty CSI-u `"\x1b[99;5u"`,
-    modifyOtherKeys `"\x1b[27;5;99~"`.
-  - Also detect `"\x03"` inside a multi-byte non-bracketed-paste input chunk
-    (splitting so bytes before/after Ctrl+C are not forwarded on detach) so a
-    bundled Ctrl+C never leaks to the server. Ignore `\x03` occurring inside
-    literal paste payload if `ProcessTerminal` delivers paste distinctly —
-    simpler and safe: treat `\x03` outside pasted text as detach (terminal
-    rarely emits literal `0x03` in normal typing; bracketed paste strips
-    wrappers into one event — guard paste events by not treating multi-line
-    paste body bytes as detach unless user pressed raw Ctrl+C, or track
-    `StdinBuffer` paste flag — choose explicit handling and test both).
-  - On detach: call `c.finish(nil)` (marks `detached`, closes socket to unblock
-    read loop, closes `done`) so `serve` returns `nil` and `Run`'s
-    `defer c.term.Stop()` restores the terminal.
-- Ensure screen teardown (`c.screen.Stop()`) runs on all exits so DECSTBM region
-  reset, SGR reset, cursor show and auto-wrap on are emitted (order before/after
-  `term.Stop()` verified under real pty).
-- Update `attachUsage` (`internal/app/attach.go`) and any attach help text in
-  `cli_help.go` to document `Ctrl+C` and `Ctrl+]` both as local detach/exit
-  (session and server keep running) and `/quit` or `goa server stop` as explicit
-  server/session stop.
-
-### Test approach and validation steps
-- Unit tests (`internal/attach`):
-  - `TestAttachInputCtrlCDetachesLocallyWithoutSendingToServer`: feed `"\x03"`
-    (and CSI-u/CSI-mod forms) to client input handler with a recording WS
-    server; assert client exits cleanly (`serve` returns nil) and zero `input`
-    messages containing Ctrl+C were sent to server.
-  - `TestAttachInputDetachKeyStillDetaches`: `"\x1d"` keeps detaching cleanly.
-- Real pty process test (`internal/app/attach_pty_e2e_unix_test.go` — update any
-  existing test that assumed `\x03` is forwarded to the remote session!):
-  - Start real server + compiled `goa attach` under pty, start a busy turn or
-    type partial text, send `\x03` to the attach pty; assert attach exits 0
-    within 4s, `\x1b[?25h` (caret restored) and auto-wrap restored, server
-    `/healthz` still 200, session still attached-capable and busy turn still
-    running (not cancelled).
-  - Re-attach afterwards to prove session and server are fully usable.
-
----
-
 ## Pre-existing cyclomatic complexity above 12 budget in seven functions
 
 ### Observed behavior
@@ -414,10 +334,9 @@ owned by that step; remove a line from this list in the same commit that closes
 the item (and renumber). Newly discovered issues are inserted at the front of
 the active/next micro-goal's scope per the Global execution contract rule 3.
 
-1. "Ctrl+C in `goa attach` stops the session/server instead of exiting attach" (spec G5, goal 6 commit 2).
-2. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
-3. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
-4. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
+1. "`goa attach` produces duplicate lines and missing lines on screen and in scrollback" (spec G6 + G7 client seq/batch pairing, goal 7 — server lossless FIFO, non-mutating `FullFrame`, snapshot-before-hub, `app.js` + attach scrollback `Row` dedupe, client `lastSeq`/gap recovery, `Screen.Frame(f, batch)` atomic parity).
+2. "`goa attach` redraws too much (full-screen clears and stamp storms)" (spec G7 Screen painting + server `helloThrottle` on `PlaneCells` + `VirtualTerminal.Resize` coalescing, goal 8 — builds on the preceding item's `Screen`).
+3. "Pre-existing cyclomatic complexity above 12 budget in seven functions" (goal 9 — one behavior-preserving refactor commit closing this one item after the preceding items have landed any overlapping refactors).
 
 (Match your item by exact `##` heading text in this file; remove its `##`
 section and its numbered line here, then renumber the remaining lines.)

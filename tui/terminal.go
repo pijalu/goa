@@ -93,6 +93,7 @@ func releaseScreen() { screenOwnerCount.Add(-1) }
 type ProcessTerminal struct {
 	fd        int
 	onInput   func(string)
+	onPaste   func(string) // optional bracketed-paste sink (set via SetPasteHandler)
 	onResize  func()
 	restore   func()
 	restoreCP func() // restores the console output code page (Windows only)
@@ -143,6 +144,15 @@ type ProcessTerminal struct {
 	escapePending atomic.Bool
 	escapeTimer   *time.Timer
 	escapeMu      sync.Mutex
+}
+
+// SetPasteHandler registers an optional sink for assembled bracketed-paste
+// payloads (200~/201~ wrappers stripped, delivered as one string). When set,
+// pastes go to fn instead of onInput so callers like `goa attach` can tell
+// pasted bytes apart from keyboard chords (e.g. a literal 0x03 in pasted
+// text). Set it before Start; safe when nil (all events then go to onInput).
+func (t *ProcessTerminal) SetPasteHandler(fn func(string)) {
+	t.onPaste = fn
 }
 
 // NewProcessTerminal creates a ProcessTerminal.
@@ -546,27 +556,34 @@ func (t *ProcessTerminal) finishProto() {
 // recovered, logged to stderr, and the loop continues so a single malformed
 // event cannot kill all keyboard input.
 func (t *ProcessTerminal) forwardToInput(data string) {
-	events := t.stdinBuffer.Process([]byte(data))
-	for _, ev := range events {
+	for _, ev := range t.stdinBuffer.ProcessEvents([]byte(data)) {
 		select {
 		case <-t.done:
 			return
 		default:
 		}
-		if t.onInput != nil {
-			t.dispatchInput(ev)
+		if ev.Paste && t.onPaste != nil {
+			t.dispatchTo(t.onPaste, ev.Data)
+		} else if t.onInput != nil {
+			t.dispatchInput(ev.Data)
 		}
 	}
 }
 
 // dispatchInput invokes the registered input handler with panic recovery.
 func (t *ProcessTerminal) dispatchInput(ev string) {
+	t.dispatchTo(t.onInput, ev)
+}
+
+// dispatchTo invokes fn with panic recovery so a handler panic on the stdin
+// read goroutine cannot kill input processing.
+func (t *ProcessTerminal) dispatchTo(fn func(string), ev string) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "goa: input handler panic recovered: %v\n", r)
 		}
 	}()
-	t.onInput(ev)
+	fn(ev)
 }
 
 // Stop restores terminal settings.

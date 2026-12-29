@@ -210,14 +210,19 @@ security model, and the Native Chat parity matrix.
 
 ## Attach keys (`goa attach`)
 
-An attached terminal forwards every keystroke verbatim — the session's
-bindings are the terminal tables above, unchanged. The client keeps exactly
-one chord for itself:
+An attached terminal uses standard VT input (raw mode and bracketed paste,
+without Kitty or modifyOtherKeys re-encoding), so its keys decode on the
+session just like a local TTY's keys — the session's bindings are the tables
+above, unchanged. The client keeps two chords for itself, both local detach
+keys:
 
 | Key | Action |
 |-----|--------|
-| `Ctrl+]` | Detach: the terminal is restored and `goa attach` exits; the session keeps running on the server (`/quit` inside the session ends it, or stop the server from its console) |
+| `Ctrl+C` | Detach: exit `goa attach` locally (exit code 0), restore the terminal (cursor visible, auto-wrap and scroll region reset), and leave the session and server running |
+| `Ctrl+]` (byte `0x1d`) | Detach: same as `Ctrl+C` — exits `goa attach` locally while the session and server keep running |
 
-`Ctrl+]` (byte `0x1d`) is deliberately not bound anywhere in the session's
-keymap, which is what makes it safe to reserve. Reconnect after a network
-drop is automatic; `/quit` inside the session is reported and attach exits.
+Stopping the session or server is an explicit separate action: type `/quit`
+inside the session (attach reports the server's goodbye and exits), run
+`goa server stop` from a shell, or press Ctrl+C on the server's own console.
+Ctrl+] was chosen alongside Ctrl+C because `0x1d` is not bound anywhere in
+the session's keymap. Reconnect after a network drop is automatic.

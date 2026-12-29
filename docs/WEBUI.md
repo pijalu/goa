@@ -232,11 +232,12 @@ What to expect:
   like the page's transcript).
 * **Reconnect** — a dropped socket is re-attached with backoff; keystrokes
   typed while offline are held (bounded) and replayed on reconnect.
-* **Detach, don't stop** — `Ctrl+]` detaches: the session keeps running on
-  the server (type `/quit` inside the session to end it, or stop the server
-  from its console). A server-side goodbye ("bye") is reported and attach
-  exits; a refused handshake (bad token, unknown session) is an error, not
-  a retry.
+* **Detach, don't stop** — `Ctrl+C` or `Ctrl+]` detaches: `goa attach` exits
+locally with code 0 and restores the terminal, while the session and server
+keep running. Stopping is explicit: type `/quit` inside the session to end it,
+or run `goa server stop` / press Ctrl+C on the server's own console. A
+server-side goodbye ("bye") is reported and attach exits; a refused handshake
+(bad token, unknown session) is an error, not a retry.
 * **Plane** — attach requests the `cells` plane (whole screen as cells).
   Per-client planes are a session property: a browser on the blocks plane
   and an attached terminal on the cells plane can share one session.
@@ -531,7 +532,7 @@ and running servers do not switch mid-stream.
 | Sessions | `/new`, `/session` | `/session` in terminal | `/session` in terminal | Sidebar catalog + read-only preview drawer + New Session / Resume with `expected_session_id` guard and `session.rotated` epoch rotation |
 | Themes | TUI palette | Server palette CSS | Server palette CSS | Server palette tokens in `#gchat-theme` (`--gchat-*`) plus a **Theme** select in the title-bar Settings cog menu (`#gchat-theme-select`): System / Light / Dark (`goa.chat.theme`, default **System**) |
 | Keyboard model | Goa keymap | Terminal key encoder | Terminal key encoder | Dedicated DOM shortcuts (no `Cmd` chords; `Ctrl`/`Alt` chords only — see [HOTKEYS.md](HOTKEYS.md)) |
-| `goa attach` | — | Works (`plane=cells`) | Works (`plane=cells`) | Works unchanged (`plane=cells` via lazy `renderLoop`; `Ctrl+]` detach) |
+| `goa attach` | — | Works (`plane=cells`) | Works (`plane=cells`) | Works unchanged (`plane=cells` via lazy `renderLoop`; `Ctrl+C` / `Ctrl+]` local detach) |
 
 ### 8.3 Parity details and non-goals
 

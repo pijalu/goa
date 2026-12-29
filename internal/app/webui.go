@@ -74,7 +74,8 @@ Attach:
                           drive the served session from a real terminal: the
                           same screen, colours and keystrokes, with the
                           transcript in the terminal's own scrollback.
-                          Ctrl+] detaches without stopping the session.
+                          Ctrl+C or Ctrl+] detaches locally (exit 0) without
+                          stopping the session or server.
 
 Stop:
     goa server stop [--server ADDR]

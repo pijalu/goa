@@ -50,17 +50,17 @@ Options:
                                 (env GOA_SERVER_AUTH_PASSWORD)
 
 Keys:
-    Ctrl+]                      detach: the session keeps running on the
-                                server; everything else is sent to it
-                                verbatim, exactly as a local session would
-                                read it (type /quit inside the session to
-                                end it).
-    Ctrl+C                      belongs to the session, not to attach — it
-                                reaches the remote session like any other
-                                key. Use Ctrl+] to leave attach.
+    Ctrl+C, Ctrl+]              detach: exit goa attach locally (exit code 0)
+                                and restore this terminal; the session and
+                                server keep running on the server. Every
+                                other key is sent to the session verbatim,
+                                exactly as a local session would read it.
 
-The session keeps running after a detach: stop the server itself from its
-console, with kill, or with ` + "`goa server stop`" + `.
+Stopping the session or server is explicit, never done by a local detach:
+    /quit inside the session    end the session (attach reports the server's
+                                goodbye and exits).
+    goa server stop (in a shell) stop the recorded goa server; or press Ctrl+C
+                                on the server's own console (not in attach).
 `
 
 // parseAttachArgs parses the attach flag set. The server defaults to the
@@ -118,7 +118,7 @@ func runAttachCLI(argv []string) bool {
 			exitAfterFlush(0)
 		}
 		if errors.Is(err, context.Canceled) {
-			// A signal detach (Ctrl+C at the attach prompt): the terminal was
+			// A signal detach (e.g. SIGINT from outside attach): the terminal was
 			// restored and the session keeps running server-side. Leaving was
 			// the point, so this is not an error either — reporting it as one
 			// made every signal exit read like a crash (issue 4).

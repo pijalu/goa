@@ -1120,9 +1120,11 @@ do in a terminal — see [HOTKEYS.md](HOTKEYS.md) for the browser key map.
 
 Your terminal can be one of the viewers: `goa attach --server 127.0.0.1:8080`
 renders the served session in a real terminal (truecolor, native scrollback)
-and forwards your keyboard verbatim. `Ctrl+]` detaches while the session keeps
+and forwards your keys and pastes as standard VT input. `Ctrl+C` or `Ctrl+]`
+detaches (exits `goa attach` locally) while the session and server keep
 running — close the laptop, re-attach later, the conversation is still there.
-Add `--path` on a multi-project server (below) to pick the project.
+Type `/quit` inside the session (or run `goa server stop`) to stop it
+explicitly. Add `--path` on a multi-project server (below) to pick the project.
 
 ### One server, many projects (`--server-projects-root`)
 

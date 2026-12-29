@@ -20,11 +20,10 @@ import (
 	"github.com/pijalu/goa/internal/webui"
 )
 
-// DetachKey is the raw byte sequence that detaches the local terminal from
-// the remote session (Ctrl+]): the session keeps running on the server, the
-// terminal is restored, and attach exits. The chord is free in the engine's
-// keymap — nothing else binds it — which is what makes a byte the client may
-// keep for itself.
+// DetachKey is the Ctrl+] byte sequence reserved alongside local Ctrl+C for
+// detaching `goa attach` from the remote session: the session keeps running
+// on the server, the terminal is restored, and attach exits with code 0.
+// Both chords are kept by the client and never forwarded to the session.
 const DetachKey = "\x1d"
 
 // Options configures an attach session.
@@ -130,19 +129,31 @@ type Client struct {
 	session string
 	// lastSeq is the revision the screen holds — the reconnect hello's hint.
 	lastSeq uint64
+	// screenStarted is set once attachAndServe has run screen.Start() so
+	// Run's exit defer only tears down a screen that was actually painted
+	// (never painting resets on a handshake that failed before first paint).
+	screenStarted atomic.Bool
 	// readOnly is set when the server granted a viewer attachment.
 	readOnly bool
 }
 
 // Run attaches and serves until the session ends (server bye), the user
-// detaches (Ctrl+]), or ctx is cancelled. The terminal is restored on every
-// exit path.
+// detaches (Ctrl+C or Ctrl+]), or ctx is cancelled. Screen and terminal are
+// restored on every exit path (screen first, then raw-mode/protocol teardown).
 func Run(ctx context.Context, opts Options, term Terminal) error {
 	c, err := newClient(opts, term)
 	if err != nil {
 		return err
 	}
 	defer c.term.Stop()
+	// Registered after term.Stop so LIFO runs screen.Stop() BEFORE term.Stop()
+	// whenever the screen was started: DECSTBM/SGR/caret/auto-wrap reset while
+	// VT output is active, then keyboard protocols and cooked mode restore.
+	defer func() {
+		if c.screenStarted.Load() {
+			c.screen.Stop()
+		}
+	}()
 
 	// Cancellation must reach the blocking read: closing the socket is what
 	// unblocks it.
@@ -151,16 +162,14 @@ func Run(ctx context.Context, opts Options, term Terminal) error {
 		c.finish(ctx.Err())
 	}()
 
-	// The local keyboard is wired once: raw bytes go to the socket (and into
-	// the pending buffer while disconnected); the detach chord is the one
-	// sequence the client keeps for itself.
-	term.Start(func(in string) {
-		if in == DetachKey {
-			c.finish(nil)
-			return
-		}
-		c.sendInput(in)
-	}, func() {
+	// The local keyboard is wired once. Pastes are routed to handleLocalPaste
+	// when the terminal supports SetPasteHandler (*tui.ProcessTerminal does)
+	// so literal 0x03 inside pasted text is not mistaken for Ctrl+C; terminals
+	// without it deliver all events through handleLocalInput.
+	if pt, ok := term.(interface{ SetPasteHandler(func(string)) }); ok {
+		pt.SetPasteHandler(c.handleLocalPaste)
+	}
+	term.Start(c.handleLocalInput, func() {
 		c.sendResize()
 	})
 
@@ -333,6 +342,7 @@ func (c *Client) attachAndServe(ctx context.Context, base string) (err error) {
 	// second full paint. The server sends its attach frame right after the
 	// upgrade regardless — the hello decides whether a resync follows.
 	c.screen.Start()
+	c.screenStarted.Store(true)
 	c.sendResize()
 	_ = c.queue(map[string]any{"t": webui.MsgHello, "since": c.lastSeq})
 	c.replayPending()
