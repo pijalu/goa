@@ -232,7 +232,50 @@ func (t *ProcessTerminal) Start(onInput func(string), onResize func()) {
 
 	// Always start the read loop — even without raw mode, this allows
 	// processing commands from pipes and non-terminal stdin.
+	t.startResizeWatch(onResize)
 	go t.readLoop()
+}
+
+// startResizeWatch delivers platform resize notifications (SIGWINCH on Unix,
+// console window-size events with poller fallback elsewhere) to onResize.
+// Terminal consumers that do not run a tui.TUI loop of their own — such as
+// `goa attach`'s Client — rely on this callback to forward geometry to the
+// remote session. The loop stops when t.done closes in Stop.
+func (t *ProcessTerminal) startResizeWatch(onResize func()) {
+	if onResize == nil || t.done == nil {
+		return
+	}
+	go t.watchResizeLoop(t.done, resizeEvents(t.done))
+}
+
+// watchResizeLoop invokes the current onResize callback on each resize event,
+// never holding t.mu across user code and never firing after done closes.
+func (t *ProcessTerminal) watchResizeLoop(done <-chan struct{}, events <-chan struct{}) {
+	for {
+		select {
+		case <-done:
+			return
+		case <-events:
+			if doneClosed(done) {
+				return
+			}
+			t.mu.Lock()
+			cb := t.onResize
+			t.mu.Unlock()
+			if cb != nil {
+				cb()
+			}
+		}
+	}
+}
+
+func doneClosed(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
 // queryKitty sends the Kitty keyboard protocol query and starts negotiation.
