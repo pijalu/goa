@@ -181,14 +181,22 @@ func (a *App) initSessionCommon(engine *tui.TUI, chatVP *tui.ChatViewport) {
 		a.startPerfLoad()
 		return
 	}
-	if subs.providerMgr != nil && subs.agentMgr != nil && subs.toolRegistry != nil && subs.footer != nil && subs.tuiEngine != nil && chatVP != nil {
-		startAgentSession(subs, chatVP)
-		// Startup --resume restores synchronously before webReady (server modes)
-		// and before the first interactive prompt, so a prompt can never race
-		// ahead of session restoration. Only replace a live agent session.
-		if subs.opts.Resume && subs.agentMgr.CurrentAgent() != nil {
-			a.resumeLastSessionInteractive(chatVP)
-		}
+	a.startInitialAgentSessionIfReady(chatVP)
+}
+
+// startInitialAgentSessionIfReady starts the boot session once every required
+// surface exists, then applies startup --resume onto that live session. Startup
+// --resume restores synchronously before webReady (server modes) and before the
+// first interactive prompt, so user input can never race ahead of restoration.
+func (a *App) startInitialAgentSessionIfReady(chatVP *tui.ChatViewport) {
+	subs := a.subs
+	if subs.providerMgr == nil || subs.agentMgr == nil || subs.toolRegistry == nil ||
+		subs.footer == nil || subs.tuiEngine == nil || chatVP == nil {
+		return
+	}
+	startAgentSession(subs, chatVP)
+	if subs.opts.Resume && subs.agentMgr.CurrentAgent() != nil {
+		a.resumeLastSessionInteractive(chatVP)
 	}
 }
 

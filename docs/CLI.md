@@ -18,6 +18,7 @@ full, without starting the TUI.
 
 ```
 goa [options]                      Interactive TUI (default mode)
+goa --resume [options]             Resume the project's most recent session
 goa server [options]               Serve the TUI as a web page (Web UI)
 goa config <subcommand> [options]  Read or change config keys offline from the shell
 goa mcp <subcommand> [args]        Manage MCP servers from the shell
@@ -34,6 +35,7 @@ as an unknown command rather than silently ignored.
 | Mode | Selected by | What it does |
 |------|-------------|--------------|
 | **Interactive TUI** | `goa` (default) | Full-screen session: chat, tool calls, diffs, overlays, agent tabs |
+| **Session resume** | `--resume` | Loads the most recent session of the current project before running (TUI, Web UI, or headless; see *Resuming the last session*) |
 | **Headless** | `--prompt "<text>"`, `--prompt-file <path>` | Runs one prompt to completion, prints the result, exits (see *Headless mode*) |
 | **Autonomous goal** | `--prompt "<objective>" --goal` | Runs the prompt as a goal objective (headless) |
 | **Web UI** | `goa server` | Serves the *same* session over HTTP/WebSocket to a browser (see *Web UI*) |
@@ -61,6 +63,9 @@ goa --prompt "summarise the changes in git status" --plain --yes --max-turns 10
 
 # Autonomous goal with a budget
 goa --prompt "make the test suite pass" --goal --max-turns 40 --timeout 30m
+
+# Continue the current project's most recent session headless
+goa --resume --prompt "now run the test suite" --plain --yes
 ```
 
 Exit codes:
@@ -79,6 +84,116 @@ Exit codes:
 run unattended. Without it, confirmations are asked on the terminal when stdin
 is a TTY, and refused outright when it is not — a pipe or a CI job cannot answer
 a prompt, and blocking on one would hang the run.
+
+## Resuming the last session
+
+`--resume` automatically loads and continues the most recent session of the
+current project, without opening the `/session` picker or passing a session
+name:
+
+```bash
+goa --resume                         # Interactive TUI: open last session
+goa server --resume                  # Web UI: resume before browsers connect
+goa server --resume --server-ui blocks
+goa --resume --prompt "and run the tests" --plain
+goa --resume --prompt "finish the migration" --goal
+```
+
+Unlike `--orchestrate` (which resumes a specific multi-agent orchestrator run
+headless), `--resume` continues an ordinary chat session and appends to its
+transcript. Inside a running session, use `/session` (picker) or
+`/session restore <name>` to switch sessions mid-flight.
+
+### Which session is resumed
+
+- **Current project only:** sessions are read from `<cwd>/.goa/sessions/` under
+  the working directory Goa was started in (the same store `/session` uses).
+  Start Goa from the project directory whose conversation you want to continue;
+  sessions belonging to other project directories are never selected.
+- **Last non-empty session:** regular `.jsonl` files are ordered exactly like
+  `ListSessions` — most recent file modification time first, ties broken by
+  session name descending — and the newest file containing at least one user or
+  assistant message is chosen. Files are scanned lazily in that order, so older
+  session logs are not read once a match is found.
+- **Empty runs are skipped:** startup session files created by `goa` runs that
+  never produced a user/assistant message (only system, token-stats, or
+  model-selection markers) are ignored. Opening `goa` and quitting immediately
+  therefore does not hide your last real conversation from `--resume`.
+
+### What is restored
+
+- **Conversation context:** rebuilt from the saved session events, honoring
+  completed compaction checkpoints and replay payloads so the model sees the
+  same post-compaction context the session continued from (plus the current
+  system prompt).
+- **Session identity and log file:** the original session ID is restored on the
+  agent's stream options and in the session store, and the writer reopens
+  `<name>.jsonl` in append mode — subsequent turns continue the same session
+  file and keep its conversation identity. Replacing agent history still bumps
+  the agent's cache generation so provider cache keys never point at a
+  diverging context.
+- **Editor input history:** the session's input history plus recent global
+  history (bounded by `tui.history.max_loaded`) is installed into the prompt
+  editor for Up-arrow recall once startup history loading settles.
+- **Recorded model (by default):** when the session carries `model_selected`
+  markers, its last recorded provider/model is re-applied to the provider
+  manager, live config copy, agent stream options and footer — in memory only,
+  never written back to `~/.goa/config.yaml`. Legacy sessions without model
+  markers keep the current model selection.
+
+### Model precedence with `--resume`
+
+Explicit model selection beats the session's recorded model:
+
+1. If `--model` or `--provider` is passed on the command line, or `GOA_MODEL` or
+   `GOA_PROVIDER` is set in the environment, `--resume` keeps that explicit
+   selection and only restores the conversation, session identity, and input
+   history.
+2. Otherwise, a session with model markers resumes on its recorded
+   provider/model rather than the ambient `active_model` / `active_provider`
+   config defaults (mirroring `/session restore`).
+
+### When no previous session can be resumed
+
+- **Interactive modes** (`goa --resume`, `goa server --resume`, including
+  `--server-ui` variants): Goa keeps the freshly started session, shows a
+  visible notice in the chat explaining that no previous session was found and
+  a new session was started (or naming the load/list error when an existing
+  session fails to read), and continues running normally. TUI startup never
+  aborts.
+- **Headless modes** (`--prompt`, `--prompt-file`, or `--goal` with a prompt):
+  Goa restores nothing silently and **never sends the prompt to the model on
+  empty context**. It prints an error reporting that no previous session was
+  found (or the underlying load error) through the headless error renderer and
+  exits with code `1` — the existing configuration/input error code documented
+  in the table above. Scripts that resume then prompt can rely on exit `0`
+  meaning the resumed conversation actually ran.
+
+### Web UI and multi-project servers
+
+- `goa server --resume` restores the session synchronously during startup
+  before `webReady` opens. The first browser snapshot therefore already carries
+  the restored transcript, session ID, and projector state — browsers never
+  see a flash of an empty session that later gets replaced.
+- `goa server --resume --server-projects-root DIR` forwards `--resume` to every
+  child `goa server` process spawned by the multi-project supervisor. Each
+  child runs in its own project directory, so each project resumes its own
+  latest session when its child server is opened on demand.
+
+### Incompatible flags
+
+`--resume` composes with `--prompt`, `--prompt-file`, `--goal` (with a prompt),
+`--server-ui`, and model/provider overrides. It is rejected at startup with
+exit code `1` and a message stating that `--resume` is incompatible with the
+other flag, before the TUI or agent session starts, when combined with flags
+that run or manage a different kind of session:
+
+- `--orchestrate` (orchestrator run resume has its own event-log continuation)
+- `--acp` (ACP clients drive sessions over the Agent Client Protocol)
+- `--dream` and `--dream-apply` (memory consolidation maintenance modes)
+- `--check-update` and `--perf-load` (exit/synthetic benchmark modes)
+- `--export-output`, `--export-session`, and `--include-global-log`
+  (diagnostic bundle export; pass `--export-session` for one specific session)
 
 ## Web UI (`goa server`)
 

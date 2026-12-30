@@ -9,6 +9,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +83,7 @@ func TestGoaE2E_HelpIsCompleteAndDeterministic(t *testing.T) {
 		"--server-addr", // server options
 		"--insecure-no-auth",
 		"--prompt", // headless mode
+		"--resume", // session resume
 		"--orchestrate",
 		"GOA_HOME", // configuration layers
 		"WEBUI",    // documentation index
@@ -164,6 +166,42 @@ func assertNoTUIArtifacts(t *testing.T, output string) {
 		if strings.Contains(output, banned) {
 			t.Errorf("output contains %q — a session was started\n%.200q", banned, output)
 		}
+	}
+}
+
+// TestGoaE2E_ResumeIncompatibleModesFailFast proves --resume incompatibility is
+// answered by the real binary with exit code 1, a diagnostic naming --resume, and
+// no TUI — before any provider or session work runs.
+func TestGoaE2E_ResumeIncompatibleModesFailFast(t *testing.T) {
+	built := buildTestBinary(t)
+	defer os.Remove(built)
+	binary, err := filepath.Abs(built)
+	if err != nil {
+		t.Fatalf("resolve test binary path: %v", err)
+	}
+
+	for _, args := range [][]string{
+		{"--resume", "--orchestrate", "run-1"},
+		{"--resume", "--acp"},
+		{"--resume", "--dream"},
+		{"--resume", "--export-output", "out.zip"},
+	} {
+		home := setupTestHome(t)
+		cmd := exec.Command(binary, args...)
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(os.Environ(), "HOME="+home, "GOA_HOME="+home)
+		out, err := cmd.CombinedOutput()
+		code := 0
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			code = exitErr.ExitCode()
+		} else if err != nil {
+			t.Fatalf("goa %v: %v", args, err)
+		}
+		if code != 1 {
+			t.Errorf("goa %v exit = %d, want 1\n%s", args, code, out)
+		}
+		assertMentions(t, string(out), []string{"--resume", "is incompatible with"})
+		assertNoTUIArtifacts(t, string(out))
 	}
 }
 
