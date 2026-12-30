@@ -103,8 +103,8 @@ func seedLatestOrderingNoise(t *testing.T, root string, future time.Time) {
 	require.NoError(t, os.MkdirAll(subdir, 0o755))
 	require.NoError(t, os.Chtimes(subdir, future, future))
 
-	// Symlink mtime would look newest; non-regular entries must be skipped.
-	_ = os.Symlink(filepath.Join(sdir, "old.jsonl"), filepath.Join(sdir, "symlink-newest.jsonl"))
+	// Broken symlinks have no regular target and must be skipped.
+	require.NoError(t, os.Symlink(filepath.Join(sdir, "does-not-exist.jsonl"), filepath.Join(sdir, "broken-link.jsonl")))
 }
 
 func TestSessionStoreLatestSession_OrderingFilteringAndTieBreak(t *testing.T) {
@@ -145,6 +145,28 @@ func TestSessionStoreLatestSession_OrderingFilteringAndTieBreak(t *testing.T) {
 	listed, err := store.ListSessions()
 	require.NoError(t, err)
 	require.NotEmpty(t, listed)
+	require.Equal(t, listed[0], info)
+}
+
+func TestSessionStoreLatestSession_SymlinkMatchesListSessions(t *testing.T) {
+	root := t.TempDir()
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	writeRawSessionFile(t, root, "regular-old", base, userTextLine(t, "target question"), assistantTextLine(t, "target answer"))
+	require.NoError(t, os.Symlink(
+		filepath.Join(root, "sessions", "regular-old.jsonl"),
+		filepath.Join(root, "sessions", "symlink-alias.jsonl"),
+	))
+	require.NoError(t, os.Symlink(
+		filepath.Join(root, "sessions", "missing-target.jsonl"),
+		filepath.Join(root, "sessions", "broken-alias.jsonl"),
+	))
+
+	listed, err := NewSessionStore(root).ListSessions()
+	require.NoError(t, err)
+	require.NotEmpty(t, listed)
+	info, ok, err := NewSessionStore(root).LatestSession()
+	require.NoError(t, err)
+	require.True(t, ok)
 	require.Equal(t, listed[0], info)
 }
 

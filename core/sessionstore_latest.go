@@ -68,16 +68,22 @@ func latestSessionCandidates(sessionDir string) ([]latestSessionCandidate, error
 		if !validSessionMetaName(name) {
 			continue
 		}
-		// DirEntry.Info describes the entry itself (lstat semantics): symlinks and
-		// non-regular files have a non-regular mode and are skipped.
-		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() {
+		// Match ListSessions' Date (entry.Info().ModTime()) and SessionMeta's
+		// regular-target rule (os.Stat follows symlinks to regular files, while
+		// directories, FIFOs, and broken symlinks are skipped).
+		entryInfo, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		fullPath := filepath.Join(sessionDir, entry.Name())
+		targetInfo, err := os.Stat(fullPath)
+		if err != nil || !targetInfo.Mode().IsRegular() {
 			continue
 		}
 		candidates = append(candidates, latestSessionCandidate{
 			name:    name,
-			path:    filepath.Join(sessionDir, entry.Name()),
-			modTime: info.ModTime(),
+			path:    fullPath,
+			modTime: entryInfo.ModTime(),
 		})
 	}
 	sort.Slice(candidates, func(i, j int) bool {
