@@ -55,27 +55,52 @@ func assistantTextLine(t *testing.T, text string) string {
 	return sessionJSONLine(t, agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.Assistant, Text: text})
 }
 
-func TestSessionStoreLatestSession_MissingDirAndOnlyEmpty(t *testing.T) {
-	root := t.TempDir()
-	store := NewSessionStore(root)
-
-	info, ok, err := store.LatestSession()
-	if err != nil || ok || !reflect.DeepEqual(info, SessionInfo{}) {
-		t.Fatalf("missing sessions dir: info=%+v ok=%v err=%v, want zero/false/nil", info, ok, err)
-	}
-
+func TestSessionStoreLatestSession_NoRestorableSessionTable(t *testing.T) {
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
-	writeRawSessionFile(t, root, "100_empty", base.Add(10*time.Minute)) // zero bytes
-	writeRawSessionFile(t, root, "200_system_only", base.Add(20*time.Minute),
-		sessionJSONLine(t, agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.System, Text: "banner"}),
-		sessionJSONLine(t, ModelSelectedMarker(ModelMarkerSourceStart, "p", "m")),
-		"{not valid json",
-	)
-	writeRawSessionFile(t, root, "300_newer_empty", base.Add(30*time.Minute)) // touched empty session on a newer goa run
-
-	info, ok, err = store.LatestSession()
-	if err != nil || ok || !reflect.DeepEqual(info, SessionInfo{}) {
-		t.Fatalf("only empty/system sessions: info=%+v ok=%v err=%v, want zero/false/nil", info, ok, err)
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, root string)
+	}{
+		{name: "missing sessions dir", setup: func(*testing.T, string) {}},
+		{
+			name: "only empty and non-conversation sessions",
+			setup: func(t *testing.T, root string) {
+				writeRawSessionFile(t, root, "100_empty", base.Add(10*time.Minute))
+				writeRawSessionFile(t, root, "200_system_only", base.Add(20*time.Minute),
+					sessionJSONLine(t, agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.System, Text: "banner"}),
+					sessionJSONLine(t, ModelSelectedMarker(ModelMarkerSourceStart, "p", "m")),
+					"{not valid json",
+				)
+				writeRawSessionFile(t, root, "300_newer_empty", base.Add(30*time.Minute))
+			},
+		},
+		{
+			name: "sessions path is a regular file not a directory",
+			setup: func(t *testing.T, root string) {
+				if err := os.MkdirAll(root, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, "sessions"), []byte("file"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			tc.setup(t, root)
+			info, ok, err := NewSessionStore(root).LatestSession()
+			if tc.name == "sessions path is a regular file not a directory" {
+				if err == nil || ok {
+					t.Fatalf("LatestSession: ok=%v err=%v, want error", ok, err)
+				}
+				return
+			}
+			if err != nil || ok || !reflect.DeepEqual(info, SessionInfo{}) {
+				t.Fatalf("LatestSession: info=%+v ok=%v err=%v, want zero/false/nil", info, ok, err)
+			}
+		})
 	}
 }
 

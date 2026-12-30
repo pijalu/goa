@@ -146,38 +146,53 @@ func TestRestoreSessionState_MinimalSinkStillRestoresHistoryAndID(t *testing.T) 
 	}
 }
 
-func TestRestoreSessionState_KeepCurrentModel(t *testing.T) {
-	events := []agentic.OutputEvent{
-		core.ModelSelectedMarker(core.ModelMarkerSourceStart, "p1", "m1"),
-		{Type: agentic.EventContent, Role: agentic.User, Text: "keep model question"},
-		{Type: agentic.EventContent, Role: agentic.Assistant, Text: "keep model answer"},
-		{Type: agentic.EventEnd},
+func TestRestoreSessionState_KeepCurrentModelTable(t *testing.T) {
+	cases := []struct {
+		name            string
+		keepCurrent     bool
+		wantProvider    string
+		wantCfgModel    string
+		wantAdopted     string
+		wantBaseURLPart string
+	}{
+		{name: "keep current model override", keepCurrent: true, wantProvider: "p2", wantCfgModel: "m2", wantAdopted: ""},
+		{name: "adopt recorded model", keepCurrent: false, wantProvider: "p1", wantCfgModel: "m1", wantAdopted: "m1 @ p1", wantBaseURLPart: "https://p1.example"},
 	}
-	f := newRestoreFixture(t, events)
-	agent := f.am.CurrentAgent()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []agentic.OutputEvent{
+				core.ModelSelectedMarker(core.ModelMarkerSourceStart, "p1", "m1"),
+				{Type: agentic.EventContent, Role: agentic.User, Text: "keep model question"},
+				{Type: agentic.EventContent, Role: agentic.Assistant, Text: "keep model answer"},
+				{Type: agentic.EventEnd},
+			}
+			f := newRestoreFixture(t, events)
+			agent := f.am.CurrentAgent()
 
-	res, err := RestoreSessionState(f.ctx, f.ss, f.am, restoreModelSessionName, RestoreOptions{
-		MaxInputHistory:  10,
-		KeepCurrentModel: true,
-	})
-	if err != nil {
-		t.Fatalf("RestoreSessionState: %v", err)
-	}
-	if res.AdoptedModel != "" {
-		t.Errorf("AdoptedModel = %q, want empty when KeepCurrentModel=true", res.AdoptedModel)
-	}
-	pCfg, _ := f.pm.Active()
-	if pCfg == nil || pCfg.ID != "p2" || f.cfg.ActiveModel != "m2" {
-		t.Errorf("active selection = (%+v, %q), want unchanged p2/m2", pCfg, f.cfg.ActiveModel)
-	}
-	if agent.Model().ID != "m2" {
-		t.Errorf("agent model = %q, want still m2", agent.Model().ID)
-	}
-	if f.ss.SessionID() != restoreModelSessionName || agent.StreamOptions().SessionID != restoreModelSessionName {
-		t.Errorf("session identity not restored: store=%q stream=%q", f.ss.SessionID(), agent.StreamOptions().SessionID)
-	}
-	if !historyContainsText(agent.GetHistory(), "keep model question") {
-		t.Errorf("history was not restored when KeepCurrentModel=true")
+			res, err := RestoreSessionState(f.ctx, f.ss, f.am, restoreModelSessionName, RestoreOptions{
+				MaxInputHistory:  10,
+				KeepCurrentModel: tc.keepCurrent,
+			})
+			if err != nil {
+				t.Fatalf("RestoreSessionState: %v", err)
+			}
+			if res.AdoptedModel != tc.wantAdopted {
+				t.Errorf("AdoptedModel = %q, want %q", res.AdoptedModel, tc.wantAdopted)
+			}
+			pCfg, _ := f.pm.Active()
+			if pCfg == nil || pCfg.ID != tc.wantProvider || f.cfg.ActiveModel != tc.wantCfgModel {
+				t.Errorf("active selection = (%+v, %q), want %s/%s", pCfg, f.cfg.ActiveModel, tc.wantProvider, tc.wantCfgModel)
+			}
+			if tc.wantBaseURLPart != "" && !strings.HasPrefix(agent.Model().BaseURL, tc.wantBaseURLPart) {
+				t.Errorf("agent BaseURL = %q, want prefix %q", agent.Model().BaseURL, tc.wantBaseURLPart)
+			}
+			if f.ss.SessionID() != restoreModelSessionName || agent.StreamOptions().SessionID != restoreModelSessionName {
+				t.Errorf("session identity not restored: store=%q stream=%q", f.ss.SessionID(), agent.StreamOptions().SessionID)
+			}
+			if !historyContainsText(agent.GetHistory(), "keep model question") {
+				t.Errorf("history was not restored")
+			}
+		})
 	}
 }
 
