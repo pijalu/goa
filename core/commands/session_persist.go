@@ -169,7 +169,9 @@ func deleteSessionByName(w core.OutputWriter, store core.SessionStoreAPI, name s
 //
 // After restore the agent operates with the restored conversation context and
 // the original session ID, so subsequent user input continues the conversation
-// and prompt cache keys remain stable.
+// and prompt cache keys remain stable. Slash-command callers report errors as
+// command output (returning nil); programmatic callers use RestoreSession /
+// RestoreSessionState directly for real errors.
 func restoreSession(
 	w core.OutputWriter,
 	es core.EventSink,
@@ -182,39 +184,12 @@ func restoreSession(
 		writeStr(w, "Session store not available.\n")
 		return nil
 	}
-	events, err := store.LoadSession(name)
+	res, err := RestoreSession(es, store, agentMgr, name, RestoreOptions{MaxInputHistory: maxHistory})
 	if err != nil {
 		writeFmt(w, "Error loading session: %v\n", err)
 		return nil
 	}
-	writeFmt(w, "Restored session '%s' — %d events\n", name, len(events))
-
-	if !supportsTranscriptReplay(es) {
-		// Environments without replay support (tests, headless) fall back to
-		// a summary flash for each event.
-		for _, ev := range events {
-			es.Flash(fmt.Sprintf("%s event", ev.Type))
-		}
-		return nil
-	}
-
-	// Heavy reconstruction runs off commandLoop (caller is typically a
-	// background async-command goroutine); the state mutations themselves run
-	// atomically on commandLoop via runOnCommandLoopIfAvailable.
-	history := restoreAgentHistory(events, agentMgr)
-	combined := restoreCombinedHistory(store, name, maxHistory)
-	var adoptedModel string
-	runOnCommandLoopIfAvailable(es, func() {
-		resetSessionTodosForReplay(es)
-		applyRestoredAgentState(store, agentMgr, history, combined, name)
-		adoptedModel = adoptRestoredSessionModel(es, events)
-	})
-
-	restoredMsg := fmt.Sprintf("Restored session '%s' — %d events", name, len(events))
-	if adoptedModel != "" {
-		restoredMsg += " · model " + adoptedModel
-	}
-	replayTranscriptToSink(es, events, restoredMsg, fmt.Sprintf("Loaded session: %s (%d events)", name, len(events)))
+	writeFmt(w, "Restored session '%s' — %d events\n", name, res.EventCount)
 	return nil
 }
 
