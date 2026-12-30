@@ -150,6 +150,8 @@ type HeadlessApp struct {
 	opts     RuntimeOptions
 	renderer HeadlessRenderer
 	confirm  ConfirmStrategy
+	// noticeWriter receives non-error resume notices (nil defaults to os.Stderr).
+	noticeWriter io.Writer
 
 	statsMu               sync.Mutex
 	tokenPromptTotal      int
@@ -234,6 +236,15 @@ func (h *HeadlessApp) RunWithContext(ctx context.Context) int {
 	// F6: persist session state (mode + companion history) when the headless
 	// session ends so agent-driven companion reviews survive in state.json.
 	defer h.persistSessionState()
+
+	if h.opts.Resume {
+		// Restore must finish before any work (prompt or goal) starts; if no
+		// prior session can be resumed, fail rather than running on an empty context.
+		if err := h.resumeLastSessionHeadless(); err != nil {
+			h.renderer.Error(err.Error())
+			return headlessExitConfigError
+		}
+	}
 
 	dc := &doneCloser{done: make(chan struct{})}
 	go h.runAgentEventReader(ctx, dc)

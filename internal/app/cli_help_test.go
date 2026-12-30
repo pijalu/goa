@@ -104,7 +104,7 @@ func TestCLIManual_CoversEveryFeature(t *testing.T) {
 		// Invocation surfaces
 		"goa server", "goa mcp", "goa cleanup", "goa help",
 		// Modes
-		"--prompt", "--prompt-file", "--goal", "--orchestrate", "--acp",
+		"--prompt", "--prompt-file", "--goal", "--orchestrate", "--acp", "--resume",
 		"--dream", "--export-output", "--check-update", "--perf-load",
 		// Configuration layers
 		"~/.goa/config.yaml", ".goa/config.yaml", ".goa/config.local.yaml",

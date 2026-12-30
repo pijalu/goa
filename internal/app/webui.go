@@ -158,9 +158,9 @@ func runSupervisorServer(opts RuntimeOptions) {
 
 // supervisorServerArgs builds the extra CLI flags every child `goa server`
 // process receives from the supervisor. Forwards --server-cells (when set
-// without an explicit UI), --server-ui, and --server-read-only so multi-project
-// child sessions run with the UI mode and read-only policy the operator asked
-// the supervisor for.
+// without an explicit UI), --server-ui, --server-read-only, and --resume so
+// multi-project child sessions run with the UI mode, read-only policy, and
+// resume behavior the operator asked the supervisor for.
 func supervisorServerArgs(opts RuntimeOptions) []string {
 	var args []string
 	ui := strings.ToLower(strings.TrimSpace(opts.ServerUI))
@@ -171,6 +171,9 @@ func supervisorServerArgs(opts RuntimeOptions) []string {
 	}
 	if opts.ServerReadOnly {
 		args = append(args, "--server-read-only")
+	}
+	if opts.Resume {
+		args = append(args, "--resume")
 	}
 	return args
 }

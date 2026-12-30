@@ -30,6 +30,7 @@ func supervisorServerArgsCases() []supervisorServerArgsCase {
 		{"blocks forwarded explicitly", RuntimeOptions{ServerUI: "blocks"}, []string{"--server-ui", "blocks"}},
 		{"legacy server-cells forwarded when UI unset", RuntimeOptions{ServerCells: true}, []string{"--server-cells"}},
 		{"server-cells and explicit cells UI not duplicated", RuntimeOptions{ServerCells: true, ServerUI: "cells"}, []string{"--server-ui", "cells"}},
+		{"resume forwarded", RuntimeOptions{Resume: true}, []string{"--resume"}},
 	}
 }
 
@@ -64,6 +65,8 @@ func probeForwardedServerOptions(got []string) RuntimeOptions {
 			probe.ServerCells = true
 		case "--server-read-only":
 			probe.ServerReadOnly = true
+		case "--resume":
+			probe.Resume = true
 		}
 	}
 	return probe

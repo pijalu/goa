@@ -22,11 +22,17 @@ import (
 // RuntimeOptions holds CLI flags that control runtime behavior, including
 // headless execution mode and shared options like memory injection.
 type RuntimeOptions struct {
-	PromptArg        string
-	PromptFile       string
-	PromptGiven      bool // true when --prompt was explicitly set (even if empty)
-	Goal             bool
-	Orchestrate      string // run-id to resume headless via the orchestrator runtime
+	PromptArg   string
+	PromptFile  string
+	PromptGiven bool // true when --prompt was explicitly set (even if empty)
+	Goal        bool
+	Orchestrate string // run-id to resume headless via the orchestrator runtime
+	// Resume loads the most recent non-empty session of the current project
+	// before running (--resume): TUI, goa server, or headless (--prompt/--goal).
+	Resume bool
+	// ResumeKeepModel keeps an explicit --model/--provider (or GOA_MODEL/
+	// GOA_PROVIDER) selection on --resume instead of adopting the recorded model.
+	ResumeKeepModel  bool
 	Plain            bool
 	Yes              bool
 	NoMemory         bool
@@ -178,8 +184,34 @@ func (o RuntimeOptions) validateModes() error {
 	if err := o.validateDreamCompatibility(); err != nil {
 		return err
 	}
+	if err := o.validateResumeCompatibility(); err != nil {
+		return err
+	}
 	if o.Goal && !o.promptImpliesHeadless() {
 		return fmt.Errorf("--goal requires --prompt or --prompt-file")
+	}
+	return nil
+}
+
+func (o RuntimeOptions) validateResumeCompatibility() error {
+	if !o.Resume {
+		return nil
+	}
+	conflicts := []struct {
+		active bool
+		flag   string
+	}{
+		{o.Orchestrate != "", "--orchestrate"},
+		{o.ACP, "--acp"},
+		{o.Dream || o.DreamApply, "--dream/--dream-apply"},
+		{o.CheckUpdate, "--check-update"},
+		{o.PerfLoad, "--perf-load"},
+		{o.ExportOutput != "" || o.ExportSession != "" || o.IncludeGlobalLog, "--export-*"},
+	}
+	for _, c := range conflicts {
+		if c.active {
+			return fmt.Errorf("--resume is incompatible with %s", c.flag)
+		}
 	}
 	return nil
 }
@@ -373,6 +405,7 @@ type runtimeFlagDefs struct {
 	promptFile         *string
 	goal               *bool
 	orchestrate        *string
+	resume             *bool
 	plain              *bool
 	yes                *bool
 	noMemory           *bool
@@ -435,6 +468,7 @@ func defineRuntimeFlags(fs *flag.FlagSet) runtimeFlagDefs {
 		promptFile:         fs.String("prompt-file", "", "Read prompt from file (implies headless mode)"),
 		goal:               fs.Bool("goal", false, "Treat the prompt as a goal objective (headless mode only)"),
 		orchestrate:        fs.String("orchestrate", "", "Resume orchestrator run <run-id> headless"),
+		resume:             fs.Bool("resume", false, "Resume the most recent session of the current project"),
 		plain:              fs.Bool("plain", false, "Force plain, uncolored output in headless mode"),
 		yes:                fs.Bool("yes", false, "Auto-approve tool confirmations in headless mode"),
 		noMemory:           fs.Bool("no-memory", false, "Do not inject long-term memory into the system prompt"),
@@ -491,6 +525,7 @@ func (r *runtimeFlagDefs) collectInto(fs *flag.FlagSet) RuntimeOptions {
 		PromptFile:       *r.promptFile,
 		Goal:             *r.goal,
 		Orchestrate:      *r.orchestrate,
+		Resume:           *r.resume,
 		Plain:            *r.plain,
 		Yes:              *r.yes,
 		NoMemory:         *r.noMemory,

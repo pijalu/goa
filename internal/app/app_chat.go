@@ -183,6 +183,12 @@ func (a *App) initSessionCommon(engine *tui.TUI, chatVP *tui.ChatViewport) {
 	}
 	if subs.providerMgr != nil && subs.agentMgr != nil && subs.toolRegistry != nil && subs.footer != nil && subs.tuiEngine != nil && chatVP != nil {
 		startAgentSession(subs, chatVP)
+		// Startup --resume restores synchronously before webReady (server modes)
+		// and before the first interactive prompt, so a prompt can never race
+		// ahead of session restoration. Only replace a live agent session.
+		if subs.opts.Resume && subs.agentMgr.CurrentAgent() != nil {
+			a.resumeLastSessionInteractive(chatVP)
+		}
 	}
 }
 

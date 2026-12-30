@@ -117,7 +117,7 @@ var flagGroups = []flagGroup{
 		"profile", "execution-mode", "skill-mode", "compression", "no-memory",
 		"memory-budget", "no-plugins", "max-turns", "timeout", "max-stream-rounds",
 		"max-consecutive-tool-rounds", "max-tool-calls", "max-tool-repeat-consecutive",
-		"max-tool-repeat-total", "tool-call-limit-reset-window",
+		"max-tool-repeat-total", "tool-call-limit-reset-window", "resume",
 	}},
 	{"Headless & automation", []string{
 		"prompt", "prompt-file", "goal", "orchestrate", "yes", "plain", "color",
@@ -148,6 +148,7 @@ var flagGroups = []flagGroup{
 // full manual would bury the mistake in a wall of text.
 const cliShortUsage = `Usage:
   goa [options]                        Interactive TUI (default mode)
+  goa --resume [options]               Resume the project's most recent session
   goa --prompt "<text>" [options]      Headless: run one prompt and exit
   goa server [options]                 Serve the TUI as a web page
   goa server stop [--server ADDR]      Stop a running goa server

@@ -308,8 +308,14 @@ func (a *App) RunContext(ctx context.Context) bool {
 	}
 
 	engine, chat, inp := a.buildTUI()
+	// Start the command loop before startup session work and before
+	// setupEventHandlers spawns bus-reader goroutines. Until loopsRunning is true,
+	// engine.Apply runs callbacks inline on caller goroutines; draining startup
+	// bus events then would run state mutations concurrently off commandLoop
+	// (Footer.SetData races between agent/footer readers). RunLoops below is
+	// idempotent and adds only the render loop + resize listener.
+	engine.RunCommandLoop()
 	if subs.opts.Server {
-		engine.RunCommandLoop()
 		a.attachChatRuntimeToApp(true)
 	}
 	a.initSessionCommon(engine, chat)
@@ -605,6 +611,7 @@ func runApp(serverMode bool) bool {
 	projectDir := MustGetwd()
 	cliFlags, runtimeOpts := ParseCLIFlags()
 	runtimeOpts.Server = serverMode
+	runtimeOpts.ResumeKeepModel = resumeKeepModel(cliFlags)
 	// --home (or GOA_HOME) relocates every ~/.goa path (config, cache, logs,
 	// usage, first-run detection). It must be applied before the cascade
 	// loader and any subsystem resolves the home directory.
