@@ -61,30 +61,9 @@ func latestSessionCandidates(sessionDir string) ([]latestSessionCandidate, error
 	}
 	var candidates []latestSessionCandidate
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
-			continue
+		if c, ok := latestCandidateForEntry(sessionDir, entry); ok {
+			candidates = append(candidates, c)
 		}
-		name := strings.TrimSuffix(entry.Name(), ".jsonl")
-		if !validSessionMetaName(name) {
-			continue
-		}
-		// Match ListSessions' Date (entry.Info().ModTime()) and SessionMeta's
-		// regular-target rule (os.Stat follows symlinks to regular files, while
-		// directories, FIFOs, and broken symlinks are skipped).
-		entryInfo, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		fullPath := filepath.Join(sessionDir, entry.Name())
-		targetInfo, err := os.Stat(fullPath)
-		if err != nil || !targetInfo.Mode().IsRegular() {
-			continue
-		}
-		candidates = append(candidates, latestSessionCandidate{
-			name:    name,
-			path:    fullPath,
-			modTime: entryInfo.ModTime(),
-		})
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].modTime.Equal(candidates[j].modTime) {
@@ -93,6 +72,30 @@ func latestSessionCandidates(sessionDir string) ([]latestSessionCandidate, error
 		return candidates[i].modTime.After(candidates[j].modTime)
 	})
 	return candidates, nil
+}
+
+// latestCandidateForEntry builds a candidate for a regular-target session file.
+// Matches ListSessions' Date (entry.Info().ModTime()) and SessionMeta's
+// regular-target rule (os.Stat follows symlinks to regular files, while
+// directories, FIFOs, and broken symlinks are skipped).
+func latestCandidateForEntry(sessionDir string, entry os.DirEntry) (latestSessionCandidate, bool) {
+	if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+		return latestSessionCandidate{}, false
+	}
+	name := strings.TrimSuffix(entry.Name(), ".jsonl")
+	if !validSessionMetaName(name) {
+		return latestSessionCandidate{}, false
+	}
+	entryInfo, err := entry.Info()
+	if err != nil {
+		return latestSessionCandidate{}, false
+	}
+	fullPath := filepath.Join(sessionDir, entry.Name())
+	targetInfo, err := os.Stat(fullPath)
+	if err != nil || !targetInfo.Mode().IsRegular() {
+		return latestSessionCandidate{}, false
+	}
+	return latestSessionCandidate{name: name, path: fullPath, modTime: entryInfo.ModTime()}, true
 }
 
 // scanSessionForLatest streams one session JSONL file into a sessionScan so even
