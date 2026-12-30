@@ -171,14 +171,14 @@ func (f *idleManagerE2EFixture) waitForCompaction(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		history := f.agent.GetHistory()
-		if len(history) == 2 && strings.Contains(history[0].Content, "manager idle checkpoint") {
+		if len(history) == 1 && strings.Contains(history[0].Content, "manager idle checkpoint") {
 			break
 		}
 		time.Sleep(time.Millisecond)
 	}
 	history := f.agent.GetHistory()
-	if len(history) != 2 || !strings.Contains(history[0].Content, "manager idle checkpoint") {
-		t.Fatalf("history after manager idle summarize = %+v, want checkpoint pair", history)
+	if len(history) != 1 || !strings.Contains(history[0].Content, "manager idle checkpoint") {
+		t.Fatalf("history after manager idle summarize = %+v, want single summarize checkpoint message", history)
 	}
 }
 
