@@ -5,9 +5,11 @@
 package config
 
 import (
-	"github.com/pijalu/goa/internal/testenv"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pijalu/goa/internal/testenv"
 )
 
 // TestDefaultConfigYAML verifies embedded defaults can be loaded.
@@ -202,15 +204,16 @@ func TestDefaultSkillDirs(t *testing.T) {
 		t.Errorf("Expected a directory containing '.agents/skills', got %v", dirs)
 	}
 	// Check project-scoped dir is present
+	wantProject := filepath.Join("/tmp/test-project", ".agents", "skills")
 	foundProject := false
 	for _, d := range dirs {
-		if strings.Contains(d, "/tmp/test-project/.agents/skills") {
+		if d == wantProject {
 			foundProject = true
 			break
 		}
 	}
 	if !foundProject {
-		t.Errorf("Expected project dir '/tmp/test-project/.agents/skills' in dirs, got %v", dirs)
+		t.Errorf("Expected project dir %q in dirs, got %v", wantProject, dirs)
 	}
 }
 
