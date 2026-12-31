@@ -407,11 +407,12 @@ func itoaStr(n int) string {
 	return string(buf[i:])
 }
 
-// TestCompositor_WidthResizeResetsScrollback verifies Plan C: on a WIDTH
-// change the compositor MUST emit \x1b[3J (wiping the now-stale old-width
-// scrollback) and re-emit the off-screen transcript at the new width, so the
-// terminal's history matches the reflowed layout. A height-only change, by
-// contrast, preserves scrollback (content width is unchanged).
+// TestCompositor_WidthResizeResetsScrollback verifies that a WIDTH change
+// repaints the visible window in place at the new width WITHOUT erasing the
+// terminal scrollback: erasing it (\x1b[3J) clamps a viewport the user has
+// scrolled up to the top of the freshly written history, which is the reported
+// "resizing while scrolling scrolls back to the top". A height-only change
+// preserves the scrollback the same way (content width is unchanged).
 func TestCompositor_WidthResizeResetsScrollback(t *testing.T) {
 	term := &fakeTerminal{w: 20, h: 10}
 	comp := NewCompositor(term)
@@ -438,15 +439,23 @@ func TestCompositor_WidthResizeResetsScrollback(t *testing.T) {
 	}
 	resize := term.writes[len(term.writes)-1]
 
-	if !strings.Contains(resize, "\x1b[3J") {
-		t.Errorf("width resize did NOT reset scrollback (missing \\x1b[3J) — stale old-width history survives: %q", resize)
+	if strings.Contains(resize, "\x1b[3J") {
+		t.Errorf("width resize erased the terminal scrollback (\\x1b[3J): %q", resize)
 	}
-	if !strings.Contains(resize, "\x1b[2J") {
-		t.Errorf("width resize did not clear the screen (missing \\x1b[2J)")
+	if strings.Contains(resize, "\x1b[2J") {
+		t.Errorf("width resize cleared the screen (\\x1b[2J) instead of repainting rows in place: %q", resize)
 	}
-	// The whole off-screen transcript is re-emitted at the new width.
-	if crlf := strings.Count(resize, "\r\x1b[2K"); crlf < 20 {
-		t.Errorf("width resize did not re-emit history (%d row-writes, want >= 20): %q", crlf, resize)
+	// The whole off-screen transcript must NOT be re-emitted: only the visible
+	// window is repainted, row by row.
+	if crlf := strings.Count(resize, "\r\n"); crlf != 0 {
+		t.Errorf("width resize scrolled %d rows through line feeds — history was rewritten: %q", crlf, resize)
+	}
+	if rows := strings.Count(resize, "\x1b[2K"); rows != 10 {
+		t.Errorf("width resize repainted %d rows, want the 10 visible rows: %q", rows, resize)
+	}
+	// The repainted window is the transcript TAIL at the new geometry.
+	if !strings.Contains(resize, "line 29") {
+		t.Errorf("width resize did not repaint the transcript tail: %q", resize)
 	}
 }
 

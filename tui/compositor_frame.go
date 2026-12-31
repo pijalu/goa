@@ -290,14 +290,35 @@ func (c *Compositor) drawWindow(canvas []string, cursor *CursorPos, width, heigh
 	c.hardwareCursorRow = max(0, len(canvas)-1)
 }
 
-// drawWindowResetScrollback handles a terminal WIDTH change. At a new width
-// the line wrap reflows, so the rows already sitting in the terminal's
-// scrollback (emitted at the old width) no longer correspond to the canvas —
-// leaving them produces a stale, misaligned history. This clears the
-// scrollback (\x1b[3J), resets the watermark, re-emits every off-screen
-// transcript row at the new width, then repaints the visible window. The
-// result is a scrollback that matches the new layout exactly, as if the app
-// had been rendered at this width all along.
+// drawWindowResized handles a terminal WIDTH change WITHOUT touching the
+// terminal's scrollback. The canvas is re-rendered at the new width, so the
+// canvas↔scrollback correspondence is gone — but erasing the scrollback is not
+// an option: a terminal whose viewport is scrolled up has no position to hold
+// in a history that was just erased, so it clamps to the top of the freshly
+// written history and the user's reading position jumps to the oldest rows of
+// the conversation (the reported "resizing while scrolling scrolls back to the
+// top"). A reflowing terminal re-wraps the saved rows itself, so the history
+// stays readable at the new width without the app rewriting it.
+//
+// The watermark is re-anchored at the natural top of the new geometry (rows
+// already in scrollback are history; the ones the app never emitted are
+// covered by the terminal's own reflow) and then drawWindow finds nothing left
+// to emit and repaints every screen row in place at the new width.
+func (c *Compositor) drawWindowResized(canvas []string, cursor *CursorPos, width, height int) {
+	c.scrollTop = newWindowMapping(len(canvas), height, c.chromeH, 0).top
+	c.drawWindow(canvas, cursor, width, height, false)
+}
+
+// drawWindowResetScrollback synchronises a DIVERGED scrollback: the rows the
+// terminal already holds above the window no longer match the canvas (a
+// mid-transcript edit changed their identity, so the incremental scroll
+// emission would push the wrong rows off-screen). A terminal cannot insert
+// rows into the middle of its scrollback, so the only exact sync is to clear it
+// (\x1b[3J), reset the watermark, re-emit every off-screen transcript row at the
+// current width, then repaint the visible window. The caller must have a
+// genuine divergence to sync: this is the expensive O(transcript) path and it
+// destroys a scrolled-up viewport, so a plain width change uses
+// drawWindowResized instead.
 func (c *Compositor) drawWindowResetScrollback(canvas []string, cursor *CursorPos, width, height int) {
 	c.setTracePath("full-reset")
 	c.fullRedrawCount++

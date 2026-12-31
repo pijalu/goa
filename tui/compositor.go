@@ -562,12 +562,11 @@ func (c *Compositor) Render(scene *Scene) {
 		c.drawWindow(canvas, scene.Cursor, width, height, clearPending)
 		c.scrollbackDirty = false
 	case frameGeometryReset:
-		// Width change: the terminal's scrollback no longer corresponds to
-		// the canvas layout (wrap reflowed), so the incremental diff cannot
-		// map it. Reset scrollback and re-emit every off-screen row at the
-		// current geometry, then repaint the window. The re-emit also
-		// re-syncs any deferred scrollback divergence.
-		c.drawWindowResetScrollback(canvas, scene.Cursor, width, height)
+		// Width change: the canvas is re-rendered at the new width. Repaint the
+		// visible window in place and leave the terminal's scrollback alone —
+		// erasing it (\x1b[3J) clamps a scrolled-up viewport to the top of the
+		// freshly written history, which is the reported resize jump.
+		c.drawWindowResized(canvas, scene.Cursor, width, height)
 		c.scrollbackDirty = false
 	case frameFullRepaint:
 		// Height-only resize or overlay: drawWindow emits scrolled-off rows
