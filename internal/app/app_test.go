@@ -550,6 +550,39 @@ func TestHandleToolCall_EndsActiveThinkingStream(t *testing.T) {
 	}
 }
 
+// A streaming tool-call ARGUMENT delta is live-only and arrives while the model
+// is still generating the round, so it is not a segment boundary: the reasoning
+// channel keeps streaming after it (export goa-export-20261231-174109 rendered
+// one reasoning round as three thinking blocks, two of them fragments below the
+// tool widget).
+func TestHandleToolCallDelta_KeepsThinkingBlockOpen(t *testing.T) {
+	app := New(testSubsystems())
+
+	app.handleStreamContent(&agentic.OutputEvent{
+		Type: agentic.EventContent, State: agentic.StateThinking, Role: agentic.Assistant,
+		Text: "Check killWordBack ",
+	})
+	app.handleToolCall(&agentic.OutputEvent{
+		Type: agentic.EventToolCall, State: agentic.StateToolCall, ToolName: "search",
+		ToolInput: `{"pattern":"killWordBack"}`, ToolCallID: "call_1", IsDelta: true,
+	})
+	app.handleStreamContent(&agentic.OutputEvent{
+		Type: agentic.EventContent, State: agentic.StateThinking, Role: agentic.Assistant,
+		Text: "for exact semantics.",
+	})
+
+	rendered := strings.Join(app.subs.chat.Render(80), "\n")
+	if got := strings.Count(rendered, "thinking..."); got != 1 {
+		t.Errorf("argument delta split the reasoning block: got %d thinking headers in:\n%s", got, rendered)
+	}
+	if !strings.Contains(rendered, "Check killWordBack for exact semantics.") {
+		t.Errorf("reasoning text after the argument delta did not join its block:\n%s", rendered)
+	}
+	if think, tool := strings.Index(rendered, "thinking..."), strings.Index(rendered, "search"); think < 0 || tool < 0 || think > tool {
+		t.Errorf("thinking block must stay above the tool widget (think=%d tool=%d):\n%s", think, tool, rendered)
+	}
+}
+
 // Alternating thinking/content deltas are a legitimate provider interleave, not
 // two reasoning segments: each delta must join the block it belongs to, so the
 // turn renders one reasoning block followed by one answer (bugs.md — "Live

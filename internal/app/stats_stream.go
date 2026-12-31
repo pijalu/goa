@@ -577,8 +577,15 @@ func (a *App) toolTracker() *tooltracker.Tracker {
 
 func (a *App) handleToolCall(ev *agentic.OutputEvent) {
 	oldText := a.subs.statusMsg.Text()
-	// Finalize any active thinking/content stream before rendering a tool call.
-	a.endStreamIfDifferent(agentic.StateToolCall)
+	// Finalize any active thinking/content stream before rendering a COMPLETED
+	// tool call. An argument delta (IsDelta) is live-only and arrives while the
+	// model is still generating this round — the reasoning channel keeps
+	// streaming after the first args chunk (export goa-export-20261231-174109:
+	// a delta treated as a boundary closed the reasoning block mid-sentence and
+	// reopened it below the tool widget as a fragment).
+	if !ev.IsDelta {
+		a.endStreamIfDifferent(agentic.StateToolCall)
+	}
 
 	tc, created := a.toolTracker().OnCall(ev)
 	if tc == nil {
