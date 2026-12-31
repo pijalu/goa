@@ -72,7 +72,7 @@ func refTranslateEntities(text string) string {
 func refRenderInlineEscapes(text string) string {
 	var out strings.Builder
 	for i := 0; i < len(text); i++ {
-		if text[i] == '\\' && i+1 < len(text) {
+		if text[i] == '\\' && i+1 < len(text) && isASCIIPunct(text[i+1]) {
 			out.WriteByte(text[i+1])
 			i++
 		} else {
