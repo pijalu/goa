@@ -823,7 +823,15 @@ func TestHandleToolResult_EmptyResultClearsBusy(t *testing.T) {
 }
 
 func TestBuildAgentLogger_CreatesFileAndLogs(t *testing.T) {
-	dir := t.TempDir()
+	// The logger holds the log file open for the process lifetime (as it does in
+	// a session), so Windows refuses to remove the directory at cleanup — use a
+	// self-managed temp dir instead of t.TempDir, whose RemoveAll would fail the
+	// test.
+	dir, err := os.MkdirTemp("", "goa-agent-logger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	logPath := filepath.Join(dir, "logs", "goa.log")
 	cfg := &config.Config{Logging: config.LoggingConfig{File: logPath, Level: "info"}}
 

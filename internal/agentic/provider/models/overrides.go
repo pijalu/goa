@@ -6,11 +6,10 @@ package models
 
 import (
 	_ "embed"
-	"fmt"
-	"os"
 	"strings"
 
 	"github.com/pijalu/goa/internal/agentic/provider"
+	"github.com/pijalu/goa/internal/diag"
 	"gopkg.in/yaml.v3"
 )
 
@@ -77,7 +76,7 @@ type overrideFile struct {
 func loadEmbeddedCatalog() []provider.Model {
 	cat, err := parseModelsDev(embeddedAPIJSON)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "goa: warning: failed to parse embedded api.json: %v\n", err)
+		diag.Logf("goa: warning: failed to parse embedded api.json: %v", err)
 		return nil
 	}
 	var out []provider.Model
@@ -91,7 +90,7 @@ func loadEmbeddedCatalog() []provider.Model {
 func loadOverrides() []overrideModel {
 	var f overrideFile
 	if err := yaml.Unmarshal(embeddedOverridesYAML, &f); err != nil {
-		fmt.Fprintf(os.Stderr, "goa: warning: failed to parse model_overrides.yaml: %v\n", err)
+		diag.Logf("goa: warning: failed to parse model_overrides.yaml: %v", err)
 		return nil
 	}
 	return f.Models

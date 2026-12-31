@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/pijalu/goa/internal/diag"
 )
 
 // Resolver matches models to variant profiles.
@@ -225,7 +227,7 @@ func ResolveProfile(model Model) VariantProfile {
 // process. Resolution happens per request, so an unguarded log would flood.
 func warnProfileLoadFailure(err error) {
 	profileLoadWarnOnce.Do(func() {
-		fmt.Fprintf(os.Stderr, "Warning: provider variant profiles unavailable (%v) — requests will be sent without profile auth headers or wire compatibility overrides\n", err)
+		diag.Logf("Warning: provider variant profiles unavailable (%v) — requests will be sent without profile auth headers or wire compatibility overrides", err)
 	})
 }
 

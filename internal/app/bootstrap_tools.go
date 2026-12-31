@@ -16,6 +16,7 @@ import (
 	"github.com/pijalu/goa/core"
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
+	"github.com/pijalu/goa/internal/diag"
 	"github.com/pijalu/goa/internal/background"
 	"github.com/pijalu/goa/internal/lsp"
 	"github.com/pijalu/goa/internal/mcp"
@@ -566,7 +567,10 @@ func buildAgentLogger(cfg *config.Config, projectDir string) *agentic.Logger {
 		return nil
 	}
 	// Log files are used for diagnosis, so always capture the most verbose
-	// event stream regardless of the console logging level.
+	// event stream regardless of the console logging level. The same file is the
+	// process-wide diagnostic sink: while the TUI owns the terminal nothing may
+	// write warnings to stderr (bugs.md B4).
+	diag.SetOutput(f)
 	stdLogger := log.New(f, "", log.LstdFlags)
 	logger := agentic.NewLoggerWithStdLogger(stdLogger, agentic.Debug)
 	logger.Log(agentic.Info, " Goa agent log started (level=debug)")
