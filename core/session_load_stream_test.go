@@ -339,6 +339,9 @@ func buildEscapedStringsSessionRaw() []byte {
 }
 
 func TestLoadSessionEscapedStringsReuseUnquoteScratch(t *testing.T) {
+	if !sessionDecodeUsesArena {
+		t.Skip("arena unquote optimization is only active with encoding/json/v2 (session_decode_jsonv2.go)")
+	}
 	raw := buildEscapedStringsSessionRaw()
 	ss, path := writeRawSessionFixture(t, "escaped", raw)
 	const nLines = 1000

@@ -21,6 +21,11 @@ import (
 // tens of thousands of individual string objects avoids per-string span
 // refills, MADV_FREE_REUSE madvise syscalls, and GC sweep overhead during
 // LoadSession.
+// sessionDecodeUsesArena reports whether newSessionLineDecoder decodes strings
+// through the jsonv2 arena path. Tests asserting allocation-optimization
+// invariants only apply when this is true.
+const sessionDecodeUsesArena = true
+
 const sessionStringArenaChunkBytes = 2 << 20
 
 type sessionStringArena struct {

@@ -66,10 +66,19 @@ func TestLoadSessionAvoidsPerLineCopyOverhead(t *testing.T) {
 		}
 	})
 	perLine := allocs / nLines
+	t.Logf("LoadSession allocs=%.2f per line=%.2f arena=%v", allocs, perLine, sessionDecodeUsesArena)
 	// Decoding from scanner.Bytes() measures 6.01 allocs/line (8.02 under -race),
 	// vs 8.01 (10.02 under -race) when copying via scanner.Text() + []byte(line).
-	if perLine > 9.0 {
-		t.Fatalf("LoadSession allocated %.2f times per line, want <= 9.0", perLine)
+	maxPerLine := 9.0
+	if !sessionDecodeUsesArena {
+		// stdlib fallback path decodes 12.004 allocs/line (identical under
+		// -race); the scanner.Text()+[]byte(line) copy regression adds
+		// +2 per line (~14), so 13.0 keeps a pass margin while still
+		// failing the copy mistake.
+		maxPerLine = 13.0
+	}
+	if perLine > maxPerLine {
+		t.Fatalf("LoadSession allocated %.2f times per line, want <= %.1f", perLine, maxPerLine)
 	}
 }
 
