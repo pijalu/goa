@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,52 @@ func TestSummarizeHistory_EmitsLiveTokenProgress(t *testing.T) {
 	}
 }
 
+// TestSummarizeHistory_ProgressTextCarriesSummarySnapshot pins the live preview
+// contract: EventCompactionProgress.Text carries the current attempt's
+// accumulated summary snapshot so bottom-chrome consumers can render the text
+// stream directly without stitching deltas (and without ever emitting it as
+// ordinary chat content).
+func TestSummarizeHistory_ProgressTextCarriesSummarySnapshot(t *testing.T) {
+	p := &scriptedStreamProvider{
+		api: provider.Api(fmt.Sprintf("summarize-text-snapshot-%d", testProviderCounter.Add(1))),
+		steps: []scriptedStreamStep{{
+			events: []provider.AssistantMessageEvent{
+				{Type: provider.EventTextDelta, Delta: "## Current Work\n"},
+				{Type: provider.EventTextDelta, Delta: "streaming summary body"},
+			},
+		}},
+	}
+	provider.RegisterApiProvider(p)
+	agent := summarizeRetryAgent(t, p, 0)
+	obs := &mockEventObserver{}
+	agent.AddObserver(obs)
+
+	summary, _, err := agent.summarizeHistory(context.Background())
+	if err != nil {
+		t.Fatalf("summarizeHistory: %v", err)
+	}
+	const wantSummary = "## Current Work\nstreaming summary body"
+	if summary != wantSummary {
+		t.Fatalf("summary = %q, want %q", summary, wantSummary)
+	}
+
+	progress := summarizeProgressEvents(obs.Events())
+	if len(progress) < 2 {
+		t.Fatalf("progress events = %d, want start + final snapshots", len(progress))
+	}
+	if progress[0].Text != "" {
+		t.Errorf("stream-start progress Text = %q, want empty snapshot", progress[0].Text)
+	}
+	if got := progress[len(progress)-1].Text; got != wantSummary {
+		t.Errorf("final progress Text = %q, want full summary snapshot %q", got, wantSummary)
+	}
+	for i, ev := range progress {
+		if !strings.HasPrefix(wantSummary, ev.Text) {
+			t.Errorf("progress[%d].Text = %q is not a prefix of final summary (must be cumulative snapshot)", i, ev.Text)
+		}
+	}
+}
+
 func TestConsumeSummarizeStream_CancelWhileIdle(t *testing.T) {
 	agent := NewAgent(Config{})
 	stream := provider.NewAssistantMessageEventStream(1)
@@ -121,4 +168,30 @@ func TestSummarizeHistory_RetryProgressResetsFailedAttempt(t *testing.T) {
 	if got, want := last.Timings.PredictedN, estimateTokens(summary); got != want {
 		t.Errorf("retry generated tokens = %d, want fresh-attempt estimate %d (failed attempt must not accumulate)", got, want)
 	}
+	if last.Text != summary || summary != "fresh" {
+		t.Errorf("retry final Text = %q (summary %q), want fresh attempt summary only", last.Text, summary)
+	}
+	retryIdx := -1
+	for i, ev := range progress {
+		if ev.Text == "fresh" {
+			retryIdx = i
+			break
+		}
+	}
+	if retryIdx < 0 {
+		t.Fatalf("no progress snapshot carried the retried text %q; texts=%q", "fresh", progressTexts(progress))
+	}
+	for i := retryIdx; i < len(progress); i++ {
+		if strings.Contains(progress[i].Text, "failed attempt") {
+			t.Errorf("progress[%d] after retry mixed failed-attempt text into new attempt: %q", i, progress[i].Text)
+		}
+	}
+}
+
+func progressTexts(events []OutputEvent) []string {
+	out := make([]string, len(events))
+	for i, ev := range events {
+		out[i] = ev.Text
+	}
+	return out
 }

@@ -204,8 +204,10 @@ func summarizeTokenTimings(summary string, elapsed time.Duration) *TokenTimings 
 
 func (a *Agent) emitSummarizeProgress(summary string, elapsed time.Duration) {
 	a.emitEvent(OutputEvent{
-		Type:     EventCompactionProgress,
-		Text:     "Summarizing…",
+		Type: EventCompactionProgress,
+		// Text carries the current attempt's accumulated summary snapshot for
+		// live bottom-chrome preview; Timings carries its speed/size telemetry.
+		Text:     summary,
 		Timings:  summarizeTokenTimings(summary, elapsed),
 		Metadata: map[string]string{"category": summarizeProgressCategory},
 	})
