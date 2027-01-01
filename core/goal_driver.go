@@ -170,6 +170,13 @@ type GoalDriver struct {
 	// single Drive loop goroutine, so no extra locking is needed.
 	runawayPausedFor string
 
+	// loopWait tracks the goroutines Start spawned, so a caller that must not
+	// leave a turn running behind it (tests joining a drive loop before
+	// tearing down the state the turn writes to) can wait for the loop to
+	// exit. Drive's own exclusivity guard makes extra goroutines no-ops; each
+	// still balances one Add with one Done.
+	loopWait sync.WaitGroup
+
 	// TeamOverlay manages goal-scoped team overlays (TEAMS.md §5.2). When a
 	// team-bound goal is active, the drive loop applies the team's overlay for
 	// the goal's duration and removes it when the goal ends (mirrors
@@ -506,9 +513,18 @@ func (d *GoalDriver) Start(ctx context.Context) {
 	if d.Agent == nil || d.Mode.GetActiveGoal() == nil {
 		return
 	}
+	d.loopWait.Add(1)
 	go func() {
+		defer d.loopWait.Done()
 		_ = d.Drive(ctx)
 	}()
+}
+
+// Wait blocks until every drive loop goroutine Start spawned has exited. A
+// turn's writes (goal events, queue mutations) are complete when it returns —
+// call it before tearing down the state those writes go to.
+func (d *GoalDriver) Wait() {
+	d.loopWait.Wait()
 }
 
 // Stop cancels the active drive loop: the in-flight turn's context is

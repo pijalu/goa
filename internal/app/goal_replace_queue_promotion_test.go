@@ -124,8 +124,12 @@ func TestGoalCompleteAutoPromotesQueuedGoalThroughModeEvents(t *testing.T) {
 
 	gate := make(chan struct{})
 	runner := &promoteRecordingRunner{mode: mode, hold: gate}
-	defer close(gate)
 	driver := &core.GoalDriver{Mode: mode, Agent: runner}
+	// Deferred in this order so close(gate) unblocks the promoted goal's turn
+	// first and Wait joins the drive loop before TempDir cleanup removes the
+	// goals dir the turn still writes to (MarkComplete appends goal events).
+	defer driver.Wait()
+	defer close(gate)
 	chat := tui.NewChatViewport()
 	a := &App{subs: &subsystems{chat: chat, goalManager: mgr, goalDriver: driver}}
 

@@ -37,7 +37,10 @@ func newPostponeTestEnv(t *testing.T) *postponeTestEnv {
 	t.Cleanup(func() {
 		once.Do(func() { close(hold) })
 		driver.Stop()
-		time.Sleep(50 * time.Millisecond)
+		// Join the drive loop instead of a sleep guesswork: the turn the loop
+		// runs writes goal events into the TempDir, and cleanup must not race
+		// those writes.
+		driver.Wait()
 	})
 	app := &App{subs: &subsystems{chat: tui.NewChatViewport(), goalManager: mgr, goalDriver: driver}}
 	tool := &goaltools.GoalTool{
