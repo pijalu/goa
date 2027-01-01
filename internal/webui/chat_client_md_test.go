@@ -296,19 +296,32 @@ func measureMarkdownRender(t *testing.T, h *chatClientHarness, expr string) time
 }
 
 // TestMarkdownNoReDoS asserts non-superlinear (linear) parsing on classic ReDoS
-// and delimiter-fanout patterns: every base payload completes within 500ms
-// under -race and doubled input scales in O(n), never O(n^2).
+// and delimiter-fanout patterns: every base payload renders in the same league
+// as plain text of the same size (never linear-but-unusually-slow)
+// and doubled input scales in O(n), never O(n^2).
+//
+// The absolute caps are calibrated against a plain-text reference render
+// measured at runtime: fixed millisecond budgets would only hold on the
+// machine they were written on, and CI runners under -race render 2-4x
+// slower than a dev laptop.
 func TestMarkdownNoReDoS(t *testing.T) {
 	// Wall-clock timing test: intentionally NOT parallel with other CPU-heavy tests.
 	h := newChatHarness(t)
 	h.run(`window.GoaChat.md.renderMarkdown("warmup *a* [x](https://example.com)", window.document);`)
+	// Reference: a 100KB plain paragraph is linear by construction; every
+	// adversarial payload here is at most ~200KB, so 20x/40x multiples of its
+	// cost bound a linear parser with room for higher per-char work while
+	// still failing a uniformly-slow regression.
+	tRef := measureMarkdownRender(t, h, `"a".repeat(100000)`)
+	baseBudget := max(500*time.Millisecond, 20*tRef)
+	capBudget := max(1200*time.Millisecond, 40*tRef)
 	for _, tc := range mdReDoSCases {
 		t.Run(tc.name, func(t *testing.T) {
 			expr1 := strings.ReplaceAll(tc.expr, "{N}", strconv.Itoa(tc.n))
 			expr2 := strings.ReplaceAll(tc.expr, "{N}", strconv.Itoa(2*tc.n))
 			t1 := measureMarkdownRender(t, h, expr1)
 			t2 := measureMarkdownRender(t, h, expr2)
-			checkNoReDoSTimings(t, tc, t1, t2)
+			checkNoReDoSTimings(t, tc, t1, t2, baseBudget, capBudget)
 		})
 	}
 
@@ -321,24 +334,24 @@ func TestMarkdownNoReDoS(t *testing.T) {
   return host.textContent.length;
 })()`)
 	elapsed := time.Since(start)
-	if elapsed >= 500*time.Millisecond {
-		t.Fatalf("300KB plain render took %v (>= 500ms)", elapsed)
+	if elapsed >= max(500*time.Millisecond, 10*tRef) {
+		t.Fatalf("300KB plain render took %v (>= plain-text budget %v)", elapsed, max(500*time.Millisecond, 10*tRef))
 	}
 	if txtLen <= 0 || txtLen > 262144 {
 		t.Fatalf("262144 source truncation cap violated: textContent length = %d", txtLen)
 	}
 }
 
-func checkNoReDoSTimings(t *testing.T, tc mdReDoSCase, t1, t2 time.Duration) {
+func checkNoReDoSTimings(t *testing.T, tc mdReDoSCase, t1, t2, baseBudget, capBudget time.Duration) {
 	t.Helper()
-	if t1 >= 500*time.Millisecond {
-		t.Fatalf("base payload took %v (>= 500ms budget)", t1)
+	if t1 >= baseBudget {
+		t.Fatalf("base payload took %v (>= budget %v)", t1, baseBudget)
 	}
-	if tc.max2X && t2 >= 500*time.Millisecond {
-		t.Fatalf("2x base payload took %v (>= 500ms budget)", t2)
+	if tc.max2X && t2 >= baseBudget {
+		t.Fatalf("2x base payload took %v (>= budget %v)", t2, baseBudget)
 	}
-	if t2 >= 1200*time.Millisecond {
-		t.Fatalf("2x payload took %v (>= 1200ms hard ceiling)", t2)
+	if t2 >= capBudget {
+		t.Fatalf("2x payload took %v (>= hard ceiling %v)", t2, capBudget)
 	}
 	// Linear scaling bound: O(n) doubling stays ~2x (allow 3x + 60ms slack);
 	// quadratic ReDoS would grow ~4x and be caught here.

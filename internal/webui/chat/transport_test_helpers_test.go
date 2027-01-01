@@ -342,7 +342,15 @@ func readWSEnvelope(t *testing.T, conn *websocket.Conn, timeout time.Duration) (
 
 func mustReadWS(t *testing.T, conn *websocket.Conn) Envelope {
 	t.Helper()
-	env, err := readWSEnvelope(t, conn, 2*time.Second)
+	return mustReadWSWithTimeout(t, conn, 2*time.Second)
+}
+
+// mustReadWSWithTimeout reads one envelope with an explicit window. The 2s
+// default is a latency assertion; slow shared CI runners need a longer window
+// for setup reads that carry no latency contract (e.g. the initial snapshot).
+func mustReadWSWithTimeout(t *testing.T, conn *websocket.Conn, timeout time.Duration) Envelope {
+	t.Helper()
+	env, err := readWSEnvelope(t, conn, timeout)
 	if err != nil {
 		t.Fatalf("read ws envelope: %v", err)
 	}

@@ -42,8 +42,11 @@ func TestEncodeFrameLargeBlocksByteIdenticalAndLowAllocs(t *testing.T) {
 		}
 	})
 	// 1001 blocks must not cost quadratic slice growth; bound slice/wire allocs.
-	if allocs > 4600 {
-		t.Fatalf("EncodeFrame allocs = %.1f, want <= 4600", allocs)
+	// Baseline is toolchain-set: Go 1.25's encoding/json allocates ~5000 for
+	// this payload (measured 5003, 5013 under -race); newer Gos allocate less.
+	// A quadratic regression is orders of magnitude above the bound.
+	if allocs > 5600 {
+		t.Fatalf("EncodeFrame allocs = %.1f, want <= 5600", allocs)
 	}
 }
 

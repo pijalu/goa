@@ -1408,7 +1408,9 @@ func TestChatHubControlsAndWSResyncThrottle(t *testing.T) {
 	ts := startChatHTTPServer(t, s)
 
 	ws, ack := handshakeWS(t, ts, "s=sess-1", HelloData{ClientID: testClientID(70)})
-	_ = mustReadWS(t, ws) // initial snapshot
+	// The snapshot carries no latency contract of its own; shared CI runners
+	// under -race have exceeded the default 2s read window on setup.
+	_ = mustReadWSWithTimeout(t, ws, 10*time.Second) // initial snapshot
 	c := tokenConn(t, s, ack.ClientToken)
 
 	assertHubErrorFrameStripsANSI(t, ws, c)

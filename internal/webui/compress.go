@@ -107,11 +107,44 @@ func gzipMiddleware(next http.Handler) http.Handler {
 
 // gzipResponseWriter compresses the first Write of a response whose declared
 // content type is worth deflating, and passes everything else straight through.
+//
+// WriteHeader is held back until the first Write (or finish): handlers call
+// w.WriteHeader(status) before w.Write, and once the underlying writer has
+// flushed the status line, a Content-Encoding set afterwards is silently
+// dropped — the client would receive gzip bytes unlabelled and render garbage
+// (observed on the /ws JSON 404 on Go 1.25, whose gzip stream is compressed
+// rather than stored, so the corruption is not even accidentally readable).
 type gzipResponseWriter struct {
 	http.ResponseWriter
-	gz      *gzip.Writer
-	started bool
-	done    bool
+	gz           *gzip.Writer
+	heldStatus   int  // WriteHeader argument, forwarded lazily
+	statusHeld   bool // handler called WriteHeader at least once
+	headerSent   bool // heldStatus has been forwarded to the underlying writer
+	started      bool
+	done         bool
+}
+
+// WriteHeader records the status and defers flushing it: whether this response
+// may carry gzip is only decided when the first body bytes arrive.
+func (g *gzipResponseWriter) WriteHeader(status int) {
+	if g.statusHeld {
+		return // net/http ignores repeat calls; mirror that without logging
+	}
+	g.statusHeld = true
+	g.heldStatus = status
+}
+
+// sendHeader forwards the held (or implicit 200) status exactly once.
+func (g *gzipResponseWriter) sendHeader() {
+	if g.headerSent {
+		return
+	}
+	g.headerSent = true
+	status := g.heldStatus
+	if !g.statusHeld {
+		status = http.StatusOK
+	}
+	g.ResponseWriter.WriteHeader(status)
 }
 
 // Write compresses the body on first use, or forwards it untouched when the
@@ -120,12 +153,14 @@ func (g *gzipResponseWriter) Write(p []byte) (int, error) {
 	if !g.started {
 		g.started = true
 		if !compressibleContentType(g.Header().Get("Content-Type")) {
+			g.sendHeader()
 			return g.ResponseWriter.Write(p)
 		}
 		g.Header().Set("Content-Encoding", "gzip")
 		// The compressed length is not knowable in advance, and a Content-Length
 		// left over from the handler would describe the wrong number of bytes.
 		g.Header().Del("Content-Length")
+		g.sendHeader()
 		g.gz = gzip.NewWriter(g.ResponseWriter)
 	}
 	if g.gz != nil {
@@ -134,9 +169,17 @@ func (g *gzipResponseWriter) Write(p []byte) (int, error) {
 	return g.ResponseWriter.Write(p)
 }
 
-// finish closes the compressor, flushing the gzip trailer. A handler that never
-// wrote anything leaves the response exactly as it found it.
+// finish closes the compressor, flushing the gzip trailer. A handler that
+// never wrote anything leaves the response exactly as it found it — except
+// that an explicit WriteHeader (e.g. a bodied 204/304 attempt) must still be
+// forwarded, or net/http would answer 200 instead.
 func (g *gzipResponseWriter) finish() {
+	if !g.started {
+		if g.statusHeld {
+			g.sendHeader()
+		}
+		return
+	}
 	if g.done || g.gz == nil {
 		return
 	}
@@ -149,6 +192,12 @@ func (g *gzipResponseWriter) finish() {
 // otherwise. The SSE stream never reaches here — skipCompression keeps it out —
 // but a handler that flushes for any other reason must keep working.
 func (g *gzipResponseWriter) Flush() {
+	if !g.started {
+		// Flushing before any body bytes: the compressibility decision has not
+		// been made yet, so hand the response through unlabelled.
+		g.started = true
+		g.sendHeader()
+	}
 	if g.gz != nil {
 		_ = g.gz.Flush()
 	}

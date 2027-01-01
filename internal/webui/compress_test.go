@@ -241,6 +241,73 @@ func TestGzip_CompressedSocketCarriesRealFrames(t *testing.T) {
 	}
 }
 
+// TestGzip_ExplicitStatusThenWriteCarriesEncoding is the real-socket
+// regression for the held-WriteHeader contract: handlers call WriteHeader
+// before Write (writeChatJSONNotFound and http.Error both do), and a
+// Content-Encoding set after the status line was flushed used to be dropped —
+// clients then received gzip bytes unlabelled. httptest.ResponseRecorder
+// cannot see this (it never flushes headers), so the round trip goes over a
+// real server and asserts both the wire header and the decodable body.
+func TestGzip_ExplicitStatusThenWriteCarriesEncoding(t *testing.T) {
+	srv := NewServer(NewVirtualTerminal(80, 24), 80, 24, ServerOptions{
+		SessionID: func() string { return "sess-1" },
+		DefaultUI: "chat", // chat disabled → /ws?plane=chat serves the JSON 404
+		Plane:     PlaneBlocks,
+		Chat:      nil,
+		Logger:    discardLogger(),
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// A gzip-capable client must get gzip-labelled bytes that decode to the
+	// not_found JSON envelope.
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/ws?plane=chat", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Encoding"); got != "gzip" {
+		t.Errorf("Content-Encoding = %q, want gzip; unlabelled gzip bodies render as garbage", got)
+	}
+	if decoded := gunzip(t, body); !strings.Contains(decoded, `"not_found"`) {
+		t.Errorf("gunzipped 404 body = %q, want the not_found JSON envelope", decoded)
+	}
+
+	// A client that did not ask for gzip must still get plain JSON.
+	req2, err := http.NewRequest(http.MethodGet, ts.URL+"/ws?plane=chat", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req2.Header.Set("Accept-Encoding", "identity")
+	resp2, err := ts.Client().Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	plain, err := io.ReadAll(resp2.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp2.Header.Get("Content-Encoding") != "" {
+		t.Errorf("identity client got Content-Encoding %q", resp2.Header.Get("Content-Encoding"))
+	}
+	if !strings.Contains(string(plain), `"not_found"`) {
+		t.Errorf("plain 404 body = %q, want the not_found JSON envelope", plain)
+	}
+}
+
 // dialCompressedTestServer starts a server and dials it with a
 // compression-capable client, failing the test if the extension was not
 // negotiated — every test that uses it depends on the socket really being
