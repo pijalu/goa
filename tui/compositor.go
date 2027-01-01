@@ -196,6 +196,16 @@ func NewCompositor(term Terminal) *Compositor {
 	return &Compositor{terminal: term, cursorVisible: false, sgr: ansi.NewSGRCoalescer()}
 }
 
+// wantsScrollbackReemit reports whether the bound terminal needs the wipe +
+// full re-emit on a width change (see ScrollbackReemitter). Terminals without
+// the interface reflow their own history — the in-place resize repaint.
+func (c *Compositor) wantsScrollbackReemit() bool {
+	if re, ok := c.terminal.(ScrollbackReemitter); ok {
+		return re.WantsScrollbackReemit()
+	}
+	return false
+}
+
 // writeFrame filters the assembled frame buffer through the emit-time SGR
 // coalescer and commits it to the terminal. Every frame path funnels here so
 // the coalescer sees the same contiguous byte stream the terminal does and
@@ -562,11 +572,21 @@ func (c *Compositor) Render(scene *Scene) {
 		c.drawWindow(canvas, scene.Cursor, width, height, clearPending)
 		c.scrollbackDirty = false
 	case frameGeometryReset:
-		// Width change: the canvas is re-rendered at the new width. Repaint the
-		// visible window in place and leave the terminal's scrollback alone —
-		// erasing it (\x1b[3J) clamps a scrolled-up viewport to the top of the
-		// freshly written history, which is the reported resize jump.
-		c.drawWindowResized(canvas, scene.Cursor, width, height)
+		// Width change: the canvas is re-rendered at the new width. For a real
+		// terminal, repaint the visible window in place and leave the
+		// terminal's scrollback alone — erasing it (\x1b[3J) clamps a
+		// scrolled-up viewport to the top of the freshly written history,
+		// which is the reported resize jump; the terminal reflows its own
+		// history. A terminal that cannot reflow (WebUI: the browser
+		// transcript is a plain row list whose grid wipes the retained
+		// history on a geometry change) still needs the wipe + full transcript
+		// re-emit, or the transcript rows between the old watermark and the
+		// new window top are lost (bugs.md B2).
+		if c.wantsScrollbackReemit() {
+			c.drawWindowResetScrollback(canvas, scene.Cursor, width, height)
+		} else {
+			c.drawWindowResized(canvas, scene.Cursor, width, height)
+		}
 		c.scrollbackDirty = false
 	case frameFullRepaint:
 		// Height-only resize or overlay: drawWindow emits scrolled-off rows

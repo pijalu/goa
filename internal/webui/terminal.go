@@ -184,6 +184,17 @@ func (v *VirtualTerminal) DefaultPlane() Plane { return v.plane }
 
 var _ tui.ScrollbackConsumer = (*VirtualTerminal)(nil)
 
+// WantsScrollbackReemit implements tui.ScrollbackReemitter. The browser
+// transcript is a plain row list built from the shipped scrollback batches; it
+// cannot reflow itself the way a real terminal does, and the grid wipes its
+// retained history on every geometry change (CellGrid.Resize) expecting the
+// compositor's full re-emit at the new width as the replacement batch. Same
+// audience as ConsumesScrollback: with no cells client attached there is no
+// transcript to rebuild, so the cheaper in-place resize repaint suffices.
+func (v *VirtualTerminal) WantsScrollbackReemit() bool {
+	return v.ConsumesScrollback()
+}
+
 // ConsumesScrollback implements tui.ScrollbackConsumer. The cells plane reads
 // cell scrollback (TakeScrollback); blocks-plane clients render history from
 // Scene blocks and ignore scrollback messages. While only blocks clients are

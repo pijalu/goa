@@ -51,6 +51,19 @@ type ScrollbackConsumer interface {
 	ConsumesScrollback() bool
 }
 
+// ScrollbackReemitter is an optional Terminal extension for terminals whose
+// scrollback does NOT reflow on a width change. A real terminal re-wraps its
+// saved rows itself when its width changes, so the compositor can repaint the
+// window in place and leave the history alone. The WebUI's browser transcript
+// is a plain row list (its grid wipes the retained history on a geometry
+// change), so it still needs the compositor's wipe + full transcript re-emit at
+// the new width — every line exactly once, in exactly one place. When the
+// terminal implements this interface and reports true, a width change routes
+// through drawWindowResetScrollback instead of drawWindowResized.
+type ScrollbackReemitter interface {
+	WantsScrollbackReemit() bool
+}
+
 // BatchPreviewBlocks is an optional Terminal extension for block-plane
 // terminals. When DeferPreviewBlocks reports true during batch preview, the TUI
 // skips exporting transient conversation blocks on preview snapshots and calls
