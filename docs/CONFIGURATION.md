@@ -2321,10 +2321,11 @@ it. A skill may instead pass the recipe inline as `init` on the first connection
 but the `tools.ssh.hosts` entry is still mandatory — see "Authoring an ssh_bash
 skill" in SKILLS.
 
-### Idle Summarize After a Stop
+### Idle Summarize After a Stop or During a Long Tool Wait
 
 `context_compression.idle_summarize` runs the explicit `/compact:summarize`
-path once after a completed turn remains idle. The default delay is 240
+path once after a completed turn remains idle, and also while an in-flight
+tool batch stays running longer than the delay. The default delay is 240
 seconds, and the default minimum projected context occupancy is 10%. Set
 `delay_seconds: 0` to disable the feature, or `trigger_percent: 0` to permit
 any non-empty history.
@@ -2358,6 +2359,37 @@ exchange stops. A new exchange cancels an in-flight summarize and waits for the
 provider to unwind before appending history. A completed checkpoint advances
 the provider cache generation, so the next request uses the compressed context
 under a fresh cache identity.
+
+When `delay_seconds` arrives during an **in-flight tool call or user-question
+wait** (for example `ask_user_question` waiting on the user, a permission
+prompt, or a slow command), the timer fires in tool-wait mode instead:
+
+- It summarizes only the conversation **before** the open tool call
+  (`history[:toolRoundStartIdx]`) on an unmodified snapshot, subject to the
+  same `trigger_percent` gate. Live history is not mutated while the summarize
+  request is in flight (if that input overflows the context window, a local
+  copy is shrunk chain-safe and retried once).
+- On landing, the checkpoint user message replaces the pre-tool history and
+  the pending tool call request is appended verbatim right after the
+  checkpoint; when the batch finishes, tool results/replies follow it in
+  protocol order. The tool call request/reply are never fed through the
+  summarizer or dropped, so tool_call/tool_result pairing and exact tool
+  output survive.
+- This order avoids a post-TTL cache miss: at `delay_seconds` (default 240s,
+  before typical 5m provider cache TTL expiry) the summarize request replays
+  the exact pre-tool prefix that is still warm in the provider cache. When the
+  user answer or tool result finally arrives — often past TTL — the next model
+  request carries only the compact checkpoint plus the verbatim tool call
+  request/reply instead of re-sending the whole expired transcript as fresh
+  uncached input.
+- Any still-running tool-wait summarize is cancelled and drained before tool
+  results are appended or the next conversation stream opens; generation and
+  open-round tail guards discard stale landings. Failure notices are parked
+  and delivered after tool results, never between tool calls and results.
+  Landing bumps the cache generation (fresh `SessionID`/cache identity) and
+  records the preserved tail on the compaction transaction
+  (`CompactionTx.Tail`, `ShadowedStart=0`) so session replay matches live
+  context.
 
 ### Per-Model Thinking-Level Remap (`thinking_level_native_map`)
 
@@ -3003,10 +3035,17 @@ prompt-cache miss when they next wake up.
   `TriggerPercent <= 0` the `maxTokens <= 0` guard is bypassed, so models with
   unknown context windows also summarize. Non-orchestration `AgentPool` callers
   pass nil `AgentConfig.IdleSummarize` and keep their inherited behavior.
-- Safety: the timer is armed only after a completed turn and cancelled on the
-  next turn start (serialized via activity mutex). Compaction goes through normal
-  history compaction (`landCheckpoint`) which bumps `cacheGeneration`, rotating
-  `SessionID` and `CacheSeqID` on the next turn (append-only contract preserved).
+- Safety: the timer is armed after a completed turn and also while a tool
+  batch is in flight (including `ask_user`/`ask_user_question` waits), and is
+  cancelled on the next turn start (post-turn work serialized via activity
+  mutex). During a tool wait it compresses only the conversation before the
+  open tool call and appends the tool call request/reply verbatim after the
+  checkpoint, cancelling and draining any in-flight attempt before tool
+  results append. Post-turn compaction goes through normal history compaction
+  (`landCheckpoint`) which bumps `cacheGeneration`, rotating `SessionID` and
+  `CacheSeqID` on the next turn (append-only contract preserved); tool-wait
+  landings likewise bump `cacheGeneration` and persist `CompactionTx.Tail` for
+  faithful replay.
 - Every agent stream and remote compaction also stamps a non-empty `SessionID`
   (defaulting to `CacheSeqID` when empty), so OpenCode providers always receive a
   non-empty `x-opencode-session` header (`applyOpenCodeHeaders`/`AuthHook`),

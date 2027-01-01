@@ -6,7 +6,24 @@ import (
 	"fmt"
 
 	"github.com/pijalu/goa/internal/agentic"
+	"github.com/pijalu/goa/tui"
 )
+
+// mountSummarizeStreamPanel creates and mounts the live summarize stream panel
+// as bottom chrome immediately before the caller's status-line block. In
+// "statusbar" spinner mode the in-chat StatusMsg is not mounted, so the panel
+// renders the speed/size stats line itself; otherwise StatusMsg owns it.
+func (a *App) mountSummarizeStreamPanel(engine *tui.TUI) *tui.SummarizeStreamPanel {
+	panel := tui.NewSummarizeStreamPanel()
+	if a.subs != nil {
+		panel.SetShowStatsLine(spinnerLocation(a.subs.cfg) == "statusbar")
+		a.subs.summarizePanel = panel
+	}
+	if engine != nil {
+		engine.AddChild(panel)
+	}
+	return panel
+}
 
 func formatSummarizeProgress(timings *agentic.TokenTimings) string {
 	if timings == nil {
@@ -19,24 +36,32 @@ func formatSummarizeProgress(timings *agentic.TokenTimings) string {
 	return fmt.Sprintf("%s · %.1fs", label, timings.PredictedMs/1000)
 }
 
-// handleSummarizeProgress updates the global spinner with transient local
-// summarize telemetry. The event deliberately bypasses handleTokenStats, so
-// auxiliary compaction tokens never enter session totals or the usage store.
+// handleSummarizeProgress streams the accumulated summary snapshot into the
+// pinned bottom panel and keeps speed/size telemetry on the status line. The
+// event deliberately bypasses handleTokenStats and chat, so auxiliary
+// compaction tokens never enter session totals and summary text never enters
+// the transcript. Restored/replayed events are ignored.
 func (a *App) handleSummarizeProgress(ev *agentic.OutputEvent) {
-	if a.replayBatch {
+	if ev == nil || a.replayBatch || isReplay(ev) {
 		return
 	}
-	if a.subs == nil || a.subs.statusMsg == nil {
+	if a.subs == nil {
 		return
 	}
 	a.summarizeStatusActive = true
-	a.subs.statusMsg.Show(formatSummarizeProgress(ev.Timings))
+	stats := formatSummarizeProgress(ev.Timings)
+	if a.subs.statusMsg != nil {
+		a.subs.statusMsg.Show(stats)
+	}
+	if a.subs.summarizePanel != nil {
+		a.subs.summarizePanel.SetState(ev.Text, stats)
+	}
 	if a.subs.tuiEngine != nil {
 		a.subs.tuiEngine.RequestRender()
 	}
 }
 
-// clearSummarizeProgress clears only spinner activity owned by summarize.
+// clearSummarizeProgress clears only panel/spinner activity owned by summarize.
 // Unrelated status/footer activity and remote/fresh-window transactions are
 // left untouched.
 func (a *App) clearSummarizeProgress() {
@@ -44,10 +69,15 @@ func (a *App) clearSummarizeProgress() {
 		return
 	}
 	a.summarizeStatusActive = false
-	if a.subs == nil || a.subs.statusMsg == nil {
+	if a.subs == nil {
 		return
 	}
-	a.subs.statusMsg.Clear()
+	if a.subs.summarizePanel != nil {
+		a.subs.summarizePanel.Clear()
+	}
+	if a.subs.statusMsg != nil {
+		a.subs.statusMsg.Clear()
+	}
 	if a.subs.tuiEngine != nil {
 		a.subs.tuiEngine.RequestRender()
 	}

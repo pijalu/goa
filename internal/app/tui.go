@@ -413,6 +413,10 @@ func (a *App) assembleEngine(engine *tui.TUI, header *tui.Header, chat *tui.Chat
 	// terminal scrollback (bugs.md §2): renders zero rows while none exists,
 	// one ticking row while one does. Sits directly under the transcript.
 	engine.AddChild(tui.NewToolLiveStrip(chat))
+	// Live summarize snapshot sits directly above the status line (after
+	// ToolLiveStrip, before statusBar) so streaming summary text stays pinned
+	// out of the chat transcript. Renders zero rows while inactive.
+	a.mountSummarizeStreamPanel(engine)
 	// In "statusbar" spinner-location mode the busy spinner renders only next
 	// to the model in the footer: the in-chat status line stays out of the
 	// timeline/scrollback. The StatusMsg still runs (Show/Clear/tick drive the

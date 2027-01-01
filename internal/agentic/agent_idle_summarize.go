@@ -44,9 +44,16 @@ type idleSummarizeScheduler struct {
 	generation uint64
 	attempted  bool
 	idle       bool
-	running    bool
-	cancel     context.CancelFunc
-	closed     bool
+	// toolWait marks that the armed timer belongs to an in-flight tool batch
+	// (compress before the open tool call when Delay arrives) rather than a
+	// post-stop idle exchange. Guarded by mu and only changed alongside a
+	// generation bump so an in-flight run reads the matching mode.
+	toolWait bool
+	running  bool
+	cancel   context.CancelFunc
+	// done is closed when the most recently started run finishes unwinding.
+	done   chan struct{}
+	closed bool
 }
 
 func newIdleSummarizeScheduler(runFn func(context.Context) error) *idleSummarizeScheduler {
@@ -78,6 +85,7 @@ func (s *idleSummarizeScheduler) Started() {
 	defer s.mu.Unlock()
 	s.invalidateLocked()
 	s.idle = false
+	s.toolWait = false
 }
 
 // Stopped marks the processing owner's completed stop and arms exactly one
@@ -86,8 +94,41 @@ func (s *idleSummarizeScheduler) Stopped() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.invalidateLocked()
+	s.toolWait = false
 	s.idle = true
 	s.armLocked()
+}
+
+// ToolWaitStarted arms the auto-summarize timer while an in-flight tool batch
+// is executing (results not yet in history). If a tool call — such as
+// ask_user_question waiting for the user or a slow command — runs longer than
+// the configured delay, auto-summarize compresses the conversation BEFORE the
+// open tool call and keeps the tool call request/reply appended after it.
+func (s *idleSummarizeScheduler) ToolWaitStarted() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.invalidateLocked()
+	s.toolWait = true
+	s.idle = true
+	s.armLocked()
+}
+
+// ToolWaitEnded disarms the tool-wait timer and waits for any in-flight
+// tool-wait summarize of this scheduler to fully unwind. Callers use it right
+// after tool execution finishes, before tool results are appended or the next
+// conversation stream opens, so results never land behind a late landing and
+// next-round requests never overlap a still-draining summarize stream.
+func (s *idleSummarizeScheduler) ToolWaitEnded() {
+	s.mu.Lock()
+	done := s.done
+	running := s.running
+	s.invalidateLocked()
+	s.toolWait = false
+	s.idle = false
+	s.mu.Unlock()
+	if running && done != nil {
+		<-done
+	}
 }
 
 // Close permanently disables the scheduler and cancels outstanding work.
@@ -96,6 +137,7 @@ func (s *idleSummarizeScheduler) Close() {
 	defer s.mu.Unlock()
 	s.closed = true
 	s.invalidateLocked()
+	s.toolWait = false
 	s.idle = false
 }
 
@@ -146,8 +188,13 @@ func (s *idleSummarizeScheduler) runAtGenerationWith(ctx context.Context, genera
 	s.attempted = true
 	s.running = true
 	s.timer = nil
+	toolWait := s.toolWait
 	runCtx, cancel := context.WithCancel(ctx)
+	runCtx = context.WithValue(runCtx, idleToolWaitContextKey{}, toolWait)
+	runCtx = context.WithValue(runCtx, idleGenerationContextKey{}, generation)
 	s.cancel = cancel
+	done := make(chan struct{})
+	s.done = done
 	s.mu.Unlock()
 
 	err := runFn(runCtx)
@@ -160,6 +207,7 @@ func (s *idleSummarizeScheduler) runAtGenerationWith(ctx context.Context, genera
 	s.running = false
 	s.cancel = nil
 	cancel()
+	close(done)
 	s.mu.Unlock()
 	return idleSummarizeResult{attempted: true, cancelled: cancelled, err: err}
 }
@@ -168,32 +216,18 @@ func (s *idleSummarizeScheduler) runAtGenerationWith(ctx context.Context, genera
 // /compact:summarize. TryLock makes an active turn or another exclusive history
 // operation win without waiting; the consumed generation is not rearmed.
 func (a *Agent) runIdleSummarize(ctx context.Context) error {
+	if idleToolWaitFromContext(ctx) {
+		return a.runToolWaitIdleSummarize(ctx)
+	}
 	if !a.activityMu.TryLock() {
 		return nil
 	}
 	defer a.activityMu.Unlock()
 
 	a.mu.Lock()
-	if a.processing || len(a.history) == 0 {
+	if a.processing || !a.idleSummarizeGateOpenLocked(a.cfg.ContextCompression.IdleSummarize) {
 		a.mu.Unlock()
 		return nil
-	}
-	cfg := a.cfg.ContextCompression.IdleSummarize
-	// TriggerPercent == 0 means "any non-empty history" (documented on
-	// IdleSummarizeConfig): do not require a known context window, which an
-	// orchestration model may leave on auto (0). Percentage gating only applies
-	// when a positive threshold is configured.
-	if cfg.TriggerPercent > 0 {
-		maxTokens := a.effectiveMaxTokens()
-		if maxTokens <= 0 {
-			a.mu.Unlock()
-			return nil
-		}
-		stats := a.computeContextStatsForMax(maxTokens)
-		if stats.UsagePercent < cfg.TriggerPercent {
-			a.mu.Unlock()
-			return nil
-		}
 	}
 	a.mu.Unlock()
 
@@ -220,9 +254,41 @@ func (a *Agent) emitIdleSummarizeFailure(err error) {
 	a.emitMessage(msg)
 }
 
+// idleSummarizeGateOpenLocked applies the shared occupancy/history gate.
+// TriggerPercent == 0 means "any non-empty history" (documented on
+// IdleSummarizeConfig): do not require a known context window, which an
+// orchestration model may leave on auto (0). Percentage gating only applies
+// when a positive threshold is configured. The caller must hold a.mu.
+func (a *Agent) idleSummarizeGateOpenLocked(cfg IdleSummarizeConfig) bool {
+	if len(a.history) == 0 {
+		return false
+	}
+	if cfg.TriggerPercent <= 0 {
+		return true
+	}
+	maxTokens := a.effectiveMaxTokens()
+	if maxTokens <= 0 {
+		return false
+	}
+	stats := a.computeContextStatsForMax(maxTokens)
+	return stats.UsagePercent >= cfg.TriggerPercent
+}
+
 func (a *Agent) idleSummarizeStarted() {
 	if a.idleSummarize != nil {
 		a.idleSummarize.Started()
+	}
+}
+
+func (a *Agent) idleSummarizeToolWaitStarted() {
+	if a.idleSummarize != nil {
+		a.idleSummarize.ToolWaitStarted()
+	}
+}
+
+func (a *Agent) idleSummarizeToolWaitEnded() {
+	if a.idleSummarize != nil {
+		a.idleSummarize.ToolWaitEnded()
 	}
 }
 

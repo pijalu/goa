@@ -24,8 +24,11 @@ import (
 // FindOrphanedCompactions detects exactly that on the next boot.
 const (
 	// EventCompactionProgress carries transient local-summarize generation
-	// metrics in OutputEvent.Timings. The counts are estimates and must never be
-	// folded into turn/session totals; exact final usage rides compaction_summary.
+	// metrics in OutputEvent.Timings and the current attempt's accumulated
+	// summary text snapshot in OutputEvent.Text (empty at stream start, fresh
+	// per retry). The counts are estimates and must never be folded into
+	// turn/session totals; exact final usage rides compaction_summary. It is
+	// transient UI telemetry — never replayed and never persisted to session JSONL.
 	EventCompactionProgress EventType = "compaction_progress"
 	// EventCompactionStart marks the start of a compaction transaction.
 	EventCompactionStart EventType = "compaction_start"

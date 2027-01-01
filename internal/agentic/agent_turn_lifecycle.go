@@ -426,8 +426,19 @@ func (a *Agent) stream(model provider.Model, ctx provider.Context, opts provider
 }
 
 func (a *Agent) buildProviderContext(ctx context.Context) provider.Context {
-	msgs := a.buildProviderHistory()
+	a.mu.Lock()
+	history := append([]Message(nil), a.history...)
+	a.mu.Unlock()
+	return a.buildProviderContextFrom(ctx, history)
+}
+
+// buildProviderContextFrom builds the provider context from an explicit
+// history snapshot rather than reading live a.history. Used by mid-tool
+// summarize so the summarize request covers only the conversation BEFORE the
+// open tool call while the live tool round continues undisturbed.
+func (a *Agent) buildProviderContextFrom(ctx context.Context, history []Message) provider.Context {
 	sp := a.buildSystemPrompt()
+	msgs := a.buildProviderHistoryFrom(history, sp)
 	msgs = mergeGoalProgress(msgs, a.cfg.GoalStateProvider)
 
 	return provider.Context{
@@ -441,12 +452,28 @@ func (a *Agent) buildProviderContext(ctx context.Context) provider.Context {
 func (a *Agent) buildProviderHistory() []provider.Message {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	internal := make([]Message, 0, len(a.history))
-	for i, m := range a.history {
+	return a.buildProviderHistoryFrom(a.history, a.cfg.SystemPrompt)
+}
+
+func (a *Agent) buildProviderHistoryFrom(history []Message, sysPrompt string) []provider.Message {
+	internal := internalProviderHistory(history, sysPrompt)
+	// Route through migrateMessages (not per-message migrateMessage) so elided
+	// tool calls are converted to text notes WITH their matching tool results
+	// dropped — per-message conversion alone would orphan the results and
+	// break call/result pairing on strict providers.
+	return migrateMessages(internal)
+}
+
+// internalProviderHistory projects stored Message values into the wire-facing
+// internal shape (leading SystemPrompt message omitted, later system notes
+// downgraded to user role for strict chat templates).
+func internalProviderHistory(history []Message, sysPrompt string) []Message {
+	internal := make([]Message, 0, len(history))
+	for i, m := range history {
 		// Skip only the initial system prompt message; the provider context
 		// carries it separately via SystemPrompt. Later system messages (for
 		// example runtime tool-change notifications) must still be sent.
-		if i == 0 && a.cfg.SystemPrompt != "" && m.Role == System {
+		if i == 0 && sysPrompt != "" && m.Role == System {
 			continue
 		}
 		// Downgrade any non-leading system message to a user-role context
@@ -466,11 +493,7 @@ func (a *Agent) buildProviderHistory() []provider.Message {
 		}
 		internal = append(internal, m)
 	}
-	// Route through migrateMessages (not per-message migrateMessage) so elided
-	// tool calls are converted to text notes WITH their matching tool results
-	// dropped — per-message conversion alone would orphan the results and
-	// break call/result pairing on strict providers.
-	return migrateMessages(internal)
+	return internal
 }
 
 func (a *Agent) buildSystemPrompt() string {

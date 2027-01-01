@@ -198,6 +198,10 @@ type subsystems struct {
 	logger    *agentic.Logger
 	statusMsg *tui.StatusMsg
 	flashLine *tui.FlashLine
+	// summarizePanel pins the live summarize snapshot in bottom chrome directly
+	// above the status line (or footer when spinnerLocation is "statusbar").
+	// Renders zero rows while idle; never writes summary deltas into chat.
+	summarizePanel *tui.SummarizeStreamPanel
 
 	// Perf-load mode settings.
 	perfLoad         bool

@@ -653,3 +653,68 @@ func TestSessionWriteEvent_SkipsToolCallDeltas(t *testing.T) {
 		t.Errorf("events[1] should be a completed tool call, got %+v", events[1])
 	}
 }
+
+// TestSessionWriteEvent_SkipsCompactionProgress guards against quadratic
+// session-file growth from live summarize telemetry: each progress event
+// carries the full summary snapshot so far (like tool-call deltas), is pure
+// transient UI state, and is never replayed. The durable compaction triple
+// (start / summary / end) must still persist.
+func TestSessionWriteEvent_SkipsCompactionProgress(t *testing.T) {
+	dir, cleanup := setupTestSession(t)
+	defer cleanup()
+
+	ss := NewSessionStore(dir)
+	ss.StartSession()
+
+	// User content makes the session listable (ListSessions hides empty transcripts).
+	ss.WriteEvent(agentic.OutputEvent{Type: agentic.EventContent, Role: agentic.User, Text: "summarize this"})
+	ss.WriteEvent(agentic.OutputEvent{
+		Type:         agentic.EventCompactionStart,
+		CompactionTx: &agentic.CompactionTx{ID: "cx-1"},
+	})
+	snapshot := ""
+	for i := 0; i < 50; i++ {
+		snapshot += "summary fragment with enough body to expose cumulative growth "
+		ss.WriteEvent(agentic.OutputEvent{
+			Type:    agentic.EventCompactionProgress,
+			Text:    snapshot,
+			Timings: &agentic.TokenTimings{PredictedN: i * 10, PredictedMs: float64(i * 100)},
+		})
+	}
+	ss.WriteEvent(agentic.OutputEvent{
+		Type:         agentic.EventCompactionSummary,
+		CompactionTx: &agentic.CompactionTx{ID: "cx-1", Summary: snapshot},
+	})
+	ss.WriteEvent(agentic.OutputEvent{
+		Type:         agentic.EventCompactionEnd,
+		CompactionTx: &agentic.CompactionTx{ID: "cx-1"},
+	})
+
+	if err := ss.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	sessions, err := ss.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(sessions) != 1 {
+		t.Fatalf("expected 1 session, got %d", len(sessions))
+	}
+	if sessions[0].EventCount != 4 {
+		t.Errorf("EventCount = %d, want 4 (user + compaction start/summary/end persisted)", sessions[0].EventCount)
+	}
+	events, err := ss.LoadSession(sessions[0].Name)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	wantTypes := []agentic.EventType{agentic.EventContent, agentic.EventCompactionStart, agentic.EventCompactionSummary, agentic.EventCompactionEnd}
+	if len(events) != len(wantTypes) {
+		t.Fatalf("loaded %d events, want %d", len(events), len(wantTypes))
+	}
+	for i, want := range wantTypes {
+		if events[i].Type != want {
+			t.Errorf("events[%d].Type = %v, want %v", i, events[i].Type, want)
+		}
+	}
+}

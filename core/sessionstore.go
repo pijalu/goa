@@ -291,6 +291,13 @@ func (s *SessionStore) WriteEvent(event agentic.OutputEvent) {
 	if event.Type == agentic.EventToolCall && event.IsDelta {
 		return
 	}
+	// Live summarize progress carries the full accumulated summary snapshot
+	// every throttle tick (same quadratic shape as tool-call deltas) and is
+	// pure transient UI telemetry — replay ignores it and the durable summary
+	// already lands on EventCompactionSummary. Never persist it.
+	if event.Type == agentic.EventCompactionProgress {
+		return
+	}
 
 	s.mu.Lock()
 	writer := s.writer

@@ -38,6 +38,7 @@ func (a *Agent) SetHistory(history []Message) {
 	// A wholesale replacement starts from a closed tool round: anything
 	// parked for the replaced context is dropped with it.
 	a.toolRoundOpen = false
+	a.toolRoundStartIdx = 0
 	a.pendingInjections = nil
 	a.cacheGeneration++
 	// History was replaced wholesale (session restore): any recorded provider
@@ -286,6 +287,7 @@ func (a *Agent) injectHostMessage(msg Message) {
 func (a *Agent) closeToolRound() {
 	a.mu.Lock()
 	a.toolRoundOpen = false
+	a.toolRoundStartIdx = 0
 	pending := a.pendingInjections
 	a.pendingInjections = nil
 	a.history = append(a.history, pending...)

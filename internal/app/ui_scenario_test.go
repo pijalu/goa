@@ -116,6 +116,12 @@ func newUIScenarioOn(tb testing.TB, term tui.Terminal, w, h int, tuiCfg *config.
 	// Mirror createTUIComponents/newFooter: modeline configuration is renderer
 	// state, independent of the FooterData rebuilt by subsequent agent events.
 	configureFooterModeLine(footer, cfg.TUI.ModeLine)
+	subs := testSubsystems()
+	subs.cfg = cfg
+	app := New(subs)
+	// Same production placement as assembleEngine: the summarize stream panel
+	// mounts right after the live strip area and before the statusBar block.
+	app.mountSummarizeStreamPanel(engine)
 	// Same production rule as assembleEngine: the in-chat status line is only
 	// added when the spinner location is "chat" (statusbar = footer-only).
 	if spinnerLocation(cfg) != "statusbar" {
@@ -141,8 +147,6 @@ func newUIScenarioOn(tb testing.TB, term tui.Terminal, w, h int, tuiCfg *config.
 	statusBar.SetOnFrameChange(func() { chat.InvalidateRunningToolWidgets() })
 	inp.SetTUI(engine)
 
-	subs := testSubsystems()
-	subs.cfg = cfg
 	subs.tuiEngine = engine
 	subs.chat = chat
 	subs.agentRegistry = agentReg
@@ -152,7 +156,6 @@ func newUIScenarioOn(tb testing.TB, term tui.Terminal, w, h int, tuiCfg *config.
 	subs.goalBubble = goal
 	subs.steeringChrome = steering
 
-	app := New(subs)
 	tt, _ := term.(*testTerminal)
 	return &uiScenario{
 		tb:     tb,

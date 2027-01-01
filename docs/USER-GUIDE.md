@@ -491,7 +491,10 @@ Hand-edited YAML changes (such as `idle_summarize_seconds`) require restarting
 Goa (or `/config:reload` for the config cascade). Idle summarize keeps waiting
 orchestration models' provider caches warm by summarizing after
 `idle_summarize_seconds` (default 300s = 5 minutes; `0` disables; otherwise an
-explicit `context_compression.idle_summarize.delay_seconds` or `300`).
+explicit `context_compression.idle_summarize.delay_seconds` or `300`). The
+timer also fires during in-flight tool calls and user-question waits (such as
+`ask_user_question` or `ask_user`), compressing the conversation before the
+open tool call and appending the tool call request/reply after the checkpoint.
 
 ### Command Reference
 
@@ -643,7 +646,11 @@ Idle orchestration roles also auto-summarize their context after
 `orchestrator.defaults.idle_summarize_seconds` (default 300 seconds = 5 minutes;
 `0` disables; else explicit `context_compression.idle_summarize.delay_seconds`)
 so long waits between delegations do not silently miss the provider's prompt
-cache.
+cache. The timer also fires during in-flight tool calls and user-question waits
+(including `ask_user`): it summarizes only the conversation before the open
+tool call while that prefix is still warm in the provider cache, then appends
+the tool call request/reply verbatim after the checkpoint once the tool
+finishes (see [Idle Summarize](#idle-summarize-provider-cache-ttl-guard)).
 
 ### Steering
 
@@ -949,6 +956,34 @@ Completions adapt to current state:
 ---
 
 ## 5. Configuration Reference
+
+### Idle Summarize (Provider Cache TTL Guard)
+
+`context_compression.idle_summarize` (default `delay_seconds: 240`,
+`trigger_percent: 10`; `delay_seconds: 0` disables, `trigger_percent: 0`
+permits any non-empty history) summarizes context when the agent goes idle so
+the next turn does not miss the provider's prompt cache after TTL expiry:
+
+- **After a completed turn:** once the turn has been idle for `delay_seconds`,
+  Goa runs the `/compact:summarize` path (subject to `trigger_percent`) and
+  rotates the provider cache identity for the compressed checkpoint.
+- **During in-flight tool calls and user-question waits:** the same
+  `delay_seconds` timer also runs while a tool batch is still executing — for
+  example `ask_user_question` or `ask_user` waiting on you, a permission
+  prompt, or a slow command. When it fires, Goa summarizes only the
+  conversation **before** the open tool call on a snapshot (replaying the warm
+  pre-tool prefix while it is still cached) and lands the checkpoint first.
+  The open tool call request is preserved verbatim right after the checkpoint,
+  and its tool results/replies are appended after it when the batch finishes —
+  the tool call request/reply are never summarized or dropped, and tool call
+  pairing and exact tool output are preserved. If the tool finishes first,
+  any in-flight tool-wait summarize is cancelled and drained before tool
+  results are appended or the next model request opens.
+
+Per-model overrides live under
+`context_compression.per_model.<model-id>.idle_summarize`. See
+[CONFIGURATION.md](CONFIGURATION.md#idle-summarize-after-a-stop-or-during-a-long-tool-wait)
+for full settings and replay semantics.
 
 ### Workflows Configuration
 
