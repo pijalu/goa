@@ -189,7 +189,12 @@ func assertAttachTerminalStopRestoresModes(t *testing.T, pt *ProcessTerminal, pr
 	t.Helper()
 	outBeforeStop, _ := probe.snapshot()
 	pt.Stop()
-	outAfter, _ := probe.snapshot()
+	// The probe's reader goroutine drains the PTY master asynchronously; an
+	// immediate snapshot can race the final restore writes on a loaded runner
+	// (seen in CI). Wait for the last emitted sequence before slicing.
+	outAfter := probe.waitForOut(t, func(s string) bool {
+		return strings.Contains(s, "\x1b[?2004l") && strings.Contains(s, "\x1b[?25h") && strings.Contains(s, "\x1b[?7h")
+	}, "attach Stop restore sequences (2004l, 25h, 7h)")
 	stopBytes := outAfter[len(outBeforeStop):]
 	for _, bad := range []string{"\x1b[<u", "\x1b[>4;", "\x1b[>7u"} {
 		if strings.Contains(stopBytes, bad) {
@@ -217,7 +222,11 @@ func TestProcessTerminalDefaultModeKeepsKittyNegotiation(t *testing.T) {
 
 		outBeforeStop, _ := probe.snapshot()
 		pt.Stop()
-		outAfter, _ := probe.snapshot()
+		// Same reader-lag race as the attach assertions: wait for the pop
+		// sequences Stop emits before slicing the capture.
+		outAfter := probe.waitForOut(t, func(s string) bool {
+			return strings.Contains(s, "\x1b[<u") && strings.Contains(s, "\x1b[>4;0m")
+		}, "default Stop pop sequences (<u, >4;0m)")
 		stopBytes := outAfter[len(outBeforeStop):]
 		if !strings.Contains(stopBytes, "\x1b[<u") || !strings.Contains(stopBytes, "\x1b[>4;0m") {
 			t.Fatalf("default Stop must pop Kitty and reset modifyOtherKeys after enabling them; got %q", stopBytes)

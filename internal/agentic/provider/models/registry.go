@@ -5,6 +5,7 @@
 package models
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/pijalu/goa/internal/agentic/provider"
@@ -82,12 +83,16 @@ func GetModelForProvider(providerName provider.Provider, id string) *provider.Mo
 	return GetModel(id)
 }
 
-// GetModels returns all models for a given provider.
+// GetModels returns all models for a given provider, sorted by model ID.
+// The backing store is a map, so the sort is what makes the order stable —
+// model pickers, snapshot diffs and tests all rely on a deterministic list.
 func GetModels(providerName provider.Provider) []provider.Model {
-	var result []provider.Model
-	for _, m := range providerModels[providerName] {
+	byID := providerModels[providerName]
+	result := make([]provider.Model, 0, len(byID))
+	for _, m := range byID {
 		result = append(result, m)
 	}
+	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return result
 }
 

@@ -130,6 +130,33 @@ func TestGetModels_PerProviderSharedIDs(t *testing.T) {
 	}
 }
 
+// TestGetModels_DeterministicOrder pins the sorted contract: the backing
+// per-provider store is a map, so without the sort the listing order is
+// randomized per process run (random pickers, flaky catalog[0]-style tests).
+func TestGetModels_DeterministicOrder(t *testing.T) {
+	prov := provider.ProviderOpenCodeGo // has both catalog entries and an override-only stub (union-alpha)
+	first := GetModels(prov)
+	if len(first) < 2 {
+		t.Fatalf("GetModels(%s) = %d models, want the shipped catalog plus curated overrides", prov, len(first))
+	}
+	for i := 1; i < len(first); i++ {
+		if first[i-1].ID >= first[i].ID {
+			t.Fatalf("GetModels(%s) not sorted by ID: %q before %q", prov, first[i-1].ID, first[i].ID)
+		}
+	}
+	for run := 0; run < 20; run++ {
+		again := GetModels(prov)
+		if len(again) != len(first) {
+			t.Fatalf("run %d: GetModels(%s) length changed: %d, want %d", run, prov, len(again), len(first))
+		}
+		for i := range first {
+			if again[i].ID != first[i].ID {
+				t.Fatalf("run %d: GetModels(%s)[%d] = %q, want stable %q", run, prov, i, again[i].ID, first[i].ID)
+			}
+		}
+	}
+}
+
 // TestGetModelForProvider_ProviderExactMetadata verifies provider-specific
 // pricing survives shared IDs: zai's glm-5.2 is quota-priced (zero), while
 // zai-api's glm-5.2 carries per-token API pricing.

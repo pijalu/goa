@@ -21,6 +21,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # tools/speccheck pins `git cat-file` against a historical commit
+          # (92db41a9) — the default shallow clone cannot see it.
+          fetch-depth: 0
 
       - uses: actions/setup-go@v6
         with:
