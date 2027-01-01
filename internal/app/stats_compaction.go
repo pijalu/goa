@@ -51,6 +51,7 @@ func (a *App) handleAgentOutputEvent(ev *agentic.OutputEvent) {
 func (a *App) handleAgentStatsEvent(ev *agentic.OutputEvent) {
 	switch ev.Type {
 	case agentic.EventClear:
+		a.clearSummarizeProgress()
 		a.clearStats()
 		a.handleTokenStats(ev)
 	case agentic.EventContextReset:

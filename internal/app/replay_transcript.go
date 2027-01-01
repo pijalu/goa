@@ -266,6 +266,9 @@ func (a *App) prepareTranscriptBatch() {
 		a.subs.statusMsg.Clear()
 		a.subs.statusMsg.Reset()
 	}
+	if a.subs.summarizePanel != nil {
+		a.subs.summarizePanel.Clear()
+	}
 }
 
 const maxTranscriptEntryCapacityHint = 65536
@@ -390,6 +393,9 @@ func (a *App) finishTranscriptBatch() {
 	if subs.statusMsg != nil {
 		subs.statusMsg.Clear()
 		subs.statusMsg.Reset()
+	}
+	if subs.summarizePanel != nil {
+		subs.summarizePanel.Clear()
 	}
 	a.summarizeStatusActive = false
 }
