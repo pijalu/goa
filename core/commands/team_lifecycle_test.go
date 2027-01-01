@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,7 +60,7 @@ func TestTeamCommand_ActivateDirect(t *testing.T) {
 // config untouched.
 func TestTeamCommand_ActivatePersistsToLocalLayer(t *testing.T) {
 	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	projectDir := t.TempDir()
 
@@ -122,7 +123,7 @@ func TestTeamCommand_ActivatePersistsToLocalLayer(t *testing.T) {
 // /team:off clears teams.active in the local layer, not the home config.
 func TestTeamCommand_OffPersistsToLocalLayer(t *testing.T) {
 	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	projectDir := t.TempDir()
 
@@ -209,7 +210,7 @@ func TestTeamCommand_Off(t *testing.T) {
 // cleared selection to the local layer so a cascade reload starts cleanly.
 func TestTeamCommand_PickerDeleteActiveClearsPersistedActive(t *testing.T) {
 	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	projectDir := t.TempDir()
 
@@ -289,7 +290,7 @@ func TestTeamCommand_PickerDeleteActiveClearsPersistedActive(t *testing.T) {
 // its definitions are user-level).
 func TestConfigMenu_TeamsActivePersistsToLocalLayer(t *testing.T) {
 	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	projectDir := t.TempDir()
 

@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -50,7 +51,7 @@ func TestCascadeHomeOverridesDefault(t *testing.T) {
 	defer cleanup()
 
 	// Override HOME to our temp dir
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	os.Setenv("GOA_ACTIVE_PROVIDER", "") // ensure no env override
 
 	// Write a home config with explicit override
@@ -80,7 +81,7 @@ func TestCascadeProjectOverridesHome(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	// Home config
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `active_provider: home-provider`)
@@ -104,7 +105,7 @@ func TestCascadeLocalOverridesProject(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `active_provider: home`)
 	writeConfig(t, filepath.Join(projectDir, ".goa", "config.yaml"), `active_provider: project`)
@@ -126,7 +127,7 @@ func TestCascadeExplicitConfigFile(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	// Create an explicit config file
 	explicitPath := filepath.Join(homeDir, "custom.yaml")
@@ -152,7 +153,7 @@ func TestCascadeEnvOverride(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("GOA_ACTIVE_PROVIDER", "env-provider")
 	t.Setenv("GOA_ACTIVE_MODEL", "env-model")
 
@@ -177,7 +178,7 @@ func TestCascadeCLIOverride(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	cliFlags := cliOverrideFlags()
 	loader := NewCascadeLoader(projectDir, "", cliFlags)
@@ -271,7 +272,7 @@ func TestCascadeCLIOverride_ExecutionMode(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	loader := NewCascadeLoader(projectDir, "", map[string]string{
 		"execution_mode": "review",
@@ -289,7 +290,7 @@ func TestCascadeCLIOverride_NewFlags(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	cliFlags := map[string]string{
 		"max_tool_calls":               "12",
@@ -326,7 +327,7 @@ func TestCascadeEnvNested_MaxToolCalls(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("GOA_EXECUTION_MAX_TOOL_CALLS", "8")
 	t.Setenv("GOA_EXECUTION_TOOL_CALL_LIMIT_RESET_WINDOW", "2")
 	t.Setenv("GOA_TUI_TRANSPARENCY_THINKING_COLLAPSED", "true")
@@ -353,7 +354,7 @@ func TestCascadeNoFiles(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	// Ensure no config files exist
 	os.RemoveAll(filepath.Join(homeDir, ".goa"))
@@ -379,7 +380,7 @@ func TestCascadeEnvNested(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	// Set a nested field via env var (case-sensitive mapping)
 	// The loader uses yaml tag names, so we need the exact path
 	t.Setenv("GOA_TUI_THEME", "light")
@@ -407,7 +408,7 @@ func TestCascadeEnvNested_MaxConsecutiveToolRounds(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("GOA_EXECUTION_MAX_CONSECUTIVE_TOOL_ROUNDS", "30")
 
 	loader := NewCascadeLoader(projectDir, "", nil)
@@ -427,7 +428,7 @@ func TestCascadeCLIOverride_MaxConsecutiveToolRounds(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	cliFlags := map[string]string{
 		"max_consecutive_tool_rounds": "25",
@@ -450,7 +451,7 @@ func TestCascadeYAML_MaxConsecutiveToolRounds(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(projectDir, ".goa", "config.yaml"), `execution:
   max_consecutive_tool_rounds: 20

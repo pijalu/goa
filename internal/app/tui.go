@@ -7,6 +7,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/pijalu/goa/internal/agentic"
 	"github.com/pijalu/goa/internal/ansi"
 	"github.com/pijalu/goa/internal/background"
+	"github.com/pijalu/goa/internal/diag"
 	"github.com/pijalu/goa/internal/spinner"
 	"github.com/pijalu/goa/tui"
 	"github.com/pijalu/goa/tui/agentctx"
@@ -58,6 +60,10 @@ func (a *App) buildTUI() (*tui.TUI, *tui.ChatViewport, *tui.Editor) {
 		a.handlePastedImage(engine, chat, path)
 	}
 
+	// The TUI owns the terminal from here on: any diagnostic still writing to
+	// stderr would paint over the screen. A session log file installed earlier
+	// keeps the sink; otherwise diagnostics are dropped (bugs.md B4).
+	diag.SetOutputUnlessSet(io.Discard)
 	if err := engine.Start(); err != nil {
 		// TUI startup failure is fatal — and must say so: exiting silently
 		// left the user staring at an unchanged terminal with no diagnosis.

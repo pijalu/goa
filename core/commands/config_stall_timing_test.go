@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -38,7 +39,7 @@ func stallTimingContext(t *testing.T) (*core.Context, *selectRecorder, *inputRec
 func stallTimingContextWithHomeConfig(t *testing.T, homeYAML string) (*core.Context, *selectRecorder, *inputRecorder) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	if homeYAML != "" {
 		dir := filepath.Join(home, ".goa")

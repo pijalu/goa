@@ -5,6 +5,7 @@
 package tui
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,7 +73,7 @@ func b49StopEngine(t *testing.T, engine *TUI) {
 func TestEditor_AutoComp_ProductionPathFilmstrip(t *testing.T) {
 	workdir := t.TempDir()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	seedB49Dir(t, workdir, "README.md", "plans/plan.md", "f g.md")
 	seedB49Dir(t, home, "todo.txt")
 

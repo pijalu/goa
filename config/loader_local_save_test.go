@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,7 @@ import (
 func TestSaveLocalFieldValueWritesLocalLayerOnly(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), "active_provider: home-provider\n")
 	writeConfig(t, filepath.Join(projectDir, ".goa", "config.yaml"), "active_provider: project-provider\n")
@@ -62,7 +63,7 @@ func TestSaveLocalFieldValueWritesLocalLayerOnly(t *testing.T) {
 func TestSaveLocalFieldValueCreatesFile(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	loader := NewCascadeLoader(projectDir, "", nil)
 	if err := loader.SaveLocalFieldValue([]string{"teams", "active"}, "beta"); err != nil {
@@ -84,7 +85,7 @@ func TestSaveLocalFieldValueCreatesFile(t *testing.T) {
 func TestSaveLocalFieldValuePreservesOtherLocalSettings(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(projectDir, ".goa", "config.local.yaml"), "theme: dark\n")
 
@@ -112,7 +113,7 @@ func TestSaveLocalFieldValuePreservesOtherLocalSettings(t *testing.T) {
 func TestCascadeLocalTeamsActiveResolvesOnStartup(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	// The team definition lives in the home config (user level); the
 	// validation on Load requires teams.active to reference a defined team.

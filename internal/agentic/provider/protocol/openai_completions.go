@@ -8,19 +8,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 
 	"github.com/pijalu/goa/internal/agentic/provider/hooks"
 	"github.com/pijalu/goa/internal/agentic/provider/schema"
 	"github.com/pijalu/goa/internal/agentic/provider/transport"
+	"github.com/pijalu/goa/internal/diag"
 )
 
-// protocolLog emits diagnostics for materialized provider defaults.
-var protocolLog = log.New(os.Stderr, "goa/protocol: ", log.LstdFlags)
+// protocolLog emits diagnostics for materialized provider defaults through the
+// process-wide diag sink: while the TUI owns the terminal a direct stderr write
+// paints over the screen (bugs.md B21/B4).
+func protocolLogf(format string, args ...any) {
+	diag.Logf("goa/protocol: "+format, args...)
+}
 
 // defaultNotes dedupes the "a default was materialized" diagnostics: one line per
 // (model, source) is enough to explain a session's wire requests, and repeating
@@ -70,7 +73,7 @@ func noteMaxTokensDefault(source string, value int, model schema.Model) {
 	if !maxTokensNotes.once(model.ID + "\x00" + source) {
 		return
 	}
-	protocolLog.Printf("max_tokens=%d (%s), model=%s provider=%s", value, reason, model.ID, model.Provider)
+	protocolLogf("max_tokens=%d (%s), model=%s provider=%s", value, reason, model.ID, model.Provider)
 }
 
 func init() {

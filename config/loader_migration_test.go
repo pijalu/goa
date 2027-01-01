@@ -1,6 +1,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"path/filepath"
 	"testing"
 
@@ -10,7 +11,7 @@ import (
 func TestLegacyMigrationFallback(t *testing.T) {
 	home, project, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	writeConfig(t, filepath.Join(home, ".goa", "config.yaml"), "execution:\n  mode: confirm\n")
 	c, e := NewCascadeLoader(project, "", nil).Load()
 	if e != nil {

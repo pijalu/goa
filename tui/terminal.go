@@ -5,7 +5,6 @@
 package tui
 
 import (
-	"fmt"
 	"io"
 	"os"
 	"runtime"
@@ -15,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/term"
+
+	"github.com/pijalu/goa/internal/diag"
 )
 
 // Terminal defines the interface for terminal I/O.
@@ -623,7 +624,7 @@ func (t *ProcessTerminal) dispatchInput(ev string) {
 func (t *ProcessTerminal) dispatchTo(fn func(string), ev string) {
 	defer func() {
 		if r := recover(); r != nil {
-			fmt.Fprintf(os.Stderr, "goa: input handler panic recovered: %v\n", r)
+			diag.Logf("goa: input handler panic recovered: %v", r)
 		}
 	}()
 	fn(ev)

@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"io"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ import (
 func TestLoadHealsDanglingTeamMemberModels(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 active_model: m1
@@ -60,7 +61,7 @@ teams:
 func TestLoadHealsDanglingOrchestratorModelRefs(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 active_model: m1
@@ -102,7 +103,7 @@ orchestrator:
 func TestLoadKeepsConfiguredModelRefs(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 models:
@@ -188,7 +189,7 @@ func TestSanitizeDanglingModelRefsWarns(t *testing.T) {
 func TestLoadDanglingModelRefsGenuineErrorForcesFallback(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 models:

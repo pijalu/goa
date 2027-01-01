@@ -6,6 +6,7 @@ package core
 
 import (
 	"context"
+	"github.com/pijalu/goa/internal/testenv"
 	"testing"
 	"time"
 
@@ -448,7 +449,7 @@ func TestAgentManager_BuildCompressionConfig_OnErrorStrategyMapping(t *testing.T
 // 95 with summarize (soft/trigger opt-in off).
 func TestAgentManager_BuildCompressionConfig_EmbeddedDefaultHardSummarize(t *testing.T) {
 	// Isolate from the user's home config so only embedded defaults apply.
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	loader := config.NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {

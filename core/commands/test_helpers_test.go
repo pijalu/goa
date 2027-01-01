@@ -7,6 +7,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"github.com/pijalu/goa/internal/testenv"
 	"strings"
 	"sync"
 	"testing"
@@ -251,7 +252,7 @@ func skillTestContext(t *testing.T, buf *strings.Builder) core.Context {
 	// Isolate from the real user home: these flows persist config changes,
 	// and a test must never read or write the user's actual ~/.goa.
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	cfg := &config.Config{}
 	ss := core.NewSessionState(internal.ModeState{Major: internal.MajorCoder, Autonomy: internal.AutonomyYolo})

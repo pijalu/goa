@@ -3,6 +3,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,7 +38,7 @@ tools:
 func TestCascadeScope_FreshProjectInheritsWithoutWriting(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home)
 	writeConfig(t, filepath.Join(home, ".goa", "config.yaml"), scopeTestHomeConfig)
@@ -68,7 +69,7 @@ func TestCascadeScope_FreshProjectInheritsWithoutWriting(t *testing.T) {
 func TestProjectProviderOverrides_SurviveSelectionPersistence(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home)
 	writeConfig(t, filepath.Join(home, ".goa", "config.yaml"), scopeTestHomeConfig)

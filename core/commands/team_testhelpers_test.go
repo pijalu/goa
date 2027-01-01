@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"testing"
 
 	"github.com/pijalu/goa/config"
@@ -46,7 +47,7 @@ func teamCmdContext(t *testing.T, cfg *config.Config) core.Context {
 	sess := &stubSession{providerID: "p0", modelID: "m0"}
 	m := team.NewManager(cfg, sess, nil, nil, nil, nil)
 	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	return core.Context{
 		Config:      cfg,

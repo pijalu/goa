@@ -3,6 +3,7 @@
 package core
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,7 +21,7 @@ import (
 func TestAgentManager_SetThinkingLevel_KeepsGlobalConfigOutOfProject(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home)
 

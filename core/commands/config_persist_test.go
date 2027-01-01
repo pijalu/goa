@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +22,7 @@ import (
 func TestProviderSwitch_PersistsToHomeConfig(t *testing.T) {
 	homeDir := t.TempDir()
 	projectDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	homePath := filepath.Join(homeDir, ".goa", "config.yaml")
 	projectPath := filepath.Join(projectDir, ".goa", "config.yaml")
@@ -75,7 +76,7 @@ providers:
 func TestModelSwitch_PersistsToHomeConfig(t *testing.T) {
 	homeDir := t.TempDir()
 	projectDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	homePath := filepath.Join(homeDir, ".goa", "config.yaml")
 	projectPath := filepath.Join(projectDir, ".goa", "config.yaml")

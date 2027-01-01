@@ -325,11 +325,16 @@ func penClosed(row, truncated string) bool {
 // writeRowText writes row, truncated to the terminal width, into buf while
 // keeping the pen closed: a styled row truncated past the margin loses its
 // trailing reset (see penClosed), and the lingering style would color every
-// row emitted after it. The redundant close is free when the pen is already
-// default — the emit-time SGR coalescer elides it.
+// row emitted after it. A dangling OSC-8 hyperlink is reaped too — the link
+// target is OSC state, not an SGR attribute, so an SGR reset does not close it
+// and the next rows would render as links. The redundant close is free when
+// the pen is already default — the emit-time SGR coalescer elides it.
 func writeRowText(buf *strings.Builder, row string, width int) {
 	tr := truncateToWidth(row, width, "")
 	buf.WriteString(tr)
+	if ansi.LeavesHyperlinkOpen(tr) {
+		buf.WriteString(ansi.HyperlinkClose)
+	}
 	if !penClosed(row, tr) {
 		buf.WriteString(ansi.Reset)
 	}

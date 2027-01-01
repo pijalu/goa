@@ -6,6 +6,7 @@ package commands
 
 import (
 	"fmt"
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"sort"
@@ -471,7 +472,7 @@ func TestConfigMenu_ToolToggleSaveFailureReportsAndSkipsRuntime(t *testing.T) {
 	// config is tolerated (absent), but writing .goa/config.yaml cannot work.
 	proj := t.TempDir()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	cl := config.NewCascadeLoader(proj, "", nil)
 	cfg, err := cl.Load()

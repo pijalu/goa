@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"strings"
 	"testing"
 
@@ -18,7 +19,7 @@ import (
 func shippedDefaultConfig(t *testing.T) *config.Config {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	loader := config.NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()

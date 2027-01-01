@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,7 +24,7 @@ import (
 func TestConfigMenu_ToolCallFixingSavedAndAppliedLive(t *testing.T) {
 	home := t.TempDir()
 	proj := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	// Seed an explicit OFF pin: the shipped default is ON, and the toggle
 	// test semantics are "flip OFF→ON, persist, apply live".

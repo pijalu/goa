@@ -5,6 +5,7 @@
 package config
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -708,7 +709,7 @@ func TestResolvePlanFilePath_DefaultUsesProjectDir(t *testing.T) {
 	base := t.TempDir()
 	cfg := Config{}
 	got := cfg.ResolvePlanFilePath(base)
-	want := base + "/.goa/plan.md"
+	want := filepath.Join(base, ".goa", "plan.md")
 	if got != want {
 		t.Errorf("ResolvePlanFilePath = %q, want %q", got, want)
 	}
@@ -718,18 +719,21 @@ func TestResolvePlanFilePath_ExplicitPath(t *testing.T) {
 	base := t.TempDir()
 	cfg := Config{Mode: ModeConfig{PlanFilePath: "plans/my-plan.md"}}
 	got := cfg.ResolvePlanFilePath(base)
-	want := base + "/plans/my-plan.md"
+	want := filepath.Join(base, "plans", "my-plan.md")
 	if got != want {
 		t.Errorf("ResolvePlanFilePath = %q, want %q", got, want)
 	}
 }
 
 func TestResolvePlanFilePath_AbsolutePath(t *testing.T) {
-	cfg := Config{Mode: ModeConfig{PlanFilePath: "/tmp/plans/plan.md"}}
-	got := cfg.ResolvePlanFilePath("/should/be/ignored")
-	want := "/tmp/plans/plan.md"
-	if got != want {
-		t.Errorf("ResolvePlanFilePath = %q, want %q", got, want)
+	// A platform-native absolute path: "/tmp/…" is not absolute on Windows, so a
+	// literal would silently test the relative branch there.
+	dir := t.TempDir()
+	abs := filepath.Join(dir, "plans", "plan.md")
+	cfg := Config{Mode: ModeConfig{PlanFilePath: abs}}
+	got := cfg.ResolvePlanFilePath(filepath.Join(dir, "ignored"))
+	if got != abs {
+		t.Errorf("ResolvePlanFilePath = %q, want %q", got, abs)
 	}
 }
 

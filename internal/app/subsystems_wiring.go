@@ -18,6 +18,7 @@ import (
 	"github.com/pijalu/goa/internal"
 	"github.com/pijalu/goa/internal/agentic"
 	agenticprovider "github.com/pijalu/goa/internal/agentic/provider"
+	"github.com/pijalu/goa/internal/diag"
 	"github.com/pijalu/goa/internal/event"
 	"github.com/pijalu/goa/internal/role"
 	"github.com/pijalu/goa/multiagent"
@@ -330,12 +331,12 @@ func restoreSessionState(agentMgr *core.AgentManager, snap core.SessionStateSnap
 	// treating it as companion made it impossible to disable (bug).
 	if snap.MinorMode == "companion" {
 		if err := agentMgr.SetMinorMode("companion", true); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to restore minor mode: %v\n", err)
+			diag.Logf("Warning: failed to restore minor mode: %v", err)
 		}
 	} else if snap.AgentDrivenEnabled {
 		// Restore agent-driven tool availability without the companion label.
 		if err := agentMgr.SetAgentDrivenEnabled(true); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to restore agent-driven state: %v\n", err)
+			diag.Logf("Warning: failed to restore agent-driven state: %v", err)
 		}
 	}
 

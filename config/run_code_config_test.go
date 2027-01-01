@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,7 +19,7 @@ func TestRunCodeDefaultsLoaded(t *testing.T) {
 	// and override the embedded defaults (a home layer that sets
 	// tools.enabled.run_code:false would otherwise fail this test).
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testenv.Home(t, dir)
 	t.Setenv("USERPROFILE", dir)
 	cfg, err := NewCascadeLoader(t.TempDir(), "", nil).Load()
 	if err != nil {
@@ -40,7 +41,7 @@ func TestRunCodeDefaultsLoaded(t *testing.T) {
 // config that sets a run_code field overrides it.
 func TestRunCodeDefaultsNotLostOnProjectMerge(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testenv.Home(t, dir)
 	t.Setenv("USERPROFILE", dir)
 	projectDir := filepath.Join(dir, "project")
 	if err := os.MkdirAll(filepath.Join(projectDir, ".goa"), 0755); err != nil {
@@ -73,7 +74,7 @@ tools:
 // project layer disables the tool without touching other fields.
 func TestRunCodeDisabledSurvivesMerge(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testenv.Home(t, dir)
 	t.Setenv("USERPROFILE", dir)
 	projectDir := filepath.Join(dir, "project")
 	if err := os.MkdirAll(filepath.Join(projectDir, ".goa"), 0755); err != nil {
@@ -104,7 +105,7 @@ tools:
 // of the default jailed worker by setting run_code.jail: false.
 func TestRunCodeJailExplicitFalseOverrides(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testenv.Home(t, dir)
 	t.Setenv("USERPROFILE", dir)
 	projectDir := filepath.Join(dir, "project")
 	if err := os.MkdirAll(filepath.Join(projectDir, ".goa"), 0755); err != nil {
@@ -132,7 +133,7 @@ tools:
 // does not touch run_code keeps the default jailed worker.
 func TestRunCodeJailDefaultSurvivesUnrelatedMerge(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testenv.Home(t, dir)
 	t.Setenv("USERPROFILE", dir)
 	projectDir := filepath.Join(dir, "project")
 	if err := os.MkdirAll(filepath.Join(projectDir, ".goa"), 0755); err != nil {

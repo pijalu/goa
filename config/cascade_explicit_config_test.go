@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"path/filepath"
 	"testing"
 )
@@ -19,7 +20,7 @@ func TestCascadeExplicitConfigFile_ReplacesProjectLayersOnly(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	// A home-only setting that must survive the explicit file.
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `

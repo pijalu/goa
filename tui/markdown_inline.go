@@ -553,7 +553,17 @@ func inlineLinkBounds(text string, scanPos int) (open, close, next int) {
 	return bracketOpen, bracketClose, parenClose + 1
 }
 
-// renderInlineEscapes removes backslash escapes.
+// isASCIIPunct reports whether b is an ASCII punctuation character — the only
+// characters CommonMark lets a backslash escape.
+func isASCIIPunct(b byte) bool {
+	return (b >= '!' && b <= '/') || (b >= ':' && b <= '@') ||
+		(b >= '[' && b <= '`') || (b >= '{' && b <= '~')
+}
+
+// renderInlineEscapes removes CommonMark backslash escapes: a backslash is only
+// an escape before ASCII punctuation. Before anything else (notably the path
+// separators in C:\Users\me\file.go) it is a literal backslash, so the text is
+// preserved byte-for-byte instead of losing every separator.
 func renderInlineEscapes(text string) string {
 	if strings.IndexByte(text, '\\') < 0 {
 		return text
@@ -561,7 +571,7 @@ func renderInlineEscapes(text string) string {
 	var out strings.Builder
 	out.Grow(len(text))
 	for i := 0; i < len(text); i++ {
-		if text[i] == '\\' && i+1 < len(text) {
+		if text[i] == '\\' && i+1 < len(text) && isASCIIPunct(text[i+1]) {
 			out.WriteByte(text[i+1])
 			i++
 		} else {

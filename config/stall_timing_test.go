@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,7 +27,7 @@ func TestDefaultConfig_StallTimingDefaults(t *testing.T) {
 	// Isolate from the developer's real ~/.goa/config.yaml (which legitimately
 	// pins activity_timeout): this asserts the SHIPPED defaults.
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	cfg, err := NewCascadeLoader(t.TempDir(), "", nil).Load()
@@ -260,7 +261,7 @@ func captureStderr(t *testing.T) (restore func() string) {
 func loadHomeLayerOnly(t *testing.T, yamlText string) (*Config, *LoadReport, error) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	if err := os.MkdirAll(filepath.Join(home, ".goa"), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)

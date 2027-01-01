@@ -50,6 +50,7 @@ func isolateImageStore(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)                                   // darwin: $HOME/Library/Caches
+	t.Setenv("GOA_HOME", home)                               // internal.GoaHome (Windows ignores HOME)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache")) // linux
 	t.Setenv("LocalAppData", filepath.Join(home, "local"))   // windows
 	dir, err := ImageStoreDir()

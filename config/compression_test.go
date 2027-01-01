@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"strings"
 	"testing"
 )
@@ -300,7 +301,7 @@ func TestConfigValidateCompressionThresholds(t *testing.T) {
 // threshold_percent key must no longer be the source of the 80% default).
 func TestDefaultConfig_CompressionThresholds(t *testing.T) {
 	// Isolate from the user's home config so only embedded defaults matter.
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {

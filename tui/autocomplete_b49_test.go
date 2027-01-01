@@ -5,6 +5,7 @@
 package tui
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,7 @@ func TestFileCompleter_TildeExpandsToHome(t *testing.T) {
 	disableFDForB49(t)
 	workdir := t.TempDir()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	seedHomeB49(t, home)
 	fc := NewFileCompleter(workdir)
 
@@ -77,7 +78,7 @@ func TestFileCompleter_TildeDirYieldsPlan(t *testing.T) {
 	disableFDForB49(t)
 	workdir := t.TempDir()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	seedHomeB49(t, home)
 
 	got := NewFileCompleter(workdir).Complete("@~/plans/")
@@ -94,7 +95,7 @@ func TestFileCompleter_TildeDirYieldsPlan(t *testing.T) {
 // nothing instead of searching a literal "~" directory.
 func TestFileCompleter_TildeWithoutHome(t *testing.T) {
 	disableFDForB49(t)
-	t.Setenv("HOME", "")
+	testenv.Home(t, "")
 	fc := NewFileCompleter(t.TempDir())
 	if got := fc.Complete("@~/x"); len(got) != 0 {
 		t.Errorf("Complete(\"@~/x\") with empty HOME = %#v, want none", got)
@@ -104,7 +105,7 @@ func TestFileCompleter_TildeWithoutHome(t *testing.T) {
 func TestFileCompleter_EncodedPath(t *testing.T) {
 	disableFDForB49(t)
 	workdir := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	if err := os.WriteFile(filepath.Join(workdir, "f g.md"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +143,7 @@ func TestFileCompleter_EncodedPath(t *testing.T) {
 // completes.
 func TestFileCompleter_LiteralPercentName(t *testing.T) {
 	disableFDForB49(t)
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "f%20g.md"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)

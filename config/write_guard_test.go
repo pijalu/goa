@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,7 +88,7 @@ func TestValidateConfigBytes(t *testing.T) {
 // bytes — goa never writes a config it cannot load (bugs.md).
 func TestSaveHomeField_RejectsContradictoryPair(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	prev := "execution:\n  activity_timeout: 45s\n"
@@ -169,7 +170,7 @@ func assertHealedHomeFile(t *testing.T, cl *CascadeLoader, cfgDir string) {
 // warning, and what lands on disk is valid.
 func TestSaveHomeField_HealsContradictoryPairOnUnrelatedWrite(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	broken := "execution:\n  activity_timeout: 45s\n  activity_warn_after: 45s\n"
@@ -195,7 +196,7 @@ func TestSaveHomeField_HealsContradictoryPairOnUnrelatedWrite(t *testing.T) {
 // byte.
 func TestSave_RollsBackContradictoryConfig(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	cfgDir := filepath.Join(home, ".goa")
@@ -250,7 +251,7 @@ func TestSave_RollsBackContradictoryConfig(t *testing.T) {
 // refused.
 func TestSaveHomeField_HealsBareStallOnUnrelatedWrite(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	broken := "execution:\n  activity_timeout: \"60\"\n  activity_warn_after: \"30\"\n"
@@ -299,7 +300,7 @@ func TestSaveHomeField_HealsBareStallOnUnrelatedWrite(t *testing.T) {
 // choice is never silently rewritten, and never persisted.
 func TestSaveHomeField_RefusesGarbageStallValue(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	prev := "execution:\n  activity_timeout: 45s\n"

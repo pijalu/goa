@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"path/filepath"
 	"testing"
 
@@ -20,7 +21,7 @@ func TestDefaultConfig_GoalToolEnabledByDefault(t *testing.T) {
 	// Isolate from the developer's real ~/.goa/config.yaml: home pins are
 	// legitimate overrides, and this test asserts the SHIPPED default.
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	proj := t.TempDir()
@@ -67,7 +68,7 @@ func TestDefaultConfig_GoalToolEnabledByDefault(t *testing.T) {
 // (tools cannot import config — import cycle).
 func TestConfigurableTools_GoalDefaultMatchesEmbeddedConfig(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	loader := NewCascadeLoader(t.TempDir(), "", nil)

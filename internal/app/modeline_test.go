@@ -5,6 +5,7 @@
 package app
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,7 +44,7 @@ func TestNewFooter_AppliesConfiguredModeLine(t *testing.T) {
 // beside the model and plugin metadata.
 func TestNewFooter_DefaultModeLinePreservesLegacyLayout(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	projectDir := t.TempDir()
 	cfg, err := config.NewCascadeLoader(projectDir, "", nil).Load()
@@ -58,7 +59,7 @@ func TestNewFooter_DefaultModeLinePreservesLegacyLayout(t *testing.T) {
 // retain the legacy presentation instead of becoming an opt-in by accident.
 func TestNewFooter_CopiedPreRendererDefaultsPreserveLegacyLayout(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	configDir := filepath.Join(home, ".goa")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {

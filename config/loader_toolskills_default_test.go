@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"path/filepath"
 	"testing"
 )
@@ -17,7 +18,7 @@ import (
 func TestCascadeToolsEnabled_HomeIsDefaultOverEmbedded(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 tools:
@@ -60,7 +61,7 @@ tools:
 func TestCascadeToolsEnabled_ProjectOverridesHome(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 tools:
@@ -105,7 +106,7 @@ tools:
 func TestCascadeSkillsEnabledDisabled_HomeListsAreDefaults(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 skills:
@@ -157,7 +158,7 @@ skills:
 func TestCascadeSkillsEnabled_HomeAllowlistIsDefault(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 skills:

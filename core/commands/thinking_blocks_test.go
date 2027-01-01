@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,7 @@ func TestThinkingBlocksCommand_CompleteArgs(t *testing.T) {
 
 func TestThinkingBlocksCommand_ToggleAndPersist(t *testing.T) {
 	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	loader := config.NewCascadeLoader(homeDir, "", nil)
 	cfg := &config.Config{}

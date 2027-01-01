@@ -18,6 +18,7 @@ import (
 
 	"github.com/pijalu/goa/internal/agentic/provider"
 	"github.com/pijalu/goa/internal/agentic/provider/schema"
+	"github.com/pijalu/goa/internal/diag"
 )
 
 // modelsdev.go — runtime models.dev catalog with on-disk cache.
@@ -173,7 +174,7 @@ func RefreshModelsDevCatalog(cacheDir string) (int, error) {
 		return 0, err
 	}
 	if err := writeCatalogCache(cacheDir, raw); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: cannot write models.dev cache: %v\n", err)
+		diag.Logf("warning: cannot write models.dev cache: %v", err)
 	}
 	runtime.mu.Lock()
 	runtime.cat = cat

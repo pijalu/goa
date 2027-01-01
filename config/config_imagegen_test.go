@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"strings"
 	"testing"
 	"time"
@@ -79,7 +80,7 @@ func imageGenDefaults() effectiveImageGen {
 func loadImageGen(t *testing.T) ImageGenConfig {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	cfg, err := NewCascadeLoader(t.TempDir(), "", nil).Load()
 	if err != nil {

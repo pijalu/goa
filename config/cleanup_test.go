@@ -3,6 +3,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"slices"
@@ -71,7 +72,7 @@ func cleanupFixture(t *testing.T) (*CascadeLoader, string, string, string) {
 	projectPath := filepath.Join(project, ".goa", "config.yaml")
 	writeConfig(t, homePath, cleanupHomeFixture)
 	writeConfig(t, projectPath, cleanupProjectFixture)
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home)
 	return NewCascadeLoader(project, "", nil), homePath, projectPath, project
@@ -240,7 +241,7 @@ func TestCleanupPlanApply_PreservesLeadingCommentWhenFirstSettingRemoved(t *test
 func TestCleanupPlanApply_PreservesLeadingCommentWhenCatalogEmptied(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("GOA_HOME", home)
 	writeConfig(t, filepath.Join(home, ".goa", "config.yaml"), `providers:
   - id: shared
@@ -294,7 +295,7 @@ func TestCleanupPlanApply_RefusesConcurrentChanges(t *testing.T) {
 func TestPlanProjectCleanup_DuplicateCatalogIDUsesEffectiveEntry(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("GOA_HOME", home)
 	writeConfig(t, filepath.Join(home, ".goa", "config.yaml"), `providers:
   - id: shared
@@ -328,7 +329,7 @@ func TestPlanProjectCleanup_DuplicateCatalogIDUsesEffectiveEntry(t *testing.T) {
 func TestPlanProjectCleanup_SharedTopLevelSections(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("GOA_HOME", home)
 	homePath := filepath.Join(home, ".goa", "config.yaml")
 	projectPath := filepath.Join(project, ".goa", "config.yaml")
@@ -379,7 +380,7 @@ unknown_project_data:
 func TestPlanProjectCleanup_NoHomeOrProjectData(t *testing.T) {
 	project := t.TempDir()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("GOA_HOME", home)
 	loader := NewCascadeLoader(project, "", nil)
 	plan, err := loader.PlanProjectCleanup()

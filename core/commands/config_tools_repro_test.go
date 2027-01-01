@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,7 +21,7 @@ import (
 func TestConfigMenu_ToolCallFixingToggleOverwritesProjectPin(t *testing.T) {
 	home := t.TempDir()
 	proj := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	// Seed the project config with the stale pin, exactly as found on disk.

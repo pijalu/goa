@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,7 +20,7 @@ func TestFirstRunDetection(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	os.RemoveAll(filepath.Join(homeDir, ".goa"))
 
@@ -49,7 +50,7 @@ func TestSave(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	loader := NewCascadeLoader(projectDir, "", nil)
 
@@ -86,7 +87,7 @@ func TestSave(t *testing.T) {
 func TestSaveHomeField(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	loader := NewCascadeLoader(projectDir, "", nil)
 
@@ -121,7 +122,7 @@ active_provider: existing-provider
 func TestSaveHomeProvidersAndModels(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	loader := NewCascadeLoader(projectDir, "", nil)
 
@@ -191,7 +192,7 @@ func TestEnvInterpolation(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("MY_API_KEY", "sk-real-key")
 	t.Setenv("MY_ENDPOINT", "")
 
@@ -240,7 +241,7 @@ func TestLegacyExecutionModeMigration(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	// Write a config with old-style execution.mode and active_profile, no mode section
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
@@ -282,7 +283,7 @@ func TestLegacyExecutionModeMigration_AlreadyMigrated(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	// Config already has mode.defaults — migration should be a no-op
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
@@ -318,7 +319,7 @@ func TestLegacyExecutionModeMigration_FallbackToCoder(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	// No active_profile in config — migration should default to coder
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
@@ -352,7 +353,7 @@ func TestLegacyExecutionModeMigration_ExplicitYoloMigrated(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	// With the new default being solo, an explicit execution.mode: yolo must be
 	// migrated to mode.defaults so the user's explicit choice is preserved.
@@ -382,7 +383,7 @@ func TestLegacyExecutionModeMigration_DefaultSoloNotMigrated(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	// Config with the new default execution.mode: solo should NOT trigger migration
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
@@ -413,7 +414,7 @@ execution:
 func TestLoadToolsDefaults(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	loader := NewCascadeLoader(projectDir, "", nil)
 	cfg, err := loader.Load()
@@ -435,7 +436,7 @@ func TestLoadToolsDefaults(t *testing.T) {
 func TestLoadToolsOverride(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(projectDir, ".goa", "config.yaml"), `
 tui:
@@ -469,7 +470,7 @@ func TestLoad_SanitizesSelectorSentinels(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 active_provider: __add__
@@ -521,7 +522,7 @@ func TestLoad_SanitizesDeletePrefixedSentinels(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
 
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 active_provider: openai

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/pijalu/goa/internal/testenv"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -307,7 +308,7 @@ func TestGenerateDefaultStem(t *testing.T) {
 // fallback when no session id reaches the tool.
 func TestGenerateSessionRoot(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 
 	host := newFakeHost(t)
 	dir := t.TempDir()
@@ -331,7 +332,7 @@ func TestGenerateSessionRoot(t *testing.T) {
 // TestGenerateSessionRootWithoutSessionID pins the fallback: no session id means the
 // project, with a note the user can see rather than a silent surprise.
 func TestGenerateSessionRootWithoutSessionID(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	host := newFakeHost(t)
 	dir := t.TempDir()
 	tool := newTestTool(t, host, dir, func(ig *config.ImageGenConfig) {

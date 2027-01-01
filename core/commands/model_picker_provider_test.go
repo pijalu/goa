@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"strings"
 	"testing"
 
@@ -36,7 +37,7 @@ func twoProviderConfig(t *testing.T) *config.Config {
 func newPickerTestContext(t *testing.T, cfg *config.Config) (*core.Context, *recordingProviderManager) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home) // Windows compat
 	base := newModeTestContext()
 	ctx := &base
@@ -65,7 +66,7 @@ func newPickerTestContext(t *testing.T, cfg *config.Config) (*core.Context, *rec
 func newPickerTestContextWithProject(t *testing.T, cfg *config.Config, projectDir string) (*core.Context, *recordingProviderManager) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home) // Windows compat
 	base := newModeTestContext()
 	ctx := &base

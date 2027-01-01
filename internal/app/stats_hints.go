@@ -47,10 +47,13 @@ func friendlyConnectionHint(raw string) string {
 			"  • Verify the provider URL in your configuration"
 	case strings.Contains(raw, "401"),
 		strings.Contains(raw, "unauthorized"),
-		strings.Contains(raw, "invalid API key"):
-		return "[connection error] Authentication failed.\n" +
-			"  • Check your API key in the provider configuration\n" +
-			"  • Run /config to update your credentials"
+		strings.Contains(raw, "invalid API key"),
+		strings.Contains(raw, "invalid_authentication"):
+		return "[auth error] The provider rejected your credentials (HTTP 401).\n" +
+			"  • This is not a connection problem — the key reached the provider and it refused it\n" +
+			"  • Re-enter the key: /login:<provider>:apikey (typing the key inline stores it directly)\n" +
+			"  • /login lists the stored providers with the key's LENGTH — a 9-char entry is a mis-paste, not a key\n" +
+			"  • Or set api_key on the provider in /config"
 	default:
 		// The default must NOT claim "connection lost": the raw text may carry a
 		// structured non-connection error (e.g. "Error: 404 - model 'x' not

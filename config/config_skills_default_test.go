@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -51,7 +52,7 @@ func TestDefaultConfig_ShippedSkillsEnabledByDefault(t *testing.T) {
 // default-provided provenance flag, so the registry wiring can apply it
 // embedded-scoped.
 func TestCascade_SkillsEnabledFromDefaults(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testenv.Home(t, t.TempDir())
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {
@@ -79,7 +80,7 @@ func TestCascade_SkillsEnabledFromDefaults(t *testing.T) {
 func TestCascade_HomeSkillsPinOverridesDefault(t *testing.T) {
 	home := t.TempDir()
 	writeTestFile(t, home+"/.goa/config.yaml", "skills:\n  enabled:\n    - refactor\n")
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {
@@ -99,7 +100,7 @@ func TestCascade_HomeSkillsPinOverridesDefault(t *testing.T) {
 func TestCascade_HomeSkillsDisablePinsTelegramOff(t *testing.T) {
 	home := t.TempDir()
 	writeTestFile(t, home+"/.goa/config.yaml", "skills:\n  disabled:\n    - telegram\n")
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()
 	if err != nil {

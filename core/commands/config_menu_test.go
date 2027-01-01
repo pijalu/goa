@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"strings"
 	"testing"
 
@@ -37,7 +38,7 @@ func newMenuTestContext(t *testing.T, cfg *config.Config) (*core.Context, *selec
 	// Isolate from real home config: CascadeLoader uses os.UserHomeDir() at construction
 	// time, so we must override HOME before creating the loader.
 	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("USERPROFILE", homeDir) // Windows compat
 	sr := &selectRecorder{}
 	ir := &inputRecorder{}

@@ -179,9 +179,10 @@ func (s *Scene) compose(cullFloor int) (canvas []string, hasOverlay bool) {
 	if placeStart > viewportStart {
 		placeStart = viewportStart
 	}
-	// On a WIDTH change the compositor wipes the terminal scrollback (\x1b[3J)
-	// and re-emits the whole off-screen transcript from this canvas, so every
-	// row must be materialized regardless of the floor.
+	// On a WIDTH change the whole canvas is re-rendered at the new width: the
+	// transcript above the window keeps its history in the terminal, but the
+	// rows themselves are still needed for the next frame's canvas diff, so
+	// every row is materialized regardless of the floor.
 	if s.WidthChanged {
 		placeStart = 0
 	}

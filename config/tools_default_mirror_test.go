@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pijalu/goa/internal/testenv"
 	"github.com/pijalu/goa/tools"
 	"gopkg.in/yaml.v3"
 )
@@ -35,7 +36,7 @@ import (
 // shipped state.
 func TestConfigurableTools_AllDefaultsMirrorEmbeddedConfig(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 
 	cfg, err := NewCascadeLoader(t.TempDir(), "", nil).Load()

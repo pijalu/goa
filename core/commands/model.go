@@ -900,13 +900,10 @@ func applyCoupledSwitchPersisting(host core.UIHost, cfg *config.Config, saver co
 
 // providerIDForModel returns the provider ID associated with a configured model ID.
 // Returns "" if the model is not in cfg.Models (e.g. a custom/remote model).
+// Thin alias over config.Config.ProviderIDForModel — the rule lives there so
+// every entry point (CLI --model, /model, the cascade loader) reads one answer.
 func providerIDForModel(cfg *config.Config, modelID string) string {
-	for _, m := range cfg.Models {
-		if m.ID == modelID {
-			return m.ProviderID
-		}
-	}
-	return ""
+	return cfg.ProviderIDForModel(modelID)
 }
 
 // configuredModelItems returns selector items from the local model configuration.

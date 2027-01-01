@@ -6,6 +6,7 @@ package commands
 
 import (
 	"fmt"
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -191,7 +192,7 @@ func TestPersistSkillToggle_DefaultListNeverPinned(t *testing.T) {
 // and every other embedded skill (thoughtfull included) off.
 func TestConfigMenu_SkillsShippedDefaultsOn(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	loader := config.NewCascadeLoader(t.TempDir(), "", nil)
 	cfg, err := loader.Load()

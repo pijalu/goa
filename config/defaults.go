@@ -7,6 +7,7 @@ package config
 import (
 	"embed"
 	"fmt"
+	"path"
 	"path/filepath"
 
 	"github.com/pijalu/goa/internal"
@@ -26,9 +27,11 @@ func DefaultConfigYAML() (string, error) {
 }
 
 // DefaultThemeYAML returns the embedded theme YAML for the given theme name.
+// The embedded FS is slash-separated on every platform: filepath.Join here would
+// ask Windows for "configs\\themes\\dark.yaml" and every theme would read as
+// missing.
 func DefaultThemeYAML(name string) string {
-	path := filepath.Join("configs/themes", name+".yaml")
-	data, err := embeddedFS.ReadFile(path)
+	data, err := embeddedFS.ReadFile(path.Join("configs/themes", name+".yaml"))
 	if err != nil {
 		return ""
 	}

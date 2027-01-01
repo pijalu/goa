@@ -7,10 +7,10 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
-	"log"
 	"testing"
 
 	"github.com/pijalu/goa/internal/agentic/provider/schema"
+	"github.com/pijalu/goa/internal/diag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -304,10 +304,11 @@ func TestDefaultMaxTokens_LogsDefaultedField(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	oldLog, oldNotes := protocolLog, maxTokensNotes
-	protocolLog = log.New(&buf, "", 0)
+	oldSink := diag.Writer()
+	diag.SetOutput(&buf)
+	oldNotes := maxTokensNotes
 	maxTokensNotes = &defaultNotes{}
-	defer func() { protocolLog, maxTokensNotes = oldLog, oldNotes }()
+	defer func() { diag.SetOutput(oldSink); maxTokensNotes = oldNotes }()
 
 	buildOpenAIRequest(t, model, schema.StreamOptions{})
 	logged := buf.String()
@@ -348,10 +349,11 @@ func TestDefaultMaxTokens_ReasoningCeilingWording(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	oldLog, oldNotes := protocolLog, maxTokensNotes
-	protocolLog = log.New(&buf, "", 0)
+	oldSink := diag.Writer()
+	diag.SetOutput(&buf)
+	oldNotes := maxTokensNotes
 	maxTokensNotes = &defaultNotes{}
-	defer func() { protocolLog, maxTokensNotes = oldLog, oldNotes }()
+	defer func() { diag.SetOutput(oldSink); maxTokensNotes = oldNotes }()
 
 	req := buildOpenAIRequest(t, model, schema.StreamOptions{})
 	assert.Equal(t, float64(384000), req["max_tokens"],

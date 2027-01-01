@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -231,7 +232,7 @@ func subsystemsWithShippedDefaultSkills(t *testing.T) *subsystems {
 	t.Helper()
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	// GOA_HOME outranks HOME in internal.GoaHome, and TestMain points it at a
 	// package-wide scratch dir shared by every test in this binary. Without

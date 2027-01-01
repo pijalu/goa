@@ -2,6 +2,7 @@ package commands
 
 import (
 	"errors"
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,7 +28,7 @@ func writeTestFileT(t *testing.T, path, content string) {
 // and other keys in the file are preserved.
 func TestSaveProjectActiveModel_CreatesAndUpdates(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	project := t.TempDir()
 	cl := config.NewCascadeLoader(project, "", nil)
@@ -130,7 +131,7 @@ func TestPersistModelSwitch_ProjectErrorFallsBackToHome(t *testing.T) {
 // as fallback — and that reloading project A yields A's pin.
 func TestModelSwitch_PerProjectPinEndToEnd(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home) // CascadeLoader resolves home via internal.GoaHome
 	projectA := t.TempDir()
@@ -176,7 +177,7 @@ func TestModelSwitch_PerProjectPinEndToEnd(t *testing.T) {
 // ErrNoProjectDir sentinel callers rely on for home-layer fallback.
 func TestSaveProjectActiveModel_NoProjectDirIsNoop(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	cwd, _ := os.Getwd()
 
@@ -197,7 +198,7 @@ func TestSaveProjectActiveModel_NoProjectDirIsNoop(t *testing.T) {
 func TestPersistModelSwitch_UnwritableProjectFallsBackToHome(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home)
 
@@ -233,7 +234,7 @@ func TestPersistModelSwitch_UnwritableProjectFallsBackToHome(t *testing.T) {
 func TestModelSwitch_LegacyConfigPinsProjectModel(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home) // CascadeLoader resolves home via internal.GoaHome
 
@@ -294,7 +295,7 @@ func TestModelSwitch_LegacyConfigPinsProjectModel(t *testing.T) {
 func TestModelSwitch_ExplicitOptOutSkipsProjectPin(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home)
 
@@ -333,7 +334,7 @@ func TestModelSwitch_ExplicitOptOutSkipsProjectPin(t *testing.T) {
 // at a model that no longer existed in cfg.Models.
 func TestRemoveActiveModel_ClearsProjectPin(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home) // CascadeLoader resolves home via internal.GoaHome
 	project := t.TempDir()
@@ -382,7 +383,7 @@ func TestRemoveActiveModel_ClearsProjectPin(t *testing.T) {
 // existed; this test pins the source-side cleanup.
 func TestRemoveModel_DropsCompressionOverride(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GOA_HOME", home)
 	project := t.TempDir()

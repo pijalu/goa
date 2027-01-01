@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"io"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ import (
 func TestLoadDropsDanglingCompressionModel(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	// The home config defines one model and overrides for it and for a model
 	// (ghost) that no longer exists — the desync the bug produced.
@@ -58,7 +59,7 @@ context_compression:
 func TestLoadWithReportCapturesHealingDiagnosticsAsTypedWarnings(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 models:
   - id: live
@@ -93,7 +94,7 @@ execution:
 func TestLoadKeepsConfiguredCompressionModel(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	writeConfig(t, filepath.Join(homeDir, ".goa", "config.yaml"), `
 models:

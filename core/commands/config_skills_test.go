@@ -6,6 +6,7 @@ package commands
 
 import (
 	"fmt"
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -793,7 +794,7 @@ func TestSkillToggle_CrossSessionConsistency(t *testing.T) {
 	// and caches the home dir at construction time via internal.GoaHome(), so a
 	// later t.Setenv would leave the loader pointing at the real user home.
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testenv.Home(t, home)
 	projectDir := t.TempDir()
 
 	var buf strings.Builder

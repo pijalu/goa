@@ -5,6 +5,7 @@
 package commands
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ import (
 func TestModelChange_PersistsAcrossRestart(t *testing.T) {
 	homeDir := t.TempDir()
 	projectDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	homePath := filepath.Join(homeDir, ".goa", "config.yaml")
 	projectPath := filepath.Join(projectDir, ".goa", "config.yaml")
@@ -119,7 +120,7 @@ models:
 func TestModelChange_PersistsWithoutAutoSave(t *testing.T) {
 	homeDir := t.TempDir()
 	projectDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	homePath := filepath.Join(homeDir, ".goa", "config.yaml")
 	projectPath := filepath.Join(projectDir, ".goa", "config.yaml")
@@ -192,7 +193,7 @@ models:
 func TestProviderChange_PersistsAcrossRestart(t *testing.T) {
 	homeDir := t.TempDir()
 	projectDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	projectPath := filepath.Join(projectDir, ".goa", "config.yaml")
 	homePath := filepath.Join(homeDir, ".goa", "config.yaml")
@@ -270,7 +271,7 @@ models:
 func TestModelChange_NotPersistedWhileTeamActive(t *testing.T) {
 	homeDir := t.TempDir()
 	projectDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 
 	homePath := filepath.Join(homeDir, ".goa", "config.yaml")
 	projectPath := filepath.Join(projectDir, ".goa", "config.yaml")

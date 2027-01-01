@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,7 @@ func saveDeltaHome(t *testing.T, mutate func(*Config)) (string, *CascadeLoader, 
 	t.Helper()
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	t.Cleanup(cleanup)
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 
 	loader := NewCascadeLoader(projectDir, "", nil)
@@ -84,7 +85,7 @@ func TestSave_KeepsExplicitChoices(t *testing.T) {
 func TestSave_DeltaRoundTripKeepsEffectiveValues(t *testing.T) {
 	homeDir, projectDir, cleanup := setupTestConfig(t)
 	defer cleanup()
-	t.Setenv("HOME", homeDir)
+	testenv.Home(t, homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 
 	loader := NewCascadeLoader(projectDir, "", nil)
