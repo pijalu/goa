@@ -250,7 +250,14 @@ type Agent struct {
 	// 'tool_calls' must be followed by tool messages responding to each
 	// 'tool_call_id'") — goa-export-20261207-142848. They are flushed, in
 	// arrival order, right after the results (closeToolRound).
-	toolRoundOpen     bool
+	toolRoundOpen bool
+	// toolRoundStartIdx is the index in a.history of the open tool round's
+	// assistant tool_calls message (set in appendAssistantToolCallMessage,
+	// reset by closeToolRound / SetHistory). While toolRoundOpen is true,
+	// a.history[:toolRoundStartIdx] is the conversation BEFORE the tool call
+	// and a.history[toolRoundStartIdx:] is the live tool-round tail. Guarded
+	// by a.mu.
+	toolRoundStartIdx int
 	pendingInjections []Message
 
 	// genStartTime is the wall-clock time the current stream started (window

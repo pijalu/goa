@@ -51,10 +51,31 @@ func (a *Agent) summarizeHistory(ctx context.Context) (string, *provider.Usage, 
 	a.mu.Lock()
 	elidedCount := countElidedToolCalls(a.history)
 	a.mu.Unlock()
+	a.logElidedSummarizeSnapshot(elidedCount)
+
+	model, opts := a.summarizeStreamOptions()
+	return a.summarizeWithRetry(ctx, model, opts, func() (string, *provider.Usage, error) {
+		return a.summarizeStreamOnce(ctx, model, opts)
+	})
+}
+
+// summarizeHistoryOn runs the same summarize + retry policy on an explicit
+// immutable history snapshot without reading or mutating live a.history.
+func (a *Agent) summarizeHistoryOn(ctx context.Context, history []Message) (string, *provider.Usage, error) {
+	a.logElidedSummarizeSnapshot(countElidedToolCalls(history))
+	model, opts := a.summarizeStreamOptions()
+	return a.summarizeWithRetry(ctx, model, opts, func() (string, *provider.Usage, error) {
+		return a.summarizeStreamOnceOn(ctx, model, opts, history)
+	})
+}
+
+func (a *Agent) logElidedSummarizeSnapshot(elidedCount int) {
 	if elidedCount > 0 && a.cfg.Logger != nil {
 		a.cfg.Logger.Log(Info, "summarizeHistory: snapshot carries %d elided tool-call block(s), serialized as text notes", elidedCount)
 	}
+}
 
+func (a *Agent) summarizeStreamOptions() (provider.Model, provider.StreamOptions) {
 	model := a.cfg.Model
 	opts := a.cfg.StreamOptions
 	if opts.APIKey == "" && a.cfg.APIKey != "" {
@@ -64,9 +85,12 @@ func (a *Agent) summarizeHistory(ctx context.Context) (string, *provider.Usage, 
 	// routes carry x-goa-compact: 1, letting hosts separate compaction
 	// traffic from conversation requests (dsh GenerateOptions.purpose).
 	opts.Purpose = provider.PurposeCompaction
+	return model, opts
+}
 
+func (a *Agent) summarizeWithRetry(ctx context.Context, model provider.Model, opts provider.StreamOptions, once func() (string, *provider.Usage, error)) (string, *provider.Usage, error) {
 	plan := resolveRetryPlan(opts)
-	summary, usage, err := a.summarizeStreamOnce(ctx, model, opts)
+	summary, usage, err := once()
 	for retry := 0; err != nil; retry++ {
 		if isContextLengthError(err) {
 			break
@@ -88,7 +112,7 @@ func (a *Agent) summarizeHistory(ctx context.Context) (string, *provider.Usage, 
 		if !a.scheduleRetryAttempt(ctx, err, model, plan, retry) {
 			break
 		}
-		summary, usage, err = a.summarizeStreamOnce(ctx, model, opts)
+		summary, usage, err = once()
 	}
 	if err != nil {
 		return "", nil, err
@@ -101,6 +125,13 @@ func (a *Agent) summarizeHistory(ctx context.Context) (string, *provider.Usage, 
 // path — executeRetryAttempt rebuilds per attempt too), opens the stream, and
 // drains it into the summary text.
 func (a *Agent) summarizeStreamOnce(ctx context.Context, model provider.Model, opts provider.StreamOptions) (string, *provider.Usage, error) {
+	a.mu.Lock()
+	history := append([]Message(nil), a.history...)
+	a.mu.Unlock()
+	return a.summarizeStreamOnceOn(ctx, model, opts, history)
+}
+
+func (a *Agent) summarizeStreamOnceOn(ctx context.Context, model provider.Model, opts provider.StreamOptions, history []Message) (string, *provider.Usage, error) {
 	// Build the request from the SAME prefix the conversation turns use —
 	// cfg.SystemPrompt, registered tool schemas, and buildProviderHistory's
 	// migration (leading-system skip, elision notes, orphan-result pairing) —
@@ -108,7 +139,7 @@ func (a *Agent) summarizeStreamOnce(ctx context.Context, model provider.Model, o
 	// with conversation requests is by construction (one shared builder), the
 	// deepseek-harness compaction-basic design ("replays the conversation's
 	// own system prompt, tools, and shadowed-region messages verbatim").
-	pCtx := a.buildProviderContext(ctx)
+	pCtx := a.buildProviderContextFrom(ctx, history)
 	if len(pCtx.Messages) == 0 {
 		return "", nil, errNothingToSummarize
 	}

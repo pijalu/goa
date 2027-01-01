@@ -465,7 +465,19 @@ func (a *Agent) executeBufferedToolCalls(ctx context.Context) bool {
 	}
 
 	a.appendAssistantToolCallMessage(tcs)
+	// Arm the auto-summarize timer for the duration of this tool batch. Calls
+	// that wait on a user (ask_user_question, permission prompts) or slow
+	// commands can outlast the provider prefix-cache TTL; when the configured
+	// idle_summarize.delay_seconds arrives first, compress the conversation
+	// BEFORE the open tool call and append the tool call request/reply after
+	// the checkpoint instead of re-sending a cold full transcript.
+	a.idleSummarizeToolWaitStarted()
+	defer a.idleSummarizeToolWaitEnded()
 	realResults := a.scheduleAndRunToolCalls(ctx, tcs)
+	// Cancel and drain any in-flight tool-wait summarize BEFORE appending
+	// tool results so every result lands directly after its assistant
+	// tool_calls message and the next stream never races summarize teardown.
+	a.idleSummarizeToolWaitEnded()
 	// Fold each real execution outcome into loop detection: successful
 	// state-mutating calls bump the state epoch (resetting the repeat horizon
 	// for the NEXT round), and consecutive same-tool failures feed the
