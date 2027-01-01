@@ -30,6 +30,47 @@ func previewLinesFromCtx(ctx tuirender.RenderContext, rendererDefault int) int {
 	return 10
 }
 
+// Display-column budgets for tool call header lines ("$ <command>"). A
+// header is a single TUI row: when its content exceeds the terminal width the
+// row is clipped mid-style, orphaning any trailing metadata. Renderers
+// therefore truncate the call line to the budget supplied by the widget
+// (ctx.Width) or, when the width is unknown, to defaultCallBudget.
+const (
+	// defaultCallBudget is the legacy fixed budget used when the renderer does
+	// not know the terminal width (ctx.Width == 0).
+	defaultCallBudget = 120
+	// minCallBudget keeps very narrow terminals from truncating the call to
+	// unreadability; beyond this the row clips at the terminal edge exactly as
+	// it did before width-aware budgets existed.
+	minCallBudget = 24
+	// callEllipsis is appended to a truncated call line (3 columns).
+	callEllipsis = "..."
+)
+
+// callDisplayBudget returns the display-column budget a call line should fit.
+// ctx.Width is the widget-computed budget (terminal width minus chrome);
+// 0 means unknown, falling back to the legacy fixed budget.
+func callDisplayBudget(ctx tuirender.RenderContext) int {
+	if ctx.Width <= 0 {
+		return defaultCallBudget
+	}
+	if ctx.Width < minCallBudget {
+		return minCallBudget
+	}
+	return ctx.Width
+}
+
+// truncateCallLine truncates line to the display-column budget from ctx,
+// appending callEllipsis when truncation happened. ANSI-aware: styling codes
+// are preserved and never counted.
+func truncateCallLine(line string, ctx tuirender.RenderContext) string {
+	max := callDisplayBudget(ctx)
+	if ansi.Width(line) <= max {
+		return line
+	}
+	return ansi.Truncate(line, max-len(callEllipsis)) + callEllipsis
+}
+
 // renderColor helpers produce ANSI-styled fragments. These are intentionally
 // self-contained so tool renderers do not depend on the tui package.
 

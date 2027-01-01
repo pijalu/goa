@@ -36,6 +36,11 @@ type verifyInput struct {
 	Timeout int      `json:"timeout_seconds,omitempty"`
 }
 
+// DefaultVerifyTimeoutS is the verify execution timeout, in seconds, applied
+// when the caller omits timeout_seconds. Single source of truth for the tool
+// (timeoutForVerify), its schema default and the renderer's CallTimeout.
+const DefaultVerifyTimeoutS = 60
+
 // Schema returns the tool's metadata and parameter schema.
 func (v *VerifyTool) Schema() agentic.ToolSchema {
 	return agentic.ToolSchema{
@@ -154,7 +159,7 @@ func (r *rawCommandRunner) Run(ctx context.Context) (verify.Report, error) {
 
 func timeoutForVerify(seconds int) time.Duration {
 	if seconds <= 0 {
-		return 60 * time.Second
+		return time.Duration(DefaultVerifyTimeoutS) * time.Second
 	}
 	return time.Duration(seconds) * time.Second
 }

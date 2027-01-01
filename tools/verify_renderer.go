@@ -11,10 +11,11 @@ import (
 )
 
 // VerifyRenderer renders verify (test-suite) tool calls and results. The call
-// header shows the EXACT command verify will run plus the timeout, so the user
-// can see "go test -race ./internal/app/... (timeout 30s)" instead of an
-// opaque "verify". It resolves the command the same way the tool does
-// (verify.ResolveFramework), so the display never lies about what executes.
+// header shows the EXACT command verify will run, so the user can see
+// "go test -race ./internal/app/..." instead of an opaque "verify". It
+// resolves the command the same way the tool does (verify.ResolveFramework),
+// so the display never lies about what executes. The configured timeout is
+// reported via CallTimeout (elapsed line) instead of the header.
 type VerifyRenderer struct {
 	projectDir string
 }
@@ -29,21 +30,24 @@ func NewVerifyRenderer() *VerifyRenderer { return &VerifyRenderer{} }
 // framework for display when the caller omits an explicit command.
 func (r *VerifyRenderer) SetProjectDir(dir string) { r.projectDir = dir }
 
-// RenderCall returns the styled command line + timeout, e.g.
-// "$ go test -race ./internal/app/... (timeout 30s)".
+// RenderCall returns the styled command line, e.g.
+// "$ go test -race ./internal/app/...", truncated to the width budget.
 func (r *VerifyRenderer) RenderCall(args map[string]any, ctx tuirender.RenderContext) string {
 	command := stringArg(args, "command")
 	extra := stringSliceArg(args, "args")
-	timeout := intArg(args, "timeout_seconds")
 
-	line := r.displayLine(command, extra)
-	out := rBashPrompt("$ ") + rToolOutput(line)
-	if timeout > 0 {
-		out += rMuted(fmt.Sprintf(" (timeout %ds)", timeout))
-	} else {
-		out += rMuted(" (timeout 60s)")
+	line := truncateCallLine(r.displayLine(command, extra), ctx)
+	return rBashPrompt("$ ") + rToolOutput(line)
+}
+
+// CallTimeout reports the verify execution timeout in seconds for the elapsed
+// line, applying the tool's default (DefaultVerifyTimeoutS) when the caller
+// omitted timeout_seconds — the same default timeoutForVerify applies.
+func (r *VerifyRenderer) CallTimeout(args map[string]any) int {
+	if t := intArg(args, "timeout_seconds"); t > 0 {
+		return t
 	}
-	return out
+	return DefaultVerifyTimeoutS
 }
 
 // displayLine resolves the framework + args the way the tool does and returns

@@ -65,6 +65,18 @@ type ResultSummarizer interface {
 	SummarizeResult(output string, ctx RenderContext) string
 }
 
+// CallTimer is implemented by renderers of tools that enforce an execution
+// timeout on a call. CallTimeout returns the timeout in seconds for the given
+// call arguments, applying the tool's default when the caller omitted it (the
+// renderer owns that tool-specific default); 0 when the tool has none.
+//
+// The tool widget renders it on the live elapsed line ("timeout 30s -
+// elapsed 1.2s") instead of the call header, so a long command excerpt can
+// use the full header width.
+type CallTimer interface {
+	CallTimeout(args map[string]any) int
+}
+
 // RenderContext carries execution-state information passed to renderers.
 type RenderContext struct {
 	// Cwd is the current working directory.
@@ -85,4 +97,12 @@ type RenderContext struct {
 	// when Expanded is false (Summary view). It is the single source of truth
 	// for the collapsed line count across all tools (config tui.tools.preview_lines).
 	PreviewLines int
+	// Width is the display-column budget for the call line RenderCall returns.
+	// The caller (tool widget) has already subtracted the chrome it paints
+	// around the call (status icon, agent label prefix) plus the renderer's
+	// own short decoration (e.g. bash's "$ " prompt) and a right-edge margin.
+	// Renderers truncate their call line to this budget so the header never
+	// overflows the terminal row. 0 means "unknown": renderers fall back to
+	// their legacy fixed budget.
+	Width int
 }

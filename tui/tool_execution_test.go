@@ -986,3 +986,84 @@ func TestToolExecution_WaitingPresentation(t *testing.T) {
 		t.Errorf("streaming call must not show 'waiting', got:\n%s", r2)
 	}
 }
+
+// TestToolExecution_TimeoutOnElapsedLine pins the regression fix: the bash
+// timeout is NOT in the call header (a long command + "(timeout Ns)" suffix
+// overflowed the terminal row and clipped mid-suffix, e.g. "... (ti"), it is
+// rendered on the live elapsed line as "timeout Ns - elapsed Xs".
+func TestToolExecution_TimeoutOnElapsedLine(t *testing.T) {
+	tc := NewToolExecution("bash", `{"command":"sleep 30","timeout":120}`)
+	tc.SetArgsJSON(`{"command":"sleep 30","timeout":120}`)
+	tc.SetStatus(ToolRunning)
+	tc.startTime = time.Now().Add(-2 * time.Second)
+
+	rendered := ansi.Strip(strings.Join(tc.Render(80), "\n"))
+	want := "timeout 120s - elapsed "
+	if !strings.Contains(rendered, want) {
+		t.Errorf("elapsed line must show %q, got:\n%s", want, rendered)
+	}
+	if strings.Contains(rendered, "(timeout") {
+		t.Errorf("header must not carry the timeout suffix, got:\n%s", rendered)
+	}
+}
+
+// TestToolExecution_TimeoutAbsentWithoutCallTimer: tools whose renderer does
+// not implement CallTimer (here: write) render a bare elapsed line.
+func TestToolExecution_TimeoutAbsentWithoutCallTimer(t *testing.T) {
+	tc := NewToolExecution("write", `{"path":"f.go"}`)
+	tc.SetArgsJSON(`{"path":"f.go"}`)
+	tc.SetStatus(ToolRunning)
+	tc.startTime = time.Now().Add(-2 * time.Second)
+
+	rendered := ansi.Strip(strings.Join(tc.Render(80), "\n"))
+	if strings.Contains(rendered, "timeout ") {
+		t.Errorf("write tool must not show a timeout, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "elapsed ") {
+		t.Errorf("expected bare elapsed line, got:\n%s", rendered)
+	}
+}
+
+// TestToolExecution_HeaderFitsRenderWidth pins the width contract: a long
+// bash command truncates to the render width so the header row never
+// overflows the terminal (the reported "cut at (ti" bug).
+func TestToolExecution_HeaderFitsRenderWidth(t *testing.T) {
+	cmd := "cd /somewhere && " + strings.Repeat("x", 300)
+	tc := NewToolExecution("bash", `{"command":"`+cmd+`"}`)
+	tc.SetArgsJSON(`{"command":"` + cmd + `"}`)
+	tc.SetStatus(ToolRunning)
+
+	const width = 80
+	lines := tc.Render(width)
+	stripped := ansi.Strip(strings.Join(lines, "\n"))
+	if !strings.Contains(stripped, "$ ") {
+		t.Fatalf("expected bash header, got:\n%s", stripped)
+	}
+	for i, line := range lines {
+		if w := ansi.Width(ansi.Strip(line)); w > width {
+			t.Errorf("line %d width %d exceeds render width %d", i, w, width)
+		}
+	}
+	// Width-aware truncation: the ellipsis must be present and the command
+	// excerpt must shrink with the width budget (not the legacy fixed 120).
+	if !strings.Contains(stripped, "...") {
+		t.Errorf("expected truncated command excerpt, got:\n%s", stripped)
+	}
+}
+
+// TestToolExecution_RenderWidthResizeRebuilds pins that a width change
+// between renders rebuilds the header with the new budget (terminal resize).
+func TestToolExecution_RenderWidthResizeRebuilds(t *testing.T) {
+	cmd := strings.Repeat("a", 300)
+	tc := NewToolExecution("bash", `{"command":"`+cmd+`"}`)
+	tc.SetArgsJSON(`{"command":"` + cmd + `"}`)
+
+	_ = tc.Render(200)
+	wide := ansi.Strip(strings.Join(tc.box.Render(200), "\n"))
+	_ = tc.Render(60)
+	narrow := ansi.Strip(strings.Join(tc.box.Render(60), "\n"))
+
+	if len(wide) <= len(narrow) {
+		t.Errorf("narrow render must truncate the header harder: wide=%d narrow=%d", len(wide), len(narrow))
+	}
+}

@@ -18,6 +18,9 @@ type StreamingRenderer = tuirender.StreamingRenderer
 // ResultSummarizer is re-exported from internal/tuirender for tui callers.
 type ResultSummarizer = tuirender.ResultSummarizer
 
+// CallTimer is re-exported from internal/tuirender for tui callers.
+type CallTimer = tuirender.CallTimer
+
 // RenderContext is re-exported from internal/tuirender.
 type RenderContext = tuirender.RenderContext
 

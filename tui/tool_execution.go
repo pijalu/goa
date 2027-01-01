@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pijalu/goa/internal/ansi"
 )
@@ -129,6 +130,11 @@ type ToolExecutionComponent struct {
 	// the tool timeout bound (widget showed "elapsed 213s" for a
 	// "timeout 120s" call because streaming/approval time was counted).
 	startTime time.Time
+	// renderWidth is the last width the widget was rendered at. It feeds the
+	// call-line width budget (ctx.Width) so a long command excerpt truncates
+	// to the terminal row instead of overflowing past the right edge, and
+	// marks the box dirty when it changes (terminal resize).
+	renderWidth int
 	// waitStart stamps args completion: the "waiting Ns…" display for a
 	// queued (Pending + args-complete) call counts from here, so argument
 	// streaming time is not misreported as queue wait (Bug W).
@@ -213,8 +219,11 @@ func (b *toolBox) build(width int) []string {
 	// Top padding (like Box paddingY=1)
 	lines = append(lines, b.bgLine("", width))
 
-	// Header
-	lines = append(lines, b.bgLine(b.header, width))
+	// Header. Clamped to the row width: a renderer that ignores the width
+	// budget (or an unknown tool's raw args) must not push the row past the
+	// terminal edge — the terminal would clip mid-style and orphan the
+	// background padding.
+	lines = append(lines, b.bgLine(truncateToWidth(b.header, width-1, "…"), width))
 
 	// Body
 	if b.body != "" {
@@ -223,9 +232,10 @@ func (b *toolBox) build(width int) []string {
 		}
 	}
 
-	// Duration
+	// Duration (clamped like the header: the elapsed/timeout footer is one
+	// row too).
 	if b.duration != "" {
-		lines = append(lines, b.bgLine(ansiMuted(b.duration), width))
+		lines = append(lines, b.bgLine(ansiMuted(truncateToWidth(b.duration, width-1, "…")), width))
 	}
 
 	// Bottom padding (like Box paddingY=1)
@@ -260,6 +270,31 @@ func NewToolExecution(toolName, toolArgs string) *ToolExecutionComponent {
 func (tc *ToolExecutionComponent) markBoxDirty() {
 	tc.boxDirty = true
 }
+
+// callWidthBudget returns the display-column budget a renderer's call line
+// (RenderCall result) should fit: the terminal width minus the chrome this
+// widget paints around the call — status icon + space, the optional agent
+// label prefix, the renderer's own short decoration (bash "$ " prompt) and
+// a right-edge margin. Returns 0 when the width is unknown, which tells
+// renderers to fall back to their legacy fixed budget.
+func (tc *ToolExecutionComponent) callWidthBudget() int {
+	if tc.renderWidth <= 0 {
+		return 0
+	}
+	const chrome = 6 // icon + space + "$ " prompt + right-edge margin
+	w := tc.renderWidth - chrome
+	if tc.agentLabel != "" {
+		w -= utf8.RuneCountInString(tc.agentLabel) + 2 // "[label] "
+	}
+	if w < minHeaderWidthBudget {
+		return minHeaderWidthBudget
+	}
+	return w
+}
+
+// minHeaderWidthBudget floors the call-line budget on very narrow terminals:
+// below it the row clips at the terminal edge, same as before width budgets.
+const minHeaderWidthBudget = 24
 
 // ensureBox runs updateBox at most once per dirty interval.
 func (tc *ToolExecutionComponent) ensureBox() {
@@ -299,6 +334,7 @@ func (tc *ToolExecutionComponent) updateBox() {
 		ArgsComplete: tc.argsComplete,
 		Args:         tc.args,
 		PreviewLines: previewLines,
+		Width:        tc.callWidthBudget(),
 	}
 
 	// Build header
@@ -414,7 +450,7 @@ func (tc *ToolExecutionComponent) renderDuration() {
 			tc.box.duration = ""
 			return
 		}
-		tc.box.duration = "elapsed " + formatDuration(elapsed) + tc.progressSuffix()
+		tc.box.duration = tc.timeoutPrefix() + "elapsed " + formatDuration(elapsed) + tc.progressSuffix()
 	case ToolPending:
 		if tc.argsComplete {
 			// Queued: the waiting clock runs from args completion, not from
@@ -446,6 +482,22 @@ func (tc *ToolExecutionComponent) progressSuffix() string {
 		return ""
 	}
 	return " · " + formatByteSize(tc.outputBytes) + " · " + formatLineCount(tc.outputLines)
+}
+
+// timeoutPrefix renders the call's execution timeout for the live elapsed
+// line: "timeout 60s - " (user-specified format, matching the "s" unit of
+// elapsed). The timeout value comes from the renderer (CallTimer), which owns
+// the tool-specific argument name and default; "" when the tool's renderer
+// reports none.
+func (tc *ToolExecutionComponent) timeoutPrefix() string {
+	ct, ok := tc.renderer.(CallTimer)
+	if !ok {
+		return ""
+	}
+	if n := ct.CallTimeout(tc.args); n > 0 {
+		return fmt.Sprintf("timeout %ds - ", n)
+	}
+	return ""
 }
 
 // CompletionEcho returns the compact ONE-LINE summary the app appends to the

@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/pijalu/goa/internal/ansi"
 	"github.com/pijalu/goa/internal/tuirender"
 )
 
@@ -39,16 +38,20 @@ func (r *BashRenderer) RenderCall(args map[string]any, ctx tuirender.RenderConte
 		// commands (e.g. python3 -c "...") do not break the tool box layout.
 		// Width-based, cluster-safe cut — a byte cut can split a rune.
 		cmd = strings.Join(strings.Fields(cmd), " ")
-		if ansi.Width(cmd) > 120 {
-			cmd = ansi.Truncate(cmd, 117) + "..."
-		}
+		cmd = truncateCallLine(cmd, ctx)
 	}
-	timeout := intArg(args, "timeout")
-	var suffix string
-	if timeout > 0 {
-		suffix = rMuted(fmt.Sprintf(" (timeout %ds)", timeout))
-	}
-	return rBashPrompt("$ ") + rToolTitle(cmd) + suffix
+	// The timeout is NOT shown here: the tool widget renders it on the live
+	// elapsed line ("timeout 60s - elapsed 1.2s", via CallTimeout below).
+	// Keeping it out of the header leaves the full width budget to the
+	// command excerpt.
+	return rBashPrompt("$ ") + rToolTitle(cmd)
+}
+
+// CallTimeout reports the bash execution timeout in seconds for the elapsed
+// line, applying the tool's own default/clamps so the display always matches
+// what the tool will actually enforce (normalizeBashTimeout).
+func (r *BashRenderer) CallTimeout(args map[string]any) int {
+	return normalizeBashTimeout(intArg(args, "timeout"))
 }
 
 func (r *BashRenderer) RenderResult(output string, ctx tuirender.RenderContext) string {

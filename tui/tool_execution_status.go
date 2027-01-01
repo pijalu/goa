@@ -160,14 +160,20 @@ func (tc *ToolExecutionComponent) Invalidate() {
 	tc.Container.Invalidate()
 }
 
-// Render renders the tool execution widget. While the tool is running, the
-// elapsed duration is recomputed on every frame so the user sees live timing.
+// Render renders the tool execution widget. It captures the viewport width
+// (feeding the call-line budget and the header clamp; a change rebuilds the
+// box) and, while the tool is running or pending, recomputes the elapsed
+// duration on every frame so the user sees live timing.
 func (tc *ToolExecutionComponent) Render(width int) []string {
+	if width != tc.renderWidth {
+		tc.renderWidth = width
+		tc.markBoxDirty()
+	}
 	tc.ensureBox()
 	if tc.status == ToolPending || tc.status == ToolRunning {
 		if !tc.startTime.IsZero() {
 			elapsed := fmt.Sprintf("elapsed %s", formatDuration(time.Since(tc.startTime)))
-			if tc.box.duration != elapsed {
+			if tc.box.duration != elapsed && tc.box.duration != tc.timeoutPrefix()+elapsed {
 				// Rebuild the whole box so the spinner icon and duration both
 				// refresh on the next render cycle.
 				tc.updateBox()

@@ -130,8 +130,35 @@ func TestBashRenderer_RenderCall_WithTimeout(t *testing.T) {
 	if !strings.Contains(stripped, "sleep 10") {
 		t.Errorf("expected command in call, got %q", stripped)
 	}
-	if !strings.Contains(stripped, "timeout 5s") {
-		t.Errorf("expected timeout hint in call, got %q", stripped)
+	// The timeout moved OFF the header (it clipped long command lines at the
+	// terminal edge): the widget renders it on the live elapsed line instead,
+	// driven by CallTimeout below.
+	if strings.Contains(stripped, "timeout") {
+		t.Errorf("timeout must not be in the call header (shown on elapsed line); got %q", stripped)
+	}
+}
+
+func TestBashRenderer_CallTimeout(t *testing.T) {
+	r := NewBashRenderer()
+	if got := r.CallTimeout(map[string]any{"timeout": 30}); got != 30 {
+		t.Errorf("CallTimeout(explicit) = %d, want 30", got)
+	}
+	if got := r.CallTimeout(map[string]any{}); got != DefaultBashTimeoutS {
+		t.Errorf("CallTimeout(omitted) = %d, want tool default %d", got, DefaultBashTimeoutS)
+	}
+}
+
+func TestBashRenderer_RenderCall_WidthBudget(t *testing.T) {
+	r := NewBashRenderer()
+	cmd := strings.Repeat("a", 200)
+	call := r.RenderCall(map[string]any{"command": cmd}, tuirender.RenderContext{Width: 30})
+	stripped := strings.TrimPrefix(ansi.Strip(call), "$ ")
+	// The budget covers the command; the renderer's own "$ " prompt adds 2.
+	if w := ansi.Width(stripped); w > 30 {
+		t.Errorf("command width %d exceeds budget 30: %q", w, stripped)
+	}
+	if !strings.HasSuffix(stripped, "...") {
+		t.Errorf("expected width-driven ellipsis, got %q", stripped)
 	}
 }
 
