@@ -50,15 +50,31 @@ func runDoctorConsole(projectDir string, input io.Reader, output io.Writer) erro
 	if err != nil {
 		return err
 	}
-	if len(stale) == 0 {
-		fmt.Fprintln(output, "No stale model-specific configuration found.")
-		return nil
-	}
-	removed, err := confirmAndRemoveStaleModelConfigs(loader, stale, input, output)
+	toolStale, err := collectStaleToolSwitches(loader)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(output, "Removed %d stale model-specific configuration entr(y/ies).\n", removed)
+	if len(stale) == 0 && len(toolStale) == 0 {
+		fmt.Fprintln(output, "No stale model-specific configuration found.")
+		return nil
+	}
+	if len(stale) > 0 {
+		removed, err := confirmAndRemoveStaleModelConfigs(loader, stale, input, output)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(output, "Removed %d stale model-specific configuration entr(y/ies).\n", removed)
+	}
+	if len(toolStale) > 0 {
+		fmt.Fprintf(output, "Stale tool-switch pins in %s (home value shadows the shipped default):\n\n", loader.HomeConfigPath())
+		fmt.Fprint(output, staleToolSwitchTable(toolStale))
+		fmt.Fprintln(output)
+		removed, err := confirmAndRemoveStaleToolSwitches(loader, toolStale, input, output)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(output, "Removed %d stale tool-switch pin(s).\n", removed)
+	}
 	return nil
 }
 
@@ -177,13 +193,23 @@ func removeStaleModelConfig(loader *config.CascadeLoader, entry staleModelConfig
 	return loader.DeleteProjectField(entry.key)
 }
 
-const doctorCLIUsage = `goa doctor — diagnose stale model-specific configuration
+const doctorCLIUsage = `goa doctor — diagnose stale configuration
 
 Usage:
    goa doctor
 
-Checks config layers for per-model compression overrides and orchestrator caps
-that refer to models which are no longer configured. Each removal requires
-explicit confirmation; default answer is N, so pressing Enter leaves the
-setting unchanged.
+Two checks run in sequence:
+
+1. Stale model-specific configuration: config layers are scanned for
+   per-model compression overrides and orchestrator caps that refer to
+   models which are no longer configured.
+
+2. Stale tool-switch pins: the home config.yaml is scanned for
+   tools.enabled (and related) switches it states explicitly. Each stated
+   switch is shown with its home value next to the shipped default from the
+   embedded configuration; a pin freezes that default forever, so removing
+   the key lets shipped defaults flow again on upgrade.
+
+Each removal requires explicit confirmation; the default answer is N, so
+pressing Enter leaves the setting unchanged.
 `

@@ -1536,12 +1536,13 @@ tools:
                                  # bounded head/tail preview + locator notice.
   # Tool toggles (defaults match config/configs/default.yaml — see the full
   # defaults table in "Tool enable defaults (tools.enabled)" below).
-  # Enabled by default: webfetch, lsp, mcp, goal (autonomous-create caveat),
-  # ask_user_question (inverted clarify_disabled: false), and generate_image
-  # (via tools.image_generation.enabled below). All other switches ship false.
+  # Enabled by default: bg_exec, webfetch, lsp, mcp, goal (autonomous-create
+  # caveat), ask_user_question (inverted clarify_disabled: false), and
+  # generate_image (via tools.image_generation.enabled below). All other
+  # switches ship false.
   # Note: smartsearch lives at tools.smartsearch.enabled (below), not here.
   enabled:
-    bg_exec: false            # background process execution
+    bg_exec: true             # background process execution
     delegate_to: false       # multi-agent delegation (direct tool when enabled)
     goal: true               # false blocks ONLY autonomous goal create when no goal exists
     memento: false           # memory file tools
