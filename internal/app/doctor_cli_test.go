@@ -126,6 +126,31 @@ func TestCollectHomeDefaultEntriesDetectsStatedKeysAndDifferences(t *testing.T) 
 	}
 }
 
+func TestClassifyHomeDefaultEntriesSplitsToolingLayers(t *testing.T) {
+	// tools.enabled.* toggles persist to the project layer, so a home copy
+	// shadows tooling; execution.max_tool_calls and the providers sequence
+	// are home-layer settings (customizations) and must not be offered for
+	// removal.
+	entries := []homeDefaultEntry{
+		{key: "tools.enabled.mcp", home: "false", def: "true", differs: true},
+		{key: "tools.enabled.webfetch", home: "true", def: "true"},
+		{key: "tools.enabled.goal", home: "true", def: "true"},
+		{key: "execution.max_tool_calls", home: "400", def: "200", differs: true},
+		{key: "execution.activity_timeout", home: "120s", def: "3m", differs: true},
+		{key: "providers", home: "[{id: p}]", def: "[]", differs: true},
+	}
+	shadowDiff, shadowPins, customizations := classifyHomeDefaultEntries(entries)
+	if got := keysOf(shadowDiff); got != "tools.enabled.mcp" {
+		t.Errorf("shadowDiffering = %q, want tools.enabled.mcp", got)
+	}
+	if got := keysOf(shadowPins); got != "tools.enabled.goal tools.enabled.webfetch" {
+		t.Errorf("shadowPins = %q, want the two project-layer pins", got)
+	}
+	if got := keysOf(customizations); got != "execution.activity_timeout execution.max_tool_calls providers" {
+		t.Errorf("customizations = %q, want home-layer keys kept", got)
+	}
+}
+
 func TestCollectHomeDefaultEntriesListsOnlyStatedKeys(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
@@ -137,10 +162,16 @@ func TestCollectHomeDefaultEntriesListsOnlyStatedKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectHomeDefaultEntries: %v", err)
 	}
+	// tools.strip_ansi is a home-layer setting, so all three stated keys are
+	// customizations; no key shadows tooling.
 	got := keysOf(entries)
 	want := "models providers tools.strip_ansi"
 	if got != want {
 		t.Fatalf("got keys %q, want %q", got, want)
+	}
+	shadowDiff, shadowPins, customizations := classifyHomeDefaultEntries(entries)
+	if len(shadowDiff)+len(shadowPins) != 0 || len(customizations) != 3 {
+		t.Fatalf("classification = %v / %v / %v, want all three as customizations", keysOf(shadowDiff), keysOf(shadowPins), keysOf(customizations))
 	}
 }
 
@@ -165,17 +196,16 @@ func TestRunDoctorConsoleRemovesAcceptedHomeStatement(t *testing.T) {
 	testenv.Home(t, home)
 	writeDoctorHomeToolPins(t, home, "tools:\n  enabled:\n    mcp: false\n")
 	var output bytes.Buffer
-	// Sorted stated keys: models, providers, tools.enabled.mcp — accept only the last.
-	if err := runDoctorConsole(root, strings.NewReader("n\nn\ny\n"), &output); err != nil {
+	// mcp shadows the project-layer toggle and differs; accept its removal.
+	if err := runDoctorConsole(root, strings.NewReader("y\n"), &output); err != nil {
 		t.Fatalf("runDoctorConsole: %v", err)
 	}
 	out := output.String()
 	for _, want := range []string{
-		"Home config statements in " + filepath.Join(home, ".goa", "config.yaml"),
-		"underlined rows differ",
+		"Home keys shadowing tooling-managed settings in " + filepath.Join(home, ".goa", "config.yaml"),
 		"tools.enabled.mcp",
 		"Remove tools.enabled.mcp (home: false, shipped default: true)? (y/N)",
-		"Removed 1 home config statement(s).",
+		"Removed 1 of 1 differing key(s).",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output missing %q:\n%s", want, out)
@@ -186,7 +216,7 @@ func TestRunDoctorConsoleRemovesAcceptedHomeStatement(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(data), "mcp") || !strings.Contains(string(data), "providers") {
-		t.Fatalf("accepted statement still present or declined statements removed:\n%s", data)
+		t.Fatalf("accepted statement still present or customizations removed:\n%s", data)
 	}
 }
 
@@ -196,12 +226,12 @@ func TestRunDoctorConsoleDeclinedHomeStatementKept(t *testing.T) {
 	testenv.Home(t, home)
 	writeDoctorHomeToolPins(t, home, "tools:\n  enabled:\n    mcp: false\n")
 	var output bytes.Buffer
-	// Bare Enter: the default answer N keeps the statement; EOF stops the rest.
+	// Bare Enter: the default answer N keeps the shadowing key; EOF stops.
 	if err := runDoctorConsole(root, strings.NewReader("\n"), &output); err != nil {
 		t.Fatalf("runDoctorConsole: %v", err)
 	}
 	out := output.String()
-	if !strings.Contains(out, "Removed 0 home config statement(s).") {
+	if !strings.Contains(out, "Removed 0 of 1 differing key(s).") {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 	if !strings.Contains(out, "A home config may be a deliberate general override") {
@@ -222,19 +252,52 @@ func TestRunDoctorConsoleHomeStatementEOFStops(t *testing.T) {
 	testenv.Home(t, home)
 	writeDoctorHomeToolPins(t, home, "tools:\n  enabled:\n    mcp: false\n    webfetch: true\n")
 	var output bytes.Buffer
-	// EOF right away: one prompt, no removals, no hang, no error.
+	// EOF at the first differing prompt stops before the stale-pin prompt.
 	if err := runDoctorConsole(root, strings.NewReader(""), &output); err != nil {
 		t.Fatalf("runDoctorConsole: %v", err)
 	}
-	if !strings.Contains(output.String(), "Removed 0 home config statement(s).") {
-		t.Fatalf("unexpected output:\n%s", output.String())
+	out := output.String()
+	if !strings.Contains(out, "Removed 0 of 1 differing key(s).") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+	if strings.Contains(out, "Also remove") {
+		t.Fatalf("stale-pin prompt must not run after EOF:\n%s", out)
 	}
 	data, err := os.ReadFile(filepath.Join(home, ".goa", "config.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "mcp: false") {
-		t.Fatalf("EOF must keep the statement:\n%s", data)
+	if !strings.Contains(string(data), "mcp: false") || !strings.Contains(string(data), "webfetch: true") {
+		t.Fatalf("EOF must keep both keys:\n%s", data)
+	}
+}
+
+func TestRunDoctorConsolePrunesStalePinsOnConfirm(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	testenv.Home(t, home)
+	// No differing key: only project-layer pins (webfetch, goal).
+	writeDoctorHomeToolPins(t, home, "tools:\n  enabled:\n    webfetch: true\n    goal: true\n")
+	var output bytes.Buffer
+	if err := runDoctorConsole(root, strings.NewReader("y\n"), &output); err != nil {
+		t.Fatalf("runDoctorConsole: %v", err)
+	}
+	out := output.String()
+	for _, want := range []string{
+		"2 home key(s) equal the shipped default yet shadow tooling-managed keys",
+		"Also remove all 2 stale pin(s) (home keys equal to the shipped default)? (y/N)",
+		"Removed 2 stale pin(s).",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".goa", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "webfetch") || strings.Contains(string(data), "goal") || !strings.Contains(string(data), "providers") {
+		t.Fatalf("stale pins must be gone, customizations kept:\n%s", data)
 	}
 }
 

@@ -2,43 +2,53 @@
 package app
 
 import (
-	"strings"
-	"testing"
-
-	"github.com/pijalu/goa/config"
-	"github.com/pijalu/goa/internal/ansi"
-	"github.com/pijalu/goa/internal/testenv"
 	"os"
 	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/pijalu/goa/config"
+	"github.com/pijalu/goa/internal/testenv"
 )
 
-func TestHomeDefaultEntriesTableUnderlinesDifferingRows(t *testing.T) {
+func TestHomeDefaultEntriesTableAlignedAndTruncated(t *testing.T) {
 	entries := []homeDefaultEntry{
-		{key: "tools.enabled.mcp", home: "false", def: "true", differs: true},
-		{key: "tools.enabled.webfetch", home: "true", def: "true", differs: false},
-		{key: "tools.enabled.goal", home: "true", def: "true", differs: false},
+		{key: "tools.enabled.mcp", home: "false", def: "true"},
+		{key: "context_compression.per_model.glm-5-3-flash.thresholds.hard_percent", home: "20", def: "<unset>"},
+		{key: "k", home: "a-very-long-home-value-exceeding-the-cap", def: "b"},
 	}
-	styled := homeDefaultEntriesTable(entries, true)
-	plain := homeDefaultEntriesTable(entries, false)
-
-	if !strings.Contains(styled, ansi.Underline) || !strings.Contains(styled, ansi.UnderlineReset) {
-		t.Fatalf("styled table must underline differing rows:\n%q", styled)
-	}
-	lines := strings.Split(strings.TrimRight(styled, "\n"), "\n")
+	table := homeDefaultEntriesTable(entries)
+	lines := strings.Split(strings.TrimRight(table, "\n"), "\n")
 	if len(lines) != 4 {
-		t.Fatalf("styled table must have header + 3 rows, got %d:\n%s", len(lines), styled)
+		t.Fatalf("want header + 3 rows, got %d lines:\n%s", len(lines), table)
 	}
-	if strings.Contains(lines[0], ansi.Underline) {
-		t.Errorf("header must not be underlined:\n%q", lines[0])
+	defPos := strings.Index(lines[0], "SHIPPED DEFAULT")
+	if defPos <= 0 {
+		t.Fatalf("header missing SHIPPED DEFAULT column:\n%s", table)
 	}
-	if !strings.HasPrefix(lines[1], ansi.Underline) || !strings.HasSuffix(lines[1], ansi.UnderlineReset) {
-		t.Errorf("differing row must be fully underlined:\n%q", lines[1])
+	for i, line := range lines {
+		prefix, pos := make([]rune, 0, defPos), 0
+		for len(prefix) < defPos && pos < len(line) {
+			r, size := utf8.DecodeRuneInString(line[pos:])
+			prefix = append(prefix, r)
+			pos += size
+		}
+		if len(prefix) != defPos || !strings.HasSuffix(string(prefix), "  ") {
+			t.Errorf("line %d: def column must start after aligned padding (prefix %q):\n%s", i, string(prefix), table)
+		}
 	}
-	if strings.Contains(lines[2], ansi.Underline) || strings.Contains(lines[3], ansi.Underline) {
-		t.Errorf("pin rows must stay plain:\n%q / %q", lines[2], lines[3])
+	if !strings.Contains(lines[1], "tools.enabled.mcp") || strings.Contains(lines[1], "…") {
+		t.Errorf("short cells must render untruncated:\n%s", table)
 	}
-	if strings.Contains(plain, ansi.Underline) {
-		t.Fatalf("unstyled table must not contain underline codes:\n%q", plain)
+	if !strings.Contains(lines[2], "…") {
+		t.Errorf("long key must truncate with ellipsis:\n%s", table)
+	}
+	if !strings.Contains(lines[3], "…") {
+		t.Errorf("long value must truncate with ellipsis:\n%s", table)
+	}
+	if !strings.Contains(lines[2], "<unset>") {
+		t.Errorf("home-only default must render as <unset>:\n%s", table)
 	}
 }
 

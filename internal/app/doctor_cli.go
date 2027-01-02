@@ -66,17 +66,52 @@ func runDoctorConsole(projectDir string, input io.Reader, output io.Writer) erro
 		fmt.Fprintf(output, "Removed %d stale model-specific configuration entr(y/ies).\n", removed)
 	}
 	if len(entries) > 0 {
-		fmt.Fprintf(output, "Home config statements in %s (HOME vs SHIPPED DEFAULT; underlined rows differ):\n\n", loader.HomeConfigPath())
-		fmt.Fprint(output, homeDefaultEntriesTable(entries, isStdoutTTY()))
-		fmt.Fprintln(output)
-		fmt.Fprintln(output, "A home config may be a deliberate general override — only remove keys you do not expect.")
-		removed, err := confirmAndRemoveHomeDefaultEntries(loader, entries, input, output)
+		eof, err := reportAndPruneHomeDefaultEntries(loader, entries, input, output)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(output, "Removed %d home config statement(s).\n", removed)
+		if eof {
+			return nil
+		}
 	}
 	return nil
+}
+
+// reportAndPruneHomeDefaultEntries reports the home-defaults check and runs
+// the interactive removal flow. It reports whether input hit EOF (stopping
+// any later doctor check).
+func reportAndPruneHomeDefaultEntries(loader *config.CascadeLoader, entries []homeDefaultEntry, input io.Reader, output io.Writer) (bool, error) {
+	shadowDiff, shadowPins, customizations := classifyHomeDefaultEntries(entries)
+	if len(shadowDiff)+len(shadowPins) == 0 {
+		fmt.Fprintf(output, "No home keys shadow tooling-managed defaults (%d tooling-managed setting(s) kept as written).\n", len(customizations))
+		return false, nil
+	}
+	if len(customizations) > 0 {
+		fmt.Fprintf(output, "%d home key(s) are tooling-managed settings and stay as written (goa config set manages these).\n", len(customizations))
+	}
+	if len(shadowDiff) > 0 {
+		fmt.Fprintf(output, "Home keys shadowing tooling-managed settings in %s (home value differs from the shipped default):\n\n", loader.HomeConfigPath())
+		fmt.Fprint(output, homeDefaultEntriesTable(shadowDiff))
+		fmt.Fprintln(output)
+		fmt.Fprintln(output, "A home config may be a deliberate general override — only remove keys you do not expect.")
+		removed, eof, err := confirmAndRemoveHomeDefaultEntries(loader, shadowDiff, input, output)
+		if err != nil {
+			return eof, err
+		}
+		fmt.Fprintf(output, "Removed %d of %d differing key(s).\n", removed, len(shadowDiff))
+		if eof {
+			return true, nil
+		}
+	}
+	if len(shadowPins) > 0 {
+		fmt.Fprintf(output, "%d home key(s) equal the shipped default yet shadow tooling-managed keys (stale pins freeze future defaults).\n", len(shadowPins))
+		removed, err := confirmAndRemoveHomeDefaultPins(loader, shadowPins, input, output)
+		if err != nil {
+			return false, err
+		}
+		fmt.Fprintf(output, "Removed %d stale pin(s).\n", removed)
+	}
+	return false, nil
 }
 
 // collectStaleModelConfigs gathers and orders every stale model-specific
@@ -205,13 +240,16 @@ Two checks run in sequence:
    per-model compression overrides and orchestrator caps that refer to
    models which are no longer configured.
 
-2. Home config statements vs shipped defaults: the home config.yaml is
-   compared key-by-key against the embedded default configuration. Every
-   key the home layer states explicitly is shown with its home value next
-   to the shipped default; rows that differ are underlined. A stated key
-   freezes the shipped value forever, so removing it lets future defaults
-   flow again on upgrade. Since a home config may be a deliberate general
-   override, nothing is removed without confirmation.
+2. Home keys shadowing tooling-managed settings: keys that the config
+   tooling manages in another layer (tool enable/disable toggles, image
+   generation, execution.auto_heal_tool_calls → project; teams.active →
+   local) must not be pinned in the home config.yaml — a home copy only
+   shadows the tooling-managed value and freezes the shipped default
+   forever. Keys whose tooling target is the home layer are the user's
+   own settings and are kept as written. Shadowing keys that differ from
+   the shipped default are listed for one-by-one removal; keys equal to
+   the default are summarized as stale pins and pruned in one confirmed
+   step.
 
 Each removal requires explicit confirmation; the default answer is N, so
 pressing Enter leaves the setting unchanged.
