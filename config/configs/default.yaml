@@ -421,7 +421,10 @@ tools:
     # Optional per-image price for the cost line (USD). 0 = unknown.
     image_cost_usd: 0
   enabled:
-    bg_exec: false
+    # bg_exec: ON by default (bugs.md "Tools must be enabled by default:
+    # bg_exec, mcp") — background process execution with notify polling works
+    # out of the box; disable with tools.enabled.bg_exec: false or /tools.
+    bg_exec: true
     delegate_to: false
     memento: false
     terminals: false

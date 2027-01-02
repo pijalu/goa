@@ -574,14 +574,14 @@ func TestAgentToolsDefaultEnabled(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(yamlText), &cfg); err != nil {
 		t.Fatalf("Unmarshal embedded default failed: %v", err)
 	}
-	for _, name := range []string{"webfetch", "mcp", "goal", "lsp"} {
+	for _, name := range []string{"webfetch", "mcp", "goal", "lsp", "bg_exec"} {
 		if !cfg.Tools.Enabled.GetEnabled(name) {
 			t.Errorf("embedded default should enable %s (default tool set)", name)
 		}
 	}
 	for _, name := range []string{
 		"terminals", "python", "run_code", "agent", "agent_swarm", "goa",
-		"todo_list", "verify", "delegate_to", "request_review", "bg_exec",
+		"todo_list", "verify", "delegate_to", "request_review",
 		"schedule", "session", "memento", "ssh_bash",
 		"clarify_disabled", // inverted: false keeps ask_user_question enabled
 	} {

@@ -1999,7 +1999,7 @@ and are listed in the same 22-entry `ConfigurableTools()` table:
 | `verify` | `false` | `tools.enabled.verify` | Deferred-eligible |
 | `python` | `false` | `tools.enabled.python` | Deferred-eligible |
 | `run_code` | `false` | `tools.enabled.run_code` | Direct (non-deferred) |
-| `bg_exec` | `false` | `tools.enabled.bg_exec` | Deferred-eligible |
+| `bg_exec` | `true` | `tools.enabled.bg_exec` | Deferred-eligible |
 | `memento` | `false` | `tools.enabled.memento` | Deferred-eligible |
 | `terminals` | `false` | `tools.enabled.terminals` | Deferred-eligible |
 | `ssh_bash` | `false` | `tools.enabled.ssh_bash` | Deferred-eligible |

@@ -109,10 +109,10 @@ func TestDefaultConfig_BashShell(t *testing.T) {
 
 // TestDefaultConfig_MinimalToolSet pins the default tool set:
 // ON by default — bash/edit/write/read (ungated core), goal, lsp,
-// webfetch (stays), mcp. OFF by default — python, terminals, run_code,
-// verify, todo_list, schedule, session, and the other opt-in tools.
-// smartsearch is gated separately (tools.smartsearch.enabled) and also
-// ships off.
+// webfetch (stays), mcp, bg_exec. OFF by default — python, terminals,
+// run_code, verify, todo_list, schedule, session, and the other opt-in
+// tools. smartsearch is gated separately (tools.smartsearch.enabled) and
+// also ships off.
 func TestDefaultConfig_MinimalToolSet(t *testing.T) {
 	testenv.Home(t, t.TempDir())
 	loader := NewCascadeLoader(t.TempDir(), "", nil)
@@ -125,6 +125,7 @@ func TestDefaultConfig_MinimalToolSet(t *testing.T) {
 		"lsp":      cfg.Tools.Enabled.LSP,
 		"webfetch": cfg.Tools.Enabled.WebFetch,
 		"mcp":      cfg.Tools.Enabled.AgentMCP,
+		"bg_exec":  cfg.Tools.Enabled.BGExec,
 	}
 	for name, got := range on {
 		if !got {
@@ -145,7 +146,6 @@ func TestDefaultConfig_MinimalToolSet(t *testing.T) {
 		"todo_list":      cfg.Tools.Enabled.Todo,
 		"schedule":       cfg.Tools.Enabled.Schedule,
 		"session":        cfg.Tools.Enabled.Session,
-		"bg_exec":        cfg.Tools.Enabled.BGExec,
 		"memento":        cfg.Tools.Enabled.Memento,
 		"request_review": cfg.Tools.Enabled.RequestReview,
 		"ssh_bash":       cfg.Tools.Enabled.SSHBash,

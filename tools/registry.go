@@ -267,7 +267,7 @@ func ConfigurableTools() []ConfigurableTool {
 			EnablePath: "tools.enabled.clarify_disabled", Invert: true},
 		{Name: "python", Description: "Execute Python code with gpython", Default: false},
 		{Name: "run_code", Description: "Python program with multi-tool dispatch (code-mode)", Default: false},
-		{Name: "bg_exec", Description: "Background process execution", Default: false},
+		{Name: "bg_exec", Description: "Background process execution", Default: true},
 		{Name: "delegate_to", Description: "Delegate tasks to sub-agents", Default: false},
 		{Name: "goal", Description: "Goal tracking", Default: true},
 		{Name: "lsp", Description: "LSP code navigation", Default: true},

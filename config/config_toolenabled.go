@@ -11,14 +11,15 @@ import "gopkg.in/yaml.v3"
 // `ConfigurableTools()` Default fields, pinned by `config/tools_default_mirror_test.go`.
 //
 // Default-enabled configurable tools (ConfigurableTools() Default:true):
-//   - In `tools.enabled` (this struct): `webfetch`, `lsp`, `mcp`, `goal` (all
-//     `true`), and `ask_user_question` (inverted `clarify_disabled: false`).
+//   - In `tools.enabled` (this struct): `bg_exec`, `webfetch`, `lsp`, `mcp`,
+//     `goal` (all `true`), and `ask_user_question` (inverted
+//     `clarify_disabled: false`).
 //   - Outside `tools.enabled`: `generate_image` via
 //     `tools.image_generation.enabled: true` (additionally gated by having an
 //     image-capable provider configured).
 //
-// All other 16 ConfigurableTools() entries ship Default:false: the 15 opt-IN
-// fields of this struct (`bg_exec`, `delegate_to`, `memento`, `terminals`,
+// All other 15 ConfigurableTools() entries ship Default:false: the 14 opt-IN
+// fields of this struct (`delegate_to`, `memento`, `terminals`,
 // `request_review`, `ssh_bash`, `verify`, `python`, `run_code`, `agent`,
 // `agent_swarm`, `goa`, `todo_list`, `schedule`, `session`) plus `smartsearch`
 // at `tools.smartsearch.enabled: false` (outside this struct; restart-only).
@@ -52,8 +53,8 @@ import "gopkg.in/yaml.v3"
 //     They sit behind the `tool` proxy whenever at least two deferred-eligible
 //     tools are in the candidate set (`agentic.PartitionWithheld`,
 //     `WithholdThreshold = 2`). On a fresh install the default deferred-eligible
-//     set (`webfetch`, `lsp`, `run_skill`, plus `generate_image` with an
-//     image-capable provider) already reaches that threshold.
+//     set (`bg_exec`, `webfetch`, `lsp`, `run_skill`, plus `generate_image`
+//     with an image-capable provider) already reaches that threshold.
 type ToolEnabledConfig struct {
 	BGExec        bool `yaml:"bg_exec"`
 	DelegateTo    bool `yaml:"delegate_to"`

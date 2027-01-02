@@ -99,6 +99,7 @@ and `ConfigurableTools()` (`tools/registry.go`):
 
 - **`webfetch`** — `tools.enabled.webfetch: true`; deferred-eligible.
 - **`lsp`** — `tools.enabled.lsp: true`; deferred-eligible.
+- **`bg_exec`** — `tools.enabled.bg_exec: true`; deferred-eligible.
 - **`mcp`** — `tools.enabled.mcp: true`; direct, non-deferred (schema declared
   directly in the request's tool array, never withheld).
 - **`goal`** — `tools.enabled.goal: true`; direct, non-deferred. Always
@@ -110,19 +111,20 @@ and `ConfigurableTools()` (`tools/registry.go`):
 - **`generate_image`** — `tools.image_generation.enabled: true`;
   deferred-eligible; offered only when an image-capable provider is configured.
 
-All other 16 `ConfigurableTools()` entries default **OFF**: `smartsearch` at
+All other 15 `ConfigurableTools()` entries default **OFF**: `smartsearch` at
 `tools.smartsearch.enabled: false`, and `tools.enabled.<name>: false` for
-`bg_exec`, `delegate_to`, `memento`, `terminals`, `request_review`, `ssh_bash`,
+`delegate_to`, `memento`, `terminals`, `request_review`, `ssh_bash`,
 `verify`, `python`, `run_code`, `agent`, `agent_swarm`, `goa`, `todo_list`,
 `schedule`, and `session`.
 
-The default deferred-eligible tools on a fresh install are `webfetch`, `lsp`,
-and `run_skill` (plus `generate_image` when an image-capable provider is
-configured). Because there are already at least 2 deferred-eligible tools,
-withholding is active by default: those deferred-eligible tools are reached
-through the `tool` proxy, while default-on direct tools (`mcp`, `goal`, and
-`ask_user_question` in interactive sessions) appear directly in the model's
-tool list. Base tools outside `ConfigurableTools()` (`read`, `write`, `edit`,
+The default deferred-eligible tools on a fresh install are `bg_exec`,
+`webfetch`, `lsp`, and `run_skill` (plus `generate_image` when an
+image-capable provider is configured). Because there are already at least 2
+deferred-eligible tools, withholding is active by default: those
+deferred-eligible tools are reached through the `tool` proxy, while
+default-on direct tools (`mcp`, `goal`, and `ask_user_question` in
+interactive sessions) appear directly in the model's tool list. Base tools
+outside `ConfigurableTools()` (`read`, `write`, `edit`,
 `bash`, `search`, `tool` proxy, `run_skill`, etc.) also ship in the base set.
 
 ## Tool Reference
