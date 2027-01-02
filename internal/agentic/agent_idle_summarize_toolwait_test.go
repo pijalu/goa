@@ -772,7 +772,7 @@ func TestIdleSummarizeToolWait_SummarizeOverflowShrinksInputAndRetries(t *testin
 	f.prov.overflowOnceSummary.Store(true)
 
 	before := f.agent.GetHistory()
-	preTool := append([]Message(nil), before[:len(before)]...)
+	preTool := append([]Message(nil), before...)
 	summary, _, err := f.agent.summarizeForToolWait(context.Background(), preTool)
 	if err != nil || !strings.Contains(summary, twSummaryMark) {
 		t.Fatalf("summarizeForToolWait = (%q, %v), want summary", summary, err)
