@@ -27,12 +27,3 @@ Commit at the end of each fix with a clear and descriptive commit message
 Describe the bug or feature request under `# To fix` below. Keep one section
 per item with a short title, the observed behavior, and the expected behavior.
 
-# To fix
-
-## Review thinking block issue
-cf /Users/muaddib/dev/MouseControl/.goa/exports/goa-export-20270101-205343.zip
-
-Thinking blocks can be split/incomplete: eg: 
-* thinking block
-* tool call (ongoing)
-* thinking block (obvious part of previous thinking block)
