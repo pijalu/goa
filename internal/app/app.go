@@ -59,6 +59,10 @@ type App struct {
 	// summarizeStatusActive marks ownership of the global status spinner by a
 	// local summarize pass, so compaction end clears only its own activity.
 	summarizeStatusActive bool
+	// summarizeStatusLabel remembers the exact status text the summarize
+	// progress last claimed, so compaction end can tell its own label apart
+	// from newer activity when handing the spinner back to the live turn.
+	summarizeStatusLabel string
 
 	// orchStopping tracks whether an orchestration stop episode is in progress
 	// so repeated Esc presses flash the stop notice once per stop episode.

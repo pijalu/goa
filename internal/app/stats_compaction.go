@@ -57,7 +57,12 @@ func (a *App) handleAgentStatsEvent(ev *agentic.OutputEvent) {
 	case agentic.EventContextReset:
 		a.resetCacheBustBaseline()
 	case agentic.EventCompactionEnd:
+		preSummarize := ""
+		if a.subs != nil && a.subs.statusMsg != nil {
+			preSummarize = a.subs.statusMsg.Text()
+		}
 		a.clearSummarizeProgress()
+		a.restoreInTurnSpinner(preSummarize)
 	case agentic.EventCompact:
 		a.recordCompact(ev)
 		// Only a summarize pass is an intentional reset (bugs.md

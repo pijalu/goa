@@ -50,6 +50,7 @@ func (a *App) handleSummarizeProgress(ev *agentic.OutputEvent) {
 	}
 	a.summarizeStatusActive = true
 	stats := formatSummarizeProgress(ev.Timings)
+	a.summarizeStatusLabel = stats
 	if a.subs.statusMsg != nil {
 		a.subs.statusMsg.Show(stats)
 	}
@@ -78,6 +79,39 @@ func (a *App) clearSummarizeProgress() {
 	if a.subs.statusMsg != nil {
 		a.subs.statusMsg.Clear()
 	}
+	if a.subs.tuiEngine != nil {
+		a.subs.tuiEngine.RequestRender()
+	}
+}
+
+// turnInProgress reports whether the foreground agent turn is still running
+// (submit armed it, EventEnd disarmed it). The status spinner is owned by the
+// commandLoop, so this is only consulted from loop handlers.
+func (a *App) turnInProgress() bool {
+	a.statsMu.Lock()
+	defer a.statsMu.Unlock()
+	return a.sessionActive
+}
+
+// restoreInTurnSpinner hands the status line back to the still-running turn
+// after a mid-turn summarize released it (tool-wait auto-summarize while a
+// tool call such as ask_user_question executes, threshold compaction mid-turn):
+// compaction end must not leave the spinner dark until the next tool call or
+// stream block re-shows a label. preSummarize is the status captured before
+// clearSummarizeProgress wiped it. When that label belongs to newer activity
+// (not the summarize text), it is re-asserted; otherwise the live in-turn
+// label is restored (tool-call progress for an open batch, "Answering..."
+// otherwise). An idle compaction end (turn already ended) keeps the spinner
+// off.
+func (a *App) restoreInTurnSpinner(preSummarize string) {
+	if a.subs == nil || a.subs.statusMsg == nil || !a.turnInProgress() {
+		return
+	}
+	if preSummarize != "" && preSummarize != a.summarizeStatusLabel {
+		a.subs.statusMsg.Show(preSummarize)
+		return
+	}
+	a.setStreamingStatus()
 	if a.subs.tuiEngine != nil {
 		a.subs.tuiEngine.RequestRender()
 	}
