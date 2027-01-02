@@ -1507,11 +1507,13 @@ func assertWSResyncBurstThrottle(t *testing.T, s *Server, ws *websocket.Conn) {
 }
 
 // collectResyncBurst drains frames until 5 snapshots and the ping ack arrive,
-// counting stray acks separately.
+// counting stray acks separately. Throttle semantics here are count-based, not
+// latency-based, so reads use a generous window; loaded shared runners under
+// -race have exceeded the 2s default while serializing 5 forced snapshots.
 func collectResyncBurst(t *testing.T, ws *websocket.Conn) (snaps, pingAcks, otherAcks int) {
 	t.Helper()
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && (snaps < 5 || pingAcks < 1); {
-		e := mustReadWS(t, ws)
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline) && (snaps < 5 || pingAcks < 1); {
+		e := mustReadWSWithTimeout(t, ws, 10*time.Second)
 		switch e.T {
 		case TypeChatSnapshot:
 			snaps++
