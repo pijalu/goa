@@ -92,81 +92,90 @@ func writeDoctorHomeToolPins(t *testing.T, homeDir, body string) {
 	}
 }
 
-func TestCollectStaleToolSwitchesDetectsHomePins(t *testing.T) {
+func TestCollectHomeDefaultEntriesDetectsStatedKeysAndDifferences(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	testenv.Home(t, home)
 	loader := config.NewCascadeLoader(root, "", nil)
 	writeDoctorHomeToolPins(t, home, "tools:\n  enabled:\n    mcp: false\n    webfetch: true\n")
 
-	stale, err := collectStaleToolSwitches(loader)
+	entries, err := collectHomeDefaultEntries(loader)
 	if err != nil {
-		t.Fatalf("collectStaleToolSwitches: %v", err)
+		t.Fatalf("collectHomeDefaultEntries: %v", err)
 	}
-	if len(stale) != 2 {
-		t.Fatalf("got %d stale switches, want 2: %+v", len(stale), stale)
+	byKey := map[string]homeDefaultEntry{}
+	for _, e := range entries {
+		byKey[e.key] = e
 	}
-	if stale[0].key != "tools.enabled.mcp" || stale[0].home != "false" || stale[0].def != "true" {
-		t.Errorf("mcp entry = %+v, want key tools.enabled.mcp home false default true", stale[0])
+	if len(entries) != 4 {
+		t.Fatalf("got %d entries (%v), want 4 stated keys", len(entries), keysOf(entries))
 	}
-	if stale[1].key != "tools.enabled.webfetch" || stale[1].home != "true" || stale[1].def != "true" {
-		t.Errorf("webfetch entry = %+v, want key tools.enabled.webfetch home true default true", stale[1])
+	mcp, ok := byKey["tools.enabled.mcp"]
+	if !ok || mcp.home != "false" || mcp.def != "true" || !mcp.differs {
+		t.Errorf("mcp entry = %+v, want home false default true differs", mcp)
 	}
-	for _, e := range stale {
-		want := []string{"tools", "enabled"}
-		want = append(want, strings.TrimPrefix(e.key, "tools.enabled."))
-		if strings.Join(e.path, ".") != strings.Join(want, ".") {
-			t.Errorf("path = %v, want %v", e.path, want)
-		}
+	webfetch, ok := byKey["tools.enabled.webfetch"]
+	if !ok || webfetch.home != "true" || webfetch.def != "true" || webfetch.differs {
+		t.Errorf("webfetch entry = %+v, want home true default true pin (no diff)", webfetch)
+	}
+	if _, ok := byKey["providers"]; !ok {
+		t.Errorf("providers sequence not detected as a stated key: %v", keysOf(entries))
+	}
+	if mcp.key != "tools.enabled.mcp" || strings.Join(mcp.path, ".") != "tools.enabled.mcp" {
+		t.Errorf("mcp path = %v, want tools.enabled.mcp", mcp.path)
 	}
 }
 
-func TestCollectStaleToolSwitchesSkipsUnstatedKeys(t *testing.T) {
+func TestCollectHomeDefaultEntriesListsOnlyStatedKeys(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	testenv.Home(t, home)
 	loader := config.NewCascadeLoader(root, "", nil)
 	writeDoctorHomeToolPins(t, home, "tools:\n  strip_ansi: false\n")
 
-	stale, err := collectStaleToolSwitches(loader)
+	entries, err := collectHomeDefaultEntries(loader)
 	if err != nil {
-		t.Fatalf("collectStaleToolSwitches: %v", err)
+		t.Fatalf("collectHomeDefaultEntries: %v", err)
 	}
-	if len(stale) != 0 {
-		t.Fatalf("got %d stale switches, want 0: %+v", len(stale), stale)
+	got := keysOf(entries)
+	want := "models providers tools.strip_ansi"
+	if got != want {
+		t.Fatalf("got keys %q, want %q", got, want)
 	}
 }
 
-func TestCollectStaleToolSwitchesNoHomeConfig(t *testing.T) {
+func TestCollectHomeDefaultEntriesNoHomeConfig(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	testenv.Home(t, home)
 	loader := config.NewCascadeLoader(root, "", nil)
 
-	stale, err := collectStaleToolSwitches(loader)
+	entries, err := collectHomeDefaultEntries(loader)
 	if err != nil {
-		t.Fatalf("collectStaleToolSwitches: %v", err)
+		t.Fatalf("collectHomeDefaultEntries: %v", err)
 	}
-	if len(stale) != 0 {
-		t.Fatalf("got %d stale switches without a home config, want 0: %+v", len(stale), stale)
+	if len(entries) != 0 {
+		t.Fatalf("got %d entries without a home config, want 0: %+v", len(entries), entries)
 	}
 }
 
-func TestRunDoctorConsoleRemovesAcceptedToolSwitchPin(t *testing.T) {
+func TestRunDoctorConsoleRemovesAcceptedHomeStatement(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	testenv.Home(t, home)
 	writeDoctorHomeToolPins(t, home, "tools:\n  enabled:\n    mcp: false\n")
 	var output bytes.Buffer
-	if err := runDoctorConsole(root, strings.NewReader("y\n"), &output); err != nil {
+	// Sorted stated keys: models, providers, tools.enabled.mcp — accept only the last.
+	if err := runDoctorConsole(root, strings.NewReader("n\nn\ny\n"), &output); err != nil {
 		t.Fatalf("runDoctorConsole: %v", err)
 	}
 	out := output.String()
 	for _, want := range []string{
-		"Stale tool-switch pins in " + filepath.Join(home, ".goa", "config.yaml"),
+		"Home config statements in " + filepath.Join(home, ".goa", "config.yaml"),
+		"underlined rows differ",
 		"tools.enabled.mcp",
 		"Remove tools.enabled.mcp (home: false, shipped default: true)? (y/N)",
-		"Removed 1 stale tool-switch pin(s).",
+		"Removed 1 home config statement(s).",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output missing %q:\n%s", want, out)
@@ -176,35 +185,38 @@ func TestRunDoctorConsoleRemovesAcceptedToolSwitchPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "mcp") {
-		t.Fatalf("accepted pin still in home config:\n%s", data)
+	if strings.Contains(string(data), "mcp") || !strings.Contains(string(data), "providers") {
+		t.Fatalf("accepted statement still present or declined statements removed:\n%s", data)
 	}
 }
 
-func TestRunDoctorConsoleDeclinedToolSwitchPinKept(t *testing.T) {
+func TestRunDoctorConsoleDeclinedHomeStatementKept(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	testenv.Home(t, home)
 	writeDoctorHomeToolPins(t, home, "tools:\n  enabled:\n    mcp: false\n")
 	var output bytes.Buffer
-	// Bare Enter: the default answer N keeps the pin.
+	// Bare Enter: the default answer N keeps the statement; EOF stops the rest.
 	if err := runDoctorConsole(root, strings.NewReader("\n"), &output); err != nil {
 		t.Fatalf("runDoctorConsole: %v", err)
 	}
 	out := output.String()
-	if !strings.Contains(out, "Removed 0 stale tool-switch pin(s).") {
+	if !strings.Contains(out, "Removed 0 home config statement(s).") {
 		t.Fatalf("unexpected output:\n%s", out)
+	}
+	if !strings.Contains(out, "A home config may be a deliberate general override") {
+		t.Fatalf("missing deliberate-override hint:\n%s", out)
 	}
 	data, err := os.ReadFile(filepath.Join(home, ".goa", "config.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(data), "mcp: false") {
-		t.Fatalf("declined pin must stay in home config:\n%s", data)
+		t.Fatalf("declined statement must stay in home config:\n%s", data)
 	}
 }
 
-func TestRunDoctorConsoleToolSwitchPinEOFStops(t *testing.T) {
+func TestRunDoctorConsoleHomeStatementEOFStops(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	testenv.Home(t, home)
@@ -214,7 +226,7 @@ func TestRunDoctorConsoleToolSwitchPinEOFStops(t *testing.T) {
 	if err := runDoctorConsole(root, strings.NewReader(""), &output); err != nil {
 		t.Fatalf("runDoctorConsole: %v", err)
 	}
-	if !strings.Contains(output.String(), "Removed 0 stale tool-switch pin(s).") {
+	if !strings.Contains(output.String(), "Removed 0 home config statement(s).") {
 		t.Fatalf("unexpected output:\n%s", output.String())
 	}
 	data, err := os.ReadFile(filepath.Join(home, ".goa", "config.yaml"))
@@ -222,6 +234,15 @@ func TestRunDoctorConsoleToolSwitchPinEOFStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(data), "mcp: false") {
-		t.Fatalf("EOF must keep the pin:\n%s", data)
+		t.Fatalf("EOF must keep the statement:\n%s", data)
 	}
+}
+
+// keysOf renders the sorted entry keys space-separated for assertions.
+func keysOf(entries []homeDefaultEntry) string {
+	keys := make([]string, len(entries))
+	for i, e := range entries {
+		keys[i] = e.key
+	}
+	return strings.Join(keys, " ")
 }

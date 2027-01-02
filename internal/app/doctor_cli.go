@@ -50,11 +50,11 @@ func runDoctorConsole(projectDir string, input io.Reader, output io.Writer) erro
 	if err != nil {
 		return err
 	}
-	toolStale, err := collectStaleToolSwitches(loader)
+	entries, err := collectHomeDefaultEntries(loader)
 	if err != nil {
 		return err
 	}
-	if len(stale) == 0 && len(toolStale) == 0 {
+	if len(stale) == 0 && len(entries) == 0 {
 		fmt.Fprintln(output, "No stale model-specific configuration found.")
 		return nil
 	}
@@ -65,15 +65,16 @@ func runDoctorConsole(projectDir string, input io.Reader, output io.Writer) erro
 		}
 		fmt.Fprintf(output, "Removed %d stale model-specific configuration entr(y/ies).\n", removed)
 	}
-	if len(toolStale) > 0 {
-		fmt.Fprintf(output, "Stale tool-switch pins in %s (home value shadows the shipped default):\n\n", loader.HomeConfigPath())
-		fmt.Fprint(output, staleToolSwitchTable(toolStale))
+	if len(entries) > 0 {
+		fmt.Fprintf(output, "Home config statements in %s (HOME vs SHIPPED DEFAULT; underlined rows differ):\n\n", loader.HomeConfigPath())
+		fmt.Fprint(output, homeDefaultEntriesTable(entries, isStdoutTTY()))
 		fmt.Fprintln(output)
-		removed, err := confirmAndRemoveStaleToolSwitches(loader, toolStale, input, output)
+		fmt.Fprintln(output, "A home config may be a deliberate general override — only remove keys you do not expect.")
+		removed, err := confirmAndRemoveHomeDefaultEntries(loader, entries, input, output)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(output, "Removed %d stale tool-switch pin(s).\n", removed)
+		fmt.Fprintf(output, "Removed %d home config statement(s).\n", removed)
 	}
 	return nil
 }
@@ -204,11 +205,13 @@ Two checks run in sequence:
    per-model compression overrides and orchestrator caps that refer to
    models which are no longer configured.
 
-2. Stale tool-switch pins: the home config.yaml is scanned for
-   tools.enabled (and related) switches it states explicitly. Each stated
-   switch is shown with its home value next to the shipped default from the
-   embedded configuration; a pin freezes that default forever, so removing
-   the key lets shipped defaults flow again on upgrade.
+2. Home config statements vs shipped defaults: the home config.yaml is
+   compared key-by-key against the embedded default configuration. Every
+   key the home layer states explicitly is shown with its home value next
+   to the shipped default; rows that differ are underlined. A stated key
+   freezes the shipped value forever, so removing it lets future defaults
+   flow again on upgrade. Since a home config may be a deliberate general
+   override, nothing is removed without confirmation.
 
 Each removal requires explicit confirmation; the default answer is N, so
 pressing Enter leaves the setting unchanged.

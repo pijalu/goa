@@ -36,7 +36,3 @@ Thinking blocks can be split/incomplete: eg:
 * thinking block
 * tool call (ongoing)
 * thinking block (obvious part of previous thinking block)
-
-## Tools must be enabled by default: bg_exec, mcp
-Observed behavior: `bg_exec` and `mcp` are not enabled by default; they require manual enabling before use.
-Expected behavior: `bg_exec` and `mcp` tools must be enabled *by default* — available out of the box without manual configuration.
