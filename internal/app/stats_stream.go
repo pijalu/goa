@@ -146,8 +146,16 @@ func (a *App) handleThinkingContent(ev *agentic.OutputEvent) {
 	if a.subs.cfg != nil && !a.subs.cfg.TUI.Transparency.ShowThinking {
 		return
 	}
-	text, opened := a.stream.append(tui.ConsoleThinkingBlock, ev.Text)
-	if opened {
+	text, _ := a.stream.append(tui.ConsoleThinkingBlock, ev.Text)
+	// Punctuation/whitespace-only reasoning deltas (deepseek emits quote-only
+	// reasoning_content on rounds where it has nothing to think before a tool
+	// call) must never open a visible thinking block. The accumulator holds
+	// them silently until a letter/number delta arrives; a segment that never
+	// becomes substantive is dropped by the segment reset.
+	if !a.stream.substantive(tui.ConsoleThinkingBlock) {
+		return
+	}
+	if a.stream.takeRenderPending(tui.ConsoleThinkingBlock) {
 		expanded := a.subs.cfg == nil || !a.subs.cfg.TUI.Transparency.ThinkingCollapsed
 		a.subs.chat.AddThinkingBlock("", expanded)
 		if !a.replayBatch {

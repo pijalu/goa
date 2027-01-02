@@ -7,6 +7,7 @@ package app
 import (
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/pijalu/goa/internal/metrics"
 	"github.com/pijalu/goa/tui"
@@ -29,8 +30,17 @@ type streamState struct {
 	parts map[tui.ConsoleItemType]*streamPart
 }
 
-// streamPart is one in-flight block's accumulated text.
-type streamPart struct{ text strings.Builder }
+// streamPart is one in-flight block's accumulated text. substantive marks
+// that the accumulated text carries at least one letter or number rune:
+// reasoning deltas that are only whitespace/punctuation (deepseek emits
+// quote-only reasoning_content before tool calls it does not need to think
+// about) must never open a visible thinking block. rendered marks that the
+// chat block was added for this part.
+type streamPart struct {
+	text        strings.Builder
+	substantive bool
+	rendered    bool
+}
 
 // append routes one delta to the block of the given kind, creating that block's
 // accumulator on first use. It reports the block's full text and whether this
@@ -45,7 +55,43 @@ func (s *streamState) append(kind tui.ConsoleItemType, delta string) (text strin
 		s.parts[kind] = part
 	}
 	part.text.WriteString(delta)
+	if !part.substantive && hasSubstantiveRune(delta) {
+		part.substantive = true
+	}
 	return part.text.String(), opened
+}
+
+// hasSubstantiveRune reports whether s carries at least one letter or number
+// rune. Pure punctuation/whitespace deltas (deepseek's quote-only reasoning
+// chunks) render as empty thinking bubbles, so they do not count.
+func hasSubstantiveRune(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsNumber(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// substantive reports whether the part of the given kind has accumulated any
+// letter/number content. A part that never becomes substantive is dropped by
+// the segment reset instead of rendering a junk block.
+func (s *streamState) substantive(kind tui.ConsoleItemType) bool {
+	part := s.parts[kind]
+	return part != nil && part.substantive
+}
+
+// takeRenderPending reports — exactly once per part — that the part is
+// substantive but its chat block has not been added yet, and marks it added.
+// Callers use it to open the block on the first substantive delta even when
+// earlier junk deltas created the accumulator silently.
+func (s *streamState) takeRenderPending(kind tui.ConsoleItemType) bool {
+	part := s.parts[kind]
+	if part == nil || part.rendered || !part.substantive {
+		return false
+	}
+	part.rendered = true
+	return true
 }
 
 // opened reports whether the segment already has a block of that kind.
