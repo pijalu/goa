@@ -584,6 +584,56 @@ func TestHandleToolCallDelta_KeepsThinkingBlockOpen(t *testing.T) {
 	}
 }
 
+// Streaming tools ship MANY argument deltas, and the reasoning channel keeps
+// flowing BETWEEN them: the exported session goa-export-20270101-205343 shows
+// one reasoning round whose closing "." delta was processed after a bash call's
+// first argument delta and before its second, and the pre-fix binary rendered
+// it as a lone thinking block below the running tool widget. The whole
+// reasoning tail — across any number of interleaved argument deltas — must
+// stay in the reasoning block that was open when the round started; only the
+// COMPLETED call (or a later round) may close it.
+func TestHandleToolCallDelta_ReasoningTailAcrossInterleavedDeltasStaysInOneBlock(t *testing.T) {
+	app := New(testSubsystems())
+
+	app.handleStreamContent(&agentic.OutputEvent{
+		Type: agentic.EventContent, State: agentic.StateThinking, Role: agentic.Assistant,
+		Text: "Start full suite now",
+	})
+	app.handleToolCall(&agentic.OutputEvent{
+		Type: agentic.EventToolCall, State: agentic.StateToolCall, ToolName: "bash",
+		ToolInput: `{"command":"( nohup python3 -m unittest"`, ToolCallID: "call_1", IsDelta: true,
+	})
+	app.handleStreamContent(&agentic.OutputEvent{
+		Type: agentic.EventContent, State: agentic.StateThinking, Role: agentic.Assistant,
+		Text: ".",
+	})
+	app.handleToolCall(&agentic.OutputEvent{
+		Type: agentic.EventToolCall, State: agentic.StateToolCall, ToolName: "bash",
+		ToolInput: `{"command":"( nohup python3 -m unittest discover"`, ToolCallID: "call_1", IsDelta: true,
+	})
+	app.handleToolCall(&agentic.OutputEvent{
+		Type: agentic.EventToolCall, State: agentic.StateToolCall, ToolName: "bash",
+		ToolInput: `{"command":"( nohup python3 -m unittest discover ... )"}`, ToolCallID: "call_1",
+	})
+	app.handleToolResult(&agentic.OutputEvent{
+		Type: agentic.EventToolResult, State: agentic.StateToolResult, ToolName: "bash",
+		Text: "started", ToolCallID: "call_1",
+	})
+
+	rendered := strings.Join(app.subs.chat.Render(80), "\n")
+	if got := strings.Count(rendered, "thinking..."); got != 1 {
+		t.Errorf("interleaved argument deltas split the reasoning round: got %d thinking headers in:\n%s", got, rendered)
+	}
+	if !strings.Contains(rendered, "Start full suite now.") {
+		t.Errorf("reasoning tail after the argument deltas did not join its block:\n%s", rendered)
+	}
+	think := strings.Index(rendered, "thinking...")
+	firstTool := strings.Index(rendered, "nohup")
+	if think < 0 || firstTool < 0 || think > firstTool {
+		t.Errorf("reasoning block must stay above the tool widget (think=%d tool=%d):\n%s", think, firstTool, rendered)
+	}
+}
+
 // Alternating thinking/content deltas are a legitimate provider interleave, not
 // two reasoning segments: each delta must join the block it belongs to, so the
 // turn renders one reasoning block followed by one answer (bugs.md — "Live
